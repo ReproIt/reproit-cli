@@ -12,12 +12,17 @@ use crate::operation::{Operation, OperationId, Span};
 use crate::outcome::{CANCELLED, Expect, Outcome};
 
 checked_string!(
+    /// `f-` or `s-`, then a digit (decision 344). No command name has a dash, so
+    /// `reproit <id>` never takes the place of a command.
     CaptureId,
     |value| {
         let valid_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-        !value.is_empty() && value.len() <= ID_CHARS && value.chars().all(valid_char)
+        let mut start = value.chars();
+        let tag = matches!(start.next(), Some('f' | 's')) && start.next() == Some('-');
+        let digit = start.next().is_some_and(|c| c.is_ascii_digit());
+        tag && digit && value.len() <= ID_CHARS && value.chars().all(valid_char)
     },
-    "invalid capture id {:?}"
+    "{:?} is not a capture ID: an ID is f- or s-, then digits, as `reproit bugs` lists"
 );
 
 checked_string!(
@@ -268,11 +273,17 @@ mod tests {
         assert!(Revision::try_from("a".repeat(65)).is_err());
     }
 
+    /// Decision 344: an ID starts with `f-` or `s-` and a digit, so no word is an ID.
     #[test]
-    fn capture_id_is_lowercase() {
-        assert!(CaptureId::try_from("f-01".to_owned()).is_ok());
-        assert!(CaptureId::try_from("F-01".to_owned()).is_err());
-        assert!(CaptureId::try_from("../x".to_owned()).is_err());
+    fn capture_id_is_a_tag_a_dash_and_digits() {
+        for id in ["f-01", "s-1796315793721-1a", "f-1-copy"] {
+            assert!(CaptureId::try_from(id.to_owned()).is_ok(), "{id}");
+        }
+        for id in [
+            "F-01", "../x", "f-", "f", "x-1", "f-x1", "f1", "fix", "-1", "",
+        ] {
+            assert!(CaptureId::try_from(id.to_owned()).is_err(), "{id}");
+        }
     }
 
     /// Decision 339: a capture stores the system that recorded it, and one

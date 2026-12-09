@@ -32,7 +32,7 @@ function reproit(dir: string, ...args: string[]): { status: number | null; stdou
 }
 
 function fixVerdict(dir: string, id: string): { verdict: string; detail: string } {
-  const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
+  const fixed = reproit(dir, id, "--no-sandbox", "--json");
   const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string };
   assert.ok(found.verdict, `no verdict: ${fixed.out}`);
   return { verdict: found.verdict, detail: found.detail ?? "" };

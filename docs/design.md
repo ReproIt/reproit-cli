@@ -15,7 +15,7 @@ The loop:
 
 1. The SDK records each request with everything it got from outside the
    process. A failure is sealed and uploaded to the team's own storage.
-2. `reproit bugs` lists the failures. `reproit fix <id>` replays one with no
+2. `reproit bugs` lists the failures. `reproit <id>` replays one with no
    network, database, or secrets, and gives `still_fails` or `fixed`.
 3. `reproit keep <id>` saves the replay as a check in git.
    `reproit check` runs every kept check in CI.
@@ -66,7 +66,10 @@ The replay command is the capture ID itself (decision 344). There is no
 `fix` command and no alias. A capture ID is `f-` or `s-`, then the capture
 time in milliseconds and more digits and hex characters. Every ID starts
 with one letter, a dash, and a digit, and no command name holds a dash, so
-an ID never equals a command name. The CLI refuses an ID of another form.
+an ID never equals a command name. A first word that is a command name
+runs that command. Any other first word must be an ID, a unique ID prefix,
+or an error identity, else the CLI stops with exit code 2 and lists the
+commands, as for `reproit fxi`.
 
 A reader that closes stdout early, as `reproit bugs | head` does, ends
 no command with an error (decision 324). The lines after that are dropped,
@@ -129,7 +132,7 @@ and give them to the engine.
 | Mode | Set by | On an SDK fault |
 |---|---|---|
 | `record` | Production default | Fail open: the app continues, the capture is dropped and counted |
-| `replay` | The CLI, for `fix`, `keep`, and `check` | Fail closed: replay stops with a clear result |
+| `replay` | The CLI, for `reproit <id>`, `keep`, and `check` | Fail closed: replay stops with a clear result |
 | `off` | `REPROIT_MODE=off` | The SDK does nothing |
 
 The SDK never changes app behavior in `record` mode. This includes return
@@ -864,7 +867,7 @@ not through Repro It. The SDKs mask them too (decision 257, trial 21).
   newest first. A reader of sealed data tries each one. When neither has a
   key, the error names both places.
 - The app never needs `REPROIT_PRIVATE_KEY`: it only seals. The key opens
-  every capture, so only the people who run `reproit fix` and CI hold it.
+  every capture, so only the people who run `reproit <id>` and CI hold it.
   When it is set and not empty in `record` mode, the engine logs one
   warning at start, in both SDKs, and the app keeps recording (decision
   231).
@@ -1257,7 +1260,7 @@ Environment variables:
 | `REPROIT_MODE` | Server | `off` turns the SDK off, also with `[capture] required` |
 | `REPROIT_JOURNAL_DIR` | Server | Journal and spool directory |
 | `REPROIT_CONFIG` | Any | Path of `reproit.toml` |
-| `REPROIT_DEBUGGER` | Developer | Debugger command for `fix --debugger` |
+| `REPROIT_DEBUGGER` | Developer | Debugger command for `reproit <id> --debugger` |
 | `REPROIT_SEEDED_POSTGRES_BIN`, `REPROIT_SEEDED_REDIS_SERVER`, `REPROIT_SEEDED_MONGODB_BIN` | Developer, CI | Seeded servers without Docker |
 | `REPROIT_MEMORY_CGROUP` | Tests only | A cgroup directory to watch. Production finds its own cgroup |
 | `REPROIT_REPLAY_MEMORY_LIMIT` | Replay, set by the CLI | The recorded memory limit of a crash capture, in bytes |
@@ -1313,7 +1316,7 @@ Environment variables:
 ### Answers
 
 A fix can make a call that the capture never recorded, such as a new
-payment call. `fix` and `keep` take `--answer <call_key> <file>` to give its
+payment call. `reproit <id>` and `keep` take `--answer <call_key> <file>` to give its
 result.
 
 - The file is `{"ok": ...}` or `{"error": ...}`. HTTP needs a status from
@@ -1323,9 +1326,9 @@ result.
   documents that it returns, each with its `_id` (decision 268). Values are
   in the form that the capture shows, and a masked value stays masked.
   Each field of a document keeps the BSON type class that the capture
-  recorded for it in that collection, else `fix` refuses the answer
+  recorded for it in that collection, else `reproit <id>` refuses the answer
   (decision 311).
-- When seeded replay stops at a read that found rows or documents, `fix`
+- When seeded replay stops at a read that found rows or documents, `reproit <id>`
   and `keep` write them to `.reproit/answers/<capture>/<call key>.json`. The
   stop prints the command with that file and says what it assumes: the
   rows that the capture saw and that match the read. Production may have
@@ -1471,7 +1474,7 @@ it (decision 339).
   and `fixed`, the system where the fix passed. `check` of an unedited
   kept check with a proof gives the real verdict on any system, and the
   detail names both systems (decision 343). A kept check with no proof
-  keeps the rule above. The marker stays for `fix` before a `keep`.
+  keeps the rule above. The marker stays for `reproit <id>` before a `keep`.
 
 ### Crashes
 
@@ -1497,7 +1500,7 @@ it (decision 339).
 - A call with a `missing` end (decision 240) never answers. The CLI waits
   the longest `waited_ms` of the target plus 1 s from the start of the
   target. An app that still waits then reached the crash, so it gives
-  `still_fails`. `fix` then names the next step: a fix bounds the wait (a
+  `still_fails`. `reproit <id>` then names the next step: a fix bounds the wait (a
   timeout on the call or on the database server), and its `hint` is
   `reproit keep <id> --expect <status>` with the flags of the run
   (decisions 282 and 303). An app that answers in
@@ -1580,7 +1583,7 @@ it (decision 339).
   A call with no end can have started after the cut, so it does not mark
   the cut. Past the cut, no call of the operation gets an answer, also a
   timer or a clock read. In a crash target that is the crash
-  point, `AtCrash`, and `fix` names the next step as for a call with no end
+  point, `AtCrash`, and `reproit <id>` names the next step as for a call with no end
   (decision 282). In any other operation the end is `PastCut`, and the
   verdict is `incomplete`. A replay that ends before the cut has the usual
   verdict, so a fix that bounds a retry loop can be proven.
@@ -1611,7 +1614,7 @@ else as `fixed`. Only then does the recorded failure give `still_fails`
   another response gives `changed`. A `fixed` needs a proof, as a failure
   does. A status that is the recorded outcome (a 201 with an error log
   that the team states is correct) gives `same`, and `keep` stores it.
-- `fix` names the next step when a replay gives `still_fails` with a new
+- `reproit <id>` names the next step when a replay gives `still_fails` with a new
   status and the same error log: "the status is now 503 and the error log
   stayed. If both are now correct", then `reproit keep <id> --expect 503`
   with the flags of the run. A refused `keep` names it too (decision 305).
@@ -1641,7 +1644,7 @@ a bug of another system) says nothing about the fix.
   503, recorded)`, and `check --json` has `expected` (`failure: status
   503`). `keep` refuses
   the flag for any other verdict, and before a `still_fails` proof of the
-  same input. `fix` prints the command on a `different_failure` with that
+  same input. `reproit <id>` prints the command on a `different_failure` with that
   proof.
 - A success baseline records current behavior, not correct behavior. A
   success that was always wrong needs an assertion, or `keep --expect
@@ -1662,7 +1665,7 @@ has the bug can replay as `fixed`. A failure is `fixed` only after a replay
 of the same capture gave `still_fails` (decision 259, which joins decisions
 252 and 254).
 
-- **The proof.** `fix`, `keep`, `check`, and a port write a proof for each
+- **The proof.** `reproit <id>`, `keep`, `check`, and a port write a proof for each
   `still_fails` of their deciding replay to `.reproit/proofs/<capture id>`.
   A proof is one line of two SHA-256 digests. The first is the input: the
   capture as replay starts it, after `--set` and `--route` and without the
@@ -1728,7 +1731,7 @@ update for a race, a cache invalidation) changes the database calls, so
 strict replay cannot prove it. Seeded replay runs the code against a real
 temporary database that holds the recorded state.
 
-- **When:** `fix`, `keep`, and `check` use seeded replay when a database or
+- **When:** `reproit <id>`, `keep`, and `check` use seeded replay when a database or
   cache call has no recording. `--seeded` forces it. A new call of any
   other kind stays `diverged`.
 - **Stores:** seeded replay starts only the stores that the capture used
@@ -1989,20 +1992,20 @@ To prove a fix for a wrong result with no error:
 
 1. Add an assertion that detects the bug.
 2. Capture the bug again, so the capture holds the assertion.
-3. `fix --seeded` must give `still_fails`. This proves the assertion sees
+3. `reproit <id>` must give `still_fails (seeded)`. This proves the assertion sees
    the bug.
-4. Make the fix. `fix` must give `fixed (seeded)`. Keep it.
+4. Make the fix. `reproit <id>` must give `fixed (seeded)`. Keep it.
 
 ## Fixing a bug
 
 ### Root cause
 
-`fix <capture>` replays the capture, then finds the success of the same route
+`reproit <capture>` replays the capture, then finds the success of the same route
 with the closest path, and prints the first differences: input fields, rows,
 and dependency responses. For example: every failure got `discount: null`
 from the coupons query, and the success got a number.
 
-- `fix <error-identity>` (16 hex characters) compares all failures of one
+- `reproit <error-identity>` (16 hex characters) compares all failures of one
   identity with the successes of the route, with no replay.
 - `--no-replay` prints only the differences.
 - Masked values compare by mask, so the output shows that values differ, not
@@ -2012,13 +2015,13 @@ from the coupons query, and the success got a number.
 
 | Tool | Command |
 |---|---|
-| Debugger | `fix <id> --debugger`: `lldb` (macOS), `gdb` (Linux), `cdb` (Windows), or `REPROIT_DEBUGGER`. Node.js uses `node --inspect` and runs with no sandbox |
-| Reverse debugging | `fix <id> --rr`, Linux only |
-| Perturbation | `fix <id> --set <pointer>=<value>` changes one value before replay, such as a row or the clock |
-| Unrecorded call | `fix <id> --answer <call_key> <file>` |
+| Debugger | `reproit <id> --debugger`: `lldb` (macOS), `gdb` (Linux), `cdb` (Windows), or `REPROIT_DEBUGGER`. Node.js uses `node --inspect` and runs with no sandbox |
+| Reverse debugging | `reproit <id> --rr`, Linux only |
+| Perturbation | `reproit <id> --set <pointer>=<value>` changes one value before replay, such as a row or the clock |
+| Unrecorded call | `reproit <id> --answer <call_key> <file>` |
 | Logging | Add prints and rerun. Any change works while the dependency calls stay the same |
 
-The printed `fix` and `keep` commands quote for a POSIX shell.
+The printed `reproit <id>` and `keep` commands quote for a POSIX shell.
 
 ### Keep
 
@@ -2134,7 +2137,7 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   crate with a `[patch.crates-io]` entry in its cargo config.
 - The README is the complete guide for a new user, at most 300 lines. Its
   "Quickstart" runs with no cloud: `examples/quickstart`, a `dir` sink, and
-  one planted bug, through `init`, `bugs`, `fix`, `keep`, and `check`.
+  one planted bug, through `init`, `bugs`, `reproit <id>`, `keep`, and `check`.
   `examples/quickstart-test.sh` runs it as written, twice in one copy. The
   first request waits up to 30 s for the app to listen, with no error for
   each try.
@@ -2144,7 +2147,7 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
 
 ## Agent tools
 
-`reproit mcp` serves `bugs`, `get`, `fix`, `keep`, `check`, and `remove` as
+`reproit mcp` serves `bugs`, `get`, `replay`, `keep`, `check`, and `remove` as
 tools. Every command also has `--json`.
 
 ## Overhead
@@ -2255,8 +2258,8 @@ All limits are explicit and tested at the boundary.
 | Seeded server ready, and seeded replay per capture | 60 s, 120 s |
 | Seeded relay connections | 64 |
 | Seeded turn wait | 2 s |
-| Differences listed by `fix` | 20 |
-| Fields `fix` reads from one capture, captures it compares on each side | 4,096, 256 |
+| Differences listed by `reproit <id>` | 20 |
+| Fields `reproit <id>` reads from one capture, captures it compares on each side | 4,096, 256 |
 | Files `init --check` scans for file reads | 5,000, 1 MiB each, 50 listed |
 | `init` code edits | 8 clippy passes, 20,000 files, 4 MiB per file, 30 min per cargo run |
 
@@ -2363,7 +2366,7 @@ All limits are explicit and tested at the boundary.
   fails on the code before the fix (decision 259).
 - A failure that only one exact input value causes (a name that the app
   compares with a constant) does not replay when the capture masks that
-  value. Replay takes another path, so `fix` never gives `still_fails`, and
+  value. Replay takes another path, so `reproit <id>` never gives `still_fails`, and
   a `fixed` is `incomplete` (decision 259). Add a `[redact] keep` rule for
   the field and capture the bug again.
 - A fix by a server timeout in the connection settings (a
@@ -2563,7 +2566,7 @@ crates/
                  serve, matcher, timers, turns, seed/, compare, diff,
                  minimize
   cli/           main, app (build and start), sandbox/, seeded, answer, proof,
-                 error, commands/ (init, bugs, fix, keep, check, remove,
+                 error, commands/ (init, bugs, replay, keep, check, remove,
                  mcp, and their helpers)
   wire-postgres/ the Postgres wire protocol for replay: value (the codec),
                  types, server
@@ -2641,7 +2644,7 @@ A release is ready when all of these pass on the final source:
   in a container with a memory limit gives a capture that replays as
   `still_fails`.
 - A logged error and a soft assertion each give a failure capture.
-- `fix` names the field that separates the failures from the successes.
+- `reproit <id>` names the field that separates the failures from the successes.
 - A race fixed with an atomic update and a stale cache fixed with an
   invalidation each go from `still_fails (seeded)` to `fixed (seeded)`.
 - A full disk never stops or slows the app.
@@ -2654,7 +2657,7 @@ A release is ready when all of these pass on the final source:
   `sqlx` tuple decoding, plain Express). No step fails or needs a manual
   edit.
 - An independent adoption trial ends with no blocker. A blocker is a
-  common real-world case that leaks data or stops capture, fix, keep, or CI.
+  common real-world case that leaks data or stops capture, replay, keep, or CI.
   A rare case goes to Known limits.
 
 ## Status and next work
@@ -2798,7 +2801,7 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   `diverged` until each one is answered.
 - The `keep` review list can run to hundreds of lines (`NODE_V8_COVERAGE`
   reads, a whole Redis `INFO` reply).
-- A field rule hides the clue in `fix` differences, and hosts from the
+- A field rule hides the clue in `reproit <id>` differences, and hosts from the
   environment show as masks.
 - `remove --reason` on a kept check also deletes the raw capture, and
   `--help` does not say so.

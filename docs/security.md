@@ -78,7 +78,7 @@ the seal private key (the app never reads it, and `init` never prints it).
 | 3. Sealed capture | Server process | The engine redacts the capture, then seals it to `[sink] public_key` (age, ML-KEM-768 and X25519). |
 | 4. Spool | Journal directory, `spool/` | Sealed captures that could not upload yet. |
 | 5. Sink | Your bucket or directory | `captures/<id>.json` (sealed), and one empty `subjects/<mask>/<id>.json` per subject. |
-| 6. CLI | Developer machine or CI | `bugs`, `fix`, `keep`, and `check` read the sink and open captures with `REPROIT_PRIVATE_KEY`, or else with the key file. |
+| 6. CLI | Developer machine or CI | `bugs`, `reproit <id>`, `keep`, and `check` read the sink and open captures with `REPROIT_PRIVATE_KEY`, or else with the key file. |
 | 7. Kept checks | Repository, `reproit/kept/<id>.json` | Minimized, redacted, and not sealed. `keep` gives each random value new bytes, refuses data that looks secret, and lists each stored field for review. |
 
 Without `[sink] public_key`, the SDK writes and uploads no capture. A reader

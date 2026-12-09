@@ -122,7 +122,7 @@ fn reproit(dir: &Path, args: &[&str]) -> (bool, String) {
 }
 
 fn fix_verdict(dir: &Path, id: &str) -> (String, String) {
-    let (_, out) = reproit(dir, &["--json", "fix", id, "--no-sandbox"]);
+    let (_, out) = reproit(dir, &["--json", id, "--no-sandbox"]);
     let object = out.find('{').zip(out.rfind('}')).map(|(a, b)| &out[a..=b]);
     let json: serde_json::Value = serde_json::from_str(object.unwrap_or("{}")).unwrap();
     let verdict = json["verdict"].as_str().unwrap_or_else(|| panic!("{out}"));

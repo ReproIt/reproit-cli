@@ -141,7 +141,7 @@ void test("a crash while an update retries on a locked document replays to the c
   assert.equal(listed.status, 0, listed.out);
   const rows = JSON.parse(listed.stdout) as { id: string }[];
   assert.ok(rows.some((row) => row.id === id), listed.out);
-  const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
+  const fixed = reproit(dir, id, "--no-sandbox", "--json");
   const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; hint?: string };
   assert.equal(found.verdict, "still_fails", fixed.out);
   assert.equal(found.hint, `reproit keep ${id} --no-sandbox --expect <status>`, fixed.out);
@@ -194,7 +194,7 @@ void test("a crash while a transaction abort waits replays to the crash, and a b
   const pending = capture.target.effects.filter((effect) => effect.end === "missing").map((effect) => effect.call.sql);
   assert.ok(pending.some((sql) => sql?.includes('"op":"abortTransaction"')), JSON.stringify(capture.target.effects));
 
-  const fixed = reproit(dir, "fix", capture.id, "--no-sandbox", "--json");
+  const fixed = reproit(dir, capture.id, "--no-sandbox", "--json");
   const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string };
   assert.equal(found.verdict, "still_fails", fixed.out);
   assert.match(found.detail ?? "", /still waited for a call with no end/);
@@ -246,7 +246,7 @@ void test("a crash while an insert waits replays to the crash, and a driver time
   assert.ok(pending.some((sql) => sql?.includes('"op":"insert"')), JSON.stringify(capture.target.effects));
 
   const verdict = (): { verdict?: string; detail?: string; out: string } => {
-    const fixed = reproit(dir, "fix", capture.id, "--no-sandbox", "--json");
+    const fixed = reproit(dir, capture.id, "--no-sandbox", "--json");
     return { ...(JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string }), out: fixed.out };
   };
   const unchanged = verdict();

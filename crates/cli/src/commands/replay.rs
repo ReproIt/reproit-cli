@@ -1,4 +1,4 @@
-//! `reproit fix`: replays one capture and prints the verdict and the clues of what
+//! `reproit <id>`: replays one capture and prints the verdict and the clues of what
 //! separates it from the successes of its route. Replay is deterministic, so each rerun
 //! reaches the same point. An error identity, or `--no-replay`, prints only the clues.
 
@@ -11,7 +11,7 @@ use reproit_record::config::shell_split;
 use reproit_record::{Capture, CaptureId, Verdict};
 use serde::Serialize;
 
-use crate::answer::{self, Answer, Stop};
+use crate::answer::{self, Answer, Stop, Verb};
 use crate::app::{self, Replay, ReplayFlags};
 use crate::commands::check::{self, Decided};
 use crate::commands::{port, print};
@@ -20,10 +20,18 @@ use crate::error::CliError;
 use crate::proof;
 use crate::sink::{self, Source};
 
-#[derive(clap::Args, Debug, Default)]
+/// What `reproit <id>` replays, and how.
+#[derive(Debug, Default)]
 pub struct Args {
     /// A capture or kept check ID, a unique ID prefix, or an error identity from `reproit bugs`.
     pub id: String,
+    pub flags: Flags,
+}
+
+/// The flags of `reproit <id>`. The ID is a field of the top-level command, because
+/// the replay has no command name (decision 344).
+#[derive(clap::Args, Debug, Default)]
+pub struct Flags {
     /// Answer the call where replay stopped: `--answer <call_key> <file>`. The file holds the
     /// result as a capture stores it, `{"ok": ...}` or `{"error": ...}`. Give one for each call.
     /// `reproit keep` takes the same flags to save the check.
@@ -47,7 +55,7 @@ pub struct Args {
 }
 
 #[derive(Debug, Serialize)]
-pub struct FixReport {
+pub struct ReplayReport {
     pub id: String,
     pub verdict: Verdict,
     pub detail: String,
@@ -67,11 +75,11 @@ pub struct FixReport {
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
-    if args.no_replay || is_identity(&args.id) {
+    if args.flags.no_replay || is_identity(&args.id) {
         return Ok(print(json, &diff(&project, &args.id)?, print_diff));
     }
-    let mut replay = args.replay.prepare(&project)?;
-    let report = fix_one(&mut replay, args)?;
+    let mut replay = args.flags.replay.prepare(&project)?;
+    let report = replay_one(&mut replay, args)?;
     Ok(print(json, &report, |report| {
         let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered, None);
         let label = check::sandbox_label(report.sandboxed);
@@ -82,7 +90,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         if let (Some(next), Some(keep)) = (&report.next, &report.hint) {
             outln!("{next}: {keep}");
         }
-        if args.rr {
+        if args.flags.rr {
             outln!("debug the recording with `rr replay`");
         }
         match (&report.diff, &report.no_diff) {
@@ -93,34 +101,46 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }))
 }
 
-pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> {
+pub fn replay_one(replay: &mut Replay, args: &Args) -> Result<ReplayReport, CliError> {
     let id = CaptureId::try_from(args.id.clone()).map_err(CliError::Usage)?;
     let (capture, source) = sink::load(replay.project, id.as_str())?;
-    let mut capture = port::with_set(capture, &args.set)?;
-    let kept = matches!(source, Source::Kept(_)) && args.set.is_empty();
+    let mut capture = port::with_set(capture, &args.flags.set)?;
+    let kept = matches!(source, Source::Kept(_)) && args.flags.set.is_empty();
     attach_debugger(replay, args)?;
-    let mut answers = answer::read(&args.answers, &capture)?;
+    let mut answers = answer::read(&args.flags.answers, &capture)?;
     let decided = replay_answered(replay, &mut capture, &mut answers)?;
     answer::refuse_unused(&answers, &decided)?;
     let (end, comparison, seeded) = proof::proven(replay.project, &capture, kept, decided)?;
     let Comparison { verdict, detail } = comparison;
-    let set = args.set.iter().map(|value| ("--set", value));
-    let command = answer::repeated("fix", &args.id, &args.replay, set.clone(), &args.answers);
+    let set = args.flags.set.iter().map(|value| ("--set", value));
+    let command = answer::repeated(
+        Verb::Replay,
+        &args.id,
+        &args.flags.replay,
+        set.clone(),
+        &args.flags.answers,
+    );
     // A fix that ends in a deliberate error can pin it (decision 269).
     let pin = verdict == Verdict::DifferentFailure && proof::reproduced(replay.project, &capture)?;
-    let keep = answer::repeated("keep", &args.id, &args.replay, set, &args.answers);
+    let keep = answer::repeated(
+        Verb::Keep,
+        &args.id,
+        &args.flags.replay,
+        set,
+        &args.flags.answers,
+    );
     let step = next_step(&capture, end.as_ref(), verdict, pin);
     // The same flags as this run, so the command replays the same way.
     let step = step.map(|(next, flag)| (next, format!("{keep} {flag}")));
     let (next, hint) = step.unzip();
-    // A missing diff does not stop fix.
+    // A missing diff does not stop the replay.
     let stored = sink::stored(replay.project).map_err(|e| e.to_string());
     let clues = stored.and_then(|s| diff_failure(&capture, &s.0).map_err(|e| e.to_string()));
     let mut stopped_at = Stop::of(end.as_ref(), verdict, &capture, &command);
     if let (Some(stop), Some(end)) = (&mut stopped_at, &end) {
         stop.write_found(end, &replay.project.root, capture.id.as_str())?;
     }
-    Ok(FixReport {
+    Ok(ReplayReport {
         id: capture.id.to_string(),
         verdict,
         detail: super::masked(&detail),
@@ -173,13 +193,13 @@ pub fn next_step(
 /// Sets up `--debugger` and `--rr`. Without them, replay runs as `check` runs it. A Node.js
 /// app under `--inspect` needs a TCP port, so it runs unsandboxed.
 fn attach_debugger(replay: &mut Replay, args: &Args) -> Result<(), CliError> {
-    if !args.debugger && !args.rr {
+    if !args.flags.debugger && !args.flags.rr {
         return Ok(());
     }
     let is_node = app::is_node(&replay.project.start_argv()?[0]);
     replay.sandbox &= !is_node;
     replay.interactive = true;
-    if args.rr {
+    if args.flags.rr {
         if !cfg!(target_os = "linux") {
             return Err(CliError::Usage("--rr needs Linux".into()));
         }

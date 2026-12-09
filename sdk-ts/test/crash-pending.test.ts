@@ -1,12 +1,12 @@
 // Trial 20 in Node.js (decisions 240 and 241). A request waits for a query
 // on a locked table, and the process is killed. The next start makes a
-// crash capture in which the query is pending, not missing. `fix` gives
+// crash capture in which the query is pending, not missing. `reproit <id>` gives
 // `still_fails` for the app that still waits, and `fixed` for the fix that
 // adds pg's `query_timeout`. `keep` and `check` pass. Trial 21 (decision
 // 255): the same with Fastify and pino, where a log line reads the clock
 // after each response, also from a sealed crash object. The email in the path
 // and in the query parameter is in no journal record, no capture, and no
-// output of `bugs`, `fix`, `keep`, or `check`. Also: a next start that
+// output of `bugs`, `reproit <id>`, `keep`, or `check`. Also: a next start that
 // cannot open the old journal key makes a sealed crash object that replays
 // the same, a statement that waits for a pool client is pending, the client
 // timeouts of fetch, http.request, and mysql2 end a pending call in replay.
@@ -242,9 +242,9 @@ interface Verdict {
   seeded: boolean;
 }
 
-/** The verdict of `fix --json`. */
+/** The verdict of `reproit <id> --json`. */
 function fixVerdict(dir: string, id: string): Verdict {
-  const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
+  const fixed = reproit(dir, id, "--no-sandbox", "--json");
   const found = JSON.parse(fixed.stdout || "{}") as Partial<Verdict>;
   assert.ok(found.verdict, `no verdict: ${fixed.out}`);
   return { verdict: found.verdict, detail: found.detail ?? "", seeded: found.seeded === true };
@@ -266,7 +266,7 @@ function assertSeededStillWaits(dir: string, id: string): void {
   assert.match(detail, /still waited for a call with no end/);
 }
 
-/** `fix` gives `fixed (seeded)`, then `keep` and `check` pass. */
+/** `reproit <id>` gives `fixed (seeded)`, then `keep` and `check` pass. */
 function assertFixedSeededAndKept(dir: string, id: string): void {
   const { verdict, detail, seeded } = fixVerdict(dir, id);
   assert.deepEqual([verdict, seeded], ["fixed", true], detail);
@@ -313,9 +313,9 @@ function assertFixed(dir: string, id: string): void {
  * only `fixed` shows that the prefix replays. */
 function assertFixKeepCheck(dir: string, id: string): void {
   assertStillWaits(dir, id);
-  reproit(dir, "fix", id, "--no-sandbox");
+  reproit(dir, id, "--no-sandbox");
   assertFixed(dir, id);
-  reproit(dir, "fix", id, "--no-sandbox");
+  reproit(dir, id, "--no-sandbox");
   const kept = reproit(dir, "keep", id, "--no-sandbox");
   assert.equal(kept.status, 0, kept.out);
   for (const args of [["check", "--no-sandbox"], ["check", "--no-sandbox", "--json"]]) {
@@ -433,7 +433,7 @@ for (const fix of ["statement-timeout", "lock-timeout"]) {
     const ended = fixVerdict(app.dir, id);
     assert.equal(ended.verdict, "different_failure", ended.detail);
     rmSync(join(app.dir, fix));
-    const unchanged = reproit(app.dir, "fix", id, "--no-sandbox");
+    const unchanged = reproit(app.dir, id, "--no-sandbox");
     assert.match(unchanged.out, /still_fails \(recorded\)( \(unsandboxed\))?: replay reached the crash/);
     assert.ok(unchanged.out.includes(`a fix bounds this wait (a timeout on the call or on the database server). Then keep it: reproit keep ${id} --no-sandbox --expect <status>`), unchanged.out);
     // Keep of the unchanged app replays at most three times, each the length

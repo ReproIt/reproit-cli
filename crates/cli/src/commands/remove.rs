@@ -210,8 +210,8 @@ mod tests {
         let other = "0".repeat(32);
         let store = project.store().unwrap();
         for (key, id, subjects) in [
-            ("captures/a.json", "a", vec![hex, &other]),
-            ("captures/b.json", "b", vec![hex]),
+            ("captures/f-1.json", "f-1", vec![hex, &other]),
+            ("captures/f-2.json", "f-2", vec![hex]),
         ] {
             let mut sorted = subjects.clone();
             sorted.sort_unstable();
@@ -221,9 +221,9 @@ mod tests {
             }
         }
         store
-            .put("captures/c.json", &capture("c", &[&other]))
+            .put("captures/f-3.json", &capture("f-3", &[&other]))
             .unwrap();
-        store.put(&subject_key(&other, "c"), b"").unwrap();
+        store.put(&subject_key(&other, "f-3"), b"").unwrap();
         std::fs::create_dir_all(project.kept_dir()).unwrap();
         std::fs::write(project.kept_path("k"), format!("{{\"email\": \"{ann}\"}}")).unwrap();
         let refused = remove_subject(&project, &redactor, "ann@corp.io", false, 1, &mut keys());
@@ -237,9 +237,13 @@ mod tests {
             remove_subject(&project, &redactor, "ANN@corp.io", false, 2, &mut keys()).unwrap();
         assert_eq!(
             report.removed,
-            ["captures/a.json", "captures/b.json", "reproit/kept/k.json"]
+            [
+                "captures/f-1.json",
+                "captures/f-2.json",
+                "reproit/kept/k.json"
+            ]
         );
-        assert_eq!(store.list("captures/").unwrap(), ["captures/c.json"]);
+        assert_eq!(store.list("captures/").unwrap(), ["captures/f-3.json"]);
         assert_eq!(
             store.list(&format!("subjects/{hex}/")).unwrap(),
             Vec::<String>::new()
@@ -247,7 +251,7 @@ mod tests {
         let others = store.list(&format!("subjects/{other}/")).unwrap();
         assert_eq!(
             others,
-            [subject_key(&other, "c")],
+            [subject_key(&other, "f-3")],
             "the other subject loses a only"
         );
         assert!(remove_subject(&project, &redactor, " ", false, 2, &mut keys()).is_err());

@@ -90,7 +90,7 @@ pub(crate) mod test_support {
         };
         Capture {
             format: reproit_record::Format::CURRENT,
-            id: CaptureId::try_from("c-1".to_owned()).unwrap(),
+            id: CaptureId::try_from("f-1".to_owned()).unwrap(),
             label: Label::Success,
             revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
             runtime: "test".into(),

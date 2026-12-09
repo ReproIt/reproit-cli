@@ -159,12 +159,12 @@ void test("mongodb: record, check, fix, keep, and check again", { skip: SKIP }, 
     assert.equal(changed[0]?.verdict, "incomplete", changed[0]?.detail);
     assert.equal(changed[0]?.seeded, true);
     assert.match(changed[0]?.detail ?? "", new RegExp(`can read documents of ${prefix}shop\\.orders that the capture never read`));
-    const fixChanged = reproit(dir, "fix", failure.id);
+    const fixChanged = reproit(dir, failure.id);
     assert.match(fixChanged.stdout, /incomplete \(seeded\)/, fixChanged.stdout + fixChanged.stderr);
   });
 
   startWith(dir, app, "fixed");
-  const fixed = reproit(dir, "fix", failure.id);
+  const fixed = reproit(dir, failure.id);
   assert.match(fixed.stdout, new RegExp(`^${failure.id} fixed`), fixed.stdout + fixed.stderr);
   const kept = reproit(dir, "keep", failure.id);
   assert.equal(kept.status, 0, kept.stdout + kept.stderr);
@@ -253,7 +253,7 @@ void test("mongodb: a session pool and a new env read on the fixed path", { skip
     return { out, verdict: Array.isArray(json) ? json[0] : json };
   };
   const stop = (dir: string, ...args: string[]): NonNullable<Stopped["stopped_at"]> => {
-    const { out, verdict } = run(dir, "fix", "--json", ...args);
+    const { out, verdict } = run(dir, "--json", ...args);
     assert.equal(verdict?.verdict, "diverged", out);
     assert.ok(verdict.stopped_at, out);
     return verdict.stopped_at;
@@ -283,16 +283,16 @@ void test("mongodb: a session pool and a new env read on the fixed path", { skip
       startWith(long.dir, long.app, "fixed");
       const call = stop(long.dir, long.failure.id);
       assert.equal(call.kind, "http");
-      const fixed = run(long.dir, "fix", long.failure.id, "--answer", call.call_key, answer);
+      const fixed = run(long.dir, long.failure.id, "--answer", call.call_key, answer);
       assert.match(fixed.out, /fixed \(seeded, 1 answered call: POST (http:\/\/)?127\.0\.0\.1:\d+\/enrich/, fixed.out);
       // The first request of a process came before any read of ENRICH_URL:
       // the CLI asks for its value, then for the enrichment call. As a user
       // does, replay the bug on the code that has it first: a fix stands
       // only after a replay of the same capture still failed (decision 259).
-      const bug = run(first.dir, "fix", "--json", first.failure.id);
+      const bug = run(first.dir, "--json", first.failure.id);
       assert.equal(bug.verdict?.verdict, "still_fails", bug.out);
       startWith(first.dir, first.app, "fixed");
-      const shown = run(first.dir, "fix", first.failure.id);
+      const shown = run(first.dir, first.failure.id);
       assert.match(shown.out, /diverged \(seeded\): env ENRICH_URL/, shown.out);
       assert.match(shown.out, /an env answer must be \{"ok": \{"value": "<text>"\}\}/, shown.out);
       assert.match(shown.out, /filter\._id: recorded absent/, shown.out);
@@ -302,7 +302,7 @@ void test("mongodb: a session pool and a new env read on the fixed path", { skip
       writeFileSync(value, JSON.stringify({ ok: { value: url } }));
       const http = stop(first.dir, first.failure.id, "--answer", env.call_key, value);
       assert.equal(http.kind, "http");
-      const both = run(first.dir, "fix", first.failure.id, "--answer", env.call_key, value, "--answer", http.call_key, answer);
+      const both = run(first.dir, first.failure.id, "--answer", env.call_key, value, "--answer", http.call_key, answer);
       assert.match(both.out, /fixed \(seeded, 2 answered calls/, both.out);
     });
   } finally {
@@ -335,15 +335,15 @@ void test("mongodb: a changed read takes documents as an answer", { skip: SKIP, 
       const result = reproit(dir, ...args);
       return { status: result.status, out: result.stdout + result.stderr };
     };
-    const bug = JSON.parse(reproit(dir, "fix", "--json", failure.id).stdout || "{}") as Stopped;
+    const bug = JSON.parse(reproit(dir, "--json", failure.id).stdout || "{}") as Stopped;
     assert.equal(bug.verdict, "still_fails", bug.detail);
 
     startWith(dir, app, "fixed");
-    const shown = run("fix", failure.id);
+    const shown = run(failure.id);
     assert.match(shown.out, /incomplete \(seeded\)/, shown.out);
-    const stopped = (JSON.parse(reproit(dir, "fix", "--json", failure.id).stdout || "{}") as Stopped).stopped_at;
+    const stopped = (JSON.parse(reproit(dir, "--json", failure.id).stdout || "{}") as Stopped).stopped_at;
     assert.ok(stopped?.command, shown.out);
-    assert.ok(shown.out.includes(`answer it: reproit fix ${failure.id} --answer ${stopped.call_key} <file>`), shown.out);
+    assert.ok(shown.out.includes(`answer it: reproit ${failure.id} --answer ${stopped.call_key} <file>`), shown.out);
     assert.match(stopped.answer, /a MongoDB answer must be/);
     // The user copies the masked email from the filter that replay sent.
     const email = /"email":"(redacted-[0-9a-f]+@redacted\.invalid)"/.exec(stopped.target)?.[1];
@@ -351,7 +351,7 @@ void test("mongodb: a changed read takes documents as an answer", { skip: SKIP, 
     const answer = join(dir, "customer.json");
     writeFileSync(answer, JSON.stringify({ ok: { documents: [{ _id: { $oid: id }, email, plan: "pro" }] } }));
     const answered = ["--answer", stopped.call_key, answer];
-    const fixed = run("fix", failure.id, ...answered);
+    const fixed = run(failure.id, ...answered);
     assert.match(fixed.out, /fixed \(seeded, 1 answered call/, fixed.out);
     const kept = run("keep", failure.id, ...answered);
     assert.equal(kept.status, 0, kept.out);
@@ -384,13 +384,13 @@ void test("mongodb: a read by a unique index is proven, and another read takes t
       const result = reproit(dir, ...args);
       return { status: result.status, out: result.stdout + result.stderr };
     };
-    for (const id of [unique, plain]) assert.match(run("fix", id).out, /still_fails/);
+    for (const id of [unique, plain]) assert.match(run(id).out, /still_fails/);
     startWith(dir, app, "fixed");
-    const proven = run("fix", unique);
+    const proven = run(unique);
     assert.match(proven.out, /fixed \(seeded\)/, proven.out);
     assert.ok(!proven.out.includes("answered"), proven.out);
     type Stopped = Verdict & { stopped_at?: { call_key: string; command: string | null; answer: string } };
-    const stopped = JSON.parse(reproit(dir, "fix", "--json", plain).stdout || "{}") as Stopped;
+    const stopped = JSON.parse(reproit(dir, "--json", plain).stdout || "{}") as Stopped;
     assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
     const stop = stopped.stopped_at;
     const file = join(dir, ".reproit", "answers", plain, `${stop?.call_key ?? ""}.json`);
@@ -439,7 +439,7 @@ void test("mongodb: an answer must keep the BSON types that the capture holds", 
       return { status: result.status, out: result.stdout + result.stderr };
     };
     const stop = (): string => {
-      const stopped = JSON.parse(reproit(dir, "fix", "--json", failure.id).stdout || "{}") as Stopped;
+      const stopped = JSON.parse(reproit(dir, "--json", failure.id).stdout || "{}") as Stopped;
       assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
       return stopped.stopped_at?.call_key ?? "";
     };
@@ -449,20 +449,20 @@ void test("mongodb: an answer must keep the BSON types that the capture holds", 
       return path;
     };
     const [text, typed] = [file("as-json", id), file("as-bson", { $oid: id })];
-    assert.match(run("fix", failure.id).out, /still_fails/);
+    assert.match(run(failure.id).out, /still_fails/);
 
     startWith(dir, app, "string");
     const key = stop();
-    const refused = run("fix", failure.id, "--answer", key, text);
+    const refused = run(failure.id, "--answer", key, text);
     assert.notEqual(refused.status, 0, refused.out);
     assert.doesNotMatch(refused.out, /fixed/, refused.out);
     assert.match(refused.out, /_id is a string, but the capture holds it as an ObjectId/, refused.out);
-    const unproven = run("fix", failure.id, "--answer", key, typed);
+    const unproven = run(failure.id, "--answer", key, typed);
     assert.match(unproven.out, /incomplete \(seeded.*lacks a document of its answer/s, unproven.out);
 
     startWith(dir, app, "fixed");
     const answered = ["--answer", stop(), typed];
-    assert.match(run("fix", failure.id, ...answered).out, /fixed \(seeded, 1 answered call/);
+    assert.match(run(failure.id, ...answered).out, /fixed \(seeded, 1 answered call/);
     const kept = run("keep", failure.id, ...answered);
     assert.equal(kept.status, 0, kept.out);
     const checked = run("check");
@@ -523,7 +523,7 @@ void test("mongodb: a memory pressure capture cut after a transaction replays to
     await replicaSet.close();
   }
   rmSync(join(dir, "hold"));
-  const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
+  const fixed = reproit(dir, id, "--no-sandbox", "--json");
   const found = JSON.parse(fixed.stdout || "{}") as Partial<Verdict>;
   assert.equal(found.verdict, "still_fails", fixed.stdout + fixed.stderr);
   assert.match(found.detail ?? "", /the recording ends before env PARTNER_URL/);
