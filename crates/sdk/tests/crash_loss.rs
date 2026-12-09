@@ -2,7 +2,7 @@
 //!
 //! - A kill while the request body arrives. The begin record came after the
 //!   body, so the next start said that no operation was in flight. Now it
-//!   makes a crash capture. The body never came, so `fix` sends the head,
+//!   makes a crash capture. The body never came, so `reproit <id>` sends the head,
 //!   holds the body open as production did, and gives `still_fails`
 //!   (decision 328).
 //! - A kill soon after a failure while the sink is down. The capture waited
@@ -173,7 +173,7 @@ fn a_kill_while_the_request_body_arrives_gives_a_crash_capture() {
     );
     let id = capture.id.to_string();
     let output = Command::new(cli())
-        .args(["--json", "fix", &id, "--no-sandbox"])
+        .args(["--json", &id, "--no-sandbox"])
         .current_dir(dir)
         .env("REPROIT_PRIVATE_KEY", &SEAL.1)
         .output()

@@ -215,7 +215,7 @@ fn a_new_startup_read_takes_a_stand_in() {
         (token.clone(), new),
         "the same in each replay"
     );
-    capture.id = reproit_record::CaptureId::try_from("other".to_owned()).unwrap();
+    capture.id = reproit_record::CaptureId::try_from("s-2-other".to_owned()).unwrap();
     assert_ne!(
         replay(&capture).0,
         token,

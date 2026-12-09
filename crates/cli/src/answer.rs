@@ -19,7 +19,7 @@ use crate::app::ReplayFlags;
 use crate::commands::check::Decided;
 use crate::error::CliError;
 
-/// The call where replay stopped, as `check`, `keep`, and `fix` show it.
+/// The call where replay stopped, as `check`, `keep`, and `reproit <id>` show it.
 #[derive(Clone, Debug, Serialize)]
 pub struct Stop {
     pub kind: EffectKind,
@@ -168,17 +168,26 @@ fn result_advice(live: &Value) -> String {
     )
 }
 
-/// The start of a `reproit <verb>` command for a check of `id`: `keep`, which
-/// saves the answered check, or `fix`, which only replays it.
-pub fn command(verb: &str, id: &str, sandboxed: bool) -> String {
+/// The command that a printed next step repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verb {
+    /// `reproit <id>`, which only replays.
+    Replay,
+    /// `reproit keep <id>`, which saves the answered check.
+    Keep,
+}
+
+/// The start of the `verb` command for a check of `id`.
+pub fn command(verb: Verb, id: &str, sandboxed: bool) -> String {
+    let verb = if verb == Verb::Keep { "keep " } else { "" };
     let sandbox = if sandboxed { "" } else { " --no-sandbox" };
-    format!("reproit {verb} {}{sandbox}", quoted(id))
+    format!("reproit {verb}{}{sandbox}", quoted(id))
 }
 
 /// The command as given, with its `flags` and `--answer` pairs, so the
 /// printed one adds only the next answer.
 pub fn repeated<'a>(
-    verb: &str,
+    verb: Verb,
     id: &str,
     replay: &ReplayFlags,
     flags: impl Iterator<Item = (&'a str, &'a String)>,
@@ -534,7 +543,7 @@ mod tests {
             reason: "http".into(),
             unrecorded: Some(stop.clone()),
         });
-        let port = command("keep", "f-1", true);
+        let port = command(Verb::Keep, "f-1", true);
         let shown = Stop::of(Some(&end), Verdict::Diverged, &capture, &port).unwrap();
         let command = format!("reproit keep f-1 --answer {key} <file>");
         assert_eq!(shown.command.as_deref(), Some(command.as_str()));
@@ -574,7 +583,7 @@ mod tests {
             reason: "http".into(),
             unrecorded: Some(stop.clone()),
         });
-        let port = command("keep", "f-1", true);
+        let port = command(Verb::Keep, "f-1", true);
         let shown = Stop::of(Some(&end), Verdict::Diverged, &capture, &port).unwrap();
         assert!(shown.command.is_some());
         assert!(
@@ -650,9 +659,9 @@ mod tests {
             reason: "computed".into(),
             unrecorded: Some(stop.clone()),
         });
-        let fix = command("fix", "f-1", true);
-        let shown = Stop::of(Some(&end), Verdict::Incomplete, &capture, &fix).unwrap();
-        let printed = format!("reproit fix f-1 --answer {key} <file>");
+        let replay = command(Verb::Replay, "f-1", true);
+        let shown = Stop::of(Some(&end), Verdict::Incomplete, &capture, &replay).unwrap();
+        let printed = format!("reproit f-1 --answer {key} <file>");
         assert_eq!(shown.command.as_deref(), Some(printed.as_str()));
         let rows = r#"{"ok": {"rows": [{"customer_count": <number>}]}}"#;
         assert!(shown.answer.contains(rows), "{}", shown.answer);

@@ -98,7 +98,7 @@ fn a_newer_kept_check_gives_the_upgrade_error() {
         &["check", ID][..],
         &["check"],
         &["keep", ID],
-        &["fix", "--no-replay", ID],
+        &["--no-replay", ID],
     ] {
         assert_eq!(error(&reproit(&dir, args)), expected, "reproit {args:?}");
     }
@@ -109,7 +109,7 @@ fn a_newer_capture_gives_the_upgrade_error() {
     let dir = with_stored(&capture(newer));
     let expected = upgrade("capture", "");
     for args in [
-        &["fix", "--no-replay", ID][..],
+        &["--no-replay", ID][..],
         &["keep", ID],
         &["check", ID],
         &["bugs"],

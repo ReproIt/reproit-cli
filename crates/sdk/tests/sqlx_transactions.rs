@@ -5,7 +5,7 @@
 //! second insert in a transaction hits a duplicate key, and the error drops
 //! the open transaction. Every statement, also BEGIN, COMMIT, ROLLBACK, and
 //! the rollback of the drop, is recorded. `check` gives `same` for the
-//! successes, `fix` gives `still_fails`, then `fixed`, and `keep` and
+//! successes, `reproit <id>` gives `still_fails`, then `fixed`, and `keep` and
 //! `check` pass. For each database `check --seeded` runs the transaction
 //! live, and a fix that changes its SQL gives `fixed (seeded)` (decision 227
 //! for MySQL).
@@ -499,7 +499,7 @@ fn replay_and_fix(dir: &Path, captures: &[Capture], db: &str) -> String {
         assert!(ok && out.contains("same"), "check {db} {route}: {out}");
     }
     let save = capture(captures, &format!("GET /{db}/save")).id.to_string();
-    let (_, out) = reproit(dir, &["fix", &save]);
+    let (_, out) = reproit(dir, &[&save]);
     assert!(out.contains("still_fails (recorded)"), "{out}");
     save
 }
@@ -556,14 +556,14 @@ fn transactions_record_replay_and_fix() {
         let (_, out) = reproit(dir, &["check", "--seeded", save]);
         assert!(out.contains("still_fails (seeded)"), "{out}");
         std::fs::write(dir.join(fix), "").unwrap();
-        let (_, out) = reproit(dir, &["fix", save]);
+        let (_, out) = reproit(dir, &[save]);
         assert!(out.contains("fixed (seeded)"), "{out}");
         std::fs::remove_file(dir.join(fix)).unwrap();
     }
 
     std::fs::write(dir.join("fixed"), "").unwrap();
     for save in [&pg_save, &my_save] {
-        let (_, out) = reproit(dir, &["fix", save]);
+        let (_, out) = reproit(dir, &[save]);
         assert!(out.contains("fixed (recorded)"), "{out}");
         let (kept, out) = reproit(dir, &["keep", save]);
         assert!(kept, "{out}");

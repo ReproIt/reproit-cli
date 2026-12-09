@@ -554,7 +554,7 @@ fn machine_paths_take_the_place_of_the_file_and_are_checked() {
 }
 
 /// The child of `a_killed_run_is_cleaned_up_by_the_next_run`: it starts the
-/// seeded servers as `reproit fix` does, then waits to be killed.
+/// seeded servers as `reproit <id>` does, then waits to be killed.
 #[test]
 #[ignore = "a child process of another test"]
 fn seeded_servers_until_killed() {

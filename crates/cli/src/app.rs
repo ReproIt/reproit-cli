@@ -83,7 +83,7 @@ pub fn is_node(program: &str) -> bool {
 pub struct Replay<'a> {
     pub project: &'a Project,
     pub sandbox: bool,
-    /// The debugger command that starts the sandboxed app, for `reproit fix --debugger`.
+    /// The debugger command that starts the sandboxed app, for `reproit <id> --debugger`.
     pub wrapper: Vec<String>,
     /// A command inside the sandbox that starts the app: `rr record`.
     pub launcher: Vec<String>,

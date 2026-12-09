@@ -1,4 +1,4 @@
-// The CLI prints its `fix` and `keep` commands for a POSIX shell (design,
+// The CLI prints its `reproit <id>` and `keep` commands for a POSIX shell (design,
 // "Debugging"). A Windows path has `\`, so the CLI quotes it. A test that
 // compares or runs a printed command must quote and split as the shell does.
 

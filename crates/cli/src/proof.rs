@@ -27,7 +27,7 @@ const RECORD_BYTES: u64 = 16 * 1024;
 /// The capture as replay starts it (after `--set` and `--route`), without the
 /// answers: a fix can need them, and the replay of the old code never asked
 /// for them. An answer is always an added effect. Replay never reads
-/// `expect`, so `keep --expect` finds the proof of `fix`.
+/// `expect`, so `keep --expect` finds the proof of `reproit <id>`.
 fn input(capture: &Capture) -> Result<String, CliError> {
     let mut input = capture.clone();
     input.expect = Expect::Recorded;
@@ -185,7 +185,7 @@ fn judged(capture: &Capture, comparison: Comparison, reproduced: bool) -> Compar
     let (id, before) = (&capture.id, &comparison.detail);
     let detail = format!(
         "{before}\nreplay of this capture never gave still_fails, so this result proves no fix. \
-         Replay the code that has the bug first: `reproit fix {id}` must give still_fails. \
+         Replay the code that has the bug first: `reproit {id}` must give still_fails. \
          When it does not, replay takes another path than production: the app can read a \
          masked input (add a [redact] keep rule and capture the bug again), or the capture \
          misses state"

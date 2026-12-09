@@ -1,4 +1,4 @@
-//! `reproit fix --no-replay` on stored captures of the todo-axum example: the `GET
+//! `reproit <id> --no-replay` on stored captures of the todo-axum example: the `GET
 //! /stats` failure got `archived: true` where the success got `false`.
 
 use std::path::Path;
@@ -63,7 +63,7 @@ fn diff(project: &tempfile::TempDir, target: &str) -> Output {
 fn diff_with(project: &tempfile::TempDir, target: &str, key: Option<&str>) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_reproit"));
     command
-        .args(["--json", "fix", "--no-replay", target])
+        .args(["--json", "--no-replay", target])
         .current_dir(project.path())
         .env_remove("REPROIT_PRIVATE_KEY");
     in_home(&mut command, project);
@@ -123,7 +123,7 @@ fn bad_targets_are_clear_errors() {
             IDS[2].as_str(),
             "no stored success of route POST /todos/undo-archive",
         ),
-        ("../x", "invalid capture id"),
+        ("../x", "is not a command or a capture ID"),
         ("0123456789abcdef", "no stored failure has error identity"),
     ] {
         let output = diff(&project, target);

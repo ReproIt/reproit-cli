@@ -119,9 +119,9 @@ void test("a MySQL bug replays, is fixed, kept, and checked", { skip: SKIP }, as
   const { dir, ids } = await record("mysql2-orders.ts", "/ready", [{ path: "/orders/MUG-1", status: 500 }]);
   const failure = ids.find((id) => id.startsWith("f-"));
   assert.ok(failure, `no failure capture in ${ids.join(", ")}`);
-  assert.match(run(dir, "fix", failure).out, /still_fails/);
+  assert.match(run(dir, failure).out, /still_fails/);
   writeFileSync(join(dir, "fixed"), "");
-  assert.match(run(dir, "fix", failure).out, /\bfixed\b/);
+  assert.match(run(dir, failure).out, /\bfixed\b/);
   const kept = run(dir, "keep", failure);
   assert.equal(kept.status, 0, kept.out);
   const checked = run(dir, "check");

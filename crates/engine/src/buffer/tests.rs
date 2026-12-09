@@ -110,6 +110,26 @@ fn failure_capture_has_startup_prefix_and_redaction() {
     );
 }
 
+/// Decision 344: a made ID starts with `f-` or `s-` and the capture time, so it
+/// parses as a `CaptureId`, which no command name does.
+#[test]
+fn every_made_id_is_a_tag_a_dash_and_digits() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = recorder(dir.path());
+    for (label, tag) in [(Label::Failure, "f-"), (Label::Success, "s-")] {
+        for _ in 0..100 {
+            let id = recorder.capture_id(label).unwrap().to_string();
+            let time = id[2..].split('-').next().unwrap();
+            assert!(id.starts_with(tag), "{id}");
+            assert!(
+                time.len() >= 13 && time.bytes().all(|b| b.is_ascii_digit()),
+                "{id}"
+            );
+            assert!(CaptureId::try_from(id.clone()).is_ok(), "{id}");
+        }
+    }
+}
+
 #[test]
 fn fault_names_parse_in_lowercase_only() {
     let parse = |name: &str| serde_json::from_value::<Fault>(json!(name)).ok();

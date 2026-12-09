@@ -406,16 +406,16 @@ fn a_prefix_request_with_a_masked_branch_does_not_hide_a_fix() {
         .unwrap_or_default();
     assert!(name.starts_with("redacted-"), "{input}");
     std::fs::write(dir.join("fixed-sql"), "").unwrap();
-    let out = reproit(dir, &["fix", &id]);
+    let out = reproit(dir, &[&id]);
     assert!(
         out.contains("diverged (seeded)") && out.contains("before the fix"),
         "{out}"
     );
     std::fs::remove_file(dir.join("fixed-sql")).unwrap();
-    let out = reproit(dir, &["fix", &id]);
+    let out = reproit(dir, &[&id]);
     assert!(out.contains("still_fails (seeded)"), "{out}");
     std::fs::write(dir.join("fixed-sql"), "").unwrap();
-    let out = reproit(dir, &["fix", &id]);
+    let out = reproit(dir, &[&id]);
     assert!(
         out.contains("fixed (seeded)") && out.contains("h1 (POST /customers)"),
         "{out}"
@@ -439,13 +439,13 @@ fn a_prefix_request_with_a_masked_branch_does_not_hide_a_fix() {
     ];
     let (project, capture) = record(mysql.port, &requests);
     let (dir, id) = (project.path(), capture.id.to_string());
-    let out = reproit(dir, &["fix", &id]);
+    let out = reproit(dir, &[&id]);
     assert!(
         out.contains("still_fails (recorded)") && out.contains("h2 (POST /pings)"),
         "{out}"
     );
     std::fs::write(dir.join("fixed-code"), "").unwrap();
-    let out = reproit(dir, &["fix", &id]);
+    let out = reproit(dir, &[&id]);
     assert!(
         out.contains("fixed (recorded)") && out.contains("h2 (POST /pings)"),
         "{out}"
