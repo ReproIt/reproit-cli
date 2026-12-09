@@ -9997,3 +9997,43 @@ for each.
       install test passed on strix, the DGX (glibc and musl each), Windows,
       and the Mac. setup.txt and the global CLI on the trial machine name
       this build.
+
+334. **A spool claim is a file lock, so it ends with its process.** Trial 54
+    (Axum, sqlx MySQL, Redis, an S3 sink on MinIO) lost two captures that
+    stayed in the spool as `.claim` files. MinIO stopped, a failure was
+    captured, and after MinIO returned the app sent later captures but not
+    this one. And after an OOM kill in a 128 MiB container, the claim of the
+    killed process stayed and its capture never came.
+    - **Cause.** A process claimed a file by a rename to `.claim`, and only
+      that process renamed it back after a failed upload
+      (`spool.rs:36-39` at `a977694`). Any other end of the process left
+      the claim, and other processes took it back only when it was 10
+      minutes old (`spool.rs:157-161`). In the outage, the claimer was not
+      the app: the compose health check runs `trial54 --healthcheck` every
+      10 seconds, and that process calls `reproit::init!()`. Its uploader
+      retries the spool at start, claimed the file 4 s after the capture,
+      and the process exited during the upload. In the OOM case (a
+      container with no health check), the app claimed the file at 08:26,
+      the kernel killed it during the upload, and the next start at 08:27
+      found a claim younger than 10 minutes. Decision 327 listed this case
+      as an open limit.
+    - **Rule.** A claim is an exclusive lock (`File::try_lock`, `flock` on
+      Linux and macOS, `LockFileEx` on Windows) on the `.capture` file. The
+      system frees it when the process ends in any way, so no claim
+      outlives its process and no age limit is needed. A failed upload
+      drops the lock. A successful one deletes the file before it drops the
+      lock, and a claimer checks after the lock that the file still exists,
+      so a live claim is never sent twice. The `.claim` extension and the
+      10-minute claim age are gone. A `.claim` file of an older version is
+      pending again. The spool can still evict a file while another
+      process sends it: that capture then uploads and also counts as
+      dropped.
+    - **Rejected.** A shorter claim age: a slow upload would be sent twice,
+      and a capture still waits for the age. The PID of the claimer in the
+      name: a container gives each process the same PID.
+    - **Tests.** `a_spool_claim_of_a_process_that_exited_uploads_when_the_sink_returns`
+      and `a_spool_claim_of_a_killed_process_uploads_at_the_next_start` in
+      `crates/engine/src/sink/upload.rs` run the test binary as a second
+      process that claims the spool file and then exits or takes `SIGKILL`.
+      Both fail on the old code and pass now. `a_claimed_file_is_uploaded_once`
+      checks that a live claim is not taken.

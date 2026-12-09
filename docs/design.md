@@ -1066,6 +1066,12 @@ systemd or Docker.
   retries the spool at start, after each upload that works, and every 30
   seconds. When the spool is full, the oldest capture is deleted and
   counted.
+- A process claims a spool file with an exclusive file lock before it sends
+  it, and deletes the file before it frees the lock. A failed upload frees
+  the lock, so the file waits for the next retry. The system frees the lock
+  of a process that ends in any way (a normal exit, an OOM kill, `SIGKILL`),
+  so the next retry of any process sends the file. A live claim is never
+  sent twice (decision 334).
 - The SDK logs one warning for each sink outage, one line when it sends
   spooled captures, and one warning when it deletes from a full spool.
 - On `SIGTERM`, the SDK stops new uploads and drains the queue for at most 5
@@ -2090,7 +2096,6 @@ All limits are explicit and tested at the boundary.
 | Captures uploaded from one journal | 16 |
 | Known secrets per journal (`JOURNAL_SECRETS`) | 4,096 |
 | Disk spool per directory | 64 MiB |
-| Spool claim taken back after | 10 minutes |
 | Spool and disk retry | 30 s |
 | Upload drain on `SIGTERM` | 5 s |
 | Memory pressure | 90% of the cgroup limit, polled every 50 ms |
@@ -2590,9 +2595,6 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
     few milliseconds between the two loses it.
   - A capture that waits for overlapping operations (`CAPTURE_WAIT`, at
     most 5 s) is only in memory until the wait ends.
-  - A spool file that a killed process claimed waits 10 minutes before
-    another process sends it, because a container gives each process the
-    same PID.
 - The `seed mongodb` adapter group is at 1,115 of 1,000 lines after
   decision 311. The release size pass brings it under (decision 312).
 - `examples/crash.sh` on a Linux host with SELinux: the bind mounts need

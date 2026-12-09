@@ -422,7 +422,6 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
                     claim.done();
                     shared.uploaded.fetch_add(1, Relaxed);
                 } else {
-                    claim.release();
                     spool_due = Instant::now() + retry;
                 }
             }
@@ -893,6 +892,85 @@ mod tests {
         assert_eq!(files(&spool), UPLOAD_CAPTURES);
         assert_eq!(uploader.spooled(), UPLOAD_CAPTURES as u64);
         assert_eq!((uploader.uploaded(), uploader.dropped()), (0, 0));
+    }
+
+    /// The other process of the claim tests (trial 54). It claims the spool
+    /// file, says so, and then exits or waits for a kill, without a release.
+    #[test]
+    #[ignore = "the claiming process of the spool claim tests"]
+    fn spool_claimer() {
+        let Ok(spool) = std::env::var("REPROIT_TEST_SPOOL") else {
+            return;
+        };
+        let spool = Spool::new(spool.into());
+        let claimed = (0..500).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            spool.claim(|_| false)
+        });
+        println!("claimed {}", claimed.is_some());
+        if std::env::var("REPROIT_TEST_EXIT").is_ok() {
+            std::process::exit(0);
+        }
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// Runs `spool_claimer` on the spool until it holds the claim, then lets
+    /// it exit, as a health check process does, or kills it with SIGKILL.
+    fn claim_in_another_process(spool: &Path, exit: bool) {
+        use std::io::BufRead;
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args(["--ignored", "--exact", "sink::upload::tests::spool_claimer"]);
+        command
+            .args(["--nocapture"])
+            .env("REPROIT_TEST_SPOOL", spool);
+        if exit {
+            command.env("REPROIT_TEST_EXIT", "1");
+        }
+        let mut child = command
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut lines = out.lines().map_while(Result::ok);
+        let said = lines.find(|line| line.starts_with("claimed"));
+        if !exit {
+            child.kill().unwrap();
+        }
+        child.wait().unwrap();
+        assert_eq!(said.as_deref(), Some("claimed true"));
+    }
+
+    #[test]
+    fn a_spool_claim_of_a_process_that_exited_uploads_when_the_sink_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, root) = stopped_store(dir.path());
+        let spool = dir.path().join("spool");
+        let retry = Duration::from_millis(100);
+        let uploader = Uploader::start(store, spool.clone(), retry, false, Some(keys().0.clone()));
+        assert!(uploader.submit("captures/a.json".into(), b"{}", true));
+        claim_in_another_process(&spool, true);
+        std::fs::remove_file(&root).unwrap();
+        assert!(wait_until(Duration::from_secs(5), || uploader.uploaded() == 1));
+        assert!(root.join("captures/a.json").exists());
+        assert_eq!(files(&spool), 0);
+    }
+
+    #[test]
+    fn a_spool_claim_of_a_killed_process_uploads_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, root) = stopped_store(dir.path());
+        let spool = dir.path().join("spool");
+        let seal = Some(keys().0.clone());
+        let first = Uploader::start(store, spool.clone(), SPOOL_RETRY, false, seal.clone());
+        assert!(first.submit("captures/a.json".into(), b"{}", true));
+        assert_eq!(first.drain(Duration::ZERO), 0);
+        claim_in_another_process(&spool, false);
+        std::fs::remove_file(&root).unwrap();
+        let store = Store::Local(root.clone());
+        let second = Uploader::start(store, spool.clone(), SPOOL_RETRY, false, seal);
+        assert!(wait_until(Duration::from_secs(5), || second.uploaded() == 1));
+        assert!(root.join("captures/a.json").exists());
+        assert_eq!(files(&spool), 0);
     }
 
     #[test]
