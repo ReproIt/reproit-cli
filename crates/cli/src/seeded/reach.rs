@@ -1,14 +1,18 @@
-//! The CLI reaches the seeded servers through socket folders and loopback
-//! ports, so the daemon must run on this machine (decision 278, trial 28).
+//! The container daemon of seeded replay and how the CLI reaches its servers
+//! (decision 340). The CLI reads the endpoint as `docker` does. A local
+//! daemon shares a socket folder or a loopback port. A daemon on another
+//! machine shares neither, so each stream goes through `exec -i` of a relay
+//! in the store's container (`relay`).
 
 use std::io::ErrorKind;
 use std::net::{IpAddr, TcpStream, ToSocketAddrs as _};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use reproit_engine::bridge::Store;
 use reproit_engine::serve::UnixStream;
 
-use super::{Address, CliError, output};
+use super::{Address, CliError, output, relay};
 
 /// How long a ready server has to accept a connection from the CLI.
 pub(super) const REACH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -17,34 +21,140 @@ const CONTEXT: &str = "context inspect --format {{.Endpoints.docker.Host}}";
 const FOLDER: &str = "reproit-seeded-p";
 const PID: &str = "reproit.seeded.pid";
 const HOST: &str = "reproit.seeded.host";
+/// Shown when neither the environment nor a context names an endpoint.
+const DEFAULT_ENDPOINT: &str = "the default local socket";
 
-/// Docker or Podman, when `images` allows containers and one runs. A Docker
-/// daemon on another machine (`DOCKER_HOST`, else the current context) is an
-/// error before any container starts.
-pub(super) fn container_tool(images: bool) -> Result<Option<&'static str>, CliError> {
+/// How the CLI reaches the servers of a daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    /// A rootful daemon on this Linux machine: Unix sockets in a folder
+    /// that the container mounts, with no network.
+    Mount,
+    /// A daemon on this machine that cannot share the CLI's folder: Docker
+    /// Desktop, and a rootless daemon, whose server user cannot write the
+    /// folder. Each server publishes a loopback port.
+    Publish,
+    /// A daemon on another machine: its published ports are on its own
+    /// loopback, so each stream runs a relay in the container.
+    Exec,
+}
+
+/// The container tool, its endpoint, and the route to its servers.
+#[derive(Clone, Debug)]
+pub(super) struct Daemon {
+    pub tool: &'static str,
+    pub endpoint: String,
+    pub route: Route,
+}
+
+impl Daemon {
+    /// The `run` arguments that let the CLI reach the `store` server of a
+    /// container on a route other than `Mount`.
+    pub fn expose(&self, run: &mut Command, store: Store) {
+        match self.route {
+            Route::Publish => drop(run.args(["-p", &format!("127.0.0.1::{}", port(store))])),
+            // The relay connects inside the container, so it needs no network.
+            Route::Exec => drop(run.args(["--network", "none"])),
+            Route::Mount => {}
+        }
+    }
+
+    /// Where the CLI reaches the `store` server of a started container on a
+    /// route other than `Mount`: the published port, or the relay.
+    pub fn address(&self, container: &str, store: Store) -> Result<Address, CliError> {
+        if self.route == Route::Exec {
+            let (tool, container) = (self.tool.to_owned(), container.to_owned());
+            return Ok(Address::Exec(relay::Exec {
+                tool,
+                container,
+                store,
+            }));
+        }
+        let (mut query, port) = (Command::new(self.tool), format!("{}/tcp", port(store)));
+        let text = output(query.args(["port", container, &port]), "", "port")?;
+        let address = text.lines().next().unwrap_or_default().trim().to_owned();
+        Ok(Address::Tcp(address))
+    }
+}
+
+/// The port of the `store` server inside its container.
+pub(super) fn port(store: Store) -> u16 {
+    match store {
+        Store::Postgres => 5432,
+        Store::Mysql => 3306,
+        Store::Redis => 6379,
+        Store::Mongodb => 27017,
+    }
+}
+
+/// Docker or Podman, when `images` allows containers and one runs, with its
+/// endpoint and route.
+pub(super) fn container_tool(images: bool) -> Option<Daemon> {
     if !images {
         sweep(None);
-        return Ok(None);
+        return None;
     }
-    let mut context = Command::new("docker");
-    context.args(CONTEXT.split(' '));
-    let host = std::env::var_os("DOCKER_HOST").filter(|host| !host.is_empty());
-    let host = host.map(|host| host.to_string_lossy().into_owned());
-    let endpoint = host.or_else(|| output(&mut context, "", "docker").ok());
-    if let Some(endpoint) = endpoint.filter(|endpoint| is_remote(endpoint)) {
-        return Err(CliError::Replay(format!(
-            "seeded replay needs a Docker daemon on this machine, but Docker uses {}. \
-             Seeded replay reaches its servers through local socket folders and loopback \
-             ports, which a daemon on another machine does not share. Run reproit on the \
-             Docker host, or point DOCKER_HOST at a local daemon",
-            endpoint.trim()
-        )));
-    }
-    let info = ["info", "--format", "{{.ServerVersion}}"];
-    let runs = |tool: &&str| output(Command::new(tool).args(info), "", tool).is_ok();
+    // `version` asks the server, so a tool whose endpoint does not answer
+    // gives way to the next. Podman has no `.ServerVersion` in `info`.
+    let version = ["version", "--format", "{{.Server.Version}}"];
+    let runs = |tool: &&str| output(Command::new(tool).args(version), "", tool).is_ok();
     let tool = ["docker", "podman"].into_iter().find(runs);
     sweep(tool);
-    Ok(tool)
+    tool.map(|tool| {
+        let endpoint = endpoint(tool);
+        let linux = cfg!(target_os = "linux");
+        let route = route(
+            &endpoint,
+            linux,
+            linux && !is_remote(&endpoint) && rootless(tool),
+        );
+        let endpoint = Some(endpoint.trim().to_owned()).filter(|e| !e.is_empty());
+        let endpoint = endpoint.unwrap_or_else(|| DEFAULT_ENDPOINT.to_owned());
+        Daemon {
+            tool,
+            endpoint,
+            route,
+        }
+    })
+}
+
+/// The endpoint of `tool` as it reads it: `DOCKER_HOST`, else the current
+/// context, for Docker, and `CONTAINER_HOST` for Podman. Empty for the
+/// default local socket.
+fn endpoint(tool: &str) -> String {
+    let docker = tool == "docker";
+    let variable = if docker {
+        "DOCKER_HOST"
+    } else {
+        "CONTAINER_HOST"
+    };
+    let set = std::env::var_os(variable).filter(|host| !host.is_empty());
+    let set = set.map(|host| host.to_string_lossy().into_owned());
+    let context = || output(Command::new(tool).args(CONTEXT.split(' ')), "", tool).ok();
+    set.or_else(|| context().filter(|_| docker))
+        .unwrap_or_default()
+}
+
+/// The route to the servers of a daemon at `endpoint`.
+fn route(endpoint: &str, linux: bool, rootless: bool) -> Route {
+    if is_remote(endpoint) {
+        Route::Exec
+    } else if linux && !rootless {
+        Route::Mount
+    } else {
+        Route::Publish
+    }
+}
+
+/// A rootless daemon maps the CLI's user to root in the container, so a
+/// server that runs as the CLI's user (decision 295) cannot write the folder.
+fn rootless(tool: &str) -> bool {
+    let info = |format: &str| {
+        let mut info = Command::new(tool);
+        output(info.args(["info", "--format", format]), "", tool).unwrap_or_default()
+    };
+    info("{{.Host.Security.Rootless}}").trim() == "true"
+        || info("{{.SecurityOptions}}").contains("rootless")
 }
 
 /// The `run` arguments that mark a seeded container as this CLI's (decision 295).
@@ -63,7 +173,8 @@ pub(super) fn temp_dir() -> Result<tempfile::TempDir, CliError> {
 
 /// Removes what killed runs left: the temporary folders, and the containers of
 /// this host with their volumes, whose CLI has ended. One whose CLI runs, or
-/// cannot be checked, stays.
+/// cannot be checked, stays. The host label keeps the containers of other
+/// machines on a shared daemon.
 fn sweep(tool: Option<&str>) {
     let temp = std::env::temp_dir();
     for folder in std::fs::read_dir(temp).into_iter().flatten().flatten() {
@@ -118,17 +229,18 @@ fn is_remote(endpoint: &str) -> bool {
     }
 }
 
-/// Connects once to a ready server from the CLI. The server is ready, so
-/// only a TCP connection can wait, and at most `REACH_TIMEOUT`.
-pub(super) fn reach(server: &str, address: &Address) -> Result<(), CliError> {
+/// Connects once to a ready server from the CLI, through the route that the
+/// app's streams take, at most `REACH_TIMEOUT`. `endpoint` is the daemon's.
+pub(super) fn reach(server: &str, address: &Address, endpoint: &str) -> Result<(), CliError> {
     let (shown, error) = match address {
         Address::Unix(path) => (path.display().to_string(), UnixStream::connect(path).err()),
         Address::Tcp(at) => (at.clone(), tcp(at).err()),
+        Address::Exec(exec) => (exec.to_string(), exec.probe(REACH_TIMEOUT).err()),
     };
     let Some(error) = error else { return Ok(()) };
     Err(CliError::Replay(format!(
-        "the seeded {server} is ready, but the CLI cannot reach it at {shown}: {error}. The \
-         CLI must run on the machine of the container daemon, and not in a container"
+        "the seeded {server} is ready, but the CLI cannot reach it at {shown} through the \
+         container endpoint {endpoint}: {error}"
     )))
 }
 
@@ -173,8 +285,69 @@ mod tests {
         }
     }
 
+    /// Decision 340: a remote endpoint runs a relay in each container, and
+    /// a local one mounts the socket folder only on Linux with a rootful
+    /// daemon. Before, a remote endpoint stopped seeded replay.
+    #[test]
+    fn each_endpoint_form_has_its_route() {
+        let forms = [
+            ("unix:///var/run/docker.sock", true, false, Route::Mount),
+            ("", true, false, Route::Mount),
+            ("tcp://127.0.0.1:2375", true, false, Route::Mount),
+            // Rootless Docker and Podman: the server user cannot write the folder.
+            (
+                "unix:///run/user/1000/docker.sock",
+                true,
+                true,
+                Route::Publish,
+            ),
+            (
+                "unix:///run/user/1000/podman/podman.sock",
+                true,
+                true,
+                Route::Publish,
+            ),
+            // Docker Desktop on macOS, and Windows.
+            ("unix:///var/run/docker.sock", false, false, Route::Publish),
+            (
+                "npipe:////./pipe/docker_engine",
+                false,
+                false,
+                Route::Publish,
+            ),
+            ("ssh://deploy@builder", true, false, Route::Exec),
+            ("ssh://deploy@builder", false, false, Route::Exec),
+            ("tcp://10.0.0.5:2376", true, false, Route::Exec),
+            ("tcp://docker.example:2376", false, true, Route::Exec),
+        ];
+        for (endpoint, linux, rootless, expected) in forms {
+            assert_eq!(route(endpoint, linux, rootless), expected, "{endpoint}");
+        }
+    }
+
+    /// Each store's container port, and its relay: Bash where the image has
+    /// it, busybox `nc` in `redis:7-alpine`.
+    #[test]
+    fn each_store_has_its_port_and_relay() {
+        let stores = [
+            (Store::Postgres, 5432, "bash"),
+            (Store::Mysql, 3306, "bash"),
+            (Store::Mongodb, 27017, "bash"),
+            (Store::Redis, 6379, "sh"),
+        ];
+        for (store, expected, program) in stores {
+            assert_eq!(port(store), expected);
+            let relay = relay::relay(store);
+            assert_eq!((relay[0].as_str(), relay[1].as_str()), (program, "-c"));
+            assert_eq!(relay[3], expected.to_string(), "{store:?}");
+            assert!(relay[2].contains("127.0.0.1"), "{store:?}");
+        }
+        assert!(relay::relay(Store::Redis)[2].contains("nc 127.0.0.1"));
+        assert!(relay::relay(Store::Postgres)[2].contains("/dev/tcp/127.0.0.1/"));
+    }
+
     /// A server that reports ready where the CLI cannot connect gives an
-    /// error that names it and its address, within the timeout.
+    /// error that names it, its address, and the endpoint, within the timeout.
     #[test]
     #[cfg(unix)]
     fn an_unreachable_server_is_named_within_the_timeout() {
@@ -184,6 +357,12 @@ mod tests {
         let closed = "192.0.2.1:9".to_owned();
         let dir = tempfile::tempdir().unwrap();
         let gone = dir.path().join("mysqld.sock");
+        // A relay whose tool is not there fails at once.
+        let exec = relay::Exec {
+            tool: dir.path().join("no-docker").display().to_string(),
+            container: "c".into(),
+            store: Store::Redis,
+        };
         let addresses = [
             ("MySQL", Address::Tcp(closed.clone()), closed),
             (
@@ -191,17 +370,26 @@ mod tests {
                 Address::Unix(gone.clone()),
                 gone.display().to_string(),
             ),
+            (
+                "Redis",
+                Address::Exec(exec),
+                "port 6379 of container c".into(),
+            ),
         ];
         for (server, address, shown) in addresses {
             let started = std::time::Instant::now();
-            let error = reach(server, &address).unwrap_err().to_string();
+            let error = reach(server, &address, "ssh://builder")
+                .unwrap_err()
+                .to_string();
             let waited = started.elapsed();
             assert!(
                 waited < REACH_TIMEOUT + Duration::from_secs(1),
                 "{waited:?}"
             );
-            let named =
-                format!("the seeded {server} is ready, but the CLI cannot reach it at {shown}:");
+            let named = format!(
+                "the seeded {server} is ready, but the CLI cannot reach it at {shown} through \
+                 the container endpoint ssh://builder:"
+            );
             assert!(error.contains(&named), "{error}");
         }
     }

@@ -1728,29 +1728,42 @@ temporary database that holds the recorded state.
   three systems (decision 338).
 - **Docker endpoint:** the CLI uses the endpoint of `DOCKER_HOST`, else
   of the current context, as `docker` does, so rootless Docker, Podman,
-  and a remote daemon work (decision 340).
-  - A local endpoint (`unix://`, `npipe://`, or `tcp://` to loopback): the
-    CLI forwards each stream to the socket folder that it mounts or to the
+  and a remote daemon work (decision 340). Podman uses `CONTAINER_HOST`,
+  else its local socket. The CLI picks the first of `docker` and `podman`
+  whose `version` reaches its server.
+  - A local endpoint (`unix://`, `npipe://`, or `tcp://` to loopback): on
+    Linux with a rootful daemon, the CLI forwards each stream to the socket
+    folder that it mounts. Elsewhere, and with rootless Docker or Podman,
+    whose server user cannot write the CLI's folder, it forwards to the
     loopback port that the daemon publishes.
   - A remote endpoint (`ssh://`, or `tcp://` to another host): a published
     port is on the loopback of that host. So the CLI forwards each stream
-    through `docker exec -i` into the container of the store, to the
-    server's port there. The endpoint's own credentials apply, and no port
-    opens on a network.
+    through `docker exec -i` of a relay into the container of the store,
+    to the server's port there. The container has no network. The
+    endpoint's own credentials apply, and no port opens on a network. The
+    relay is Bash `/dev/tcp` in `postgres`, `mysql`, and `mongo`, and
+    busybox `nc` in `redis:7-alpine`, with `dd` for each copy. It ends when
+    either side ends. The 64-connection limit and the fault of a stream
+    that cannot reach its server stay.
+  - The SQL, `mongosh`, and `redis-cli` steps of the seed already run
+    through `exec -i` in the container, on each endpoint.
   - `[seeded] migrate` gets a loopback port on the CLI's machine that
-    forwards in the same way.
+    forwards in the same way, for the time of migrate.
   - After each server reports ready, the CLI connects to it once through
     its forward (5 s limit), before `[seeded] migrate` or the app runs. A
-    failure names the server, the endpoint, and the error.
+    failure names the server, its address, the endpoint, and the error.
+  - The images are named in full (`docker.io/library/...`), because Podman
+    resolves a short name only where its registries list allows it.
 - **Leftovers:** each seeded container has the labels
   `reproit.seeded.pid` and `reproit.seeded.host`, and each temporary
   folder is named `reproit-seeded-p<pid>-...`. At the start of seeded
   replay the CLI removes the folders, and this host's containers with their
   volumes, whose CLI has ended. One whose CLI runs, or whose PID `ps`
-  cannot check, stays. On Linux the SQL and Redis containers run as the
-  CLI's user (`--user`, Postgres with `PGDATA=/tmp/pgdata`), so the CLI
-  can remove the socket files in its folders when the run ends (decision
-  295).
+  cannot check, stays, and so does the container of another host on a
+  shared daemon. With a mounted socket folder, the SQL and Redis
+  containers run as the CLI's user (`--user`, Postgres with
+  `PGDATA=/tmp/pgdata`), so the CLI can remove the socket files in its
+  folders when the run ends (decision 295).
 - **Schema:** the app's migrations run at startup, or `[seeded] migrate`
   runs once into a template database. A missing table names
   `[seeded] migrate` in the error.
@@ -2428,6 +2441,10 @@ All limits are explicit and tested at the boundary.
 - Redis Cluster, Sentinel, and `pg-native` are not seeded. A fix that
   makes the first call of the other SQL system diverges, because a capture
   seeds one SQL system.
+- With a remote Docker endpoint, each connection of the app to a seeded
+  store starts one `docker exec`, and over `ssh://` one SSH connection. A
+  pool that opens many connections starts slower. A seeded image that has
+  neither Bash nor busybox `nc` has no relay.
 
 ### Platforms
 

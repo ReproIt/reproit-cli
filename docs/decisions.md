@@ -10439,6 +10439,43 @@ for each.
     container, so the daemon's own credentials apply, and no seeded server
     listens on a network. `[seeded] migrate` gets a forwarded loopback port
     on the CLI's machine.
+    - **Routes.** `seeded/reach.rs` gives each daemon one route. `Mount`: a
+      rootful daemon on this Linux machine, with the socket folder and
+      `--user` of decision 295. `Publish`: Docker Desktop, and rootless
+      Docker or Podman, whose server user cannot write the CLI's folder.
+      On the DGX, rootless Podman with `--user` and the mounted folder
+      ended Postgres at once, so rootless uses published loopback ports.
+      `Exec`: `ssh://` and TCP to another host. The containers there have
+      no network.
+    - **The relay** (`seeded/relay.rs`). Bash `/dev/tcp` in `postgres`,
+      `mysql`, and `mongo`, and busybox `nc -e` in `redis:7-alpine`,
+      because busybox `nc` waits for its input after the server closes.
+      Each copy is `dd`: what busybox `cat` copied from a socket reached
+      the CLI only when the relay ended (Docker 29.6, on the DGX), and a
+      seeded test waited for ever. The relay ends when either side ends,
+      and one that fails records the fault of its store. The CLI-side
+      stream keeps the 64-connection limit. `[seeded] migrate` gets a
+      loopback port whose connections go through the relay. The check
+      after ready runs the relay once with no input.
+    - **Podman.** `info --format {{.ServerVersion}}` fails on Podman, so
+      seeded replay never chose it. The CLI now asks `version`, reads
+      `CONTAINER_HOST` for Podman, and names each image in full, because
+      Podman on the DGX resolves no short name.
+    - **Leftovers** keep the host label: a sweep over a shared daemon
+      removes only this host's containers.
+    - **Tests.** `each_endpoint_form_has_its_route`,
+      `each_store_has_its_port_and_relay`, and the unreachable test with a
+      relay. `container_servers_seed_and_forward_through_a_relay` and
+      `a_container_server_answers_through_a_relay` force the `Exec` route
+      on a local daemon: Postgres, Redis, MySQL, and MongoDB through the
+      relay, the migrate port, a server that closes, and a stopped one.
+      `a_remote_docker_daemon_runs_seeded_containers_with_no_mount_or_port`
+      replaces the refusal test of decision 278. The killed-run test also
+      keeps a container of another host. Mac CLI with `DOCKER_HOST` at the
+      DGX over SSH: the CLI seeded tests 32 of 32. The Node.js `seeded`,
+      `mongodb`, `mysql2`, and `crash-pending` suites with the real CLI:
+      60 of 60 with the local daemon, 60 of 60 with an SSH daemon on
+      another host, and with rootless Podman.
 341. **A rebuilt Windows test VM, and no test skips for a missing server.**
     The old VM could not enable WSL2: its component store was corrupt
     (DISM error 14098), and `/RestoreHealth` did not repair it. The owner

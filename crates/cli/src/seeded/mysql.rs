@@ -8,18 +8,18 @@ use std::path::Path;
 use std::process::Command;
 
 use super::stores::{LocalSql, SqlServer, log_file};
-use super::{Address, CliError, Servers, argv, output};
+use super::{CliError, Local, Servers, argv, output};
 use reproit_record::System;
 
 /// The image of the seeded MySQL. 8.4 is the long-term release.
-const IMAGE: &str = "mysql:8.4";
-/// Where the server makes its socket in the container, on Linux.
+const IMAGE: &str = "docker.io/library/mysql:8.4";
+/// Where the server makes its socket in the container, on the `Mount` route.
 pub(super) const SOCKET: &str = "/sock/mysqld.sock";
 /// A temporary database needs no binary log and no flush at each commit.
 const FAST: &str = "--skip-log-bin --mysqlx=OFF --innodb-flush-log-at-trx-commit=0";
 /// The image and its arguments, split at spaces.
-pub(super) fn image(linux: bool) -> String {
-    let socket = if linux {
+pub(super) fn image(mounted: bool) -> String {
+    let socket = if mounted {
         format!(" --socket={SOCKET}")
     } else {
         String::new()
@@ -28,9 +28,9 @@ pub(super) fn image(linux: bool) -> String {
 }
 
 /// The `mysql` command line of the container.
-pub(super) fn client(tool: &str, container: &str, linux: bool) -> Vec<OsString> {
+pub(super) fn client(tool: &str, container: &str, mounted: bool) -> Vec<OsString> {
     let prefix = argv(&[tool, "exec", "-i", container]);
-    let socket = linux.then(|| OsString::from(format!("--socket={SOCKET}")));
+    let socket = mounted.then(|| OsString::from(format!("--socket={SOCKET}")));
     let [client, ..] = lines(&prefix, &|program| program.into(), socket.as_ref());
     client
 }
@@ -79,15 +79,15 @@ pub(super) fn create(servers: &Servers, database: &str, template: &str) -> Resul
 
 /// A `DATABASE_URL` for `[seeded] migrate`, in the form that Prisma and
 /// `sqlx` read.
-pub(super) fn url(address: &Address, database: &str) -> String {
+pub(super) fn url(address: &Local, database: &str) -> String {
     match address {
-        Address::Unix(socket) => {
+        Local::Unix(socket) => {
             format!(
                 "mysql://root@localhost/{database}?socket={}",
                 socket.display()
             )
         }
-        Address::Tcp(address) => format!("mysql://root@{address}/{database}"),
+        Local::Tcp(address) => format!("mysql://root@{address}/{database}"),
     }
 }
 
@@ -133,7 +133,7 @@ pub(super) fn local_commands(bin: &Path, path: &Path) -> Result<LocalSql, CliErr
     stop.args(&admin[1..]);
     let sql = SqlServer {
         system: System::Mysql,
-        address: Address::Unix(socket),
+        address: super::Address::Unix(socket),
         command,
         logs: None,
     };

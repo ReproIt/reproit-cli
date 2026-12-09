@@ -5,13 +5,20 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use reproit_engine::bridge::Store;
 use reproit_record::{Call, Capture, Effect, System, config};
 
-use super::{Address, DEFAULT_MAJOR, PG_SOCKET, POSTGRES_FAST, Servers, argv, mysql, output};
+use super::reach::{Daemon, Route};
+use super::{
+    Address, DEFAULT_MAJOR, Local, PG_SOCKET, POSTGRES_FAST, Servers, argv, mysql, output,
+};
 use super::{ENV_MYSQL_BIN, ENV_POSTGRES_BIN, ENV_REDIS_SERVER, reach};
 use crate::error::CliError;
 
 const REDIS_ARGS: [&str; 4] = ["--save", "", "--appendonly", "no"];
+/// The full name of an official image. Podman resolves a short name only
+/// where its registries list allows it.
+pub(super) const LIBRARY: &str = "docker.io/library/";
 
 /// The stores that a capture used. Seeded replay starts, checks, resets,
 /// forwards, and seeds only these. `sql` is only Postgres or MySQL.
@@ -74,15 +81,15 @@ pub(super) struct SqlServer {
 }
 
 impl SqlServer {
-    /// A `DATABASE_URL` for `[seeded] migrate`.
-    pub fn url(&self, database: &str) -> String {
-        match (&self.address, self.system) {
-            (address, System::Mysql) => mysql::url(address, database),
-            (Address::Unix(socket), _) => {
+    /// A `DATABASE_URL` for `[seeded] migrate`, which connects at `at`.
+    pub fn url(&self, at: &Local, database: &str) -> String {
+        match (at, self.system) {
+            (at, System::Mysql) => mysql::url(at, database),
+            (Local::Unix(socket), _) => {
                 let dir = socket.parent().unwrap_or(socket).display();
                 format!("postgresql://reproit@localhost/{database}?host={dir}")
             }
-            (Address::Tcp(address), _) => format!("postgresql://reproit@{address}/{database}"),
+            (Local::Tcp(address), _) => format!("postgresql://reproit@{address}/{database}"),
         }
     }
 
@@ -109,15 +116,16 @@ pub(super) struct RedisServer {
     pub command: Vec<OsString>,
 }
 
-/// The SQL server and Redis of `stores` in containers. On Linux they listen on
-/// Unix sockets in a mounted directory, with no network. Docker Desktop on
-/// macOS cannot share a Unix socket with the host, so they publish a port.
+/// The SQL server and Redis of `stores` in containers. On the `Mount` route
+/// they listen on Unix sockets in a mounted directory, with no network.
+/// Otherwise they listen on their port, which the CLI reaches as `daemon` says.
 pub(super) fn run_containers(
     servers: &mut Servers,
-    tool: &str,
+    daemon: &Daemon,
     stores: Stores,
     major: Option<u64>,
 ) -> Result<(), CliError> {
+    let tool = daemon.tool;
     let name = format!("reproit-seeded-{}", crate::app::random_token());
     let sql = stores.sql.map(|s| s.to_string());
     let suffixes = sql.into_iter().chain(stores.redis.then(|| "redis".into()));
@@ -127,9 +135,9 @@ pub(super) fn run_containers(
     // Added first, so an error below still removes the containers.
     stop.args(["rm", "-f", "-v"]).args(&names);
     servers.stop_commands.push(stop);
-    let (linux, root) = (cfg!(target_os = "linux"), servers.dir.path().to_owned());
-    // On Linux the servers run as the CLI's user, so the CLI can remove the
-    // files that they make in its socket folders (decision 295).
+    let (mounted, root) = (daemon.route == Route::Mount, servers.dir.path().to_owned());
+    // On the `Mount` route the servers run as the CLI's user, so the CLI can
+    // remove the files that they make in its socket folders (decision 295).
     #[cfg(unix)]
     let user = {
         use std::os::unix::fs::MetadataExt as _;
@@ -138,8 +146,8 @@ pub(super) fn run_containers(
     };
     let labels = reach::labels();
     // One container: its name suffix, its socket path inside the container,
-    // its port, then the image and its arguments.
-    let start = |suffix: &str, socket: &str, port: u16, image: &[&str]| -> Result<_, CliError> {
+    // its store, then the image and its arguments.
+    let start = |suffix: &str, socket: &str, store: Store, image: &[&str]| -> Result<_, CliError> {
         let (container, sockets) = (format!("{name}-{suffix}"), root.join(suffix));
         std::fs::create_dir(&sockets).map_err(|e| CliError::io("seeded socket directory", &e))?;
         let mut command = Command::new(tool);
@@ -150,7 +158,7 @@ pub(super) fn run_containers(
         // CLI's user makes a new one.
         command.args("-e PGDATA=/tmp/pgdata -e MYSQL_ALLOW_EMPTY_PASSWORD=yes".split(' '));
         let (mount, file) = socket.rsplit_once('/').unwrap_or_default();
-        if linux {
+        if mounted {
             #[cfg(unix)]
             command.args(["--user", user.as_str()]);
             // `z` relabels the directory for SELinux hosts, so the container may
@@ -158,29 +166,27 @@ pub(super) fn run_containers(
             let volume = format!("{}:{mount}:z", sockets.display());
             command.args(["--network", "none", "-v", volume.as_str()]);
         } else {
-            command.args(["-p", &format!("127.0.0.1::{port}")]);
+            daemon.expose(&mut command, store);
         }
         output(command.args(image), "", &format!("{tool} run {}", image[0]))?;
-        if linux {
+        if mounted {
             return Ok((container, Address::Unix(sockets.join(file))));
         }
-        let (mut query, port) = (Command::new(tool), format!("{port}/tcp"));
-        let text = output(query.args(["port", &container, &port]), "", "port")?;
-        let address = text.lines().next().unwrap_or_default().trim().to_owned();
-        Ok((container, Address::Tcp(address)))
+        let address = daemon.address(&container, store)?;
+        Ok((container, address))
     };
     let exec = |container: &str, program: &str| argv(&[tool, "exec", "-i", container, program]);
     if let Some(system) = stores.sql {
         let major = major.unwrap_or(DEFAULT_MAJOR);
-        let postgres = format!("postgres:{major}-alpine {POSTGRES_FAST}");
-        let (image, socket, port) = match system {
-            System::Mysql => (mysql::image(linux), mysql::SOCKET, 3306),
-            _ => (postgres, PG_SOCKET, 5432),
+        let postgres = format!("{LIBRARY}postgres:{major}-alpine {POSTGRES_FAST}");
+        let (image, socket, store) = match system {
+            System::Mysql => (mysql::image(mounted), mysql::SOCKET, Store::Mysql),
+            _ => (postgres, PG_SOCKET, Store::Postgres),
         };
         let image: Vec<&str> = image.split(' ').collect();
-        let (container, address) = start(&system.to_string(), socket, port, &image)?;
+        let (container, address) = start(&system.to_string(), socket, store, &image)?;
         let command = match system {
-            System::Mysql => mysql::client(tool, &container, linux),
+            System::Mysql => mysql::client(tool, &container, mounted),
             _ => exec(&container, "psql"),
         };
         let logs = Some(argv(&[tool, "logs", container.as_str()]));
@@ -192,13 +198,14 @@ pub(super) fn run_containers(
         });
     }
     if stores.redis {
-        let mut image = vec!["redis:7-alpine", "redis-server"];
+        let redis = format!("{LIBRARY}redis:7-alpine");
+        let mut image = vec![redis.as_str(), "redis-server"];
         image.extend(REDIS_ARGS);
         let unix = "--port 0 --unixsocket /sock/redis.sock --unixsocketperm 777";
-        image.extend(unix.split(' ').filter(|_| linux));
-        let (container, address) = start("redis", "/sock/redis.sock", 6379, &image)?;
+        image.extend(unix.split(' ').filter(|_| mounted));
+        let (container, address) = start("redis", "/sock/redis.sock", Store::Redis, &image)?;
         let mut command = exec(&container, "redis-cli");
-        if linux {
+        if mounted {
             command.extend(argv(&["-s", "/sock/redis.sock"]));
         }
         servers.redis = Some(RedisServer { address, command });

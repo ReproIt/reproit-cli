@@ -32,13 +32,13 @@ fn capture() -> Capture {
 }
 
 /// The stores of most tests here: Postgres and Redis.
-const PG_REDIS: Stores = Stores {
+pub(super) const PG_REDIS: Stores = Stores {
     sql: Some(System::Postgres),
     redis: true,
     mongodb: false,
 };
 
-fn redis_address(servers: &Servers) -> &Address {
+pub(super) fn redis_address(servers: &Servers) -> &Address {
     &servers.redis.as_ref().unwrap().address
 }
 
@@ -55,7 +55,7 @@ fn run(command: &mut Command) -> String {
 /// Seeds a database that the startup already filled, then reads it back
 /// through the channel and the bridges that the app uses. A masked value is no member of its
 /// enum, so the seed makes the enum column text (decision 297).
-fn seeds_and_forwards(servers: &Servers) {
+pub(super) fn seeds_and_forwards(servers: &Servers) {
     servers.sql(None, "CREATE DATABASE t;").unwrap();
     let schema_sql = "CREATE TYPE size AS ENUM ('s', 'm'); \
         CREATE TABLE items (id bigserial PRIMARY KEY, name text NOT NULL, \
@@ -135,14 +135,14 @@ fn seeds_and_forwards(servers: &Servers) {
 /// The app's side of a seeded run: the replay server with the forward of
 /// the CLI to `to`, and the bridges of the app, as `Run::prepare` and the
 /// SDK make them.
-struct App {
-    server: ReplayServer,
+pub(super) struct App {
+    pub(super) server: ReplayServer,
     dir: tempfile::TempDir,
     bridges: Vec<(Store, Bridge)>,
 }
 
 impl App {
-    fn new(to: Vec<(Store, &'static str, Address)>) -> App {
+    pub(super) fn new(to: Vec<(Store, &'static str, Address)>) -> App {
         let dir = tempfile::tempdir().unwrap();
         let capture = capture();
         let socket = dir.path().join("r.sock");
@@ -156,7 +156,7 @@ impl App {
         }
     }
 
-    fn bridge(&mut self, store: Store) -> Bridged {
+    pub(super) fn bridge(&mut self, store: Store) -> Bridged {
         let hello = ["t", "test", "0"].map(str::to_owned);
         let socket = self.dir.path().join("r.sock");
         let bridge = Bridge::start(store, self.dir.path(), (socket, hello)).unwrap();
@@ -177,7 +177,7 @@ impl App {
     }
 }
 
-fn open(address: &Bridged) -> impl std::io::Read + std::io::Write + use<> {
+pub(super) fn open(address: &Bridged) -> impl std::io::Read + std::io::Write + use<> {
     address.open().unwrap()
 }
 
@@ -448,7 +448,7 @@ fn an_outage_is_an_error_and_never_a_verdict() {
 
 /// Stops the servers, as when the temporary database dies during a run.
 /// The run must then fail as an outage.
-fn a_stopped_server_is_an_outage(servers: &mut Servers) {
+pub(super) fn a_stopped_server_is_an_outage(servers: &mut Servers) {
     servers.stop();
     let cause = outage(None, servers.alive(), &[]).expect("an outage");
     assert!(cause.contains("postgres"), "{cause}");
@@ -614,6 +614,11 @@ fn a_killed_run_is_cleaned_up_by_the_next_run() {
         all.filter(|entry| named(&entry.file_name())).count()
     };
     let left = || (containers().lines().count(), folders());
+    // The container of another host on a shared daemon, whose PID has ended
+    // here, stays (decisions 295 and 340).
+    let other = "run -d --rm --label reproit.seeded.pid=999999 --label \
+                 reproit.seeded.host=another-host.invalid docker.io/library/redis:7-alpine";
+    let other = run(Command::new("docker").args(other.split(' ')));
     let deadline = Instant::now() + READY_TIMEOUT;
     while left() != (2, 1) {
         assert!(Instant::now() < deadline, "the child left {:?}", left());
@@ -642,6 +647,11 @@ fn a_killed_run_is_cleaned_up_by_the_next_run() {
     assert_eq!(left(), (2, 1), "the killed run left nothing to clean");
     normal("after the child was killed");
     assert_eq!(left(), (0, 0), "the next run did not clean up");
+    let kept = run(Command::new("docker")
+        .args(["ps", "-q", "--no-trunc", "--filter"])
+        .arg(format!("id={other}")));
+    run(Command::new("docker").args(["rm", "-f", "-v", &other]));
+    assert_eq!(kept, other, "the container of another host was removed");
 }
 
 /// Trial 47: local binaries are needed only for the stores that the capture

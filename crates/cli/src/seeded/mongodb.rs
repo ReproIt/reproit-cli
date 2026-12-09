@@ -11,7 +11,8 @@ use reproit_engine::seed::mongodb::{Documents, Found};
 use reproit_engine::serve::SeededCall;
 use reproit_record::{Capture, config};
 
-use super::{Address, READY_TIMEOUT, argv, output};
+use super::reach::{Daemon, Route};
+use super::{Address, Local, READY_TIMEOUT, argv, output};
 use crate::app;
 use crate::error::CliError;
 
@@ -19,7 +20,7 @@ use crate::error::CliError;
 pub const ENV_MONGODB_BIN: &str = "REPROIT_SEEDED_MONGODB_BIN";
 /// MongoDB 8 refuses to start on Linux 6.19 to 7.0.13 (SERVER-121912), such
 /// as the Docker Desktop VM of macOS, where MongoDB 7 runs.
-const IMAGES: [&str; 2] = ["mongo:8", "mongo:7"];
+const IMAGES: [&str; 2] = ["docker.io/library/mongo:8", "docker.io/library/mongo:7"];
 /// No diagnostics, little cache, and the `sleep` test command (decision 253).
 const FAST: &str = "--setParameter diagnosticDataCollectionEnabled=false --wiredTigerCacheSizeGB \
                     0.25 --setParameter enableTestCommands=1";
@@ -94,8 +95,9 @@ impl Mongo {
             )));
         }
         let bin = bin.or_else(|| file.mongodb.clone());
-        let mut mongo = match (super::reach::container_tool(containers)?, bin) {
-            (Some(tool), _) => first_ready(tool)?,
+        let daemon = super::reach::container_tool(containers);
+        let mut mongo = match (&daemon, bin) {
+            (Some(daemon), _) => first_ready(daemon)?,
             (None, Some(bin)) => local(&bin, super::reach::temp_dir()?)?,
             (None, None) => {
                 return Err(CliError::Replay(format!(
@@ -106,17 +108,11 @@ impl Mongo {
             }
         };
         mongo.documents = Documents::of(capture);
-        super::reach::reach("MongoDB", &mongo.address)?;
+        let endpoint = daemon
+            .as_ref()
+            .map_or("local binaries", |daemon| &daemon.endpoint);
+        super::reach::reach("MongoDB", &mongo.address, endpoint)?;
         Ok(mongo)
-    }
-
-    /// The URL for `[seeded] migrate` (`MONGODB_URL`).
-    pub fn url(&self) -> String {
-        let host = match &self.address {
-            Address::Unix(socket) => encoded(socket),
-            Address::Tcp(address) => address.clone(),
-        };
-        format!("mongodb://{host}/?{OPTIONS}")
     }
 
     /// Keeps the collections and indexes that `[seeded] migrate` made.
@@ -188,18 +184,6 @@ impl Mongo {
         Err(CliError::Replay(reason))
     }
 
-    /// Docker Desktop: the loopback port that the container publishes.
-    fn publish(&mut self) -> Result<(), CliError> {
-        let Some((tool, name)) = &self.container else {
-            return Ok(());
-        };
-        let mut port = Command::new(tool);
-        let text = output(port.args(["port", name, "27017/tcp"]), "", "port")?;
-        let address = text.lines().next().unwrap_or_default().trim().to_owned();
-        self.address = Address::Tcp(address);
-        Ok(())
-    }
-
     /// The exit status of a local `mongod` that ended, or the fatal log line of a container.
     fn ended(&mut self) -> Option<String> {
         if let Some(Ok(Some(status))) = self.process.as_mut().map(Child::try_wait) {
@@ -224,14 +208,21 @@ fn fatal(log: &str) -> Option<String> {
 
 /// The first image whose server becomes ready. A server that ends before it
 /// is ready gives way to the next image: at most one start per image.
-fn first_ready(tool: &str) -> Result<Mongo, CliError> {
+fn first_ready(daemon: &Daemon) -> Result<Mongo, CliError> {
     let mut ended = Vec::new();
     for image in IMAGES {
-        let mut mongo = container(tool, image, super::reach::temp_dir()?)?;
+        let mut mongo = container(daemon, image, super::reach::temp_dir()?)?;
         match mongo.wait_ready(27017) {
+            Ok(()) if daemon.route == Route::Mount => return Ok(mongo),
             // A server that ended has no published port, so read it once ready.
-            Ok(()) if cfg!(target_os = "linux") => return Ok(mongo),
-            Ok(()) => return mongo.publish().map(|()| mongo),
+            Ok(()) => {
+                let name = mongo
+                    .container
+                    .as_ref()
+                    .map_or("", |(_, name)| name.as_str());
+                mongo.address = daemon.address(name, reproit_engine::bridge::Store::Mongodb)?;
+                return Ok(mongo);
+            }
             Err(error) if mongo.ended().is_some() => ended.push(format!("{image}: {error}")),
             Err(error) => return Err(error),
         }
@@ -253,9 +244,10 @@ impl Drop for Mongo {
     }
 }
 
-/// MongoDB in a container: on Linux on a Unix socket in a mounted directory, with
-/// no network. Docker Desktop on macOS cannot share a socket, so it publishes a port.
-fn container(tool: &str, image: &str, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
+/// MongoDB in a container: on the `Mount` route on a Unix socket in a mounted
+/// directory, with no network. Otherwise on its port, as `daemon` reaches it.
+fn container(daemon: &Daemon, image: &str, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
+    let tool = daemon.tool;
     let name = format!("reproit-seeded-{}-mongodb", app::random_token());
     let sockets = dir.path().join("mongodb");
     std::fs::create_dir(&sockets).map_err(|e| CliError::io("seeded socket directory", &e))?;
@@ -263,7 +255,7 @@ fn container(tool: &str, image: &str, dir: tempfile::TempDir) -> Result<Mongo, C
     // No `--rm`, so the log of a server that ended stays readable. Drop removes it.
     run.args(["run", "-d", "--name", name.as_str()]);
     run.args(super::reach::labels());
-    let bind = if cfg!(target_os = "linux") {
+    let bind = if daemon.route == Route::Mount {
         // The server runs as another user, so it must create its socket in
         // the mounted directory. `z` relabels it for SELinux hosts.
         #[cfg(unix)]
@@ -277,7 +269,7 @@ fn container(tool: &str, image: &str, dir: tempfile::TempDir) -> Result<Mongo, C
         run.args(["--network", "none", "-v", volume.as_str()]);
         "--bind_ip 127.0.0.1 --unixSocketPrefix /sock"
     } else {
-        run.args(["-p", "127.0.0.1::27017"]);
+        daemon.expose(&mut run, reproit_engine::bridge::Store::Mongodb);
         "--bind_ip_all"
     };
     let args =
@@ -322,8 +314,9 @@ fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
     mongod.args(args.split(' ')).stdout(log);
     let process = mongod.stderr(Stdio::null()).spawn();
     let process = process.map_err(|e| CliError::Replay(format!("mongod: {e}")))?;
+    let socket = path.join(format!("mongodb-{port}.sock"));
     let mut mongo = Mongo {
-        address: Address::Unix(path.join(format!("mongodb-{port}.sock"))),
+        address: Address::Unix(socket.clone()),
         shell: argv(&["sh", "-c", RUN_SCRIPT]),
         container: None,
         process: Some(process),
@@ -331,9 +324,21 @@ fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
         schema: String::new(),
         _dir: dir,
     };
-    let mongosh = [bin.join("mongosh").into_os_string(), mongo.url().into()];
+    let mongosh = [
+        bin.join("mongosh").into_os_string(),
+        url(&Local::Unix(socket)).into(),
+    ];
     mongo.shell.extend(mongosh);
     mongo.wait_ready(port).map(|()| mongo)
+}
+
+/// The URL of a server at `at`, also `MONGODB_URL` for `[seeded] migrate`.
+pub(super) fn url(at: &Local) -> String {
+    let host = match at {
+        Local::Unix(socket) => encoded(socket),
+        Local::Tcp(address) => address.clone(),
+    };
+    format!("mongodb://{host}/?{OPTIONS}")
 }
 
 /// A socket path as the host of a MongoDB URL: percent-encoded.
