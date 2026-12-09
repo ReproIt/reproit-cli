@@ -10385,3 +10385,65 @@ for each.
       `REPROIT_TEST_*_URL`) for a database server. 7 are Unix only by
       design: seeded replay (decision 97), POSIX signals to a child,
       SIGTERM, and the SIGSEGV drain (decision 232).
+
+338. **One replay channel on all three systems. Seeded replay runs on
+    Windows.** This replaces decision 97. Decision 97 made seeded replay
+    `unsupported` on Windows: the app reached each seeded store through its
+    own Unix socket, and Node.js on Windows opens a socket path as a named
+    pipe. The owner set the rule: unify the rule, not the enforcer.
+    - **The rule.** The app reaches the outside only through the replay
+      channel of the CLI. The effects, the control messages, and each
+      connection of a driver to a seeded store go through it. The three
+      sandboxes enforce only this rule.
+    - **Seeded streams.** A seeded stream starts with the hello frame with
+      `channel: "seeded"` and the store. Then the CLI forwards the bytes of
+      the store's protocol to the seeded server. The CLI no longer makes one
+      relay socket for each store, and the app gets no store paths:
+      `REPROIT_SEEDED_STORES` names the stores that run.
+    - **The bridge.** A driver cannot write a hello, so the engine runs one
+      bridge for each store in the app process. The driver connects to it
+      as to its server: a Unix socket in the replay directory on Linux and
+      macOS, or a loopback port in the AppContainer on Windows. The Rust
+      SDK already serves `sqlx` in strict replay from a loopback socket in
+      the same AppContainer (see "sqlx" in the design), so the container
+      allows this. Both SDKs use the one engine bridge, the Node.js SDK
+      through the addon.
+    - **Why AF_UNIX on Windows and not a named pipe.** The owner named a
+      named pipe for Windows. The channel is already AF_UNIX on all three
+      systems (Windows 10 1803 and later), and it works in the
+      AppContainer, because the replay directory's ACL grants the
+      container. A named pipe would add a second transport to the engine
+      and the CLI (a server, a client, overlapped I/O, and a pipe ACL), and
+      the bridge already gives Node.js drivers an address that they can
+      open. So one transport stays.
+339. **A capture replays on any system, and the recorded system decides a
+    fix.** The goal of the owner: any developer on any system replays any
+    capture from any server system.
+    - The capture records `os`, the system of the server.
+    - One path form (`/`, relative to the project root in the project), one
+      line-ending rule (`\r\n` and `\n` compare equal), and one set of
+      crash kinds (decision 70), with each out-of-memory end of each system
+      as `out_of_memory`.
+    - Replay on another system that ends without the recorded failure
+      gives `unsupported` and names the recorded system, never `fixed`.
+      Only a `still_fails` on this system proves that the system reproduces
+      the bug, and `.reproit/reproduced/<system>/<id>` keeps that.
+    - `unsupported` is the existing verdict for "replay cannot say anything
+      about the fix", so `check` and its `[check] block` rule need no new
+      verdict.
+340. **Seeded replay honors `DOCKER_HOST`.** This replaces the remote-host
+    refusal of decision 278. The CLI reads the endpoint as `docker` does.
+    A local endpoint (rootless Docker and Podman included) forwards to the
+    mounted socket folder or the published loopback port. A remote
+    endpoint forwards each stream through `docker exec -i` into the store's
+    container, so the daemon's own credentials apply, and no seeded server
+    listens on a network. `[seeded] migrate` gets a forwarded loopback port
+    on the CLI's machine.
+341. **A rebuilt Windows test VM, and no test skips for a missing server.**
+    The old VM could not enable WSL2: its component store was corrupt
+    (DISM error 14098), and `/RestoreHealth` did not repair it. The owner
+    approved a new VM: one 200 GB C: drive, Windows 11, nested
+    virtualization, WSL2, and Docker Desktop. Before, 41 of the 48 skipped
+    Node.js tests on Windows needed a server. The MongoDB replica-set
+    tests also take `REPROIT_TEST_MONGODB_RS_URL` now. On Windows only the
+    tests of a Unix-only mechanism skip.

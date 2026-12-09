@@ -452,7 +452,7 @@ An operation is one unit of work with its own capture.
 Capture
   format: u32                   // capture format version, starts at 1
   id, label: Failure | Success
-  revision, runtime, sdk_version, request_id, captured_at_ms
+  revision, runtime, os, sdk_version, request_id, captured_at_ms
   startup: Operation
   prefix: [Operation]           // earlier operations in this process
   target: Operation             // the operation under test
@@ -1363,7 +1363,23 @@ result.
 ### Transport
 
 - The socket is AF_UNIX on all three systems (Windows 10 1803 and later).
+  It is the one channel of the app (decision 338).
 - Frames are a 4-byte big-endian length, then canonical JSON, at most 1 MiB.
+- A seeded stream starts with `hello {token, channel: "seeded", store, sdk,
+  version}`, where `store` is `postgres`, `mysql`, `redis`, or `mongodb`.
+  Then the connection carries the bytes of the store's own protocol in
+  both directions, and the CLI forwards them to the seeded server of that
+  store. The CLI writes nothing first. A wrong token, or a store that does
+  not run, closes the connection, and the run reports the fault (decision
+  183).
+- A driver cannot write the hello, so the engine runs one bridge for each
+  store in the app process. The driver connects to the bridge as to its
+  server: a Unix socket in the replay directory on Linux and macOS (a
+  folder with `.s.PGSQL.5432` for Postgres), or a loopback port inside the
+  AppContainer on Windows. The bridge opens one channel connection for
+  each driver connection, writes the hello, and copies the bytes. Both
+  SDKs use the one engine bridge, the Node.js SDK through the addon. A
+  bridge serves at most 64 connections at once.
 
 | Direction | Messages |
 |---|---|
@@ -1395,18 +1411,51 @@ call from reaching a real system.
 
 1. **No real secrets.** Every secret environment value is its recorded
    mask. A plain value is its recorded value.
-2. **No network.** The CLI starts the app in a sandbox that allows only the
-   replay socket:
+2. **One channel.** The CLI starts the app in a sandbox. The app reaches
+   the outside only through the replay channel of the CLI: one AF_UNIX
+   socket in the replay directory (decision 338). The effects, the control
+   messages, and in seeded replay each connection of a driver to a seeded
+   store go through it. The three sandboxes differ only in how they enforce
+   this rule:
 
 | Host | Sandbox |
 |---|---|
 | Linux | A seccomp filter: Unix sockets only, no `io_uring` |
-| macOS | A helper applies a `sandbox_init` profile, then starts the app |
-| Windows | AppContainer with no network capability |
+| macOS | A helper applies a `sandbox_init` profile: Unix sockets in the replay directory only |
+| Windows | AppContainer with no network capability: the files of the replay directory, and loopback only inside the container |
+
+   The replay directory holds only the channel and the bridges that the
+   app itself opens (see "Transport").
 
 None needs privileges. If the sandbox cannot start, the command fails.
 `--no-sandbox` is for local debugging, and the result is labeled
 `unsandboxed`. CI always uses the sandbox.
+
+### Any system
+
+A capture replays on Linux, macOS, and Windows, whatever system recorded
+it (decision 339).
+
+- **The recorded system:** the capture stores `os` (`linux`, `macos`, or
+  `windows`), the system of the server that recorded it. A capture with no
+  `os` is from an unknown system.
+- **One path form:** each path that a capture holds (a stack frame, the
+  app frame of a crash, a module) uses `/`. A path in the project is
+  relative to the project root. Replay compares paths in this form.
+- **One line-ending rule:** replay compares text with `\r\n` and `\n`
+  as the same line end. The capture keeps the bytes that the app gave.
+- **One set of crash kinds:** the end of a process on each system maps to
+  the portable kinds of decision 70: a Unix signal name, out of memory, or
+  an exit code. A Linux out-of-memory kill, the macOS memory limit, and
+  the Windows status `0xC0000017` are all `out_of_memory`, so a capture of
+  one replays as the other.
+- **A bug of the recorded system:** replay on another system that ends
+  without the recorded failure never gives `fixed`. It gives
+  `unsupported`, with the reason "the failure did not reproduce on
+  <system>. It was recorded on <os>: replay it there". A replay on this
+  system that gives `still_fails` writes
+  `.reproit/reproduced/<system>/<id>`. After that, the system reproduced
+  the bug, and a fix on it is proven as usual.
 
 ### Crashes
 
@@ -1553,8 +1602,8 @@ else as `fixed`. Only then does the recorded failure give `still_fails`
 
 `diverged` and `incomplete` always fail `check`, because they prove
 nothing. `unsupported` fails `check` only when `[check] block` lists it,
-because a capture that replay cannot run (a stream, seeded replay on
-Windows) says nothing about the fix.
+because a capture that replay cannot run (a stream, or
+a bug of another system) says nothing about the fix.
 
 - Each verdict says how it was proven: `fixed (recorded)`, `fixed (seeded)`,
   or `fixed (2 answered calls: <names>)`, and they combine. `--json` gives
@@ -1675,16 +1724,24 @@ temporary database that holds the recorded state.
   runs. It gets `DATABASE_URL` only when a SQL store runs and
   `MONGODB_URL` only when MongoDB runs. Each run gets a fresh
   database, Redis, MongoDB, and app. A container is removed with its
-  anonymous volumes (`rm -f -v`, decision 271). Seeded replay on Windows
-  gives `unsupported`.
-- **Local daemon:** the CLI reaches the servers through socket folders
-  that it mounts and loopback ports that the daemon publishes, so the
-  daemon must run on the CLI's machine. A Docker endpoint on another host
-  (`DOCKER_HOST`, else the current context: `ssh://`, or `tcp://` to a
-  host that is not loopback) stops seeded replay before any container
-  starts. After each server reports ready, the CLI connects to it once
-  (5 s limit for TCP), before `[seeded] migrate` or the app runs. A
-  failure names the server, its address, and the error (decision 278).
+  anonymous volumes (`rm -f -v`, decision 271). Seeded replay runs on all
+  three systems (decision 338).
+- **Docker endpoint:** the CLI uses the endpoint of `DOCKER_HOST`, else
+  of the current context, as `docker` does, so rootless Docker, Podman,
+  and a remote daemon work (decision 340).
+  - A local endpoint (`unix://`, `npipe://`, or `tcp://` to loopback): the
+    CLI forwards each stream to the socket folder that it mounts or to the
+    loopback port that the daemon publishes.
+  - A remote endpoint (`ssh://`, or `tcp://` to another host): a published
+    port is on the loopback of that host. So the CLI forwards each stream
+    through `docker exec -i` into the container of the store, to the
+    server's port there. The endpoint's own credentials apply, and no port
+    opens on a network.
+  - `[seeded] migrate` gets a loopback port on the CLI's machine that
+    forwards in the same way.
+  - After each server reports ready, the CLI connects to it once through
+    its forward (5 s limit), before `[seeded] migrate` or the app runs. A
+    failure names the server, the endpoint, and the error.
 - **Leftovers:** each seeded container has the labels
   `reproit.seeded.pid` and `reproit.seeded.host`, and each temporary
   folder is named `reproit-seeded-p<pid>-...`. At the start of seeded
@@ -1711,7 +1768,7 @@ temporary database that holds the recorded state.
 - **MySQL:** a capture seeds one SQL system: the system of the first
   Postgres or MySQL call of the target, else of the capture. Calls of the
   other SQL system come from the recording. The app reaches the MySQL
-  through a relay socket (`REPROIT_SEEDED_MYSQL`) as `root` with no
+  through the channel (its bridge) as `root` with no
   password, whatever its URL says. MySQL has no template databases, so
   each run copies the template with `mysqldump`. The rules read MySQL text
   in the Postgres form: `?` is `$n`, a backtick name is a quoted name,
@@ -1724,8 +1781,8 @@ temporary database that holds the recorded state.
   value, because MySQL compares it as a number. Only a null parameter
   matches no row.
 - **MongoDB:** the server is the one node of a replica set, as a hosted
-  MongoDB is, so transactions run. The app's driver connects to a relay
-  socket, with no TLS and no credentials, whatever its URL says. Before
+  MongoDB is, so transactions run. The app's driver connects to its bridge
+  of the channel, with no TLS and no credentials, whatever its URL says. Before
   each run the CLI drops every database of the app. The app's own index
   setup at startup runs live. `[seeded] migrate` runs once with
   `MONGODB_URL` set to the seeded MongoDB (and `DATABASE_URL` as for
@@ -2375,8 +2432,7 @@ All limits are explicit and tested at the boundary.
 ### Platforms
 
 - Express 4 is not supported.
-- On Windows, seeded replay is `unsupported`, and only a clean exit
-  drains uploads.
+- On Windows, only a clean exit drains uploads.
 - A Docker container on macOS reaches a service on the Mac through
   `host.docker.internal`.
 - A signal sent to a PID 1 process that has no handler is ignored.
@@ -2461,8 +2517,11 @@ Rules:
   PID and host name of its test process. The first container of a process
   removes the test containers of the host whose process ended (decision
   278). `examples/test-databases.sh`
-  starts the four servers on a host and prints the four variables. On
-  Windows only the parts that need seeded replay skip (decision 238).
+  starts the four servers on a host and prints the four variables. A test
+  that needs a MongoDB replica set takes `REPROIT_TEST_MONGODB_RS_URL` the
+  same way. Windows runs every such test: no test skips for a missing
+  server (decision 341). Only a test of a Unix-only mechanism (a POSIX
+  signal) skips there.
 - Files stay at 1,000 lines or fewer, and functions aim for 70 lines or
   fewer.
 - Size: `reproit-record`, `reproit-engine`, and the CLI together stay at or
