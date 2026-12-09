@@ -69,6 +69,13 @@ fn guarded(work: impl FnOnce() -> Result<()>) {
     let _ = std::panic::catch_unwind(AssertUnwindSafe(work));
 }
 
+/// The engine span clock, so the Node.js spans use its origin (decision 328).
+#[napi]
+#[allow(clippy::cast_precision_loss)]
+pub fn elapsed_us() -> f64 {
+    reproit_engine::buffer::elapsed_us() as f64
+}
+
 /// Chooses the mode from `REPROIT_MODE` once and returns it: `record`,
 /// `replay`, or `off`. Replay that cannot reach the CLI throws.
 #[napi]

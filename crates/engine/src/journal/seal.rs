@@ -145,6 +145,13 @@ impl RecordKey {
         RecordKey::from_raw(raw).ok_or_else(damaged)
     }
 
+    /// The mask key of a sealed crash object. Each read of the object gives
+    /// the same masks, so a proof of its replay holds (decision 328). Only
+    /// the holder of the private key can make it.
+    pub(crate) fn mask_key(&self) -> [u8; KEY_BYTES] {
+        hmac(&self.raw, &[b"reproit sealed crash mask key"])
+    }
+
     /// The clear name of an operation in its frames. A counter ID is kept.
     /// Any other ID (a job ID from a queue message) can hold app data, so it
     /// becomes a keyed digest, the same for each of its records.

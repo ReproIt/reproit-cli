@@ -31,7 +31,7 @@ pub use answer::{
 use keys::{KeyIndex, Read};
 pub use mysql::SCHEMA_QUERY as MYSQL_SCHEMA_QUERY;
 pub use outage::server_failure;
-pub use pending::{Holds, MYSQL_HELD, POSTGRES_HELD};
+pub use pending::{Holds, MYSQL_HELD, POSTGRES_HELD, locks_hold};
 pub use schema::{Column, SCHEMA_QUERY, Schema, Sequence, Table};
 use schema::{same_key, unique_keys};
 pub use stand_in::StandIns;

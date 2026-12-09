@@ -80,6 +80,8 @@ pub struct Meta {
     pub runtime: String,
     pub sdk_version: String,
     pub pid: u32,
+    /// The wall clock ms at the origin of the span clock (`elapsed_us`), which
+    /// both SDKs use for `at_us`.
     pub started_at_ms: u64,
     pub memory_limit_bytes: Option<u64>,
 }
@@ -661,17 +663,21 @@ impl Recovered {
         let task = |open: &Open| matches!(open.input, Some(Input::Task {}));
         let marked = (self.pressure.iter()).filter_map(|id| self.open.get(id));
         self.reported = marked.filter(|open| !task(open)).count();
+        // An operation in flight ran until the process was last alive, so
+        // replay starts it among the others as it ran (decision 328).
+        let since_ms = self.alive_ms.saturating_sub(self.meta.started_at_ms);
+        let alive_us = Some(since_ms.saturating_mul(1000));
         self.unfinished = (self.order.iter())
             .filter(|id| !self.pressure.contains(*id))
             .filter_map(|id| {
                 let mut open = self.open.remove(id)?;
-                open.incomplete = open.incomplete.or_else(|| unread_body(open.input.as_ref()));
                 for (call, at_ms) in std::mem::take(&mut open.pending) {
                     open.push(call, Value::Null, None);
                     let waited_ms = self.alive_ms.saturating_sub(at_ms);
                     open.effects.last_mut()?.end = End::Missing { waited_ms };
                 }
-                let (operation, incomplete) = open.operation(id.clone(), pending.clone(), None)?;
+                let (operation, incomplete) =
+                    open.operation(id.clone(), pending.clone(), alive_us)?;
                 let fatal = self.fatal.get(&Some(id.clone())).cloned();
                 Some(Unfinished {
                     operation,
@@ -732,8 +738,10 @@ impl Open {
         outcome: Outcome,
         ended_us: Option<u64>,
     ) -> Option<(Operation, Option<String>)> {
-        let span = (self.started_us.zip(ended_us))
-            .map(|(start_us, end_us)| reproit_record::Span { start_us, end_us });
+        let span = (self.started_us.zip(ended_us)).map(|(start_us, end_us)| {
+            let end_us = end_us.max(start_us);
+            reproit_record::Span { start_us, end_us }
+        });
         let operation = Operation {
             id,
             name: self.name,
@@ -745,25 +753,6 @@ impl Open {
         };
         Some((operation, self.incomplete))
     }
-}
-
-/// A request that declared a body, with none in the journal, ended before
-/// the SDK read its body. Replay cannot send that body (decision 327).
-fn unread_body(input: Option<&Input>) -> Option<String> {
-    let Some(Input::Http {
-        headers,
-        body: Body::Empty,
-        ..
-    }) = input
-    else {
-        return None;
-    };
-    let declared = |(name, value): &(String, String)| {
-        name.eq_ignore_ascii_case("transfer-encoding")
-            || name.eq_ignore_ascii_case("content-length") && value.trim() != "0"
-    };
-    let reason = "the process ended before the request body was read";
-    headers.iter().any(declared).then(|| reason.to_owned())
 }
 
 /// An input, with a Node.js raw HTTP body encoded as the engine stores it.

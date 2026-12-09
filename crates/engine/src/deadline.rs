@@ -18,8 +18,10 @@ use serde::{Deserialize, Serialize};
 /// `Held`. The SDK does not send them to the seeded server.
 pub const ENV_SEEDED_HELD: &str = "REPROIT_SEEDED_HELD";
 
-/// The SQL statements of a crash or cancel target that had no end (decision
-/// 303). The SDK holds each one until a deadline of its session ends it.
+/// The statements of a crash or cancel target that had no end (decision
+/// 303). The SDK holds each one until a deadline of its session ends it. A
+/// MongoDB command that no lock holds, such as `abortTransaction`, is held
+/// here too, and only a client timeout ends it (decision 328).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Held {
     pub operation: String,
@@ -28,7 +30,7 @@ pub struct Held {
 
 impl Held {
     pub fn of(capture: &Capture) -> Option<Held> {
-        let missing = |e: &Effect| e.waited_ms().and(sql_of(&e.call)).map(str::to_owned);
+        let missing = |e: &Effect| e.waited_ms().and(held_text(&e.call)).map(str::to_owned);
         let statements: Vec<String> = capture.target.effects.iter().filter_map(missing).collect();
         let operation = capture.target.id.to_string();
         (!statements.is_empty()).then_some(Held {
@@ -41,16 +43,18 @@ impl Held {
     /// production the lock was still there.
     pub fn holds(&self, operation: &str, call: &Call) -> bool {
         let held = |sql: &str| self.statements.iter().any(|held| held == sql);
-        operation == self.operation && sql_of(call).is_some_and(held)
+        operation == self.operation && held_text(call).is_some_and(held)
     }
 }
 
-/// The SQL text of a Postgres or MySQL call.
-fn sql_of(call: &Call) -> Option<&str> {
-    let (System::Postgres | System::Mysql, sql, _) = call.statement()? else {
-        return None;
-    };
-    Some(sql)
+/// The SQL text of a Postgres or MySQL call, or the statement of a MongoDB
+/// command that no lock of the seeded server holds.
+fn held_text(call: &Call) -> Option<&str> {
+    match call.statement()? {
+        (System::Postgres | System::Mysql, sql, _) => Some(sql),
+        (System::Mongodb, text, _) if !crate::seed::locks_hold(text) => Some(text),
+        _ => None,
+    }
 }
 
 /// A server setting that ends a statement that waits.
@@ -431,5 +435,31 @@ mod tests {
         let before = session.clone();
         session.after(System::Postgres, "SET search_path = public");
         assert_eq!(session, before);
+    }
+
+    /// Trial 52: an `abortTransaction` waited at the crash. No lock of the
+    /// seeded server holds it, so the SDK holds it, also when the fix sends
+    /// it again. A write that a lock holds runs on the seeded server.
+    #[test]
+    fn the_sdk_holds_a_mongodb_command_that_no_lock_holds() {
+        let mongo = |op: &str| Call::Database {
+            system: System::Mongodb,
+            sql: serde_json::json!({"collection": null, "db": "admin", "op": op}).to_string(),
+            params: vec![serde_json::json!({ op: 1 })],
+        };
+        let pending = |call: Call| {
+            let mut effect = Effect::unkeyed(0, call, serde_json::Value::Null, None);
+            effect.end = reproit_record::End::Missing { waited_ms: 3_000 };
+            effect
+        };
+        let effects = vec![pending(mongo("insert")), pending(mongo("abortTransaction"))];
+        let input = crate::test_support::http_input("POST", "/x", serde_json::Value::Null);
+        let capture = crate::test_support::capture_with(input, effects, serde_json::Value::Null);
+        let held = Held::of(&capture).unwrap();
+        assert_eq!(held.statements.len(), 1, "{held:?}");
+        let operation = capture.target.id.as_str();
+        assert!(held.holds(operation, &mongo("abortTransaction")));
+        assert!(!held.holds(operation, &mongo("insert")));
+        assert!(!held.holds("h0", &mongo("abortTransaction")));
     }
 }

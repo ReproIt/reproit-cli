@@ -66,7 +66,7 @@ impl Holds {
         Ok(Holds {
             sql: sql_hold(schema, system, &sql)?,
             redis: redis_hold(&of(System::Redis), hold_ms),
-            mongodb: mongodb_hold(&mongodb, hold_ms)?,
+            mongodb: mongodb_hold(&mongodb, hold_ms),
         })
     }
 }
@@ -132,29 +132,31 @@ fn redis_hold(calls: &[(&str, &[Value])], hold_ms: u64) -> Option<String> {
     (!held.is_empty()).then(|| format!("CLIENT PAUSE {hold_ms} {mode}\n"))
 }
 
+/// True for a MongoDB read or write, which a lock of the seeded server
+/// holds. Any other command (`abortTransaction`) waited for no lock that
+/// replay can make, so the SDK holds it as the recording does (decision 328).
+pub fn locks_hold(statement: &str) -> bool {
+    let statement: Value = serde_json::from_str(statement).unwrap_or_default();
+    let op = statement["op"].as_str().unwrap_or_default();
+    MONGODB_READS.contains(&op) || MONGODB_WRITES.contains(&op)
+}
+
 /// A MongoDB `sleep` command (a test command) that holds a lock: a shared
 /// lock on the collection when every pending call writes to that one
 /// collection, else the global write lock, because a read takes no
 /// collection lock. Both end at `maxTimeMS` of a fix, as a real lock does.
-fn mongodb_hold(statements: &[&str], hold_ms: u64) -> Result<Option<String>, String> {
+fn mongodb_hold(statements: &[&str], hold_ms: u64) -> Option<String> {
     let mut targets = Vec::new();
-    for statement in statements {
+    for statement in statements.iter().filter(|s| locks_hold(s)) {
         let statement: Value = serde_json::from_str(statement).unwrap_or_default();
         let op = statement["op"].as_str().unwrap_or_default();
         let (db, collection) = (statement["db"].as_str(), statement["collection"].as_str());
-        let ns = db.zip(collection);
-        match ns.map(|(db, collection)| format!("{db}.{collection}")) {
-            Some(ns) if MONGODB_WRITES.contains(&op) => targets.push(Some(ns)),
-            _ if MONGODB_READS.contains(&op) || MONGODB_WRITES.contains(&op) => targets.push(None),
-            _ => {
-                let why = "command that was pending at the crash";
-                return Err(format!("seeded replay cannot hold the MongoDB {op} {why}"));
-            }
-        }
+        let ns = db
+            .zip(collection)
+            .map(|(db, collection)| format!("{db}.{collection}"));
+        targets.push(ns.filter(|_| MONGODB_WRITES.contains(&op)));
     }
-    let Some(first) = targets.first() else {
-        return Ok(None);
-    };
+    let first = targets.first()?;
     // The first field names the command, so the text keeps this order.
     let alike = targets.iter().all(|t| t == first);
     let lock = match first.as_ref().filter(|_| alike) {
@@ -162,7 +164,7 @@ fn mongodb_hold(statements: &[&str], hold_ms: u64) -> Result<Option<String>, Str
         None => r#""lock": "w""#.to_owned(),
     };
     let command = format!(r#"{{"sleep": 1, "millis": {hold_ms}, {lock}}}"#);
-    Ok(Some(format!("db.adminCommand({command});\n")))
+    Some(format!("db.adminCommand({command});\n"))
 }
 
 #[cfg(test)]
@@ -286,9 +288,10 @@ mod tests {
                 Some(format!("{global}\n").as_str())
             );
         }
-        let error = holds(System::Postgres, &[mongo("createIndexes", "items")]).unwrap_err();
-        assert!(error.contains("MongoDB createIndexes command"), "{error}");
-        let no_json = sql_mongo("not json".into());
-        assert!(holds(System::Postgres, &[no_json]).is_err());
+        // No lock holds an abort: the SDK holds it, and the run has no
+        // MongoDB hold for it (decision 328).
+        let abort = mongo("abortTransaction", "items");
+        assert_eq!(holds(System::Postgres, &[abort]).unwrap().mongodb, None);
+        assert!(!locks_hold("not json"));
     }
 }

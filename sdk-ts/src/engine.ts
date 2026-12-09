@@ -10,6 +10,8 @@ import { captureRequired, configText, EXIT_CAPTURE_OFF, requiredFailure } from "
 
 interface Native {
   init(revision: string, version: string): string;
+  /** The engine span clock in microseconds. */
+  elapsedUs(): number;
   /** `shapes`: the call shapes of a success, one per line. */
   shouldCapture(name: string, status: number, errorJson: string | null, shapes: string): boolean;
   /** Whether a request records in full (`[record] sample`). `name` is the

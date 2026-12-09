@@ -51,7 +51,14 @@ async function runHttp(server: http.Server, operation: RunOperation): Promise<Re
   for (const [name, value] of headers) {
     if (name !== "content-length" && name !== "transfer-encoding") requestHeaders[name] = value;
   }
-  requestHeaders["content-length"] = String(bytes.length);
+  // A declared body that the recording does not hold never came: the
+  // process ended first. The app gets the head and no byte, as it did. The
+  // rule is `Input::body_missing` of the engine (decision 328).
+  const length = headers.find(([name]) => name === "content-length")?.[1];
+  const chunked = headers.find(([name]) => name === "transfer-encoding")?.[1];
+  const missing = body.encoding === "empty" && (Number(length) > 0 || chunked !== undefined);
+  if (missing && chunked !== undefined) requestHeaders["transfer-encoding"] = chunked;
+  else requestHeaders["content-length"] = missing ? String(length) : String(bytes.length);
   requestHeaders[OPERATION_HEADER] = operation.id;
   requestHeaders[NAME_HEADER] = operation.name;
   const reported = new Promise<Replayed>((resolve) => waiting.set(operation.id, resolve));
@@ -70,7 +77,8 @@ async function runHttp(server: http.Server, operation: RunOperation): Promise<Re
       },
     );
     request.on("error", reject);
-    request.end(bytes);
+    if (missing) request.flushHeaders();
+    else request.end(bytes);
   });
   const fallback = new Promise<Replayed>((resolve) =>
     setImmediate(() => {

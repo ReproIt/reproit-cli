@@ -526,6 +526,7 @@ async fn run_operation(
 ) -> (OperationId, Outcome, bool) {
     let id = operation.id.clone();
     let context = OpContext::new(operation.id, operation.name.clone(), true);
+    let missing = operation.input.body_missing();
     let outcome = match operation.input {
         Input::Http {
             method,
@@ -533,7 +534,7 @@ async fn run_operation(
             headers,
             body,
         } => {
-            let Some(request) = build_request(&method, &path, &headers, &body) else {
+            let Some(request) = build_request(&method, &path, &headers, &body, missing) else {
                 return (id, failed_outcome(&context, "replay_request"), false);
             };
             let call = AssertUnwindSafe(router.oneshot(request)).catch_unwind();
@@ -562,10 +563,17 @@ fn build_request(
     path: &str,
     headers: &[(String, String)],
     body: &Body,
+    missing: bool,
 ) -> Option<Request<AxumBody>> {
     let mut builder = Request::builder().method(method).uri(path);
     for (name, value) in headers {
         builder = builder.header(name, value);
+    }
+    if missing {
+        // The body never came in production, so the app waits for it until
+        // the CLI ends the replay at the recorded crash (decision 328).
+        let never = futures_util::stream::pending::<Result<Vec<u8>, std::io::Error>>();
+        return builder.body(AxumBody::from_stream(never)).ok();
     }
     let bytes = body.to_bytes().unwrap_or_default();
     builder.body(AxumBody::from(bytes)).ok()

@@ -970,9 +970,13 @@ systemd or Docker.
   headers, and the reader keeps those of the begin. So a kill while bodies
   arrive, as in an out-of-memory kill under many large requests, still
   finds each request. A request that declared a body (`content-length`
-  above 0, or `transfer-encoding`) and has none in the journal gives a crash
-  capture that is `incomplete` with the reason `the process ended before
-  the request body was read` (decision 327).
+  above 0, or `transfer-encoding`) and has none in the journal ended before
+  its body came. Replay in both SDKs sends its head and holds the body open,
+  as production did, until the recorded crash (decision 328).
+- `at_us` in both SDKs is on the engine span clock, and the journal header
+  holds the wall clock of its origin. So the reader puts the last alive time
+  on the span clock, and an operation in flight at a crash spans from its
+  start to that time (decision 328).
 - A fatal error that the process still sees (a Node.js uncaught exception, a
   Rust panic) writes its error identity to the journal before exit.
 - Location: `REPROIT_JOURNAL_DIR`, default `.reproit/journal/`. Files are
@@ -1005,6 +1009,9 @@ systemd or Docker.
 - A call with a pending record and no effect record becomes an effect with
   a `missing` end and `waited_ms`: the time from its start to the last
   alive time of the process. Such a capture is not `incomplete` (decision 240).
+- An operation in flight at the end has the span from its start to the
+  last alive time of the process. Seeded replay starts it among the other
+  operations in that order, as it ran (decision 328).
 - A request that its caller drops before its end (a client that
   disconnects, a timeout around the handler) ends as `cancelled` with
   status 499 (decision 303). With a call that waited then, it is a failure
@@ -1027,7 +1034,9 @@ systemd or Docker.
   Docker restart, or a Kubernetes `emptyDir` volume. The README says so.
 - The next start cannot open the old process's journal key. It uploads a
   sealed crash object that only `REPROIT_PRIVATE_KEY` opens, and the CLI
-  reads it as a crash of kind `unknown`.
+  reads it as a crash of kind `unknown`. The CLI masks it again with a
+  mask key that it derives from the record key of the object. So each read
+  gives the same capture, and a proof of its replay holds (decision 328).
 - On Linux, the SDK polls the cgroup v2 `memory.current` and `memory.max`
   files every 50 ms on its own thread. At 90% of the limit it uploads the
   unfinished operations at once as `memory_pressure` captures, with the limit
@@ -1434,6 +1443,18 @@ None needs privileges. If the sandbox cannot start, the command fails.
   response timeout (decision 265), a `fetch` signal, and the `http.request`
   timeout. A fix that changes the call runs seeded
   replay.
+- The MongoDB hook of Node.js gives each recorded reply also to the
+  session of the driver, as a live reply does. So the transaction state
+  moves on, the driver sends the recorded `abortTransaction` or
+  `commitTransaction`, and replay reaches it (decision 328).
+- A crash target whose headers name a body length, and whose recording
+  holds no byte of the body, ended before the body came (an OOM kill
+  under load). Replay sends the headers with the recorded length and no
+  body, and does not end the request, as the app saw it. The target waited
+  from its start to the crash, so the CLI waits that long plus 1 s, as for
+  a call with a `missing` end. A fix that refuses the body from its length
+  is compared as usual (decision 328). The Rust SDK reads the whole body
+  before an operation starts, so only Node.js gives such a capture.
 - A fix runs past the crash, where nothing was recorded. In the target of a
   crash, a new clock read repeats the latest recorded value of that clock in
   the target, else in the capture (decision 255).
@@ -1785,7 +1806,9 @@ temporary database that holds the recorded state.
   then waits as in production, and a timeout of a fix ends it. After the
   wait of strict replay the run ends as the recorded crash.
   - A SQL statement of the target with a `missing` end is not sent to the
-    seeded server (decision 303). `REPROIT_SEEDED_HELD` names it, and the
+    seeded server (decision 303). A MongoDB command that no lock below
+    holds (`abortTransaction`, `commitTransaction`) is not sent either,
+    and only a client timeout ends it (decision 328). `REPROIT_SEEDED_HELD` names it, and the
     SDK ends it at the deadline of its session, as in strict replay. So the
     deadline that a fix sets holds whatever lock the statement waited for,
     also a row lock that the hold below does not make. The holds below
@@ -1813,15 +1836,14 @@ temporary database that holds the recorded state.
     statement of the other SQL system comes from the recording, which never
     answers it.
   - `unsupported`: a pending SQL statement that names no table of the
-    seeded database (a `BEGIN` that waited for a pool connection), and a
-    pending MongoDB command other than `find`, `aggregate`, `count`,
-    `distinct`, `getMore`, `insert`, `update`, `delete`, and
-    `findAndModify`.
+    seeded database (a `BEGIN` that waited for a pool connection).
 - **Concurrency:** operations that overlapped run at the same time, and
   their database and cache calls run one at a time. The first run uses the
   order of the recorded replies. Each later run corrects the order from the
   live results. A capture with overlap runs 20 times. The result is `fixed`
-  only when every run passes.
+  only when every run passes. The recorded wait of a crash target bounds
+  only the target. An operation that runs on after it gets the usual
+  operation timeout (decision 328).
 - **Prefix:** a call without a recording in a prefix operation ends that
   operation, as in strict replay (see "Replay" and "Baselines"). Each
   seeded run is read on its own.
@@ -2486,13 +2508,21 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
+- Open limits of decision 328 (unkept crash and OOM captures):
+  - A seeded fix that changes a call that production ended with an error
+    (a MongoDB insert with `maxTimeMS` that got LockTimeout) runs the
+    call live. The seeded server has no such lock, so the call succeeds,
+    and replay diverges at the next call that the recording does not hold
+    (trial 52).
+  - The replay memory limit applies from the app start. With an 80 MiB
+    limit, a debug build of the Node.js addon passed 90% of it at startup
+    (peak 92 MB), before the target ran. A release build is not measured
+    at that limit. At the 128 MiB limit of trial 41, the release build
+    reached the crash, and the debug build did not.
 - Round 1 of release loop v3 (decision 322), concerns with no work yet:
   - A seeded query fix in Postgres stopped as `incomplete`, and the
     printed no-row answer did not help, because replay did not stop at
     that call again (trial 48).
-  - An OOM capture stopped before an outbound call (trial 52).
-  - A crash during a MongoDB lock wait could not hold the pending
-    `abortTransaction`, so the fix could not be kept (trial 52).
   - The Node.js init output names the import but not the Fastify
     `register` call, and a trial first got zero captures (trial 48).
   - A Rust team must add the cargo registry config before `init` (trial
@@ -2504,10 +2534,6 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   - The seed MongoDB group is 1,099 of its 1,000 lines after the release
     size pass (decision 312).
 - Round 3 of release loop v2 (decision 318), concerns with no work yet:
-  - OOM and crash captures often end before an outbound call and cannot
-    be kept (trials 45, 46, 47).
-  - A crash capture of a MongoDB transaction diverged on an ObjectId made
-    inside the transaction callback (trial 47).
   - `remove --subject` deletes the sink objects and the kept check of the
     sink, but a kept check already in the working tree still runs
     (trial 45).
@@ -2535,14 +2561,9 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   - `reproit init` compiles a new temporary Rust project from nothing on
     each run, so a Rust team that runs it again after a fix waits for a
     full cold build each time (trial 39 ran out of time on this).
-  - A seeded replay of a SIGKILL crash during a Postgres lock wait failed
-    with `Resource temporarily unavailable`, also with `--no-sandbox`,
-    so the lock-timeout fix could not be kept (trial 38).
   - A kept check prints "a masked value could not be compared" and still
     passes, so a green check does not prove every masked response value
     (trial 38).
-  - OOM crash captures replayed to an unrecorded outbound HTTP call and
-    could not be kept (trial 41).
   - `init --check` prints the lifecycle rule for an S3 sink but does not
     apply it on MinIO (trial 41).
   - When the disk and the sink both fail, captures are dropped and

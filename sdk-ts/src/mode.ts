@@ -82,9 +82,10 @@ export interface Seeded {
 
 let seededTargets: Seeded | null = null;
 
-/** The span clock (decision 93): microseconds on a monotonic clock from SDK
- * start. */
-const SPAN_BASE = process.hrtime.bigint();
+/** The span clock (decision 93): microseconds on a monotonic clock. `init`
+ * moves its origin to that of the engine, so the journal reader can compare
+ * a span with the last alive time (decision 328). */
+let SPAN_BASE = process.hrtime.bigint();
 
 export function nowUs(): number {
   return Number((process.hrtime.bigint() - SPAN_BASE) / 1000n);
@@ -130,6 +131,7 @@ export function init(revision: string): Mode {
     return mode;
   }
   mode = native.init(revision, SDK_VERSION) as Mode;
+  SPAN_BASE = process.hrtime.bigint() - BigInt(Math.round(native.elapsedUs())) * 1000n;
   seededTargets = mode === "replay" ? seededFromEnv() : null;
   startup = newContext("startup", "startup");
   if (mode === "record") {

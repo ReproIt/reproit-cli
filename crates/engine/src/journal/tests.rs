@@ -151,9 +151,18 @@ fn unfinished_operations_survive_and_become_crash_captures() {
     assert_eq!(recovered.finished.ops.len(), 1);
     assert_eq!(recovered.unfinished.len(), 1);
     assert_eq!(recovered.unfinished[0].operation.effects.len(), 1);
+    // The target ran until the process was last alive, so seeded replay
+    // starts it among the others as it ran (decision 328). The alive time is
+    // wall clock, and the span counts from the origin of the span clock.
+    let alive_ms = recovered.alive_ms - recovered.meta.started_at_ms;
+    let span = reproit_record::Span {
+        start_us: 1,
+        end_us: (alive_ms * 1000).max(1),
+    };
     let recorder = recorder(&dir.path().join("r"));
     let captures = crash_captures(recovered, CrashSource::Crashed, Some(9), None, &recorder);
     assert_eq!(captures.len(), 1);
+    assert_eq!(captures[0].target.span, Some(span));
     let error = captures[0].target.outcome.error.clone().unwrap();
     assert_eq!(error.error_type, "crashed:unknown");
     assert_eq!(error.route, "GET /x");

@@ -42,6 +42,7 @@ before(async () => {
   const client = new MongoClient(server.url);
   try {
     await client.db(DB).collection<{ _id: number; name: string }>("customers").insertOne({ _id: 1, name: "Ann" });
+    await client.db(DB).createCollection("added");
   } finally {
     await client.close();
   }
@@ -60,11 +61,11 @@ async function until<T>(what: string, found: () => Promise<T | undefined>): Prom
   throw new Error(`timed out after ${WAIT_MS} ms: ${what}`);
 }
 
-async function start(dir: string, key: string): Promise<{ child: ChildProcess; port: number }> {
+async function start(dir: string, key: string, fixture = "locked-mongo.ts"): Promise<{ child: ChildProcess; port: number }> {
   const listen = appPort(dir);
   const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_JOURNAL_KEY: key,
     MONGO_URL: server?.url ?? "", MONGO_DB: DB };
-  const child = spawn(process.execPath, [join(dir, "test", "fixtures", "locked-mongo.ts")], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  const child = spawn(process.execPath, [join(dir, "test", "fixtures", fixture)], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   try {
     const port = await listen.port(child);
     const ready = async (): Promise<true | undefined> =>
@@ -146,6 +147,58 @@ void test("a crash while an update retries on a locked document replays to the c
 
   writeFileSync(join(dir, "fixed"), "");
   const kept = reproit(dir, "keep", id, "--expect", "503", "--no-sandbox");
+  const held = "fixed (expected failure: status 503";
+  assert.ok(kept.status === 0 && kept.out.includes(held), kept.out);
+  const checked = reproit(dir, "check", "--no-sandbox");
+  assert.ok(checked.status === 0 && checked.out.includes(held), checked.out);
+});
+
+// Trial 47 (decision 328): the insert of a transaction ends with LockTimeout
+// under `fsyncLock`, and the abort of the driver waits at the kill. Replay
+// gave the recorded reply to the operation but not to the session of the
+// driver. So the driver skipped the abort and retried with a random delay,
+// and replay diverged on `Math.random`.
+void test("a crash while a transaction abort waits replays to the crash, and a bounded fix is kept", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async () => {
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const fixture = "transaction-mongo.ts";
+  const dir = projectWithApp(["mongodb"]);
+  const app = join(dir, "test", "fixtures", fixture).replaceAll("\\", "/");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
+  const admin = new MongoClient(server?.url ?? "");
+  let { child, port } = await start(dir, journalKey, fixture);
+  const requests = new AbortController();
+  try {
+    // A first write, as in trial 47, so the locked one ends with LockTimeout.
+    const first = await fetch(`http://127.0.0.1:${port}/customers`, { method: "POST", signal: AbortSignal.timeout(WAIT_MS) });
+    assert.equal(first.status, 201);
+    await admin.db("admin").command({ fsync: 1, lock: true });
+    void fetch(`http://127.0.0.1:${port}/customers`, { method: "POST", signal: requests.signal }).catch(() => undefined);
+    await pause(4_000);
+    await killApp(child, "SIGKILL");
+    ({ child, port } = await start(dir, journalKey, fixture));
+  } finally {
+    requests.abort();
+    await admin.db("admin").command({ fsyncUnlock: 1 }).catch(() => undefined);
+    await admin.close();
+  }
+  const folder = join(dir, ".reproit", "captures");
+  const crashed = async (): Promise<{ id: string; target: { effects: { end: string; call: { sql?: string } }[] } } | undefined> => {
+    for (const file of existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith(".json")) : []) {
+      const capture = JSON.parse(await readCapture(join(folder, file))) as { id: string; crash?: unknown; target: { effects: { end: string; call: { sql?: string } }[] } };
+      if (capture.crash) return capture;
+    }
+    return undefined;
+  };
+  const capture = await until("the crash capture", crashed).finally(() => killApp(child, "SIGKILL"));
+  const pending = capture.target.effects.filter((effect) => effect.end === "missing").map((effect) => effect.call.sql);
+  assert.ok(pending.some((sql) => sql?.includes('"op":"abortTransaction"')), JSON.stringify(capture.target.effects));
+
+  const fixed = reproit(dir, "fix", capture.id, "--no-sandbox", "--json");
+  const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string };
+  assert.equal(found.verdict, "still_fails", fixed.out);
+  assert.match(found.detail ?? "", /still waited for a call with no end/);
+  writeFileSync(join(dir, "fixed"), "");
+  const kept = reproit(dir, "keep", capture.id, "--expect", "503", "--no-sandbox");
   const held = "fixed (expected failure: status 503";
   assert.ok(kept.status === 0 && kept.out.includes(held), kept.out);
   const checked = reproit(dir, "check", "--no-sandbox");

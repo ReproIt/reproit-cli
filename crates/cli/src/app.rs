@@ -292,7 +292,11 @@ fn drive_seeded(
             spans.is_some_and(|(a, b)| a.overlaps(b))
         };
         while result.is_ok() && !running.is_empty() && !running.iter().any(overlaps) {
-            let left = waits_until.map(|at: Instant| at.saturating_duration_since(Instant::now()));
+            // The recorded wait bounds only the target: other operations
+            // that run on after it get the usual limit (trial 38).
+            let left = waits_until.filter(|_| target.is_none());
+            let left = left.map(|at: Instant| at.saturating_duration_since(Instant::now()));
+            let left = left.map(|left| left.max(Duration::from_millis(1)));
             let timeout = left.map_or(OPERATION_TIMEOUT, |left| left.min(OPERATION_TIMEOUT));
             result = control.next_outcome(timeout).map(|(id, ran)| {
                 server.finished(&id);

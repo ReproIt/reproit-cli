@@ -117,6 +117,10 @@ let Sequence: new (...args: never[]) => { documents: unknown[] };
 // A host of the driver. A host that ends in `.sock` is a Unix socket path,
 // percent-encoded.
 let HostAddress: new (host: string) => unknown;
+// The driver's reply class, and its step that moves a session's transaction
+// state from a reply (STARTING to IN_PROGRESS), which a connection takes.
+let Response: { make: (bytes: Uint8Array) => unknown; empty: unknown };
+let updateSession: (session: unknown, reply: unknown) => void;
 
 function number(value: number): unknown {
   const int = Number.isInteger(value) && value >= -INT32 && value < INT32 && !Object.is(value, -0);
@@ -274,9 +278,18 @@ function watch(operation: Operation): Seen {
   return seen;
 }
 
+/** Replay: the recorded reply moves the session as the connection did in
+ * production. Else a transaction stays at its start, so the driver skips the
+ * `abortTransaction` or `commitTransaction` that production sent, and its
+ * retry draws a random number that was never recorded (trial 47). */
+function toSession(operation: Operation, reply: unknown): void {
+  if (operation.session) updateSession(operation.session, reply ? Response.make(bsonBytes(reply)) : Response.empty);
+}
+
 /** Replay: the recorded reply through the operation's own handlers. */
 function answered(operation: Operation, recorded: unknown): () => unknown {
   const ok = (recorded ?? {}) as { reply?: unknown; error?: unknown };
+  toSession(operation, ok.reply);
   if (!ok.reply) return () => operation.handleError(rebuilt(ok.error));
   const bytes = bsonBytes(ok.reply);
   const type = operation.SERVER_COMMAND_RESPONSE_TYPE;
@@ -335,8 +348,9 @@ function hookedExecute(real: Execute): Execute {
     ).then(
       (run) => run(),
       (error: unknown) => {
-        if (error instanceof HookError) return operation.handleError(rebuilt(error.recorded));
-        throw error;
+        if (!(error instanceof HookError)) throw error;
+        toSession(operation, (error.recorded as { response?: unknown } | null)?.response);
+        return operation.handleError(rebuilt(error.recorded));
       },
     );
   };
@@ -443,9 +457,13 @@ export function install(require: NodeJS.Require): void {
   const objectId = bson?.ObjectId ?? ({} as ObjectIdClass);
   const sequence = part("./cmap/commands.js").DocumentSequence;
   const hostAddress = part("./utils.js").HostAddress;
+  const response = part("./cmap/wire_protocol/responses.js").MongoDBResponse as typeof Response | undefined;
+  const update = part("./sessions.js").updateSessionFromResponse;
   const shape = {
     DocumentSequence: sequence,
     HostAddress: hostAddress,
+    "MongoDBResponse.make": response?.make,
+    updateSessionFromResponse: update,
     executeOperation: execute.executeOperation,
     autoConnect: execute.autoConnect,
     "AbstractOperation.prototype.handleOk": operation.handleOk,
@@ -461,6 +479,8 @@ export function install(require: NodeJS.Require): void {
   if (!fits(require, "mongodb", shape)) return;
   Sequence = sequence as typeof Sequence;
   HostAddress = hostAddress as typeof HostAddress;
+  Response = response as typeof Response;
+  updateSession = update as typeof updateSession;
   execute.executeOperation = hookedExecute(execute.executeOperation as Execute);
   hookConnections(client, execute, session, pool);
   hookObjectId(objectId);

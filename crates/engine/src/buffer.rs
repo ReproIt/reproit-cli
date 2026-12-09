@@ -153,7 +153,9 @@ impl Recorder {
             runtime: runtime.to_owned(),
             sdk_version: sdk.to_owned(),
             pid: std::process::id(),
-            started_at_ms: now_ms(),
+            // The wall clock of the span clock origin, so the reader can
+            // put the last alive time on the span clock (decision 328).
+            started_at_ms: now_ms().saturating_sub(elapsed_us() / 1000),
             memory_limit_bytes: Cgroup::of_self().and_then(|cgroup| cgroup.limit_bytes()),
         };
         let bytes = journal::size_for(meta.memory_limit_bytes, capture_rules().journal_mib);
@@ -788,6 +790,14 @@ pub fn capture_rules() -> &'static CaptureRules {
 pub fn rules_redactor() -> &'static Redactor {
     static REDACTOR: OnceLock<Redactor> = OnceLock::new();
     REDACTOR.get_or_init(|| Redactor::new(project_config().map(|c| c.redact).unwrap_or_default()))
+}
+
+/// The redactor of the project rules with `key` (decision 328).
+pub(crate) fn rules_redactor_with(key: [u8; 32]) -> Redactor {
+    Redactor::with_key(
+        project_config().map(|c| c.redact).unwrap_or_default(),
+        Some(key),
+    )
 }
 
 fn project_config() -> Option<Config> {

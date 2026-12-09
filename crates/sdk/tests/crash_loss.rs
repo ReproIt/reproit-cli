@@ -2,7 +2,9 @@
 //!
 //! - A kill while the request body arrives. The begin record came after the
 //!   body, so the next start said that no operation was in flight. Now it
-//!   makes a crash capture, which is incomplete: the body was not read.
+//!   makes a crash capture. The body never came, so `fix` sends the head,
+//!   holds the body open as production did, and gives `still_fails`
+//!   (decision 328).
 //! - A kill soon after a failure while the sink is down. The capture waited
 //!   in the upload queue in memory. Now it is in the spool before the
 //!   response goes out, and the next start sends it when the sink works.
@@ -20,6 +22,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use reproit_record::{Capture, Replayability, decode_capture};
+use serde_json::Value;
 
 mod common;
 
@@ -71,8 +74,11 @@ impl Drop for Killed {
 /// A project whose sink is the folder `sink`, and the stderr file of the app.
 fn project() -> (tempfile::TempDir, PathBuf) {
     let project = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let start = format!("'{}' --ignored --exact app --nocapture", exe.display());
     let config = format!(
-        "[app]\nstart = \"app\"\n\n[sink]\nurl = \"sink\"\npublic_key = \"{}\"\n",
+        "[app]\nstart = \"{}\"\n\n[sink]\nurl = \"sink\"\npublic_key = \"{}\"\n",
+        start.replace('\\', "\\\\"),
         SEAL.0
     );
     std::fs::write(project.path().join("reproit.toml"), config).unwrap();
@@ -156,12 +162,37 @@ fn a_kill_while_the_request_body_arrives_gives_a_crash_capture() {
     let capture = &found[0];
     assert_eq!(capture.target.name, "POST /echo");
     assert!(capture.crash.is_some());
-    let reason = "the process ended before the request body was read";
+    assert!(capture.body_missing());
+    // The span runs from the request head to the kill, on one clock.
+    let span = capture.target.span.unwrap();
+    assert!(span.end_us - span.start_us < 30_000_000, "{span:?}");
     assert!(
-        matches!(&capture.replayability, Replayability::Incomplete { reason: r, .. } if r == reason),
+        !matches!(capture.replayability, Replayability::Incomplete { .. }),
         "{:?}",
         capture.replayability
     );
+    let id = capture.id.to_string();
+    let output = Command::new(cli())
+        .args(["--json", "fix", &id, "--no-sandbox"])
+        .current_dir(dir)
+        .env("REPROIT_PRIVATE_KEY", &SEAL.1)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: Value = serde_json::from_str(&stdout).unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(json["verdict"], "still_fails", "{stdout}{stderr}");
+}
+
+/// The CLI next to the test binary.
+fn cli() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let name = format!("reproit{}", std::env::consts::EXE_SUFFIX);
+    let found = exe
+        .ancestors()
+        .map(|dir| dir.join(&name))
+        .find(|cli| cli.is_file());
+    found.expect("build the CLI first: cargo build -p reproit-cli")
 }
 
 #[test]

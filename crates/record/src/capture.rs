@@ -204,8 +204,25 @@ impl Capture {
     /// The longest time that a call of the target had waited for its result
     /// when the process crashed, or when the caller cancelled the target.
     /// Replay ends as the crash or the cancel after it (decisions 240, 303).
+    /// A crash target whose request body never came waited for it from its
+    /// start to the end of the process (decision 328).
     pub fn pending_wait_ms(&self) -> Option<u64> {
-        (self.target.effects.iter().filter_map(Effect::waited_ms)).max()
+        let calls = self.target.effects.iter().filter_map(Effect::waited_ms);
+        let span = |_| {
+            self.target
+                .span
+                .map_or(0, |s| s.end_us.saturating_sub(s.start_us) / 1000)
+        };
+        let body = (self.crash.as_ref())
+            .filter(|_| self.body_missing())
+            .map(span);
+        calls.chain(body).max()
+    }
+
+    /// The process ended before the request body of the target came. See
+    /// `Input::body_missing`.
+    pub fn body_missing(&self) -> bool {
+        self.target.input.body_missing()
     }
 
     /// The caller cancelled the target while a call waited (decision 303).
@@ -218,6 +235,8 @@ impl Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::body::Body;
+    use crate::operation::Input;
 
     #[test]
     fn revision_must_be_a_lowercase_sha() {
@@ -233,5 +252,46 @@ mod tests {
         assert!(CaptureId::try_from("f-01".to_owned()).is_ok());
         assert!(CaptureId::try_from("F-01".to_owned()).is_err());
         assert!(CaptureId::try_from("../x".to_owned()).is_err());
+    }
+
+    /// An OOM kill came after the headers of the target and before its body
+    /// (trial 41). It waited for the body from its start to the crash.
+    #[test]
+    fn a_crash_target_waits_for_a_body_that_never_came() {
+        let mut capture = crate::encode::tests::sample_capture();
+        capture.target.effects.clear();
+        capture.target.span = Some(crate::Span {
+            start_us: 1_000,
+            end_us: 2_501_000,
+        });
+        let length = |bytes: &str| {
+            let headers = vec![("Content-Length".to_owned(), bytes.to_owned())];
+            let body = Body::Empty;
+            let path = "/customers".to_owned();
+            let method = "POST".to_owned();
+            Input::Http {
+                method,
+                path,
+                headers,
+                body,
+            }
+        };
+        capture.target.input = length("85050");
+        assert!(capture.body_missing());
+        assert_eq!(capture.pending_wait_ms(), None, "only a crash target waits");
+        capture.crash = Some(Crash {
+            source: CrashSource::Crashed,
+            kind: CrashKind::Unknown,
+            memory_limit_bytes: None,
+            peak_memory_bytes: None,
+        });
+        assert_eq!(capture.pending_wait_ms(), Some(2_500));
+        capture.target.span = None;
+        assert_eq!(capture.pending_wait_ms(), Some(0));
+        for bytes in ["0", "x", ""] {
+            capture.target.input = length(bytes);
+            assert!(!capture.body_missing(), "{bytes:?}");
+            assert_eq!(capture.pending_wait_ms(), None);
+        }
     }
 }
