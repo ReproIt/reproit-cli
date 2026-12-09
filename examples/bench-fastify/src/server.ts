@@ -2,6 +2,9 @@
 // one checkout route with a Postgres read, two Redis calls, and two
 // outbound HTTP calls, as a typical backend request has. The load script
 // (load.mjs) serves the outbound calls, so their CPU is not the app's.
+// The saturation gate loads `/orders` instead: a write with one Postgres
+// update and one Redis call and no outbound call, as in the Node.js trials,
+// where record mode cut peak throughput by 31% to 40% (decision 326).
 import "@reproit/sdk/register";
 import * as reproit from "@reproit/sdk";
 import Fastify from "fastify";
@@ -22,6 +25,13 @@ await db.query(
 );
 await db.query(
   "INSERT INTO bench_items VALUES (1, 'lamp', 49.90), (2, 'desk', 210.00) ON CONFLICT (id) DO NOTHING",
+);
+
+// Many rows, so concurrent writes do not wait for one row lock and the app,
+// not Postgres, is the bottleneck.
+await db.query("CREATE TABLE IF NOT EXISTS bench_stock (id INT PRIMARY KEY, stock BIGINT NOT NULL)");
+await db.query(
+  "INSERT INTO bench_stock SELECT n, 1000000000 FROM generate_series(1, 1000) n ON CONFLICT (id) DO NOTHING",
 );
 
 type Checkout = { item: number; quantity: number; key: string; email: string };
@@ -47,5 +57,12 @@ app.post("/checkout", async (request, reply) => {
     body: JSON.stringify({ key: order.key, amount: total }),
   });
   return { total, orders, charge: await charge.json() };
+});
+app.post("/orders", async (request, reply) => {
+  const { item } = request.body as { item: number };
+  const result = await db.query("UPDATE bench_stock SET stock = stock - 1 WHERE id = $1 RETURNING stock", [item]);
+  if (result.rowCount === 0) return reply.code(404).send({ error: "no such item" });
+  await cache.del("bench:summary");
+  return reply.code(201).send({ item, stock: Number(result.rows[0].stock) });
 });
 await app.listen({ port: Number(process.env.PORT ?? "8080"), host: "127.0.0.1" });

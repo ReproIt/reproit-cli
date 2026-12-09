@@ -24,7 +24,7 @@ import {
   sampleRequest,
 } from "../mode.ts";
 import { OPERATION_HEADER, NAME_HEADER, reportOutcome } from "../serve.ts";
-import { httpInput, httpOutcome, journalBegin, READ_EARLY, readTooEarly, unwatchBody, watchBody } from "./begin.ts";
+import { httpInput, httpOutcome, journalBegin, READ_EARLY, readTooEarly, unwatchBody, watchBody, watchResponse } from "./begin.ts";
 
 interface ExpressRequest extends IncomingMessage {
   route?: { path?: string };
@@ -33,29 +33,6 @@ interface ExpressRequest extends IncomingMessage {
 }
 
 type Next = (error?: unknown) => void;
-
-/** Watches the response: every chunk the app writes. */
-/** Keeps the bytes the app sends. An event stream keeps none: it can run for
- * hours, and its capture is `unsupported`, so its body is never compared. */
-export function watchResponse(response: ServerResponse): Buffer[] {
-  const chunks: Buffer[] = [];
-  const keep = (chunk: unknown, encoding?: unknown): void => {
-    if (/^\s*text\/event-stream\b/i.test(String(response.getHeader("content-type") ?? ""))) return;
-    if (typeof chunk === "string") chunks.push(Buffer.from(chunk, (encoding as BufferEncoding) ?? "utf8"));
-    else if (chunk instanceof Uint8Array) chunks.push(Buffer.from(chunk));
-  };
-  const write = response.write.bind(response) as (...a: unknown[]) => boolean;
-  const end = response.end.bind(response) as (...a: unknown[]) => ServerResponse;
-  response.write = ((chunk: unknown, ...rest: unknown[]) => {
-    keep(chunk, rest[0]);
-    return write(chunk, ...rest);
-  }) as typeof response.write;
-  response.end = ((chunk?: unknown, ...rest: unknown[]) => {
-    if (typeof chunk !== "function") keep(chunk, rest[0]);
-    return end(chunk, ...rest);
-  }) as typeof response.end;
-  return chunks;
-}
 
 function routeName(request: ExpressRequest): string {
   const path = request.route?.path ? `${request.baseUrl ?? ""}${request.route.path}` : (request.originalUrl ?? request.url ?? "/").split("?")[0];

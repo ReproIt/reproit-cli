@@ -2045,10 +2045,18 @@ tools. Every command also has `--json`.
   opens. A copy without git needs `REPROIT_REVISION`.
 - **Throughput at saturation:** `examples/bench.sh` also loads each warm app
   at concurrency 24 and prints the median requests per second of both
-  modes. It is reported, not gated (decision 258). A Node.js app has one
+  modes (decision 258). With `SAT_GATE_PERCENT`, record mode may lower it
+  by at most that many percent: the median of the paired losses of the
+  rounds. `bench-fastify` sets 30 (decision 326). A Node.js app has one
   event loop, so work that record mode does on it lowers the peak more
   than the CPU per request shows. Redaction and the seal of the crash
   journal run on the journal thread, not on the event loop.
+- **Node.js record cost at saturation** (decision 326): the cost is CPU on
+  the event loop, with no blocking. The largest parts are the
+  `JSON.stringify` of the journal records, the effect hooks, and the async
+  hooks of `AsyncLocalStorage` for each promise on Node.js 22. Node.js 24
+  and later use `AsyncContextFrame`, which costs less. Hooks keep the
+  promises per operation low: one `then` for each recorded effect.
 - **CPU per request:** each change reports the CPU per request that `record`
   adds over `off`, in both SDKs. A change may add at most 25 us unless a
   decision gives the reason and the owner accepts it.
@@ -2529,7 +2537,9 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
     51). A host CLI cannot reach a MinIO that only Docker DNS names
     (trial 51).
   - Record mode lowered write throughput by 39% to 40% in the Node.js
-    trials (48, 52) and by 9% in the Axum trial (51).
+    trials (48, 52) and by 9% in the Axum trial (51). Decision 326 found
+    the cause (CPU on the event loop) and cut it a little. At sample 1.0
+    the loss at concurrency 16 is still 38% (Fastify) and 31% (Express).
 - Round 1 of release loop v3 (decision 321), open limits of the fixes:
   - The seed MongoDB group is 1,099 of its 1,000 lines after the release
     size pass (decision 312).

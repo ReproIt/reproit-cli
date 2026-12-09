@@ -8,6 +8,12 @@
 
 APP_PID=""
 CPU_GATE_US="${CPU_GATE_US:-150}"
+# Record mode may lower the throughput at SAT_CONCURRENCY by at most this
+# many percent (decision 326).
+SAT_GATE_PERCENT="${SAT_GATE_PERCENT:-30}"
+# The saturation load is the trial-shaped write, with no outbound call that
+# the load script serves on the same CPUs.
+SAT_ROUTE="${SAT_ROUTE:-orders}"
 # The gate is the steady-state cost of each request (bench.sh WARMUP). On
 # the DGX both modes still got cheaper up to 5,000 warm-up requests, and the
 # difference stayed flat from there to 20,000 (decision 209).

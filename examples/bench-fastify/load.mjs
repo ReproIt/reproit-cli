@@ -3,7 +3,10 @@
 // Prints the latency percentiles in milliseconds and the throughput in
 // requests per second as JSON, like bench.mjs.
 //
-//   PAYMENTS_PORT=P node load.mjs BASE_URL REQUESTS CONCURRENCY
+//   PAYMENTS_PORT=P [LOAD_ROUTE=orders] node load.mjs BASE_URL REQUESTS CONCURRENCY
+//
+// LOAD_ROUTE=orders sends the trial-shaped write `POST /orders` in place of
+// the checkout (decision 326).
 import http from "node:http";
 
 const [base, total = "4000", concurrency = "8"] = process.argv.slice(2);
@@ -21,20 +24,24 @@ const payments = http.createServer((request, response) => {
 });
 await new Promise((resolve) => payments.listen(Number(process.env.PAYMENTS_PORT), "127.0.0.1", resolve));
 
+const orders = process.env.LOAD_ROUTE === "orders";
+if (!orders && (process.env.LOAD_ROUTE ?? "") !== "") throw new Error("LOAD_ROUTE must be orders or empty");
 let sent = 0;
 const latencies = [];
 async function worker(id) {
   while (sent < requests) {
     const n = sent++;
     const started = performance.now();
-    const body = { item: 1 + (n % 2), quantity: 2, key: `order-${n}`, email: `buyer${id}@example.test` };
-    const response = await fetch(`${base}/checkout`, {
+    const body = orders
+      ? { item: 1 + (n % 1000) }
+      : { item: 1 + (n % 2), quantity: 2, key: `order-${n}`, email: `buyer${id}@example.test` };
+    const response = await fetch(`${base}/${orders ? "orders" : "checkout"}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
     await response.arrayBuffer();
-    if (response.status !== 200) throw new Error(`checkout gave ${response.status}`);
+    if (response.status !== (orders ? 201 : 200)) throw new Error(`${base} gave ${response.status}`);
     latencies.push(performance.now() - started);
   }
 }

@@ -9694,6 +9694,78 @@ for each.
       number stand-in in an outbound call does not match the recorded
       mask.
 
+326. **Record-mode throughput of Node.js apps: the cause, two fixes, and a
+    throughput gate.** Trials 41, 42, 44, 45, 47, 48, and 52 saw record mode
+    lower write throughput by 35% to 40%, and by half at 16 to 20 clients.
+    The CPU gate passed, at about 145 of 150 us.
+    - **Workload.** Copies of the Fastify and Express trial apps, with
+      Postgres and Redis, one write route (`POST /orders`). A 32-thread
+      x86_64 Linux host, Node.js 22.22.2, the app pinned to 8 hardware
+      threads and the load to 4 others, Postgres with `synchronous_commit =
+      off`. 5 interleaved rounds of 20,000 writes after 5,000 warmup writes,
+      at concurrency 1, 8, and 16. Modes: `off`, record with `sample = 0.0`
+      (s0), and record with `sample = 1.0`, the default (s1).
+    - **Cause.** CPU on the event loop. The main thread CPU per request
+      explains all of the lost throughput. There is no blocking and no
+      contention. The journal thread uses about 11 us per request on its own
+      core. At concurrency 16, main thread CPU per request: Fastify off 32
+      us, s0 46 us, s1 79 us. Express off 106 us, s0 127 us, s1 178 us. The
+      CPU gate measures at a moderate load, where the event loop has idle
+      time. At saturation each added microsecond is lost throughput.
+    - **Where the CPU goes** (instructions per request on the main thread,
+      `perf stat`, Fastify). Off 188,000, s1 401,000. In s1, the
+      `JSON.stringify` of the journal records costs about 76,000 (8 records,
+      about 1.55 KB per request), the effect hooks about 76,000, and
+      `finish` about 12,500. In `perf record` samples of s1, JSON is 11%, GC
+      6%, and promises with the async hooks 6%.
+    - **Node.js 22.** `AsyncLocalStorage` runs async hooks for each promise.
+      Record mode made 27 promises per request against 13 with capture off
+      (Fastify). Node.js 24 and 26 use `AsyncContextFrame`. There the s1
+      cost falls from +32 to +20 us (Fastify) and from +38 to +24 us
+      (Express).
+    - **Fix 1.** The Express middleware set own `push`, `write`, and `end`
+      methods on each request and response. Express replaces their
+      prototypes, so V8 took its slow path. The SDK now hooks the prototypes
+      of `IncomingMessage` and `ServerResponse` once, and a `WeakMap` finds
+      the state of a watched request. Express s1: 53,000 fewer instructions
+      per request.
+    - **Fix 2.** Fewer promises. The record path of `effect` is one `then`,
+      not an async function. The `pg` hook gives pg a callback, and the
+      `redis` hooks add no async wrapper. A pg-like client that returns a
+      promise and ignores the callback still works (`drift.test.ts`).
+      Promises per request fall to 18 (Fastify) and 16 (Express).
+      Instructions per s1 request: Fastify 404,000 to 385,000, Express
+      1,070,000 to 1,001,000.
+    - **Result** (requests/s and p95 at concurrency 16, medians, before and
+      after). Fastify off 26,129 and 25,437. s0 20,705 (1.48 ms) and 21,599
+      (1.41 ms). s1 15,585 (1.91 ms) and 15,715 (2.02 ms). Express off
+      10,248 and 10,253. s0 8,651 (2.95 ms) and 8,684 (2.93 ms). s1 6,876
+      (3.74 ms) and 7,071 (3.76 ms). The s1 loss at concurrency 16 goes from
+      40% to 38% (Fastify) and from 33% to 31% (Express). The fixes are real
+      but small. The cost is the sum of the capture work, not one defect.
+    - **Rejected.** A template for the small journal records: it halves
+      their encode cost but saves only about 0.7 us per request. No journal
+      for an operation that sampling skips: the journal is the crash
+      capture, so a crash in that operation would give no capture.
+    - **Gate.** `examples/bench.sh` gates the throughput at
+      `SAT_CONCURRENCY` when `SAT_GATE_PERCENT` is set: the median of the
+      paired losses of the rounds may be at most that many percent.
+      `bench-fastify` sets 30. On the same host (10 rounds, 4,000 requests,
+      load 7 to 10 from other work) it lost 21.6% before and 21.9% after, so
+      both pass. The gate was not run on the code before decision 258.
+      Decision 258 measured a 31% loss for that code in this bench, above
+      the limit. This app does not show the trial loss: its load script also
+      serves the two outbound calls of each request, so the load and the app
+      share the work. On that loaded host the CPU gate failed for both (265
+      and 308 us), so its numbers there do not count.
+    - **Open.** Record mode at sample 1.0 still costs about 38% of the peak
+      write throughput of a small Node.js app. The next steps are a cheaper
+      journal encoding and fewer allocations in the effect hooks. A gate app
+      with no outbound calls would show the trial loss.
+    - **Where.** `sdk-ts/src/middleware/begin.ts`, `express.ts`,
+      `sdk-ts/src/mode.ts`, `sdk-ts/src/hooks/pg.ts`, `redis.ts`, and
+      `examples/bench.sh`.
+
 327. **A capture is on disk once it is made, and a request is in the journal
     once it arrives.** Trial 51 (Axum, sqlx, MySQL, Redis) lost two
     captures. An OOM kill under 100 concurrent 200 KB requests at a 32 MiB
