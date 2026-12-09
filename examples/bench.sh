@@ -150,7 +150,8 @@ for round in $(seq 1 "$ROUNDS"); do
     used="$(( $(cpu_ms "$APP_PID") - before ))"
     sat="{}"
     if (( SAT_CONCURRENCY > 0 )); then
-      sat="$(node "$LOAD" "http://127.0.0.1:$PORT" "$REQUESTS" "$SAT_CONCURRENCY" 0 |
+      sat="$(LOAD_ROUTE="${SAT_ROUTE:-}" node "$LOAD" "http://127.0.0.1:$PORT" "$REQUESTS" \
+        "$SAT_CONCURRENCY" 0 |
         jq -c "{sat_rps: .rps, sat_p99: .p99}")"
     fi
     stop_app
