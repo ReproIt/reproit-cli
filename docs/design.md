@@ -54,13 +54,19 @@ happens on its own.
 |---|---|
 | `reproit init` | Adds the SDK to the code, writes `reproit.toml`, makes the seal key, tests the sink, and runs the coverage check. Prints the secrets to set on the server. `--check` runs only the check and writes nothing. `--rotate-key` makes a new seal key. |
 | `reproit bugs` | Lists failure groups, newest first, with counts and routes. `--captures` lists captures. `--label` selects failures or successes. |
-| `reproit fix <id>` | Pulls a capture, replays it, and prints the verdict with the differences from the closest successes. Run it again after each edit. |
+| `reproit <id>` | Pulls a capture, replays it, and prints the verdict with the differences from the closest successes. Run it again after each edit. |
 | `reproit keep <id>` | Replays, shrinks, masks, and scans a capture, prints the stored fields for review, and writes the check to `reproit/kept/`. |
 | `reproit check` | Runs the kept checks. Used in CI. |
 | `reproit remove` | Deletes a capture, a kept check (`--reason`), or every capture of one person (`--subject`). |
 
 `reproit mcp` serves the same actions to agents (see "Agent tools").
-`fix`, `keep`, and `check` take `--no-build` and `--json`.
+`<id>`, `keep`, and `check` take `--no-build` and `--json`.
+
+The replay command is the capture ID itself (decision 344). There is no
+`fix` command and no alias. A capture ID is `f-` or `s-`, then the capture
+time in milliseconds and more digits and hex characters. Every ID starts
+with one letter, a dash, and a digit, and no command name holds a dash, so
+an ID never equals a command name. The CLI refuses an ID of another form.
 
 A reader that closes stdout early, as `reproit bugs | head` does, ends
 no command with an error (decision 324). The lines after that are dropped,
@@ -78,7 +84,7 @@ its reason:
 - `bugs` lists the other captures. It prints one line on stderr for each
   object that cannot be read, with the reason and the exact `reproit remove
   <id>` command, and exits with code 2. The JSON on stdout keeps its shape.
-- `fix <id>` and `keep <id>` of such an object fail with the same line.
+- `<id>` and `keep <id>` of such an object fail with the same line.
 - `check` runs the other checks. Each one that cannot be read gets its
   line and counts as a check that could not run (exit code 2).
 - `remove <id>` deletes the object by its ID without reading it as a
@@ -2437,17 +2443,47 @@ All limits are explicit and tested at the boundary.
   `host.docker.internal`.
 - A signal sent to a PID 1 process that has no handler is ignored.
 
+## Market order
+
+The order of languages and frameworks (decision 345):
+
+1. **TypeScript first.** Its gaps close before any new language, in this
+   order: Express 4, the default Prisma client (not only
+   `@prisma/adapter-pg`), NestJS on Express and on Fastify (tests and a doc
+   page), Mongoose, axios, and Hono. Each one gets `compat.json` entries,
+   real round-trip and seeded tests, and stays inside the adapter budget.
+2. **Python next, FastAPI first,** after the first TypeScript users. Only
+   the design note below exists now.
+3. **Rust stays at Axum and `tower`.** It keeps working, and it gets no new
+   frameworks.
+4. **.NET and Spring are later** (see "Backlog").
+
+### Python SDK (design note)
+
+The Python SDK is a thin layer over the Rust engine through PyO3, as the
+Node.js SDK uses the engine through N-API. The engine keeps the journal,
+redaction, sampling, sealing, the sink, and the replay channel. The Python
+part has only the hooks of the framework and the drivers, and the shape of
+each library result in replay. FastAPI (ASGI) is the first server. No code
+exists yet.
+
 ## Cloud and business model
 
-The SDKs and the CLI are free and open source. Captures go to the team's own
-storage, and replay runs in its CI and on developer machines, so Repro It
-never holds user builds or data in the free product.
+Hosted storage is the default, as in Sentry (decision 346).
 
-The paid product is Cloud, built later in the private Cloud repository:
-team triage (grouping, priority, assignment), a pull request bot that posts
-`check` results, and hosted agent fix attempts billed by use. `login` and a
-Cloud sink come with it. Today `[sink] url` with a Cloud scheme fails with a
-clear error.
+- `reproit init` connects to hosted Repro It storage by default. A free
+  tier has limits on volume and retention, and paid plans go above them.
+  The team's own bucket stays an option.
+- Captures stay masked, and they are sealed with the customer's key before
+  the upload, so the hosted service stores data that it cannot read. A
+  hosted agent fix needs the customer to turn it on and to give the key to
+  that feature only.
+- A minimal hosted sink is a launch requirement: upload, object storage,
+  API keys, `reproit login`, and list and pull for `bugs` and `<id>`.
+  Triage, the pull request bot, and agent fixes come later.
+- This repository holds the client and the client and server contract
+  ("Hosted storage contract"). The service is built in the private Cloud
+  repository.
 
 Long-term direction: Repro It is a verification company. It uses production
 behavior as evidence that a change is safe. The scope of a change grows in
@@ -2702,9 +2738,13 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   hooks (about 18 us each).
 - The forced parse of each crypto journal record (about 9.6 us per request).
 - Replay across platforms for SigV4-signed calls.
-- Express 4.
-- Test `axios`, `node-fetch`, and `got` through the hooked `http` module,
-  then list them as hooked.
+- The TypeScript gaps in the order of "Market order": Express 4, the
+  default Prisma client, NestJS on Express and on Fastify, Mongoose, axios,
+  and Hono. Then test `node-fetch` and `got` through the hooked `http`
+  module, and list them as hooked.
+- The hosted storage contract in this file, and the `reproit login` client
+  (decision 346).
+- .NET and Spring SDKs, after Python (decision 345).
 - Run `.github/workflows/compat.yml` on GitHub.
 - A field rule value of 4 or more characters is also replaced inside other
   words (`Will` in `Willow`).

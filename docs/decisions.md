@@ -10454,3 +10454,38 @@ for each.
     no more to cut without a change of behavior. The owner raised the hard
     ceiling to 26,000 lines and set the rule: feature work runs no size
     pass, and one size pass runs at release. The other limits stay.
+344. **The replay command is `reproit <id>`.** The owner approved a change
+    to the six commands: `init`, `bugs`, `<id>`, `keep`, `check`, and
+    `remove`. `fix` goes, with no alias.
+    - A capture ID can never equal a command name. The ID format makes it
+      sure: `f-` or `s-`, then digits (the capture time). Every ID has a
+      dash after its first letter and a digit after the dash, and no
+      command name has a dash. The CLI refuses an ID of another form, and
+      a test holds it.
+    - The CLI, the MCP tool names, the README, setup.txt, the trial
+      prompt (only where it names `fix`), and every test and document
+      change with the code. This is built after the any-system goal.
+345. **Market order: TypeScript first.** Its gaps close before any new
+    language: Express 4, the default Prisma client, NestJS on Express and
+    on Fastify (tests and a doc page), Mongoose, axios, and Hono. Each one
+    gets `compat.json` entries, real round-trip and seeded tests, and stays
+    inside the adapter budget. Python (FastAPI first) is the next SDK,
+    after the first TypeScript users: a thin SDK over the Rust engine
+    through PyO3, as the Node.js SDK uses N-API. Only its design note is
+    written now. Rust stays at Axum and `tower` with no new frameworks.
+    .NET and Spring are later, in the backlog only.
+346. **Hosted storage is the default, as in Sentry.** `reproit init`
+    connects to hosted Repro It storage by default, with a free tier
+    limited by volume and retention, and paid plans above it. The team's
+    own bucket stays an option.
+    - Privacy does not change: captures are masked and sealed with the
+      customer's key before the upload, so the hosted service stores data
+      that it cannot read. A hosted agent fix needs the customer to turn it
+      on and to give the key to that feature only.
+    - A minimal hosted sink is a launch requirement: upload, object
+      storage, API keys, `reproit login`, and list and pull for `bugs` and
+      `<id>`. Triage, the pull request bot, and agent fixes come later.
+    - This repository gets the client and server contract in
+      docs/design.md (endpoints, auth, limits, errors, retention, and
+      deletion with `remove --subject`). The service itself is a separate
+      goal in the Cloud repository.
