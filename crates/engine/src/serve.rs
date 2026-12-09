@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use reproit_record::encode::to_canonical;
-use reproit_record::limits::{FRAME_BYTES, SEEDED_ROWS};
+use reproit_record::limits::{CHILD_OPERATIONS, FRAME_BYTES, PREFIX_OPERATIONS, SEEDED_ROWS};
 use reproit_record::{Call, Input, Operation, OperationId, Outcome};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -316,9 +316,15 @@ struct Divergences {
     kept: Vec<Divergence>,
     /// A database or cache call had no recording: seeded replay can still prove the fix.
     at_state: bool,
+    /// The first of each operation, which seeded replay reads, and if one did not fit
+    /// (decision 333): a retry in many prefix operations must not hide the target.
+    firsts: Vec<Divergence>,
+    firsts_cut: bool,
 }
 
 const KEPT_DIVERGENCES: usize = 16;
+/// More than a capture holds: the startup, the prefix, the children, and the target.
+const KEPT_OPERATIONS: usize = PREFIX_OPERATIONS + CHILD_OPERATIONS + 2;
 
 impl ReplayServer {
     pub fn bind(path: &Path, token: String, matcher: Matcher) -> Result<ReplayServer, ServeError> {
@@ -362,11 +368,11 @@ impl ReplayServer {
         Some(found.unwrap_or_else(|| Divergence::text("a call had no recording")))
     }
 
-    /// Every call without a recording, in order, or `None` when there were
-    /// too many to keep.
+    /// The first call without a recording of each operation, in order, or
+    /// `None` when there were too many operations to keep.
     pub fn divergences(&self) -> Option<Vec<Divergence>> {
         let divergences = self.shared.divergences.lock().ok()?;
-        (divergences.kept.len() == divergences.count).then(|| divergences.kept.clone())
+        (!divergences.firsts_cut).then(|| divergences.firsts.clone())
     }
 
     /// The call where the recording of the crash target ended (decision 266).
@@ -466,8 +472,19 @@ fn answer(shared: &Shared, id: u64, operation: &OperationId, call: &Call) -> Cli
     if !ended && let Ok(mut divergences) = shared.divergences.lock() {
         divergences.count += 1;
         divergences.at_state |= call.statement().is_some();
+        let divergence = Divergence::at(reason.clone(), operation, call, None);
+        let of = |d: &Divergence| {
+            d.unrecorded
+                .as_ref()
+                .is_some_and(|u| u.operation == *operation)
+        };
+        if !divergences.firsts.iter().any(of) {
+            divergences.firsts_cut |= divergences.firsts.len() >= KEPT_OPERATIONS;
+            if !divergences.firsts_cut {
+                divergences.firsts.push(divergence.clone());
+            }
+        }
         if divergences.kept.len() < KEPT_DIVERGENCES {
-            let divergence = Divergence::at(reason.clone(), operation, call, None);
             divergences.kept.push(divergence);
         }
     }
@@ -818,6 +835,44 @@ mod tests {
         assert_eq!(unrecorded.operation, target.id);
         assert_eq!(unrecorded.call.summary(), "database SELECT 1 []");
         assert!(server.diverged_at_state());
+    }
+
+    /// Decision 333: in seeded replay a retry made 20 prefix operations
+    /// diverge, more than `KEPT_DIVERGENCES`. The first of each operation is
+    /// still kept, so the target's own end decides, not the first prefix one.
+    #[test]
+    fn the_first_divergence_of_each_operation_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        let server = ReplayServer::bind(
+            &dir.path().join("r.sock"),
+            "t".into(),
+            Matcher::new(&capture),
+        )
+        .unwrap();
+        let random = Call::Random {
+            bytes: 12,
+            api: Some("ObjectId".into()),
+        };
+        for n in 0..20 {
+            let operation = OperationId::try_from(format!("p{n}")).unwrap();
+            answer(&server.shared, 0, &operation, &random);
+            answer(&server.shared, 0, &operation, &random);
+        }
+        answer(&server.shared, 0, &capture.target.id, &random);
+        assert_eq!(server.divergence_count(), 41);
+        let firsts = server.divergences().unwrap();
+        assert_eq!(firsts.len(), 21);
+        let last = firsts.last().and_then(|d| d.unrecorded.as_ref()).unwrap();
+        assert_eq!(last.operation, capture.target.id);
+        for n in 20..=KEPT_OPERATIONS {
+            let operation = OperationId::try_from(format!("p{n}")).unwrap();
+            answer(&server.shared, 0, &operation, &random);
+        }
+        assert!(
+            server.divergences().is_none(),
+            "too many operations to keep"
+        );
     }
 
     /// A and B read, then write, as in a recorded race: A read (1), B read

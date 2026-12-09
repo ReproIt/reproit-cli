@@ -8,10 +8,12 @@
 // the documents that it returns as an answer (decision 268). The seeded
 // parts are Unix only. The fixtures take this run's database name prefix
 // as their second argument.
+// A memory pressure capture cut after a transaction replays to its cut
+// (decision 333), also with mongodb 6 in the compat run.
 // Needs `cargo build -p reproit-cli` and `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer as createHttpServer } from "node:http";
 import { dirname, join } from "node:path";
@@ -23,8 +25,8 @@ import { BSON, Binary, Decimal128, Double, Int32, Long, MaxKey, MongoClient, Obj
 import { fromJson, install, toJson } from "../src/hooks/mongodb.ts";
 import { localSink, readCapture } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { projectWithApp } from "./project.ts";
-import { CLI_SEEDED_SKIP, serversMissing, startServer, type TestServer } from "./servers.ts";
+import { killApp, projectWithApp } from "./project.ts";
+import { CLI_SEEDED_SKIP, MONGO_RS_SKIP, serversMissing, startMongoReplicaSet, startServer, type TestServer } from "./servers.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
@@ -466,6 +468,67 @@ void test("mongodb: an answer must keep the BSON types that the capture holds", 
     assert.equal(checked.status, 0, checked.out);
     assert.match(checked.out, /fixed \(seeded, 1 answered call/, checked.out);
   });
+});
+
+// Trial 55 (decision 333): with mongodb 6, the driver starts a transaction
+// when it sends the first command. Replay sent none, so the driver skipped
+// the recorded `commitTransaction`, and the partner call after the cut
+// diverged as unrecorded. The request waits after the commit while `hold`
+// exists, and a memory pressure report cuts it there.
+void test("mongodb: a memory pressure capture cut after a transaction replays to its cut", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async () => {
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const replicaSet = await startMongoReplicaSet();
+  const dir = projectWithApp(["mongodb"]);
+  const app = join(dir, "test", "fixtures", "held-mongo.ts").replaceAll("\\", "/");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
+  const group = join(dir, "cgroup");
+  mkdirSync(group);
+  const limit = 512 * 1024 * 1024;
+  writeFileSync(join(group, "memory.max"), `${limit}\n`);
+  writeFileSync(join(group, "memory.current"), "0\n");
+  writeFileSync(join(dir, "hold"), "");
+  const db = `held_${Date.now()}`;
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_MEMORY_CGROUP: group,
+    MONGO_URL: replicaSet.url, MONGO_DB: db, PARTNER_URL: "http://127.0.0.1:9" };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  const client = new MongoClient(replicaSet.url);
+  const requests = new AbortController();
+  let id = "";
+  try {
+    const port = await listen.port(child);
+    for (let attempt = 0; !(await fetch(`http://127.0.0.1:${port}/ready`).catch(() => null))?.ok; attempt += 1) {
+      assert.ok(attempt < 300, "the app does not serve");
+      await pause(100);
+    }
+    const body = JSON.stringify({ name: "Ann" });
+    void fetch(`http://127.0.0.1:${port}/customers`, { method: "POST", body, headers: { "content-type": "application/json" }, signal: requests.signal })
+      .catch(() => undefined);
+    for (let attempt = 0; (await client.db(db).collection("customers").countDocuments()) === 0; attempt += 1) {
+      assert.ok(attempt < 300, "the transaction did not commit");
+      await pause(100);
+    }
+    writeFileSync(join(group, "memory.current"), `${limit - 1024}\n`);
+    for (let attempt = 0; !id; attempt += 1) {
+      assert.ok(attempt < 300, "no memory pressure capture");
+      await pause(100);
+      const captures = (await stored(dir, 1)) as (Capture & { crash?: unknown })[];
+      id = captures.find((capture) => capture.crash)?.id ?? "";
+    }
+  } finally {
+    requests.abort();
+    await killApp(child, "SIGKILL");
+    await client.close();
+    replicaSet.close();
+  }
+  rmSync(join(dir, "hold"));
+  const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
+  const found = JSON.parse(fixed.stdout || "{}") as Partial<Verdict>;
+  assert.equal(found.verdict, "still_fails", fixed.stdout + fixed.stderr);
+  assert.match(found.detail ?? "", /the recording ends before env PARTNER_URL/);
+  writeFileSync(join(dir, "fixed"), "");
+  const kept = reproit(dir, "keep", id, "--expect", "503", "--no-sandbox");
+  assert.ok(kept.status === 0 && kept.stdout.includes("fixed (expected failure: status 503"), kept.stdout + kept.stderr);
 });
 
 // The value form needs the driver's BSON classes, which install finds. The
