@@ -126,7 +126,10 @@ pub(super) fn reach(server: &str, address: &Address) -> Result<(), CliError> {
         #[cfg(unix)]
         Address::Unix(path) => (path.display().to_string(), UnixStream::connect(path).err()),
         #[cfg(not(unix))]
-        Address::Unix(path) => (format!("{path:?}"), Some(ErrorKind::Unsupported.into())),
+        Address::Unix(path) => (
+            path.display().to_string(),
+            Some(ErrorKind::Unsupported.into()),
+        ),
         Address::Tcp(at) => (at.clone(), tcp(at).err()),
     };
     let Some(error) = error else { return Ok(()) };
