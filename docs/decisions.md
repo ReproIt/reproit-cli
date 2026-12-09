@@ -9997,3 +9997,69 @@ for each.
       install test passed on strix, the DGX (glibc and musl each), Windows,
       and the Mac. setup.txt and the global CLI on the trial machine name
       this build.
+333. **A crash capture cut in a MongoDB request replays to its cut (trial
+    55).** Trial 55 (Express 5, mongodb 6.19, Redis, a partner POST) had a
+    memory pressure capture and an OOM capture of `POST /customers` that
+    `fix` could not replay to `still_fails`, so `keep` refused both. Both
+    were reproduced on strix with a copy of the app shape (a transaction
+    with an insert and a find, then a partner POST), 32 writers, a memory
+    pressure report or a `SIGKILL`, and a real replica set.
+    - **Case 1: the driver skipped the recorded commit.** mongodb 6 starts
+      a transaction when the connection sends its first command
+      (`applySession` moves it from STARTING to IN_PROGRESS). mongodb 7
+      does it at the reply, which decision 328 replays. Replay sends no
+      command, so with mongodb 6 the transaction stayed at its start, and
+      the driver ended it with no `commitTransaction`. The recorded commit
+      was never used, so the target was not past its last effect, and the
+      partner POST diverged as `unrecorded http call`. Now the hook runs
+      the driver's own `applySession` on each served command, as the
+      connection did. With mongodb 6, each capture of the reproduction
+      that ended before the POST gave this divergence. Now it gives
+      `still_fails`.
+    - **Case 2: prefix retries decided the verdict.** Seeded replay runs
+      the overlapping prefix operations live. Their transactions conflict
+      on the seeded server, so the driver retries them: mongodb 6 runs the
+      callback again and draws a new ObjectId, mongodb 7 draws a
+      `Math.random` backoff. Each retry diverges and ends its prefix
+      operation, as it should. But the replay server kept only 16
+      divergences, and with more it gave no list, so `seeded_end` took the
+      first divergence (a prefix one) as the verdict. The target had
+      reached its cut. Now the server also keeps the first divergence of
+      each operation, up to the operations that a capture can hold, and
+      `seeded_end` reads that list. A prefix divergence only ends its
+      operation, and the target's own end decides. More operations than a
+      capture holds still give no list, and the first divergence decides,
+      as before.
+    - **An env read past the cut.** The trial app reads `PARTNER_URL` just
+      before the POST. A new env read that no operation recorded diverged
+      also past the end of a crash target. Now it is the crash there, as
+      any call that replay cannot serve (decision 266). Before the end it
+      still diverges.
+    - **Not changed.** A new call before the cut still diverges. An answer
+      never fills in a call past the cut. A fix that ends before the cut
+      has the usual verdict: in the test, a 503 after the commit is kept
+      with `keep --expect 503`. No verdict becomes `fixed` that did not
+      before.
+    - **Rejected.** A rule for MongoDB transactions in the matcher, more
+      kept divergences, and a retry of seeded runs: each hides the cause.
+    - **Limits of the reproduction.** The trial 55 OOM capture held a
+      pending `commitTransaction` (a `missing` end), and its divergence
+      named another operation in each run (`h587`, then `h586`). The
+      captures of the reproduction ended before the commit. The flaw in
+      `seeded_end` does not depend on where the target ends, so it applies
+      to both. The 128 MiB Docker OOM was not run again: a `SIGKILL` under
+      load gives the same `crashed` capture.
+    - **Measured.** The reproduction (32 writers, one capture per round,
+      memory pressure and `SIGKILL` rounds) gave `diverged` in the first
+      round of each kind with mongodb 6, and in 2 of 46 memory pressure
+      rounds with mongodb 7. After the fix, 30 of 30 rounds with each of
+      mongodb 6 and mongodb 7 gave `still_fails`. It stays out of the suite, because where a
+      request is cut is random.
+    - **Tests.** `mongodb: a memory pressure capture cut after a
+      transaction replays to its cut` in `sdk-ts/test/mongodb.test.ts`
+      (fixture `held-mongo.ts`): the request waits after the commit, a
+      memory pressure report cuts it there, `fix` gives `still_fails`, and
+      a 503 fix is kept. The compat run tests it with mongodb 6.19, where
+      it fails before this decision. Unit tests:
+      `the_first_divergence_of_each_operation_is_kept` (serve) and the env
+      read in `a_crash_target_ends_where_its_recording_ends` (matcher).

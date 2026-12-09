@@ -603,6 +603,16 @@ fn a_crash_target_ends_where_its_recording_ends() {
     assert!(ended(&matcher));
     let at = matcher.ended();
     assert_eq!(at, Some((&target, "http GET http://partner.test/ok")));
+    // A new env read is the crash too, past the end only (decision 333).
+    let partner_url = Call::Env {
+        name: "PARTNER_URL".into(),
+    };
+    let mut matcher = Matcher::new(&capture);
+    assert!(matcher.answer(&target, &partner_url).is_err());
+    assert!(!ended(&matcher));
+    assert!(matcher.answer(&target, &query(1)).is_ok());
+    assert!(matcher.answer(&target, &partner_url).is_err());
+    assert_eq!(matcher.ended(), Some((&target, "env PARTNER_URL")));
     // Seeded replay runs the query live, which uses its recording.
     let mut matcher = Matcher::new(&capture);
     matcher.seeded = true;

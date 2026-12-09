@@ -117,9 +117,11 @@ let Sequence: new (...args: never[]) => { documents: unknown[] };
 // A host of the driver. A host that ends in `.sock` is a Unix socket path,
 // percent-encoded.
 let HostAddress: new (host: string) => unknown;
-// The driver's reply class, and its step that moves a session's transaction
-// state from a reply (STARTING to IN_PROGRESS), which a connection takes.
+// The driver's reply class, and the two steps of a connection on a session:
+// at the send (mongodb 6 moves a transaction from STARTING to IN_PROGRESS
+// there) and at the reply (mongodb 7 moves it there).
 let Response: { make: (bytes: Uint8Array) => unknown; empty: unknown };
+let applySession: (session: unknown, command: Doc, options: Doc) => unknown;
 let updateSession: (session: unknown, reply: unknown) => void;
 
 function number(value: number): unknown {
@@ -278,12 +280,16 @@ function watch(operation: Operation): Seen {
   return seen;
 }
 
-/** Replay: the recorded reply moves the session as the connection did in
- * production. Else a transaction stays at its start, so the driver skips the
- * `abortTransaction` or `commitTransaction` that production sent, and its
- * retry draws a random number that was never recorded (trial 47). */
+/** Replay: the send and the recorded reply move the session as the
+ * connection did in production. Else a transaction stays at its start, so the
+ * driver skips the `abortTransaction` or `commitTransaction` that production
+ * sent: its retry draws a random number that was never recorded (trial 47),
+ * or the next call is past the recording (trial 55, mongodb 6). */
 function toSession(operation: Operation, reply: unknown): void {
-  if (operation.session) updateSession(operation.session, reply ? Response.make(bsonBytes(reply)) : Response.empty);
+  if (!operation.session) return;
+  // Driver work, as at the send: mongodb 7 reads the clock there.
+  quietly(() => applySession(operation.session, { [operation.commandName ?? "command"]: 1 }, {}));
+  updateSession(operation.session, reply ? Response.make(bsonBytes(reply)) : Response.empty);
 }
 
 /** Replay: the recorded reply through the operation's own handlers. */
@@ -459,11 +465,13 @@ export function install(require: NodeJS.Require): void {
   const hostAddress = part("./utils.js").HostAddress;
   const response = part("./cmap/wire_protocol/responses.js").MongoDBResponse as typeof Response | undefined;
   const update = part("./sessions.js").updateSessionFromResponse;
+  const apply = part("./sessions.js").applySession;
   const shape = {
     DocumentSequence: sequence,
     HostAddress: hostAddress,
     "MongoDBResponse.make": response?.make,
     updateSessionFromResponse: update,
+    applySession: apply,
     executeOperation: execute.executeOperation,
     autoConnect: execute.autoConnect,
     "AbstractOperation.prototype.handleOk": operation.handleOk,
@@ -480,6 +488,7 @@ export function install(require: NodeJS.Require): void {
   Sequence = sequence as typeof Sequence;
   HostAddress = hostAddress as typeof HostAddress;
   Response = response as typeof Response;
+  applySession = apply as typeof applySession;
   updateSession = update as typeof updateSession;
   execute.executeOperation = hookedExecute(execute.executeOperation as Execute);
   hookConnections(client, execute, session, pool);

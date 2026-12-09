@@ -207,19 +207,15 @@ impl Matcher {
                 let first = reads.next().map(|s| s.effect.result());
                 let agree = first.filter(|f| reads.all(|s| s.effect.result() == *f));
                 let value = agree.map(|v| (u32::MAX, v.clone()));
-                value.ok_or_else(|| call.summary())
+                // Past the end of a crash target, a new read is the crash too (333).
+                value.ok_or_else(|| reach(crash, past, call))
             }
             // Past the last recorded effect of a crash target with no call
             // without an end, a call that replay cannot serve, also with an answer, is
             // the crash (decision 266). Seeded replay runs a seeded call.
             None => {
                 let seeds = !self.seeded && call.runs_seeded();
-                if let Some(CrashPoint::After { reached }) = crash.map(|c| &mut c.point)
-                    && (reached.is_some() || (past && !seeds))
-                {
-                    reached.get_or_insert_with(|| call.summary());
-                }
-                Err(call.summary() + &nearest_difference(call, slots))
+                Err(reach(crash, past && !seeds, call) + &nearest_difference(call, slots))
             }
         }
     }
@@ -255,6 +251,17 @@ impl Matcher {
             slot.used = true;
         }
     }
+}
+
+/// A call that replay cannot serve, past the last effect of a crash target
+/// with no call without an end, is the crash (decision 266).
+fn reach(crash: Option<&mut CrashTarget>, past: bool, call: &Call) -> String {
+    if let Some(CrashPoint::After { reached }) = crash.map(|c| &mut c.point)
+        && (reached.is_some() || past)
+    {
+        reached.get_or_insert_with(|| call.summary());
+    }
+    call.summary()
 }
 
 /// The `draw`-th new startup draw: the same bytes in each replay of one

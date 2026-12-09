@@ -1443,10 +1443,11 @@ None needs privileges. If the sandbox cannot start, the command fails.
   response timeout (decision 265), a `fetch` signal, and the `http.request`
   timeout. A fix that changes the call runs seeded
   replay.
-- The MongoDB hook of Node.js gives each recorded reply also to the
-  session of the driver, as a live reply does. So the transaction state
-  moves on, the driver sends the recorded `abortTransaction` or
-  `commitTransaction`, and replay reaches it (decision 328).
+- The MongoDB hook of Node.js gives each served command to the session of
+  the driver as the connection does: at the send (`applySession`, where
+  mongodb 6 starts a transaction) and at the reply. So the transaction
+  state moves on, the driver sends the recorded `abortTransaction` or
+  `commitTransaction`, and replay reaches it (decisions 328 and 333).
 - A crash target whose headers name a body length, and whose recording
   holds no byte of the body, ended before the body came (an OOM kill
   under load). Replay sends the headers with the recorded length and no
@@ -1473,6 +1474,12 @@ None needs privileges. If the sandbox cannot start, the command fails.
   - Strict replay leaves a database or cache call after that point to
     seeded replay. Seeded replay runs it live, and a live call uses up its
     recording.
+  - A new env read that no operation recorded is the crash after that
+    point too, and diverges before it (decision 333).
+  - In seeded replay, a prefix operation that diverges ends only itself,
+    also when many do (a transaction retry on the seeded server). The
+    server keeps the first divergence of each operation, and the target's
+    own end decides (decision 333).
   - In seeded replay, a MongoDB call of a capture that holds no MongoDB
     call comes from the recording, because no MongoDB starts.
 - An operation at the effect limit replays up to its cut (decision 306).
