@@ -2026,8 +2026,11 @@ tools. Every command also has `--json`.
 - **Node.js CPU gate:** `examples/bench.sh bench-fastify`, a Fastify checkout
   with Postgres, Redis, and two outbound HTTP calls per request at sample
   1.0. `record` may add at most 150 us of CPU per request over `off`: the
-  median of the paired round differences, after 5,000 warmup requests,
-  where both modes reach their steady state (decision 209).
+  median of the paired round differences of 30 rounds, after 5,000
+  warmup requests, where both modes reach their steady state (decisions
+  209 and 330). After each round, `POST /orders` (the write of the trial
+  apps) at concurrency 24 may lose at most 30% of the peak of `off`
+  (decision 326).
 - **Log lines:** each change to log masking reports the CPU per log line
   (decision 257). The DGX, Node.js v24.11.1, a release addon, pino to a
   stream that drops the bytes, 200,000 lines after 20,000 warmup lines,

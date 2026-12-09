@@ -9944,3 +9944,50 @@ for each.
       again, and forms that clippy rejects (`obfuscated_if_else`,
       `field_reassign_with_default`). The forms that decisions 261, 273,
       298, and 307 rejected stay rejected.
+
+330. **Release checks of the hardened rewrite, and a 30-round CPU gate.**
+    The checks ran once on the final source, after decisions 324 to 329.
+    - **Linux (the DGX).** At `dfa1796`: Rust 724 passed, 0 failed, with
+      `cargo fmt --check` and `clippy -D warnings` clean. Node.js v24.11.1
+      at `eff6bb2`: 184 of 184. Later commits changed one Rust test only
+      (`crash_pending`), which passed 5 of 5 runs there.
+    - **macOS.** Rust at `dfa1796`: 721 passed and 2 failed. The version
+      test saw a `-dirty` build id because a parallel `build:native` shared
+      the target folder, and passed alone. `crash_pending` failed once,
+      because the BEGIN record of a pending call comes from a disk thread
+      tick. Its cut now finds that record, and it passed 20 of 20 runs.
+      Node.js at `a985ac2`: 184 of 184.
+    - **Windows.** Rust at `dfa1796`: 699 passed, 0 failed. Node.js at
+      `eff6bb2`: 120 passed, 0 failed, 46 skipped.
+    - **crash.sh.** 6 of 6 checks for `todo-axum` and for `todo-express`,
+      on the Mac.
+    - **p99 gate.** `todo-axum` on the Mac, 30 rounds: record mode adds
+      4.12% (240 us) to the median p99, against 5%.
+    - **Node.js CPU gate.** The DGX, Node.js v24.11.1, 30 rounds: record
+      mode adds 140 us of CPU per request (gate 150), and loses 22.1% of
+      the peak of `POST /orders` at concurrency 24 (gate 30%).
+    - **Why 30 rounds.** With 10 rounds, the gate gave 157 and 158 us for
+      the final source, 135 and 145 us for `cc1374d`, 138 us for `c7cd947`,
+      and 152 us for `dfa1796`. The rounds of one run go from 122 to
+      180 us. CPU profiles of one round of each source show the same cost:
+      the SDK's own time is 625 ms at `cc1374d` and 633 ms at the end, and
+      no function moved. So there is no regression, and a 10-round median
+      can fall on either side of the limit. The default is now 30 rounds,
+      as for the p99 gate. The limit did not change.
+    - **The saturation load measured Postgres and the load script.** The
+      orders load of decision 326 used `fetch`, and each update waited for
+      the WAL flush. Both modes peaked at about 7,600 requests per second
+      on strix, so record mode lost only 4.6% there. The load now uses
+      `node:http` with keep-alive, and the bench app sets
+      `synchronous_commit` off. The peak of `off` is about 22,000, and
+      record mode loses 36% on strix (Node.js 24.12, x86_64) and 22% to
+      31% on the DGX, as the trials saw. The old SDK (`cc1374d`) loses the
+      same there (36.6% on strix), so the cost is not new.
+    - **Limit.** On strix the saturation gate fails at 36%. The cost is
+      main-thread CPU per request: journal JSON, the effect hooks, and the
+      promise work of `AsyncLocalStorage`, which decision 326 measured and
+      reduced. The gate counts on the DGX, where the design gate always
+      ran.
+    - **Size.** Core is 24,899 of 25,000. `node scripts/size.mjs` still
+      exits 1 for the seed MongoDB group, 1,099 of its 1,000 lines, as at
+      `cc1374d`. It stays in the backlog (decisions 312 and 323).

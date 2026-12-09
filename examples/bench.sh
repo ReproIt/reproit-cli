@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The record-mode overhead benchmark of the reference scenario. It runs the
-# same load against the app in off mode and in record mode, in 10
+# same load against the app in off mode and in record mode, in 30
 # interleaved rounds by default, and gates on the median p99 of each mode.
+# With 10 rounds the median moved from 135 to 158 us of added CPU between
+# runs of one source, so a gate at 150 us gave either result (decision 330).
 #
 #   examples/bench.sh todo-axum|todo-express|bench-fastify [ROUNDS] [REQUESTS] [CONCURRENCY] [RATE]
 #
@@ -38,7 +40,7 @@
 set -euo pipefail
 
 APP="${1:?usage: bench.sh todo-axum|todo-express|bench-fastify [ROUNDS] [REQUESTS] [CONCURRENCY]}"
-ROUNDS="${2:-10}"
+ROUNDS="${2:-30}"
 REQUESTS="${3:-4000}"
 CONCURRENCY="${4:-8}"
 RATE="${5:-0}"
