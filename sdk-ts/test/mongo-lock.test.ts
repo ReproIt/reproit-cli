@@ -34,11 +34,11 @@ const HELD_MS = 60_000;
 const SEALED = '{"sealed_crash":';
 const DB = `rt_${randomBytes(4).toString("hex")}`;
 
-let server: { url: string; close: () => void } | undefined;
+let server: { url: string; close: () => Promise<void> } | undefined;
 
 before(async () => {
   if (MONGO_RS_SKIP) return;
-  server = await startMongoReplicaSet();
+  server = await startMongoReplicaSet([DB]);
   const client = new MongoClient(server.url);
   try {
     await client.db(DB).collection<{ _id: number; name: string }>("customers").insertOne({ _id: 1, name: "Ann" });

@@ -273,16 +273,35 @@ export async function startServer(kind: Kind): Promise<TestServer> {
   }
 }
 
-/** Why the tests that need a MongoDB replica set cannot run here, or false. */
-export const MONGO_RS_SKIP = !hasDocker() && "Docker is absent, so these tests have no MongoDB replica set";
+/** A one-node MongoDB replica set that the tests may share, as the other URLs. */
+const MONGO_RS_URL_ENV = "REPROIT_TEST_MONGODB_RS_URL";
 
-/** A one-node MongoDB replica set in a container, for transactions. The
- * shared test server is a standalone server, which has none. */
-export async function startMongoReplicaSet(): Promise<{ url: string; close: () => void }> {
+/** Why the tests that need a MongoDB replica set cannot run here, or false. */
+export const MONGO_RS_SKIP = !process.env[MONGO_RS_URL_ENV] && !hasDocker()
+  && `Docker is absent and ${MONGO_RS_URL_ENV} is not set, so these tests have no MongoDB replica set`;
+
+/** A one-node MongoDB replica set, for transactions: the one that
+ * `REPROIT_TEST_MONGODB_RS_URL` names, else a container. The shared test
+ * server is a standalone server, which has none. On a shared replica set,
+ * `close` drops the `databases` of the caller. */
+export async function startMongoReplicaSet(databases: string[]): Promise<{ url: string; close: () => Promise<void> }> {
+  const given = process.env[MONGO_RS_URL_ENV];
+  if (given) {
+    await within(withMongo(given, async (client) => {
+      if (!(await client.db("admin").command({ hello: 1 })).isWritablePrimary) throw new Error(`${MONGO_RS_URL_ENV} is not the primary of a replica set`);
+    }), CALL_MS, "the shared MongoDB replica set");
+    const drop = (client: MongoClient): Promise<void> => (async () => {
+      for (const database of databases) await client.db(database).dropDatabase();
+    })();
+    return { url: given, close: () => within(withMongo(given, drop), CALL_MS, "dropping the test databases") };
+  }
   const name = `reproit-test-mongors-${unique()}`;
   sweepEnded();
   const owner = ["--label", `${OWNER_PID}=${process.pid}`, "--label", `${OWNER_HOST}=${hostname()}`];
-  const close = (): void => void spawnSync("docker", ["rm", "-f", "-v", name], { stdio: "ignore", timeout: DOCKER_MS });
+  const close = (): Promise<void> => {
+    spawnSync("docker", ["rm", "-f", "-v", name], { stdio: "ignore", timeout: DOCKER_MS });
+    return Promise.resolve();
+  };
   try {
     run("run", "-d", "--rm", ...owner, "--name", name, "-p", "127.0.0.1::27017", IMAGES.mongodb.image, "--replSet", "rs0", "--bind_ip_all");
     const port = Number(run("port", name, "27017/tcp").split("\n")[0]?.split(":").pop());
@@ -306,7 +325,7 @@ export async function startMongoReplicaSet(): Promise<{ url: string; close: () =
       }
     }
   } catch (error) {
-    close();
+    await close();
     throw error;
   }
 }

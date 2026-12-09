@@ -477,7 +477,8 @@ void test("mongodb: an answer must keep the BSON types that the capture holds", 
 // exists, and a memory pressure report cuts it there.
 void test("mongodb: a memory pressure capture cut after a transaction replays to its cut", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async () => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
-  const replicaSet = await startMongoReplicaSet();
+  const db = `held_${Date.now()}`;
+  const replicaSet = await startMongoReplicaSet([db]);
   const dir = projectWithApp(["mongodb"]);
   const app = join(dir, "test", "fixtures", "held-mongo.ts").replaceAll("\\", "/");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
@@ -487,7 +488,6 @@ void test("mongodb: a memory pressure capture cut after a transaction replays to
   writeFileSync(join(group, "memory.max"), `${limit}\n`);
   writeFileSync(join(group, "memory.current"), "0\n");
   writeFileSync(join(dir, "hold"), "");
-  const db = `held_${Date.now()}`;
   const listen = appPort(dir);
   const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_MEMORY_CGROUP: group,
     MONGO_URL: replicaSet.url, MONGO_DB: db, PARTNER_URL: "http://127.0.0.1:9" };
@@ -519,7 +519,7 @@ void test("mongodb: a memory pressure capture cut after a transaction replays to
     requests.abort();
     await killApp(child, "SIGKILL");
     await client.close();
-    replicaSet.close();
+    await replicaSet.close();
   }
   rmSync(join(dir, "hold"));
   const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
