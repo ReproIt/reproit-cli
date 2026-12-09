@@ -736,7 +736,10 @@ fn answer_searches(dir: &Path, id: &str, stops: usize) {
         let says = "this file says no row of customers matches. If production had one";
         assert!(stop["answer"].as_str().unwrap().contains(says), "{stop}");
         let key = stop["call_key"].as_str().unwrap();
-        let path = dir.join(format!(".reproit/answers/{id}/{key}.json"));
+        let path = dir.join(format!(
+            ".reproit/answers/{id}/{}.json",
+            key.replace(':', "-")
+        ));
         let mut answer: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(answer["ok"]["rows"], json!([]), "{answer}");
         let example = answer["ok"]["example"].clone();

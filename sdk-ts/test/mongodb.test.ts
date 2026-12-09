@@ -393,7 +393,7 @@ void test("mongodb: a read by a unique index is proven, and another read takes t
     const stopped = JSON.parse(reproit(dir, "--json", plain).stdout || "{}") as Stopped;
     assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
     const stop = stopped.stopped_at;
-    const file = join(dir, ".reproit", "answers", plain, `${stop?.call_key ?? ""}.json`);
+    const file = join(dir, ".reproit", "answers", plain, `${(stop?.call_key ?? "").replace(":", "-")}.json`);
     assert.ok(stop?.command, JSON.stringify(stopped));
     assert.ok(stop.command.endsWith(` --answer ${stop.call_key} ${shellQuoted(file)}`), stop.command);
     assert.match(stop.answer, /holds 1 document of \S*signup\.signup_plain: the document that the capture saw and that matches this read\. Production may have had more/);
