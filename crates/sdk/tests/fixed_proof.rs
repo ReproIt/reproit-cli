@@ -264,14 +264,14 @@ fn text(output: &Output) -> String {
     )
 }
 
-/// The `fix --json` report of `id` with `args`.
-fn fix(dir: &Path, id: &str, args: &[&str]) -> Value {
-    let output = reproit(dir, &[&["--json", "fix", id][..], args].concat());
+/// The `reproit <id> --json` report of `id` with `args`.
+fn replay(dir: &Path, id: &str, args: &[&str]) -> Value {
+    let output = reproit(dir, &[&["--json", id][..], args].concat());
     assert!(output.status.success(), "{}", text(&output));
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-/// The `--answer` flags for each call where `fix` of `id` stopped, with an
+/// The `--answer` flags for each call where `reproit <id>` of `id` stopped, with an
 /// http answer of 200. A prefix operation can stop replay first, so this
 /// answers until replay runs through, at most `MAX_ANSWERS` times.
 fn answer(dir: &Path, id: &str) -> Vec<String> {
@@ -279,7 +279,7 @@ fn answer(dir: &Path, id: &str) -> Vec<String> {
     let mut answers: Vec<String> = Vec::new();
     for _ in 0..MAX_ANSWERS {
         let flags: Vec<&str> = answers.iter().map(String::as_str).collect();
-        let report = fix(dir, id, &flags);
+        let report = replay(dir, id, &flags);
         if report["verdict"] != "diverged" {
             assert!(!answers.is_empty(), "replay did not stop: {report}");
             return answers;
@@ -308,7 +308,7 @@ fn an_answered_path_that_production_never_took_is_not_fixed() {
     assert_eq!(error.error_type, "error_log");
     let answers = answer(dir, id);
     let flags: Vec<&str> = answers.iter().map(String::as_str).collect();
-    let report = fix(dir, id, &flags);
+    let report = replay(dir, id, &flags);
     assert_eq!(report["verdict"], "incomplete", "{report}");
     let detail = report["detail"].as_str().unwrap();
     assert!(detail.contains("never gave still_fails"), "{detail}");
@@ -331,11 +331,11 @@ fn a_fix_needs_a_replay_that_still_failed_first() {
     let (project, ids) = recorded(&[("/status", "{}")]);
     let (dir, id) = (project.path(), ids[0].as_str());
     std::fs::write(dir.join("fixed"), "").unwrap();
-    assert_eq!(fix(dir, id, &[])["verdict"], "incomplete");
+    assert_eq!(replay(dir, id, &[])["verdict"], "incomplete");
     std::fs::remove_file(dir.join("fixed")).unwrap();
-    assert_eq!(fix(dir, id, &[])["verdict"], "still_fails");
+    assert_eq!(replay(dir, id, &[])["verdict"], "still_fails");
     std::fs::write(dir.join("fixed"), "").unwrap();
-    let report = fix(dir, id, &[]);
+    let report = replay(dir, id, &[]);
     assert_eq!(report["verdict"], "fixed", "{report}");
     let detail = report["detail"].as_str().unwrap();
     let note = "new startup clock or random reads: 2";
@@ -344,7 +344,7 @@ fn a_fix_needs_a_replay_that_still_failed_first() {
 
 /// Trial 24 (decision 269): the right fix of a wrong 200 with an error log
 /// answers 503, which is `different_failure`. `keep --expect-failure` refuses
-/// it until the code with the bug gave `still_fails`. Then `fix` names the
+/// it until the code with the bug gave `still_fails`. Then `reproit <id>` names the
 /// flag, the check is kept and passes, and the revert fails it.
 #[test]
 fn an_error_log_fixed_to_a_503_is_kept_as_an_expected_failure() {
@@ -353,7 +353,7 @@ fn an_error_log_fixed_to_a_503_is_kept_as_an_expected_failure() {
     let pin = || reproit(dir, &["keep", id, "--expect-failure"]);
     let fixed = dir.join("unavailable");
     std::fs::write(&fixed, "").unwrap();
-    let report = fix(dir, id, &[]);
+    let report = replay(dir, id, &[]);
     assert_eq!(report["verdict"], "different_failure", "{report}");
     assert_eq!(report["hint"], Value::Null, "{report}");
     let refused = pin();
@@ -362,9 +362,9 @@ fn an_error_log_fixed_to_a_503_is_kept_as_an_expected_failure() {
     assert!(text(&refused).contains(rule), "{}", text(&refused));
     assert!(!dir.join(format!("reproit/kept/{id}.json")).exists());
     std::fs::remove_file(&fixed).unwrap();
-    assert_eq!(fix(dir, id, &[])["verdict"], "still_fails");
+    assert_eq!(replay(dir, id, &[])["verdict"], "still_fails");
     std::fs::write(&fixed, "").unwrap();
-    let report = fix(dir, id, &[]);
+    let report = replay(dir, id, &[]);
     assert_eq!(report["verdict"], "different_failure", "{report}");
     let hint = format!("reproit keep {id} --no-sandbox --expect-failure");
     assert_eq!(report["hint"], hint.as_str(), "{report}");
@@ -411,20 +411,20 @@ fn a_wrong_404_kept_with_an_expected_status_fails_until_the_fix() {
 }
 
 /// Trial 33 (decision 305): the fix of a wrong 200 answers 503 and keeps its
-/// error log. `fix` gives `still_fails` and names `keep --expect 503`. The
+/// error log. `reproit <id>` gives `still_fails` and names `keep --expect 503`. The
 /// kept check passes with the log, and the revert to 200 fails it.
 #[test]
 fn a_503_that_keeps_its_error_log_is_kept_with_expect_and_passes() {
     let (project, ids) = recorded(&[("/degraded", "{}")]);
     let (dir, id) = (project.path(), ids[0].as_str());
-    assert_eq!(fix(dir, id, &[])["verdict"], "still_fails");
+    assert_eq!(replay(dir, id, &[])["verdict"], "still_fails");
     let bounded = dir.join("bounded");
     std::fs::write(&bounded, "").unwrap();
-    let report = fix(dir, id, &[]);
+    let report = replay(dir, id, &[]);
     assert_eq!(report["verdict"], "still_fails", "{report}");
     let hint = format!("reproit keep {id} --no-sandbox --expect 503");
     assert_eq!(report["hint"], hint.as_str(), "{report}");
-    let out = text(&reproit(dir, &["fix", id]));
+    let out = text(&reproit(dir, &[id]));
     let next = "the status is now 503 and the error log stayed. If both are now correct";
     assert!(out.contains(&format!("{next}: {hint}")), "{out}");
     let refused = reproit(dir, &["keep", id, "--expect-failure"]);
@@ -476,13 +476,13 @@ fn every_failure_kind_still_fails_with_answers_until_it_is_fixed() {
     let (project, ids) = recorded(&posts);
     let dir = project.path();
     for id in &ids {
-        assert_eq!(fix(dir, id, &[])["verdict"], "still_fails", "{id}");
+        assert_eq!(replay(dir, id, &[])["verdict"], "still_fails", "{id}");
     }
     std::fs::write(dir.join("v2"), "").unwrap();
     let answered: Vec<Vec<String>> = ids.iter().map(|id| answer(dir, id)).collect();
     for (id, answers) in ids.iter().zip(&answered) {
         let flags: Vec<&str> = answers.iter().map(String::as_str).collect();
-        let report = fix(dir, id, &flags);
+        let report = replay(dir, id, &flags);
         assert_eq!(report["verdict"], "still_fails", "{id}: {report}");
         assert!(
             !report["answered"].as_array().unwrap().is_empty(),
@@ -492,7 +492,7 @@ fn every_failure_kind_still_fails_with_answers_until_it_is_fixed() {
     std::fs::write(dir.join("fixed"), "").unwrap();
     for (id, answers) in ids.iter().zip(&answered) {
         let flags: Vec<&str> = answers.iter().map(String::as_str).collect();
-        assert_eq!(fix(dir, id, &flags)["verdict"], "fixed", "{id}");
+        assert_eq!(replay(dir, id, &flags)["verdict"], "fixed", "{id}");
         let kept = reproit(dir, &[&["keep", id][..], &flags].concat());
         assert!(kept.status.success(), "{}", text(&kept));
     }

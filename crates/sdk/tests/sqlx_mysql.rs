@@ -2,7 +2,7 @@
 //! CLI (decision 215). The app records a column of each type, a write with
 //! its `last_insert_id`, a duplicate key, and a bug: an order reads a
 //! DECIMAL as `f64`, which `sqlx` refuses. `check` gives `same` for the
-//! successes, `fix` gives `still_fails`, the fix gives `fixed`, `keep` keeps
+//! successes, `reproit <id>` gives `still_fails`, the fix gives `fixed`, `keep` keeps
 //! it, and `check` passes. Seeded replay (decision 227) runs the order in a
 //! new MySQL: before the fix it gives `still_fails (seeded)`, and a fix that
 //! changes the SQL gives `fixed (seeded)`, which `keep` keeps.
@@ -597,12 +597,12 @@ fn a_mysql_bug_replays_is_fixed_kept_and_checked() {
     let failure = capture(&captures, "GET /orders/{sku}");
     assert_eq!(failure.label, Label::Failure);
     let failure = failure.id.to_string();
-    let (_, out) = reproit(dir, &["fix", &failure]);
-    println!("fix before the fix: {}", out.trim());
+    let (_, out) = reproit(dir, &[&failure]);
+    println!("replay before the fix: {}", out.trim());
     assert!(out.contains("still_fails"), "{out}");
     std::fs::write(dir.join("fixed"), "").unwrap();
-    let (_, out) = reproit(dir, &["fix", &failure]);
-    println!("fix after the fix: {}", out.trim());
+    let (_, out) = reproit(dir, &[&failure]);
+    println!("replay after the fix: {}", out.trim());
     assert!(
         out.contains("fixed") && !out.contains("still_fails"),
         "{out}"
@@ -674,10 +674,10 @@ fn seeded_reads_of_rows_the_capture_never_read_are_proven_or_answered() {
     let legacy = capture(&captures, "GET /legacy/customers/{id}")
         .id
         .to_string();
-    let (_, out) = reproit(dir, &["fix", &legacy]);
+    let (_, out) = reproit(dir, &[&legacy]);
     assert!(out.contains("still_fails"), "{out}");
     std::fs::write(dir.join("fixed-legacy"), "").unwrap();
-    let (_, out) = reproit(dir, &["fix", &legacy]);
+    let (_, out) = reproit(dir, &[&legacy]);
     assert!(
         out.contains("fixed (seeded)") && !out.contains("answered"),
         "{out}"
@@ -690,7 +690,7 @@ fn seeded_reads_of_rows_the_capture_never_read_are_proven_or_answered() {
         "GET /customers/find/{email}",
     ] {
         let id = capture(&captures, route).id.to_string();
-        let (_, out) = reproit(dir, &["fix", &id]);
+        let (_, out) = reproit(dir, &[&id]);
         assert!(out.contains("still_fails"), "{out}");
     }
     // Two routes, so the two failures are not one group.
@@ -720,11 +720,11 @@ fn seeded_reads_of_rows_the_capture_never_read_are_proven_or_answered() {
 fn answer_searches(dir: &Path, id: &str, stops: usize) {
     let mut args = vec![id.to_owned()];
     for _ in 0..stops {
-        let fix = [
-            &["fix", "--json"][..],
+        let replay = [
+            &["--json"][..],
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
         ];
-        let (_, out) = reproit(dir, &fix.concat());
+        let (_, out) = reproit(dir, &replay.concat());
         let stopped = serde_json::Deserializer::from_str(&out)
             .into_iter::<Value>()
             .next();
@@ -757,7 +757,7 @@ fn answer_searches(dir: &Path, id: &str, stops: usize) {
         args.extend(["--answer".into(), key.into(), path.display().to_string()]);
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (_, out) = reproit(dir, &[&["fix"][..], &args].concat());
+    let (_, out) = reproit(dir, &args);
     let answered = format!("fixed (seeded, {stops} answered call");
     assert!(out.contains(&answered), "{out}");
     let (kept, out) = reproit(dir, &[&["keep"][..], &args].concat());

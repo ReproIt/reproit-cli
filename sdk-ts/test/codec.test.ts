@@ -81,7 +81,7 @@ void test("a moved line keeps the function of the app frame", () => {
   assert.equal(long.function?.length, 200);
 });
 
-// `reproit fix --debugger` runs the app on a terminal, where Node.js reads FORCE_COLOR
+// `reproit <id> --debugger` runs the app on a terminal, where Node.js reads FORCE_COLOR
 // when it prints. That read is the runtime's, so it never diverges. A read
 // from the app or a library is the app's.
 void test("an env read is the runtime's only when Node.js itself made it", () => {

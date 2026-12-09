@@ -17,6 +17,12 @@ const IMAGE: &str = "docker.io/library/mysql:8.4";
 pub(super) const SOCKET: &str = "/sock/mysqld.sock";
 /// A temporary database needs no binary log and no flush at each commit.
 const FAST: &str = "--skip-log-bin --mysqlx=OFF --innodb-flush-log-at-trx-commit=0";
+/// The `run` options of the container: its data folder in memory. The image's
+/// first start writes a new data folder with many syncs, and on the disk of a
+/// Docker Desktop VM that took half of a 40 s start (Windows). A temporary
+/// database needs no disk. `mode=1777` lets the server write it as the CLI's
+/// user on the `Mount` route.
+pub(super) const RUN: [&str; 2] = ["--tmpfs", "/var/lib/mysql:mode=1777"];
 /// The image and its arguments, split at spaces.
 pub(super) fn image(mounted: bool) -> String {
     let socket = if mounted {

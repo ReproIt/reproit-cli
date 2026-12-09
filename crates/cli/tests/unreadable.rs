@@ -1,7 +1,7 @@
 //! Trial 31 (decision 302): one capture in the sink that cannot be read
-//! stopped `bugs`, `fix`, and `remove` for the whole project. Now `bugs`
-//! lists the others and names it with the command that deletes it, `fix` of
-//! it gives the reason, `remove` deletes it, and `fix` of another works.
+//! stopped `bugs`, `reproit <id>`, and `remove` for the whole project. Now `bugs`
+//! lists the others and names it with the command that deletes it, `reproit <id>` of
+//! it gives the reason, `remove` deletes it, and `reproit <id>` of another works.
 //! The S3 case runs when `REPROIT_TEST_S3_ENDPOINT` names a `MinIO`, as
 //! `examples/sinks-test.sh` sets it.
 
@@ -20,7 +20,7 @@ static KEYS: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
 
 /// The first kept check of the todo-axum example whose ID starts with `tag`.
-/// The failure and the success of `GET /stats` give `fix --no-replay` a diff.
+/// The failure and the success of `GET /stats` give `reproit <id> --no-replay` a diff.
 fn example(tag: &str) -> Value {
     let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/todo-axum/reproit/kept");
     let mut paths: Vec<_> = (std::fs::read_dir(kept).unwrap())
@@ -96,14 +96,14 @@ fn one_bad_capture_stops_no_command(dir: &Path, store: &Store) {
     assert!(text(&groups.stdout).contains("1 bugs"), "{groups:?}");
     assert_eq!(text(&groups.stderr), line);
 
-    let fix_bad = reproit(dir, &["fix", "--no-replay", BAD]);
-    assert_eq!(fix_bad.status.code(), Some(2), "{fix_bad:?}");
-    assert_eq!(text(&fix_bad.stderr), line);
-    let fix = reproit(dir, &["fix", "--no-replay", failure]);
-    assert!(fix.status.success(), "{fix:?}");
+    let replayed_bad = reproit(dir, &["--no-replay", BAD]);
+    assert_eq!(replayed_bad.status.code(), Some(2), "{replayed_bad:?}");
+    assert_eq!(text(&replayed_bad.stderr), line);
+    let replayed = reproit(dir, &["--no-replay", failure]);
+    assert!(replayed.status.success(), "{replayed:?}");
     assert!(
-        text(&fix.stdout).contains(&format!("failures:  {failure}")),
-        "{fix:?}"
+        text(&replayed.stdout).contains(&format!("failures:  {failure}")),
+        "{replayed:?}"
     );
 
     let removed = reproit(dir, &["remove", BAD]);

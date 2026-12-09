@@ -133,7 +133,7 @@ fn check_one(
     let kept = matches!(source, Source::Kept(_));
     let decided = decide(replay, capture, force_seeded)?;
     let (end, comparison, seeded) = proof::proven(replay.project, capture, kept, decided)?;
-    let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
+    let command = answer::command(answer::Verb::Keep, capture.id.as_str(), replay.sandbox);
     Ok(CheckResult {
         id: capture.id.to_string(),
         label: capture.label,

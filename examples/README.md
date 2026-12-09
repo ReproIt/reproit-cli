@@ -145,7 +145,7 @@ with seeded replay.
   have a NULL discount. The coupon route assumes a number, so it fails with
   a 500 (Rust: `expect` panics, TypeScript: a thrown `TypeError`). It has no
   fix in the acceptance script: `examples/finding-bugs.sh` shows that
-  `reproit fix` names the `discount` field.
+  `reproit <id>` names the `discount` field.
 - **Bug E (a race).** The order route reads the stock, checks it, and then
   subtracts in a second statement. The read is awaited before the update, so
   two orders at the same time for an item with stock 1 both pass the check,
@@ -176,9 +176,9 @@ Two apps record one planted bug each:
   and its discount from Redis. No discount is cached, so the route reads a
   field of null and fails with a 500 (the `// BUG` line).
 
-Each capture replays on each system in strict replay (`reproit fix <id>
+Each capture replays on each system in strict replay (`reproit <id>
 --json`) and in seeded replay (`reproit check <id> --seeded --json`, because
-`fix` has no `--seeded` flag). For unchanged code each cell must give
+`reproit <id>` has no `--seeded` flag). For unchanged code each cell must give
 `still_fails`, and the seeded cell must say `seeded`.
 
 Run it from a Mac. Each host needs Docker, Rust, and Node.js. A host other

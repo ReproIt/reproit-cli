@@ -16,7 +16,7 @@
 //         sink, sends the planted bug request, waits for the capture, and stops
 //         everything. The captures go to DIR/<system>-<APP>.
 // replay  replays each capture of each DIR/<system>-<app> folder on this
-//         system with `reproit fix <id> --json` (strict) and
+//         system with `reproit <id> --json` (strict) and
 //         `reproit check <id> --seeded --json` (seeded). It prints one JSON
 //         line for each cell.
 // table   prints the matrix of the replay lines. It exits with 1 when a cell
@@ -433,9 +433,9 @@ async function record(appName, keysFile, outDir, revision) {
   }
 }
 
-/** One replay cell: the verdict and the detail of `fix` (strict) or `check --seeded`. */
+/** One replay cell: the verdict and the detail of `reproit <id>` (strict) or `check --seeded`. */
 function replayCell(appDir, env, id, mode) {
-  const args = mode === "strict" ? ["fix", id, "--json"] : ["check", id, "--seeded", "--json"];
+  const args = mode === "strict" ? [id, "--json"] : ["check", id, "--seeded", "--json"];
   const command = `reproit ${args.join(" ")}`;
   const result = spawnSync(REPROIT, args, {
     cwd: appDir,

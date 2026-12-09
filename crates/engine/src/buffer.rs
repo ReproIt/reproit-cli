@@ -129,7 +129,7 @@ impl Recorder {
             eprintln!(
                 "reproit: {PRIVATE_KEY} is set, but the app must not hold it: it opens every \
                  capture. Remove it from the app environment, and keep it only where you run \
-                 `reproit fix`. Recording continues."
+                 `reproit <id>`. Recording continues."
             );
         }
         let (key, warning) = JournalKey::from_environment();

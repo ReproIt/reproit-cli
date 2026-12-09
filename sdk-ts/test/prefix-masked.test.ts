@@ -123,15 +123,15 @@ async function seededQueryFix(env: Record<string, string>): Promise<void> {
   const fixedSql = join(dir, "fixed-sql");
   // With no baseline, the change cannot be proven.
   writeFileSync(fixedSql, "");
-  let out = reproit(dir, "fix", id);
+  let out = reproit(dir, id);
   assert.match(out, /diverged \(seeded\)/, out);
   assert.match(out, /the target gave fixed/, out);
   assert.match(out, /on the code before the fix/, out);
   rmSync(fixedSql);
-  out = reproit(dir, "fix", id);
+  out = reproit(dir, id);
   assert.match(out, /still_fails \(seeded\)/, out);
   writeFileSync(fixedSql, "");
-  out = reproit(dir, "fix", id);
+  out = reproit(dir, id);
   assert.match(out, /fixed \(seeded\)/, out);
   assert.match(out, /h\d+ \(POST \/customers\)/, out);
   assert.match(out, /the same replay gave still_fails before the change, so the change fixed it/, out);
@@ -156,11 +156,11 @@ void test("strict replay: a prefix op that diverges at its webhook call does not
     ["POST", "/pings", logBug, 200],
     ["GET", "/customers/latest", null, 500],
   ]);
-  let out = reproit(dir, "fix", id);
+  let out = reproit(dir, id);
   assert.match(out, /still_fails \(recorded\)/, out);
   assert.match(out, /h\d+ \(POST \/pings\)/, out);
   writeFileSync(join(dir, "fixed-code"), "");
-  out = reproit(dir, "fix", id);
+  out = reproit(dir, id);
   assert.match(out, /fixed \(recorded\)/, out);
   assert.match(out, /h\d+ \(POST \/pings\)/, out);
   out = reproit(dir, "keep", id);

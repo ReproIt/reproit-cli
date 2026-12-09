@@ -65,8 +65,8 @@ function reproit(dir: string, args: string[]): { status: number | null; stdout: 
   return spawnSync(cli, args, { cwd: dir, encoding: "utf8", timeout: CLI_MS });
 }
 
-function fix(dir: string, id: string): Report {
-  const result = reproit(dir, ["--json", "fix", id]);
+function replay(dir: string, id: string): Report {
+  const result = reproit(dir, ["--json", id]);
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout) as Report;
 }
@@ -74,10 +74,10 @@ function fix(dir: string, id: string): Report {
 for (const fixture of ["routes-fastify.ts", "routes-express.ts"]) {
   void test(`${fixture}: a fix that adds a route is fixed`, { timeout: 900_000 }, async () => {
     const { dir, id } = await recorded(fixture);
-    const before = fix(dir, id);
+    const before = replay(dir, id);
     assert.equal(before.verdict, "still_fails", before.detail);
     writeFileSync(join(dir, "fixed"), "");
-    const after = fix(dir, id);
+    const after = replay(dir, id);
     assert.equal(after.verdict, "fixed", after.detail);
     assert.match(after.detail, /new startup clock or random reads: [1-9]/);
     const kept = reproit(dir, ["keep", id]);

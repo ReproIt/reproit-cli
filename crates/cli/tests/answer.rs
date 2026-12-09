@@ -1,4 +1,4 @@
-//! `check`, `fix --answer`, and `keep --answer` against a real app (decision 178). The app
+//! `check`, `reproit <id> --answer`, and `keep --answer` against a real app (decision 178). The app
 //! records a failure, then its fix makes an http call that the capture does
 //! not hold. Without an answer the check is `diverged` and fails. With the
 //! answer that the printed command names, the check is `fixed` and lists the
@@ -31,7 +31,7 @@ const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
 /// Fails before the fix. The fix charges the card first, a call that the
 /// capture never recorded. The fix is a file, so replay of the same binary
 /// runs the new code. A shop named `closed` refuses the order, which lets
-/// `fix --set` change the replayed result.
+/// `reproit <id> --set` change the replayed result.
 async fn order() -> (StatusCode, &'static str) {
     if reproit::env::var("SHOP_NAME").is_ok_and(|name| name == "closed") {
         return (StatusCode::SERVICE_UNAVAILABLE, "closed");
@@ -304,7 +304,7 @@ fn text(output: &Output) -> String {
 /// Replays the bug, which must still fail, and then makes the fix. A failure
 /// is `fixed` only after such a replay (decision 252).
 fn apply_fix(dir: &Path, id: &str) {
-    let replayed = reproit(dir, &["fix", id, "--no-sandbox"]);
+    let replayed = reproit(dir, &[id, "--no-sandbox"]);
     assert!(
         text(&replayed).contains(" still_fails "),
         "{}",
@@ -386,20 +386,20 @@ fn an_unrecorded_call_fails_check_until_it_is_answered() {
     assert_eq!(answered[0].call_key, call_key);
 }
 
-/// `fix` replays with the answers and prints the verdict, the call where
-/// replay stopped with the `fix` flag that answers it, and the diff clues.
+/// `reproit <id>` replays with the answers and prints the verdict, the call where
+/// replay stopped with the `reproit <id>` flag that answers it, and the diff clues.
 /// It keeps nothing.
 #[test]
 fn fix_names_the_stop_and_replays_with_the_answer() {
     let (project, id) = recorded_failure("/orders", "");
     let dir = project.path();
     apply_fix(dir, &id);
-    let stopped = reproit(dir, &["fix", &id, "--no-sandbox", "--json"]);
+    let stopped = reproit(dir, &[&id, "--no-sandbox", "--json"]);
     assert!(stopped.status.success(), "{}", text(&stopped));
     let report: Value = serde_json::from_slice(&stopped.stdout).unwrap();
     assert_eq!(report["verdict"], "diverged", "{report}");
     let call_key = report["stopped_at"]["call_key"].as_str().unwrap();
-    let command = format!("reproit fix {id} --no-sandbox --answer {call_key} <file>");
+    let command = format!("reproit {id} --no-sandbox --answer {call_key} <file>");
     assert_eq!(report["stopped_at"]["command"], command.as_str());
     let route = "no stored success of route POST /orders";
     assert!(
@@ -409,20 +409,17 @@ fn fix_names_the_stop_and_replays_with_the_answer() {
 
     let paid = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
     let paid = write(dir, "paid.json", &paid);
-    let fixed = reproit(
-        dir,
-        &["fix", &id, "--no-sandbox", "--answer", call_key, &paid],
-    );
+    let fixed = reproit(dir, &[&id, "--no-sandbox", "--answer", call_key, &paid]);
     let shown = text(&fixed);
     assert!(fixed.status.success(), "{shown}");
     assert!(
         shown.contains("fixed (1 answered call: POST payments.test/charge)"),
         "{shown}"
     );
-    assert!(!dir.join("reproit/kept").exists(), "fix keeps nothing");
+    assert!(!dir.join("reproit/kept").exists(), "a replay keeps nothing");
 }
 
-/// `fix --set` takes a JSON pointer into the capture, as `keep --set` does,
+/// `reproit <id> --set` takes a JSON pointer into the capture, as `keep --set` does,
 /// and replay returns the new effect result.
 #[test]
 fn fix_set_changes_a_recorded_result() {
@@ -436,20 +433,14 @@ fn fix_set_changes_a_recorded_result() {
         env.unwrap()
     );
     let verdict = |args: &[&str]| {
-        let fixed = reproit(
-            dir,
-            &[&["fix", &id, "--no-sandbox", "--json"], args].concat(),
-        );
+        let fixed = reproit(dir, &[&[&id, "--no-sandbox", "--json"], args].concat());
         assert!(fixed.status.success(), "{}", text(&fixed));
         let report: Value = serde_json::from_slice(&fixed.stdout).unwrap();
         report["verdict"].as_str().unwrap().to_owned()
     };
     assert_eq!(verdict(&[]), "still_fails");
     assert_eq!(verdict(&["--set", &set]), "different_failure");
-    let missing = reproit(
-        dir,
-        &["fix", &id, "--no-sandbox", "--set", "/target/nothing=1"],
-    );
+    let missing = reproit(dir, &[&id, "--no-sandbox", "--set", "/target/nothing=1"]);
     assert_eq!(missing.status.code(), Some(2), "{}", text(&missing));
 }
 
@@ -731,7 +722,7 @@ fn a_crash_target_cut_before_a_call_of_its_prefix_takes_an_answer() {
 
     let paid = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
     let paid = write(dir, "paid.json", &paid);
-    let answered = ["fix", id, "--no-sandbox", "--answer", &call_key, &paid];
+    let answered = [id, "--no-sandbox", "--answer", &call_key, &paid];
     let unused = reproit(dir, &answered);
     let shown = text(&unused);
     assert_eq!(unused.status.code(), Some(2), "{shown}");
@@ -741,7 +732,7 @@ fn a_crash_target_cut_before_a_call_of_its_prefix_takes_an_answer() {
     );
     apply_fix(dir, id);
 
-    let stopped = reproit(dir, &["fix", id, "--no-sandbox", "--json"]);
+    let stopped = reproit(dir, &[id, "--no-sandbox", "--json"]);
     let report: Value = serde_json::from_slice(&stopped.stdout).unwrap();
     assert_eq!(report["verdict"], "diverged", "{report}");
     let stop = &report["stopped_at"];

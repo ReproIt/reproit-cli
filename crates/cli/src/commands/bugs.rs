@@ -63,7 +63,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             outln!("{id} {:>3}x {route} {error}", group.count);
         }
         let count = groups.len();
-        outln!("{count} bugs. Run `reproit fix <identity>` to see what separates them.");
+        outln!("{count} bugs. Run `reproit <identity>` to see what separates them.");
     });
     Ok(name_unreadable(&unreadable))
 }

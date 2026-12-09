@@ -17,6 +17,7 @@ import { localConfig, localSink, readCapture, readJournal } from "./keys.ts";
 import { appPort } from "./port.ts";
 import { type DirScope, killApp, projectWithApp, tempDir } from "./project.ts";
 import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
+import { shellQuoted, shellWords } from "./shell.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
@@ -797,25 +798,25 @@ void test("a read by a unique column is proven, and a read by another column tak
   await t.test("the unique read is fixed, and the plain read is fixed with the answer that it found", () => {
     const unique = failures.get("unique") ?? "";
     const plain = failures.get("plain") ?? "";
-    for (const id of [unique, plain]) assert.match(run("fix", id).out, /still_fails/);
+    for (const id of [unique, plain]) assert.match(run(id).out, /still_fails/);
     writeFileSync(join(dir, "fixed"), "");
-    const proven = run("fix", unique);
+    const proven = run(unique);
     assert.match(proven.out, /fixed \(seeded\)/, proven.out);
     assert.ok(!proven.out.includes("answered"), proven.out);
     type Stopped = { verdict: string; stopped_at?: { call_key: string; command: string | null; answer: string } };
-    const stopped = JSON.parse(runCli(cli, dir, ["fix", "--json", plain]).stdout || "{}") as Stopped;
+    const stopped = JSON.parse(runCli(cli, dir, ["--json", plain]).stdout || "{}") as Stopped;
     assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
     const stop = stopped.stopped_at;
     const file = join(dir, ".reproit", "answers", plain, `${stop?.call_key ?? ""}.json`);
     assert.ok(stop?.command, JSON.stringify(stopped));
-    assert.ok(stop.command.endsWith(` --answer ${stop.call_key} ${file}`), stop.command);
+    assert.ok(stop.command.endsWith(` --answer ${stop.call_key} ${shellQuoted(file)}`), stop.command);
     assert.match(stop.answer, /holds 1 row of signup_plain: the row that the capture saw and that matches this read\. Production may have had more/);
     const answer = JSON.parse(readFileSync(file, "utf8")) as { ok: { rows: { email: string }[] } };
     assert.equal(answer.ok.rows.length, 1, JSON.stringify(answer));
     assert.match(answer.ok.rows[0]?.email ?? "", /^redacted-[0-9a-f]+@redacted\.invalid$/);
-    const printed = run("fix", plain);
+    const printed = run(plain);
     assert.ok(printed.out.includes(`answer it: ${stop.command}`), printed.out);
-    const fixed = run(...stop.command.split(" ").slice(1));
+    const fixed = run(...shellWords(stop.command).slice(1));
     assert.match(fixed.out, /fixed \(seeded, 1 answered call/, fixed.out);
     const kept = run("keep", plain, "--answer", stop.call_key, file);
     assert.equal(kept.status, 0, kept.out);
@@ -879,14 +880,14 @@ void test("seeded reads of rows that the capture never read are proven or answer
   failures.sort((a, b) => a.captured_at_ms - b.captured_at_ms);
   const [legacy, dee, eve] = failures.map((f) => f.id);
   await t.test("the legacy lookup, the filled search, and the empty search are fixed and kept", () => {
-    assert.match(run("fix", legacy ?? "").out, /still_fails/);
+    assert.match(run(legacy ?? "").out, /still_fails/);
     writeFileSync(join(dir, "fixed-legacy"), "");
-    const proven = run("fix", legacy ?? "");
+    const proven = run(legacy ?? "");
     assert.match(proven.out, /fixed \(seeded\)/, proven.out);
     assert.ok(!proven.out.includes("answered"), proven.out);
     assert.equal(run("keep", legacy ?? "").status, 0);
     // A fix proves nothing until replay of the code with the bug fails.
-    for (const id of [dee, eve]) assert.match(run("fix", id ?? "").out, /still_fails/);
+    for (const id of [dee, eve]) assert.match(run(id ?? "").out, /still_fails/);
     writeFileSync(join(dir, "fixed-search"), "");
     // The fixed search of Dee is in the prefix of Eve's capture, so that
     // capture stops at it first. Production had Dee, so each answer of a
@@ -896,7 +897,7 @@ void test("seeded reads of rows that the capture never read are proven or answer
       type Stopped = { verdict: string; stopped_at?: { call_key: string; operation: string; answer: string } };
       const answers: string[] = [];
       for (let at = 0; at < stops; at += 1) {
-        const stopped = JSON.parse(runCli(cli, dir, ["fix", "--json", id ?? "", ...answers]).stdout || "{}") as Stopped;
+        const stopped = JSON.parse(runCli(cli, dir, ["--json", id ?? "", ...answers]).stdout || "{}") as Stopped;
         assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
         const stop = stopped.stopped_at;
         assert.match(stop?.answer ?? "", /this file says no row of gap_customers matches\. If production had one, add it here/);
@@ -911,7 +912,7 @@ void test("seeded reads of rows that the capture never read are proven or answer
         }
         answers.push("--answer", key, file);
       }
-      const fixed = run("fix", id ?? "", ...answers);
+      const fixed = run(id ?? "", ...answers);
       assert.match(fixed.out, new RegExp(`fixed \\(seeded, ${stops} answered call`), fixed.out);
       const kept = run("keep", id ?? "", ...answers);
       assert.equal(kept.status, 0, kept.out);
@@ -954,11 +955,11 @@ void test("a computed read over rows that the capture never read takes its resul
     return { status: result.status, out: result.stdout + result.stderr };
   };
   await t.test("the fix stops at the count, takes the answered count, and is kept", () => {
-    assert.match(run("fix", id).out, /still_fails/);
+    assert.match(run(id).out, /still_fails/);
     writeFileSync(join(dir, "fixed-summary"), "");
-    const printed = run("fix", id);
+    const printed = run(id);
     type Stopped = { verdict: string; stopped_at?: { call_key: string; command: string | null; answer: string } };
-    const stopped = JSON.parse(runCli(cli, dir, ["fix", "--json", id]).stdout || "{}") as Stopped;
+    const stopped = JSON.parse(runCli(cli, dir, ["--json", id]).stdout || "{}") as Stopped;
     assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
     const stop = stopped.stopped_at;
     assert.ok(stop?.command, printed.out);
@@ -970,14 +971,14 @@ void test("a computed read over rows that the capture never read takes its resul
       return ["--answer", stop.call_key, file];
     };
     for (const [rows, refusal] of [[[{ count: 1 }], /no column count/], [[{ customer_count: "1" }], /holds a number/]] as const) {
-      const refused = run("fix", id, ...answer(rows));
+      const refused = run(id, ...answer(rows));
       assert.notEqual(refused.status, 0, refused.out);
       assert.match(refused.out, refusal, refused.out);
     }
     const args = answer([{ customer_count: 1 }]);
     // Every call now has a recording or an answer, so strict replay proves it.
     const answered = /fixed \((seeded, )?1 answered call: database SELECT count/;
-    const fixed = run("fix", id, ...args);
+    const fixed = run(id, ...args);
     assert.match(fixed.out, answered, fixed.out);
     const kept = run("keep", id, ...args);
     assert.equal(kept.status, 0, kept.out);

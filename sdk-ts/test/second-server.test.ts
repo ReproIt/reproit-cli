@@ -70,7 +70,7 @@ for (const [fixture, helperFirst, route, status] of cases) {
     const { dir, capture } = await recorded(fixture, helperFirst, route, status);
     assert.equal(capture.target.name, `GET ${route}`);
     assert.equal(capture.expected.status, status);
-    const result = spawnSync(cli, ["--json", "fix", capture.id], { cwd: dir, encoding: "utf8", timeout: CLI_MS });
+    const result = spawnSync(cli, ["--json", capture.id], { cwd: dir, encoding: "utf8", timeout: CLI_MS });
     assert.equal(result.status, 0, result.stderr);
     const report = JSON.parse(result.stdout) as { verdict: string; detail: string };
     assert.equal(report.verdict, "still_fails", report.detail);
