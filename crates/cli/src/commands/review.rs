@@ -3,6 +3,7 @@
 //! so a person reads this list before a commit. It skips only what the
 //! recorder writes, and it has no cut: a hidden part could hold the value.
 
+use crate::stdout::outln;
 use reproit_engine::redact::is_masked;
 use reproit_record::{Body, Capture, Effect, EffectKind, Input, Outcome};
 use serde_json::Value;
@@ -11,9 +12,9 @@ use crate::commands::keep::{JSON_PATH, walk};
 
 /// Prints the list under the line that asks for a review.
 pub fn print_fields(fields: &[String]) {
-    println!("  stored fields (review before you commit):");
+    outln!("  stored fields (review before you commit):");
     for field in fields {
-        println!("    {field}");
+        outln!("    {field}");
     }
 }
 

@@ -4,6 +4,7 @@
 //! expected. Kept checks are committed to git, so each one goes through the
 //! rules of redaction, fresh random values, and a scan for secrets first.
 
+use crate::stdout::outln;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -368,10 +369,10 @@ fn set_expected(capture: &mut Capture, outcome: &Outcome) {
 fn print_report(report: &KeepReport) {
     let pin = report.expected.as_deref();
     let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered, pin);
-    println!("kept {}: {verdict} -> {}", report.id, report.path);
+    outln!("kept {}: {verdict} -> {}", report.id, report.path);
     let (before, after) = (report.prefix_before, report.prefix_after);
     if after != before {
-        println!("  minimized prefix: {before} -> {after} operations");
+        outln!("  minimized prefix: {before} -> {after} operations");
     }
     review::print_fields(&report.fields);
 }

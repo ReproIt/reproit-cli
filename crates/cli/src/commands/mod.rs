@@ -1,6 +1,7 @@
 //! One file per command. `keep` uses `minimize`, `port`, `fresh`, and
 //! `review`. `init` uses `coverage`, `file_reads`, and `rust_edits`.
 
+use crate::stdout::outln;
 use std::process::ExitCode;
 
 pub mod bugs;
@@ -25,7 +26,7 @@ pub mod rust_edits;
 pub fn print<T: serde::Serialize>(json: bool, value: &T, text: impl FnOnce(&T)) -> ExitCode {
     if json {
         let pretty = serde_json::to_string_pretty(value).unwrap_or_default();
-        println!("{pretty}");
+        outln!("{pretty}");
     } else {
         text(value);
     }

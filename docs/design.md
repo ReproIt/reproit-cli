@@ -62,6 +62,12 @@ happens on its own.
 `reproit mcp` serves the same actions to agents (see "Agent tools").
 `fix`, `keep`, and `check` take `--no-build` and `--json`.
 
+A reader that closes stdout early, as `reproit bugs | head` does, ends
+no command with an error (decision 324). The lines after that are dropped,
+the command runs to its end, and it exits with its own code. Another write
+error on stdout prints one line on stderr and gives exit code 2. `mcp` ends
+with code 0 when the client closes stdout.
+
 One capture or kept check that the CLI cannot read never stops a command
 that reads the others (decision 302). It cannot be read when its JSON is
 not valid, its format is unknown, validation refuses it, or its seal does
@@ -2447,7 +2453,6 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   - A seeded query fix in Postgres stopped as `incomplete`, and the
     printed no-row answer did not help, because replay did not stop at
     that call again (trial 48).
-  - `reproit bugs | head` panics when stdout closes (trial 52).
   - An OOM kill gave no crash capture ("no operation in flight") in one
     trial (51), and in another the OOM capture stopped before an
     outbound call (52). A sink outage followed by SIGKILL lost the

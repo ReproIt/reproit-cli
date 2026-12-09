@@ -12,6 +12,7 @@ mod proof;
 mod sandbox;
 mod seeded;
 mod sink;
+mod stdout;
 
 use std::process::ExitCode;
 
@@ -76,8 +77,9 @@ fn main() -> ExitCode {
         Command::Remove(args) => remove::run(args, cli.json),
         Command::Mcp => mcp::run(),
     };
-    result.unwrap_or_else(|error| {
+    let code = result.unwrap_or_else(|error| {
         eprintln!("error: {}", error.masked());
         ExitCode::from(2)
-    })
+    });
+    stdout::finish(code)
 }

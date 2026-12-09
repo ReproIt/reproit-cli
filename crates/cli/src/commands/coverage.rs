@@ -2,6 +2,7 @@
 //! against `compat.json`, the versions CI tests, and tests the sink. It fails
 //! on unhooked I/O and on a failed sink step, and warns on file reads.
 
+use crate::stdout::outln;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -77,7 +78,7 @@ pub fn run(dir: &Path, json: bool, mask_key: Result<(), String>) -> Result<ExitC
     let off = |error| format!("record mode stays off: {error}");
     let mask_key = mask_key.err().map(off);
     if let (false, Some(error)) = (json, &mask_key) {
-        println!("error: {error}");
+        outln!("error: {error}");
     }
     report["mask_key"] = json!({ "name": "REPROIT_REDACT_KEY", "error": mask_key });
     report["ok"] = json!(!failed && mask_key.is_none());
@@ -122,19 +123,19 @@ pub fn check(dir: &Path, json: bool, new_key: Option<&str>) -> Result<(Value, bo
     let steps: Vec<_> = steps.into_iter().map(step).collect();
     if !json {
         if let Some(error) = &native {
-            println!("error: {error}");
+            outln!("error: {error}");
         }
         text(&lockfile, &dependencies, &store, &steps);
         if !file_reads.reads.is_empty() {
-            println!("File reads:");
+            outln!("File reads:");
             for read in &file_reads.reads {
                 let (file, line, call) = (&read.file, read.line, &read.call);
-                println!("  warning: {file}:{line}: {call} reads a file");
+                outln!("  warning: {file}:{line}: {call} reads a file");
             }
             if file_reads.more > 0 {
-                println!("  warning: {} more file reads", file_reads.more);
+                outln!("  warning: {} more file reads", file_reads.more);
             }
-            println!("  {}", file_reads::ADVICE.join("\n  "));
+            outln!("  {}", file_reads::ADVICE.join("\n  "));
         }
     }
     let report = json!({ "lockfile": lockfile, "dependencies": dependencies, "native": native,
@@ -143,30 +144,30 @@ pub fn check(dir: &Path, json: bool, new_key: Option<&str>) -> Result<(Value, bo
 }
 
 fn text(lockfile: &Path, dependencies: &[Dependency], store: &str, steps: &[Value]) {
-    println!("Dependencies in {}:", lockfile.display());
+    outln!("Dependencies in {}:", lockfile.display());
     let mut others = Vec::new();
     for dependency in dependencies {
         let (name, version) = (&dependency.name, &dependency.version);
         let tested = dependency.tested.as_deref().unwrap_or_default();
         match dependency.status {
-            Status::Hooked => println!("  hooked        {name} {version}"),
-            Status::OutOfRange => println!("  out of range  {name} {version}: CI tests {tested}"),
-            Status::Unhooked => println!("  not hooked    {name} {version}: {UNHOOKED}"),
+            Status::Hooked => outln!("  hooked        {name} {version}"),
+            Status::OutOfRange => outln!("  out of range  {name} {version}: CI tests {tested}"),
+            Status::Unhooked => outln!("  not hooked    {name} {version}: {UNHOOKED}"),
             Status::Other => others.push(name.as_str()),
         }
     }
     let others = others.join(", ");
     if !others.is_empty() {
-        println!("  other         {others}: not on the hooked or the unhooked I/O list");
+        outln!("  other         {others}: not on the hooked or the unhooked I/O list");
     }
-    println!("Sink test, {store}:");
+    outln!("Sink test, {store}:");
     for step in steps {
         let error = step["error"].as_str().map(|e| format!("failed: {e}"));
         let name = step["step"].as_str().unwrap_or_default();
-        println!("  {name:<6}  {}", error.as_deref().unwrap_or("ok"));
+        outln!("  {name:<6}  {}", error.as_deref().unwrap_or("ok"));
     }
     if !steps.iter().any(|step| step["step"] == "unseal") {
-        println!("  unseal  not tested: no key in {PRIVATE_KEY} or a key file");
+        outln!("  unseal  not tested: no key in {PRIVATE_KEY} or a key file");
     }
 }
 

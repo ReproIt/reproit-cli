@@ -5,6 +5,7 @@
 //! the uploader writes. A capture is deleted by its ID also when it cannot
 //! be read (decision 302).
 
+use crate::stdout::outln;
 use std::process::ExitCode;
 
 use reproit_engine::redact::{Redactor, deployment_key, mask_hex, subject_form};
@@ -64,20 +65,20 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             let dry = report.dry_run;
             let verb = if dry { "would remove" } else { "removed" };
             for key in &report.removed {
-                println!("{verb} {key}");
+                outln!("{verb} {key}");
             }
             let count = report.removed.len();
-            println!("{verb} {count} captures that hold the subject");
+            outln!("{verb} {count} captures that hold the subject");
         }));
     }
     let report = remove_one(&project, args)?;
     Ok(print(json, &report, |report| {
         if report.kept {
             let reason = report.reason.as_deref().unwrap_or("");
-            println!("removed kept check {} ({reason})", report.id);
+            outln!("removed kept check {} ({reason})", report.id);
         }
         if report.capture {
-            println!("removed capture {} from the sink", report.id);
+            outln!("removed capture {} from the sink", report.id);
         }
     }))
 }

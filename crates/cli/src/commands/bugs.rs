@@ -2,6 +2,7 @@
 //! newest first, with counts and routes. `--captures` lists each capture.
 //! A capture that cannot be read stops nothing (decision 302).
 
+use crate::stdout::outln;
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
@@ -59,10 +60,10 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let _ = print(json, &groups, |groups| {
         for group in groups {
             let (id, route, error) = (&group.identity, &group.route, &group.error);
-            println!("{id} {:>3}x {route} {error}", group.count);
+            outln!("{id} {:>3}x {route} {error}", group.count);
         }
         let count = groups.len();
-        println!("{count} bugs. Run `reproit fix <identity>` to see what separates them.");
+        outln!("{count} bugs. Run `reproit fix <identity>` to see what separates them.");
     });
     Ok(name_unreadable(&unreadable))
 }
@@ -80,9 +81,9 @@ fn print_rows(rows: &[Row]) {
     for row in rows {
         let (id, label, status, route) = (&row.id, row.label.as_str(), row.status, &row.route);
         let error = row.error.as_deref().unwrap_or("");
-        println!("{id:<34} {label:<8} {status:>3} {route:<34} {error}");
+        outln!("{id:<34} {label:<8} {status:>3} {route:<34} {error}");
     }
-    println!("{} captures", rows.len());
+    outln!("{} captures", rows.len());
 }
 
 /// Failure groups, the one with the newest failure first.
