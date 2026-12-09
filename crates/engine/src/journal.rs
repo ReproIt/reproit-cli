@@ -661,6 +661,9 @@ impl Recovered {
         let task = |open: &Open| matches!(open.input, Some(Input::Task {}));
         let marked = (self.pressure.iter()).filter_map(|id| self.open.get(id));
         self.reported = marked.filter(|open| !task(open)).count();
+        // An operation in flight ran until the process was last alive, so
+        // replay starts it among the others as it ran (decision 328).
+        let alive_us = Some(self.alive_ms.saturating_mul(1000));
         self.unfinished = (self.order.iter())
             .filter(|id| !self.pressure.contains(*id))
             .filter_map(|id| {
@@ -670,7 +673,8 @@ impl Recovered {
                     let waited_ms = self.alive_ms.saturating_sub(at_ms);
                     open.effects.last_mut()?.end = End::Missing { waited_ms };
                 }
-                let (operation, incomplete) = open.operation(id.clone(), pending.clone(), None)?;
+                let (operation, incomplete) =
+                    open.operation(id.clone(), pending.clone(), alive_us)?;
                 let fatal = self.fatal.get(&Some(id.clone())).cloned();
                 Some(Unfinished {
                     operation,
@@ -731,8 +735,10 @@ impl Open {
         outcome: Outcome,
         ended_us: Option<u64>,
     ) -> Option<(Operation, Option<String>)> {
-        let span = (self.started_us.zip(ended_us))
-            .map(|(start_us, end_us)| reproit_record::Span { start_us, end_us });
+        let span = (self.started_us.zip(ended_us)).map(|(start_us, end_us)| {
+            let end_us = end_us.max(start_us);
+            reproit_record::Span { start_us, end_us }
+        });
         let operation = Operation {
             id,
             name: self.name,

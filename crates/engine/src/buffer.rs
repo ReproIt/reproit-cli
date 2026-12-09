@@ -762,6 +762,14 @@ pub fn rules_redactor() -> &'static Redactor {
     REDACTOR.get_or_init(|| Redactor::new(project_config().map(|c| c.redact).unwrap_or_default()))
 }
 
+/// The redactor of the project rules with `key` (decision 328).
+pub(crate) fn rules_redactor_with(key: [u8; 32]) -> Redactor {
+    Redactor::with_key(
+        project_config().map(|c| c.redact).unwrap_or_default(),
+        Some(key),
+    )
+}
+
 fn project_config() -> Option<Config> {
     let path = config_path();
     path.exists().then(|| Config::load(&path).ok()).flatten()

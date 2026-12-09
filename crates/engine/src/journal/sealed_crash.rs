@@ -21,7 +21,7 @@ use super::{
     CLEAN, LOSSY_AT, Meta, Record, Recovered, STATE_AT, areas, crash_captures_with, get_u32,
     meta_of, wrapped_of,
 };
-use crate::buffer::{Recorder, mark_oversized, now_ms, rules_redactor};
+use crate::buffer::{Recorder, mark_oversized, now_ms, rules_redactor_with};
 use crate::sink::seal::Opener as PrivateKey;
 
 const VERSION: u32 = 1;
@@ -286,8 +286,9 @@ pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, Strin
     let mut captures = crash_captures_with(recovered, how, &id, &mut |_| true);
     let at = (captures.iter().position(|c| c.target.id == target)).ok_or(missing)?;
     // As at a next start, it redacts again, which also fills the body digests.
-    // Masking a mask changes nothing.
-    let mut capture = rules_redactor().redact(captures.swap_remove(at));
+    // Masking a mask changes nothing. The key comes from the object, so each
+    // read gives the same capture.
+    let mut capture = rules_redactor_with(key.mask_key()).redact(captures.swap_remove(at));
     capture.captured_at_ms = object.captured_at_ms;
     capture.subjects = object.subjects;
     mark_oversized(&mut capture);
@@ -450,6 +451,12 @@ mod tests {
                 assert!(found.is_none(), "{hidden} is sealed");
             }
             let capture = open(&plain, private).unwrap().unwrap();
+            // Each read masks with the key of the object, so it gives the
+            // same capture and a proof of its replay holds (decision 328).
+            let again = reproit_record::encode_capture(&open(&plain, private).unwrap().unwrap());
+            let first = reproit_record::encode_capture(&capture).unwrap();
+            assert_eq!(again.unwrap(), first);
+            assert!(String::from_utf8_lossy(&first).contains("redacted-"));
             assert_eq!(capture.id.as_str(), id);
             assert_eq!(capture.revision.as_str(), "abcdef0");
             assert_eq!(capture.runtime, "node");

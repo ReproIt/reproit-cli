@@ -9584,3 +9584,55 @@ for each.
       code 0 and no stderr. On Linux, stdout on `/dev/full` gives code 2
       and one error line. The tests fail on the old code with the
       `stdio.rs` panic.
+
+328. **A crash capture replays as the process ran, and its fix is kept.**
+    Trials 38, 41, 45, 46, 47, and 52 had crash and OOM captures that
+    `fix` could not replay to `still_fails`, or whose fix `keep` refused.
+    Each case was reproduced with a copy of the trial app, a real
+    `SIGKILL` or Docker memory limit, and a real database.
+    - **Rules that broke, and the fixes.**
+      - An operation in flight had no span, so seeded replay started the
+        crash target before the operations that ran before it (trial 38).
+        Now it has the span from its start to the last alive time.
+      - The recorded wait of the crash target also bounded the operations
+        that seeded replay ran after it. A health check then failed with
+        `replay socket: Resource temporarily unavailable` (trial 38). Now
+        the wait bounds only the target.
+      - The CLI masked a sealed crash object again on each read, with a
+        new random key when it has no mask key. A value that only the CLI
+        masks (a short field value) then differed in each read, so no proof
+        of `still_fails` matched, and `keep` refused the fix (trial 38).
+        Now the mask key comes from the record key of the object. Only the
+        holder of the private key can make it.
+      - The Node.js MongoDB hook gave a recorded reply to the operation, but
+        not to the session of the driver. The transaction state stayed
+        `STARTING`, so the driver skipped the recorded `abortTransaction`,
+        retried with a random delay, and replay diverged on `Math.random`
+        (trial 47). The same unused `commitTransaction` made a trial 41
+        capture diverge. Now the hook updates the session from the reply,
+        as the driver does.
+      - Seeded replay had no hold for a pending MongoDB command that takes
+        no lock, such as `abortTransaction`, and gave `unsupported` (trial
+        52). Now the SDK holds it as it holds a pending SQL statement
+        (decision 303), and a client timeout ends it.
+      - An OOM kill under load came after the headers of a request and
+        before its body. The recording held no body, and replay sent an
+        empty one, so the app took a path that production never took
+        (trials 41, 52). Now replay sends the recorded length and no body,
+        and the target waits from its start to the crash.
+    - **Rejected.** A rule per trial app, a retry of the replay socket
+      read, a fixed mask key for every sealed object, and a body made up
+      to the recorded length: each hides the cause or invents input.
+    - **Open.** A seeded fix that changes a call that production ended
+      with an error runs the call live, and a live call can succeed where
+      production failed (trial 52 with `maxTimeMS`). The replay memory
+      limit applies from the app start (see Backlog).
+    - **Tests.** `sdk-ts/test/crash-pending.test.ts`: trial 38 (sealed
+      object, health checks during the wait, the `lock_timeout` fix kept
+      as 502, with no mask key in the CLI) and a crash before the request
+      body (the unchanged app waits, a length check gives 413 and is
+      kept). `sdk-ts/test/mongo-lock.test.ts`: trial 47 (`fsyncLock`, the
+      abort waits, a 2 s bound kept as 503). Each fails on the code before
+      this decision. Unit tests: the span of an in-flight operation, the
+      same capture from two reads of a sealed object, the SDK hold of
+      `abortTransaction`, and the body wait of a crash target.

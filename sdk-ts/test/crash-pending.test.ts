@@ -25,7 +25,7 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { createServer, type Socket } from "node:net";
+import { connect, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -463,6 +463,59 @@ for (const fix of ["statement-timeout", "lock-timeout"]) {
   });
 }
 
+// Trial 38 (decision 328): health checks run while the INSERT waits, and
+// the next start makes a sealed crash object. Seeded replay of the
+// lock_timeout fix started the target first, ended the health checks at the
+// recorded wait of the target, and each read of the object masked it again,
+// so no proof held.
+void test("trial 38: requests during the wait replay with the lock_timeout fix of a sealed crash, and keep holds the 502", { skip: PG_SKIP, timeout: TEST_MS }, async () => {
+  const fixture = "insert-fastify.ts";
+  const app = { dir: project(fixture, ["pg"]), fixture, env: { DATABASE_URL: postgres?.url ?? "" } };
+  // As trial 38: the INSERT holds a short value of a masked field (the
+  // address "x"), which the sealed object holds clear until the CLI masks it.
+  writeFileSync(join(app.dir, "reproit.toml"), `${readFileSync(join(app.dir, "reproit.toml"), "utf8")}\n[redact]\nfields = ["$.email"]\n`);
+  let lock: Awaited<ReturnType<typeof pgLock>> | undefined;
+  const add = (port: number, id: number, signal: AbortSignal): Promise<Response> => {
+    const body = JSON.stringify({ id, email: "x" });
+    return fetch(`http://127.0.0.1:${port}/customers`, { method: "POST", headers: { "content-type": "application/json" }, body, signal });
+  };
+  const waiting = async (port: number, requests: AbortController): Promise<void> => {
+    for (const id of [381, 382]) assert.equal((await add(port, id, AbortSignal.timeout(WAIT_MS))).status, 201);
+    lock = await pgLock(INSERT);
+    add(port, 38, requests.signal).catch(() => undefined);
+    await lock.waits();
+    for (let i = 0; i < 6; i += 1) {
+      const ready = await fetch(`http://127.0.0.1:${port}/ready`, { signal: AbortSignal.timeout(WAIT_MS) });
+      assert.equal(ready.status, 200);
+      await pause(500);
+    }
+  };
+  await recordCrash(app, waiting, async () => lock?.release(), randomBytes(32).toString("hex"));
+  const folder = join(app.dir, ".reproit", "captures");
+  let id: string | undefined;
+  for (const file of readdirSync(folder).filter((f) => f.endsWith(".json"))) {
+    if ((await readCapture(join(folder, file))).startsWith('{"sealed_crash":')) id = file.slice(0, -5);
+  }
+  assert.ok(id, "no sealed crash object");
+  // A developer has the private key, not the mask key of the servers.
+  const maskKey = process.env.REPROIT_REDACT_KEY;
+  delete process.env.REPROIT_REDACT_KEY;
+  try {
+    // The proof that the unchanged app fails, which keep needs (decision 259).
+    assertStillWaits(app.dir, id);
+    writeFileSync(join(app.dir, "lock-timeout"), "");
+    const ended = fixVerdict(app.dir, id);
+    assert.deepEqual([ended.verdict, ended.seeded], ["different_failure", true], ended.detail);
+    assert.match(ended.detail, /status 502/);
+    const kept = reproit(app.dir, "keep", id, "--expect", "502", "--no-sandbox");
+    assert.equal(kept.status, 0, kept.out);
+    const checked = reproit(app.dir, "check", "--no-sandbox");
+    assert.equal(checked.status, 0, checked.out);
+  } finally {
+    process.env.REPROIT_REDACT_KEY = maskKey;
+  }
+});
+
 void test("a statement that waits for a pool client is pending", { skip: PG_SKIP, timeout: TEST_MS }, async () => {
   const app = pgApp();
   const lock = await pgLock();
@@ -713,4 +766,29 @@ void test("a crash target that ends before a call that the prefix holds ends the
   const held = capture.prefix.some((op) => op.effects.some((effect) => effect.call.url === url));
   assert.ok(held, JSON.stringify(capture.prefix));
   assertEndsAtRecordingEnd(app.dir, capture.id, false);
+});
+
+// Trials 41 and 52 (decision 328): an OOM kill came after the headers of a
+// request and before its body. The recording holds no byte of the body.
+// Replay sent an empty body, so the app took a path that production never
+// took. Now replay sends the recorded length and no byte, as the app saw it.
+void test("a crash before the request body came replays as a wait for the body, and a length check fixes it", { timeout: TEST_MS }, async () => {
+  const fixture = "body-limit.ts";
+  const app = { dir: project(fixture, []), fixture, env: {} };
+  const waiting = (port: number): Promise<void> => {
+    const socket = connect(port, "127.0.0.1");
+    socket.on("error", () => undefined);
+    socket.write("POST /notes HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\ncontent-length: 100000\r\n\r\n");
+    return Promise.resolve();
+  };
+  await recordCrash(app, waiting, () => Promise.resolve());
+  const [found] = (await crashCaptures(app.dir)).filter(({ capture }) => capture.target.name.startsWith("POST"));
+  assert.ok(found, "no crash capture of POST /notes");
+  const id = found.capture.id;
+  assertStillWaits(app.dir, id);
+  assertFixed(app.dir, id);
+  const kept = reproit(app.dir, "keep", id, "--no-sandbox");
+  assert.equal(kept.status, 0, kept.out);
+  const checked = reproit(app.dir, "check", "--no-sandbox");
+  assert.equal(checked.status, 0, checked.out);
 });
