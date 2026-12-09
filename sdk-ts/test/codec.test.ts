@@ -116,11 +116,3 @@ void test("seeded replay needs no variable of a store that the capture did not u
   assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_STORES: "mongodb,redis" }), { sql: null, redis: true, mongodb: true });
   assert.equal(seededFromEnv({ REPROIT_SEEDED_REDIS: "/r/redis.sock" }), null);
 });
-  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_REDIS: "/r/redis.sock" }),
-    { sql: null, redisPath: "/r/redis.sock", mongodbPath: null });
-  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_MONGODB: "/r/mongodb.sock" }),
-    { sql: null, redisPath: null, mongodbPath: "/r/mongodb.sock" });
-  // Trial 47: an Express app with MongoDB and Redis and no SQL store.
-  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_MONGODB: "/r/mongodb.sock", REPROIT_SEEDED_REDIS: "/r/redis.sock" }),
-    { sql: null, redisPath: "/r/redis.sock", mongodbPath: "/r/mongodb.sock" });
-});
