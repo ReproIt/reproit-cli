@@ -37,7 +37,7 @@ import pg from "pg";
 import { journalRecords, localSink, readCapture, readJournal } from "./keys.ts";
 import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
-import { CLI_SEEDED_SKIP, pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
+import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
@@ -46,7 +46,7 @@ const PG_SKIP = serversMissing("postgres");
 const MYSQL_SKIP = serversMissing("mysql");
 const REDIS_SKIP = serversMissing("redis");
 /** Seeded replay of MongoDB starts its own server, which needs Docker. */
-const MONGO_SKIP = CLI_SEEDED_SKIP || serversMissing("mongodb");
+const MONGO_SKIP = serversMissing("mongodb");
 /** The address trial 20 found in clear, at a reserved test domain. */
 const EMAIL = "capture.20@example.invalid";
 const FORMS = [EMAIL, encodeURIComponent(EMAIL)];
@@ -580,13 +580,11 @@ void test("a mysql2 query pending at a kill replays as the crash, and its timeou
   assert.ok(records.some((json) => json.includes('"t":"pending"') && json.includes(BY_EMAIL)), records.join("\n"));
   const capture = await pendingCapture(app.dir, "GET /customers/by-email/", isQuery(BY_EMAIL));
   assertStillWaits(app.dir, capture.id);
-  if (!CLI_SEEDED_SKIP) {
-    assertSeededStillWaits(app.dir, capture.id);
-    // The fix adds a MAX_EXECUTION_TIME hint, a changed query, so it runs seeded.
-    writeFileSync(join(app.dir, "lock-timeout"), "");
-    assertFixedSeededAndKept(app.dir, capture.id);
-    rmSync(join(app.dir, "lock-timeout"));
-  }
+  assertSeededStillWaits(app.dir, capture.id);
+  // The fix adds a MAX_EXECUTION_TIME hint, a changed query, so it runs seeded.
+  writeFileSync(join(app.dir, "lock-timeout"), "");
+  assertFixedSeededAndKept(app.dir, capture.id);
+  rmSync(join(app.dir, "lock-timeout"));
   assertFixed(app.dir, capture.id);
 });
 
@@ -609,7 +607,6 @@ void test("a Redis BLPOP pending at a kill waits on the empty seeded list, and i
   }
   const capture = await pendingCapture(app.dir, "GET /jobs/next", isCache("BLPOP"));
   assertStillWaits(app.dir, capture.id);
-  if (CLI_SEEDED_SKIP) return;
   assertSeededStillWaits(app.dir, capture.id);
   // The fix gives BLPOP a timeout, a changed call, so it runs seeded.
   writeFileSync(join(app.dir, "fixed"), "");
@@ -626,13 +623,13 @@ void test("a Redis GET to a server that does not answer is held by a paused seed
   await recordCrash(app, waiting, silent.close);
   const capture = await pendingCapture(app.dir, "GET /sessions/", isCache("GET"));
   assertStillWaits(app.dir, capture.id);
-  if (!CLI_SEEDED_SKIP && !REDIS_SKIP) assertSeededStillWaits(app.dir, capture.id);
+  if (!REDIS_SKIP) assertSeededStillWaits(app.dir, capture.id);
   // ioredis's commandTimeout changes no call: replay ends the pending GET
   // with the client's own timer and error.
   writeFileSync(join(app.dir, "fixed"), "");
   const { verdict, detail } = fixVerdict(app.dir, capture.id);
   assert.equal(verdict, "fixed", detail);
-  if (CLI_SEEDED_SKIP || REDIS_SKIP) return;
+  if (REDIS_SKIP) return;
   const seeded = seededVerdict(app.dir, capture.id);
   assert.deepEqual([seeded.verdict, seeded.seeded], ["fixed", true], seeded.detail);
 });
@@ -691,7 +688,7 @@ function endApp(env: Record<string, string>): App {
   return { dir: project("customers-end.ts", ["mongodb"]), fixture: "customers-end.ts", env };
 }
 
-void test("a crash target that holds no MongoDB call ends at the end of its recording", { skip: CLI_SEEDED_SKIP, timeout: TEST_MS }, async () => {
+void test("a crash target that holds no MongoDB call ends at the end of its recording", { timeout: TEST_MS }, async () => {
   const silent = await silentServer();
   const app = endApp({ MONGO_URL: `mongodb://127.0.0.1:${silent.port}/?directConnection=true` });
   const waiting = async (port: number, requests: AbortController): Promise<void> => {
@@ -709,7 +706,7 @@ void test("a crash target that holds no MongoDB call ends at the end of its reco
   assertEndsAtRecordingEnd(app.dir, capture.id, true);
 });
 
-void test("a memory pressure capture that holds no MongoDB call ends at the end of its recording", { skip: CLI_SEEDED_SKIP, timeout: TEST_MS }, async () => {
+void test("a memory pressure capture that holds no MongoDB call ends at the end of its recording", { timeout: TEST_MS }, async () => {
   const silent = await silentServer();
   const dir = project("customers-end.ts", ["mongodb"]);
   const group = join(dir, "cgroup");

@@ -21,7 +21,7 @@
 // capture is canonical JSON. Replay writes the same BSON bytes again.
 //
 // In seeded replay (decision 228) each operation runs live against the
-// seeded MongoDB: the client connects to its relay socket, whatever the
+// seeded MongoDB: the client connects to its bridge (decision 338), whatever the
 // app's URL says.
 
 import { createRequire } from "node:module";
@@ -32,7 +32,7 @@ import { fits } from "../drift.ts";
 import type { Call } from "../engine.ts";
 import {
   current, currentMode, DivergedError, driverWork, effect, errorFromJson, errorJson, HookError,
-  markIncomplete, passThrough, quietly, seededMongodb,
+  markIncomplete, passThrough, quietly, seededAddress, seededStore,
 } from "../mode.ts";
 import { bytes } from "./rand.ts";
 
@@ -486,9 +486,10 @@ function hookObjectId(ObjectId: ObjectIdClass): void {
 /** Seeded replay: points a client at the seeded MongoDB with no TLS, no
  * credentials, and a direct connection. The driver reads these options only
  * when it connects, so the client was built with the app's URL. */
-function useSeeded(client: { options?: Doc }, socket: string): void {
+function useSeeded(client: { options?: Doc }): void {
   if (!client.options) return;
-  const hosts = [new HostAddress(encodeURIComponent(socket))];
+  const address = seededAddress("mongodb");
+  const hosts = [new HostAddress("path" in address ? encodeURIComponent(address.path) : `${address.host}:${address.port}`)];
   const direct = { directConnection: true, loadBalanced: false, replicaSet: undefined, srvHost: undefined };
   Object.assign(client.options, { hosts, tls: false, credentials: undefined, ...direct });
 }
@@ -498,8 +499,8 @@ function useSeeded(client: { options?: Doc }, socket: string): void {
  * writes read for their batch limits. In seeded replay it connects to the
  * seeded server. */
 function hookConnections(client: Doc, execute: Doc, session: Doc, pool: Doc): void {
-  const socket = seededMongodb();
-  const replay = currentMode() === "replay" && !socket;
+  const seeded = seededStore("mongodb");
+  const replay = currentMode() === "replay" && !seeded;
   const { connect, close } = client as Record<string, Method>;
   const realAuto = execute.autoConnect as Method;
   const realEnd = session.endSession as Method;
@@ -509,7 +510,7 @@ function hookConnections(client: Doc, execute: Doc, session: Doc, pool: Doc): vo
       stand(this);
       return Promise.resolve(this);
     }
-    if (socket) useSeeded(this, socket);
+    if (seeded) useSeeded(this);
     return driverWork(() => connect?.apply(this, args));
   };
   client.close = function (this: object, ...args: unknown[]) {

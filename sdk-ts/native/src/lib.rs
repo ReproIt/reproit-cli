@@ -24,6 +24,7 @@ use base64::engine::general_purpose::STANDARD;
 use napi::bindgen_prelude::{AsyncTask, Buffer, Object, ToNapiValue};
 use napi::{Env, Error, Result, Task};
 use napi_derive::napi;
+use reproit_engine::bridge::{Address, Store};
 use reproit_engine::buffer::{Recorder, required_failure};
 use reproit_engine::deadline::{ENV_SEEDED_HELD, Held, Session};
 use reproit_engine::redact::crypto_digest as engine_crypto_digest;
@@ -498,6 +499,21 @@ pub fn seeded(operation: String, seq: u32, call_json: String, result_json: Strin
     client
         .seeded(&operation_id(&operation)?, seq, &call, &result)
         .map_err(|e| failure(e.to_string()))
+}
+
+/// Seeded replay: the address of the bridge of `store` in this process,
+/// started on first use (decision 338). A socket path on Linux and macOS,
+/// `127.0.0.1:<port>` on Windows.
+#[napi]
+pub fn seeded_address(store: String, version: String) -> Result<String> {
+    let store: Store = parse("store", &format!("{store:?}"))?;
+    let address = reproit_engine::bridge::address(store, SDK_NAME, &version).map_err(failure)?;
+    Ok(match address {
+        #[cfg(unix)]
+        Address::Unix(path) => path.to_string_lossy().into_owned(),
+        #[cfg(windows)]
+        Address::Tcp(at) => at.to_string(),
+    })
 }
 
 /// The value that a promise of `waited` resolves with.

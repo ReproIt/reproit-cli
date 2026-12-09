@@ -3,18 +3,26 @@
 //! and prints what the app sent, so a test can drive seeded replay and
 //! concurrent runs before the CLI has them.
 //!
-//! Usage: `replay_server SOCKET TOKEN CAPTURE serial|together`
+//! Usage: `replay_server SOCKET TOKEN CAPTURE serial|together [STORE=HOST:PORT ...]`
+//!
+//! Each `STORE=HOST:PORT` forwards the seeded streams of that store to a
+//! server, as the CLI does (decision 338).
 //!
 //! It prints `ready` when the socket listens. Then it runs the prefix and the
 //! target: one at a time (`serial`), or all started at once (`together`).
 //! Started together, live state calls keep their recorded order, as in
 //! `reproit check`. It prints one JSON line per outcome, `{"id", "status"}`,
-//! and at the end `{"seeded": [...], "divergence": ..., "stalled": ...}`.
+//! and at the end `{"seeded": [...], "divergence": ..., "stalled": ...,
+//! "fault": ..., "forwarded": {store: count}}`.
 
+use std::collections::HashMap;
 use std::io::Write as _;
+use std::net::TcpStream;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use reproit_engine::bridge::{Limit, Store, pipe};
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::ReplayServer;
 use reproit_engine::turns::Turns;
@@ -25,11 +33,15 @@ const WAIT: Duration = Duration::from_secs(30);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let [_, socket, token, capture, how] = args.as_slice() else {
-        return Err("usage: replay_server SOCKET TOKEN CAPTURE serial|together".into());
+    let [_, socket, token, capture, how, stores @ ..] = args.as_slice() else {
+        return Err(
+            "usage: replay_server SOCKET TOKEN CAPTURE serial|together [STORE=HOST:PORT ...]"
+                .into(),
+        );
     };
     let capture = decode_capture(&std::fs::read(capture)?)?;
     let server = ReplayServer::bind(Path::new(socket), token.clone(), Matcher::new(&capture))?;
+    let forwarded = forward(&server, stores)?;
     let mut out = std::io::stdout();
     writeln!(out, "ready")?;
     out.flush()?;
@@ -61,8 +73,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     writeln!(
         out,
         "{}",
-        json!({"seeded": calls, "divergence": server.divergence_since(0).map(|d| d.reason), "stalled": seeded.stalled})
+        json!({"seeded": calls, "divergence": server.divergence_since(0).map(|d| d.reason),
+            "stalled": seeded.stalled, "fault": seeded.fault, "forwarded": *forwarded.lock().unwrap()})
     )?;
     control.shutdown();
     Ok(())
+}
+
+/// Streams forwarded per store.
+type Forwarded = Arc<Mutex<HashMap<&'static str, usize>>>;
+
+/// Forwards each seeded stream to the server of its store, as the CLI does.
+fn forward(
+    server: &ReplayServer,
+    stores: &[String],
+) -> Result<Forwarded, Box<dyn std::error::Error>> {
+    let mut to = HashMap::new();
+    for given in stores {
+        let (store, address) = given.split_once('=').ok_or("STORE=HOST:PORT")?;
+        let store: Store = serde_json::from_value(json!(store))?;
+        to.insert(store, (address.to_owned(), Limit::default()));
+    }
+    let forwarded = Forwarded::default();
+    let counted = Arc::clone(&forwarded);
+    server.forward_seeded(Box::new(move |store, app, fault| {
+        *counted.lock().unwrap().entry(store.name()).or_default() += 1;
+        let Some((address, limit)) = to.get(&store) else {
+            return fault.record(format!("no server for {}", store.name()));
+        };
+        let piped = (TcpStream::connect(address), limit.take());
+        if let (Ok(server), Some(slot)) = piped {
+            _ = pipe(app, server, slot, None);
+        } else {
+            fault.record(format!("cannot forward a {} stream", store.name()));
+        }
+    }));
+    Ok(forwarded)
 }

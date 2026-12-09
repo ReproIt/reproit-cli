@@ -5,9 +5,11 @@
 // Each query records its SQL, its parameters, and its result with the table
 // and column of each field. In replay no socket is opened: connect does
 // nothing and query returns the recording. In seeded replay the client
-// connects to the seeded server and each query runs live. Opening
+// connects to the bridge of the seeded server and each query runs live. Opening
 // connections is driver work that depends on pool state, not on the app, so
 // it is suppressed and never recorded.
+
+import { dirname } from "node:path";
 
 import { Lazy } from "../buffer.ts";
 import { fits } from "../drift.ts";
@@ -23,6 +25,7 @@ import {
   passThrough,
   poolCallback,
   rethrow,
+  seededAddress,
   type SeededSql,
   seededSql,
   seededValues,
@@ -383,14 +386,17 @@ interface Endpoint {
   ssl?: unknown;
 }
 
-/** Seeded replay: points a client at the seeded Postgres socket as user
- * `reproit` with no password and no TLS, whatever the app configured. In
- * replay the app's URL is a mask. pg reads these fields only when it
- * connects, so the client was built with the app's config. */
+/** Seeded replay: points a client at the bridge of the seeded Postgres
+ * (decision 338) as user `reproit` with no password and no TLS, whatever the
+ * app configured. In replay the app's URL is a mask. pg reads these fields
+ * only when it connects, so the client was built with the app's config. */
 function useSeeded(client: Endpoint & { connectionParameters?: Endpoint; connection?: { ssl?: unknown } }, target: SeededSql): void {
+  const address = seededAddress("postgres");
+  // pg takes the folder of a socket named `.s.PGSQL.<port>`.
+  const [host, port] = "path" in address ? [dirname(address.path), 5432] : [address.host, address.port];
   for (const endpoint of [client, client.connectionParameters ?? {}]) {
-    endpoint.host = target.sqlPath;
-    endpoint.port = 5432;
+    endpoint.host = host;
+    endpoint.port = port;
     endpoint.user = "reproit";
     endpoint.database = target.database;
     endpoint.password = null;

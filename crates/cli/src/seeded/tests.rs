@@ -1,5 +1,8 @@
 use serde_json::{Value, json};
 
+use reproit_engine::bridge::{Address as Bridged, Bridge};
+use reproit_engine::matcher::Matcher;
+
 use super::*;
 use reproit_record::System;
 
@@ -50,9 +53,9 @@ fn run(command: &mut Command) -> String {
 }
 
 /// Seeds a database that the startup already filled, then reads it back
-/// through the relays the app would use. A masked value is no member of its
+/// through the channel and the bridges that the app uses. A masked value is no member of its
 /// enum, so the seed makes the enum column text (decision 297).
-fn seeds_and_relays(servers: &Servers) {
+fn seeds_and_forwards(servers: &Servers) {
     servers.sql(None, "CREATE DATABASE t;").unwrap();
     let schema_sql = "CREATE TYPE size AS ENUM ('s', 'm'); \
         CREATE TABLE items (id bigserial PRIMARY KEY, name text NOT NULL, \
@@ -91,42 +94,184 @@ fn seeds_and_relays(servers: &Servers) {
          RETURNING id;",
     );
     assert_eq!(next.unwrap().trim(), "3");
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("pg")).unwrap();
-    let _pg = relay::Relay::start(
+    let pg = (
+        Store::Postgres,
         "Postgres",
-        &dir.path().join("pg/.s.PGSQL.5432"),
-        &servers.sql.as_ref().unwrap().address,
-    )
-    .unwrap();
-    let _redis = relay::Relay::start(
-        "Redis",
-        &dir.path().join("redis.sock"),
-        redis_address(servers),
-    )
-    .unwrap();
+        servers.sql.as_ref().unwrap().address.clone(),
+    );
+    let redis = (Store::Redis, "Redis", redis_address(servers).clone());
+    let mut app = App::new(vec![pg, redis]);
+    let (pg, redis) = (app.bridge(Store::Postgres), app.bridge(Store::Redis));
     if Command::new("psql").arg("--version").output().is_ok() {
-        let count = run(Command::new("psql")
-            .arg("-h")
-            .arg(dir.path().join("pg"))
-            .args([
-                "-U",
-                "reproit",
-                "-d",
-                "t",
-                "-At",
-                "-c",
-                "SELECT count(*) FROM items",
-            ]));
+        let mut psql = Command::new("psql");
+        #[cfg(unix)]
+        let Bridged::Unix(socket) = &pg;
+        #[cfg(unix)]
+        psql.arg("-h").arg(socket.parent().unwrap());
+        #[cfg(windows)]
+        let Bridged::Tcp(at) = &pg;
+        #[cfg(windows)]
+        psql.args(["-h", "127.0.0.1", "-p", &at.port().to_string()]);
+        let count = run(psql.args([
+            "-U",
+            "reproit",
+            "-d",
+            "t",
+            "-At",
+            "-c",
+            "SELECT count(*) FROM items",
+        ]));
         assert_eq!(count, "3");
     }
     // Redis takes inline commands, so this check needs no client program.
-    let socket = dir.path().join("redis.sock");
-    let mut redis = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let mut redis = open(&redis);
     redis.write_all(b"GET session:1\r\n").unwrap();
     let mut reply = [0_u8; 7];
     std::io::Read::read_exact(&mut redis, &mut reply).unwrap();
     assert_eq!(&reply, b"$1\r\n7\r\n");
+    assert_eq!(app.server.seeded_calls().fault, None);
+}
+
+/// The app's side of a seeded run: the replay server with the forward of
+/// the CLI to `to`, and the bridges of the app, as `Run::prepare` and the
+/// SDK make them.
+struct App {
+    server: ReplayServer,
+    dir: tempfile::TempDir,
+    bridges: Vec<(Store, Bridge)>,
+}
+
+impl App {
+    fn new(to: Vec<(Store, &'static str, Address)>) -> App {
+        let dir = tempfile::tempdir().unwrap();
+        let capture = capture();
+        let socket = dir.path().join("r.sock");
+        let server = ReplayServer::bind(&socket, "t".into(), Matcher::new(&capture)).unwrap();
+        server.forward_seeded(forward(to));
+        let bridges = Vec::new();
+        App {
+            server,
+            dir,
+            bridges,
+        }
+    }
+
+    fn bridge(&mut self, store: Store) -> Bridged {
+        let hello = ["t", "test", "0"].map(str::to_owned);
+        let socket = self.dir.path().join("r.sock");
+        let bridge = Bridge::start(store, self.dir.path(), (socket, hello)).unwrap();
+        let address = bridge.address().clone();
+        self.bridges.push((store, bridge));
+        address
+    }
+
+    /// The first fault, after a bounded wait for one.
+    fn fault(&self) -> Option<String> {
+        for _ in 0..500 {
+            if let Some(fault) = self.server.seeded_calls().fault {
+                return Some(fault);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+}
+
+fn open(address: &Bridged) -> impl std::io::Read + std::io::Write + use<> {
+    address.open().unwrap()
+}
+
+/// Opens one connection of the app to `store` through its bridge, writes a
+/// Postgres SSL request, and gives what came back.
+fn exchange(app: &mut App, store: Store) -> Vec<u8> {
+    let mut driver = app.bridge(store).open().unwrap();
+    driver
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let _ = driver.write_all(b"\0\0\0\x08\x04\xd2\x16\x2f");
+    let mut reply = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut driver, &mut reply);
+    reply
+}
+
+/// A loopback server that echoes each connection and keeps it open.
+fn echo_server() -> Address {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut copy = stream.try_clone().unwrap();
+                let _ = std::io::copy(&mut &stream, &mut copy);
+            });
+        }
+    });
+    Address::Tcp(address)
+}
+
+/// A seeded stream as a bridge opens it, with the token of the run.
+fn seeded_stream(app: &App, store: &str) -> UnixStream {
+    let mut stream = UnixStream::connect(app.dir.path().join("r.sock")).unwrap();
+    let hello = serde_json::json!({"type": "hello", "token": "t", "sdk": "test",
+        "version": "0", "channel": "seeded", "store": store});
+    reproit_engine::serve::write_frame(&mut stream, &hello).unwrap();
+    stream
+}
+
+/// Decision 338: the CLI forwards the bytes of a seeded stream to the
+/// server of its store and back.
+#[test]
+fn the_forward_carries_bytes_both_ways() {
+    let mut app = App::new(vec![(Store::Mongodb, "MongoDB", echo_server())]);
+    let mut stream = seeded_stream(&app, "mongodb");
+    stream.write_all(b"ping").unwrap();
+    let mut reply = [0_u8; 4];
+    std::io::Read::read_exact(&mut stream, &mut reply).unwrap();
+    assert_eq!(&reply, b"ping");
+    assert_eq!(exchange_echo(&mut app), b"\0\0\0\x08\x04\xd2\x16\x2f");
+    assert_eq!(app.server.seeded_calls().fault, None);
+}
+
+/// Through the bridge of the app, the SSL request comes back from the echo.
+fn exchange_echo(app: &mut App) -> Vec<u8> {
+    let mut driver = open(&app.bridge(Store::Mongodb));
+    driver.write_all(b"\0\0\0\x08\x04\xd2\x16\x2f").unwrap();
+    let mut reply = [0_u8; 8];
+    std::io::Read::read_exact(&mut driver, &mut reply).unwrap();
+    reply.to_vec()
+}
+
+/// The CLI serves `CONNECTIONS` streams of a store at once. One more is a
+/// fault, as the relay's was.
+#[test]
+fn the_forward_records_a_stream_over_its_limit() {
+    let app = App::new(vec![(Store::Redis, "Redis", echo_server())]);
+    let mut held = Vec::new();
+    for _ in 0..reproit_engine::bridge::CONNECTIONS {
+        let mut stream = seeded_stream(&app, "redis");
+        stream.write_all(b"x").unwrap();
+        std::io::Read::read_exact(&mut stream, &mut [0_u8; 1]).unwrap();
+        held.push(stream);
+    }
+    assert_eq!(app.server.seeded_calls().fault, None);
+    let _over = seeded_stream(&app, "redis");
+    let fault = app.fault().expect("a fault");
+    assert!(
+        fault.contains("more than 64 connections to the seeded Redis"),
+        "{fault}"
+    );
+}
+
+/// A stream to a store that does not run is closed with a fault.
+#[test]
+fn a_stream_to_a_store_that_does_not_run_is_a_fault() {
+    let mut app = App::new(vec![(Store::Redis, "Redis", echo_server())]);
+    assert_eq!(exchange(&mut app, Store::Mysql), b"");
+    let fault = app.fault().expect("a fault");
+    assert!(
+        fault.contains("stream to mysql, which does not run"),
+        "{fault}"
+    );
 }
 
 /// Trial 11: seeded replay ran a changed cache write live, then stopped
@@ -241,38 +386,22 @@ fn an_ended_prefix_operation_is_not_the_first_call_that_left() {
     );
 }
 
-/// Waits a bounded time for the relay to record a fault.
-fn fault_of(relay: &relay::Relay) -> Option<String> {
-    for _ in 0..200 {
-        if let Some(fault) = relay.fault() {
-            return Some(fault);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    None
-}
-
-/// Opens one app connection through a new relay to `to`, and gives the
-/// fault that the relay records.
-fn connect_through_relay(to: &Address) -> Option<String> {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("relay.sock");
-    let relay = relay::Relay::start("Postgres", &socket, to).unwrap();
-    let mut app = std::os::unix::net::UnixStream::connect(&socket).unwrap();
-    let _ = app.write_all(b"\0\0\0\x08\x04\xd2\x16\x2f");
-    let mut reply = Vec::new();
-    let _ = std::io::Read::read_to_end(&mut app, &mut reply);
-    fault_of(&relay)
+/// Opens one app connection through the channel to `to`, and gives the
+/// fault that the forward records.
+fn connect_through_channel(to: &Address) -> Option<String> {
+    let mut app = App::new(vec![(Store::Postgres, "Postgres", to.clone())]);
+    exchange(&mut app, Store::Postgres);
+    app.fault()
 }
 
 /// Trial 12: the CLI in a container could not reach the sockets of the
 /// seeded containers. The app got `ECONNRESET`, and the run gave
 /// `different_failure`, a verdict about the code.
 #[test]
-fn a_relay_that_cannot_reach_its_server_records_a_fault() {
+fn a_forward_that_cannot_reach_its_server_records_a_fault() {
     let dir = tempfile::tempdir().unwrap();
     let gone = Address::Unix(dir.path().join("no-server.sock"));
-    let fault = connect_through_relay(&gone).expect("a fault");
+    let fault = connect_through_channel(&gone).expect("a fault");
     assert!(
         fault.contains("cannot reach the seeded Postgres"),
         "{fault}"
@@ -323,12 +452,13 @@ fn a_stopped_server_is_an_outage(servers: &mut Servers) {
     servers.stop();
     let cause = outage(None, servers.alive(), &[]).expect("an outage");
     assert!(cause.contains("postgres"), "{cause}");
-    let fault = connect_through_relay(&servers.sql.as_ref().unwrap().address).expect("a fault");
+    let fault = connect_through_channel(&servers.sql.as_ref().unwrap().address);
+    let fault = fault.expect("a fault");
     assert!(fault.contains("seeded Postgres"), "{fault}");
 }
 
 #[test]
-fn container_servers_seed_and_relay() {
+fn container_servers_seed_and_forward() {
     match Servers::start(
         &config::Seeded::default(),
         PG_REDIS,
@@ -336,7 +466,7 @@ fn container_servers_seed_and_relay() {
         true,
     ) {
         Ok(mut servers) => {
-            seeds_and_relays(&servers);
+            seeds_and_forwards(&servers);
             a_stopped_server_is_an_outage(&mut servers);
         }
         Err(error) if error.to_string().contains("needs Docker") => {
@@ -366,7 +496,7 @@ fn a_postgres_directory_needs_pg_ctl() {
 }
 
 #[test]
-fn local_servers_seed_and_relay() {
+fn local_servers_seed_and_forward() {
     let (Ok(bin), Ok(redis)) = (
         std::env::var("REPROIT_TEST_PG_BIN"),
         std::env::var("REPROIT_TEST_REDIS"),
@@ -382,7 +512,7 @@ fn local_servers_seed_and_relay() {
         migrate: None,
     };
     let mut servers = Servers::start(&seeded, PG_REDIS, &Recorded::default(), false).unwrap();
-    seeds_and_relays(&servers);
+    seeds_and_forwards(&servers);
     // A clean stop, not a kill, so Postgres frees its shared memory.
     let ended = servers.stop();
     assert!(ended[0].success(), "postgres ended with {}", ended[0]);
@@ -449,7 +579,10 @@ impl Drop for Killed {
 /// Decision 295: a killed seeded run leaves its containers and its folder.
 /// Another run keeps them while the killed CLI runs, and removes them once it
 /// has ended. A normal run leaves no folder.
+// `ps` checks a PID only on Unix, and a PID that it cannot check keeps its
+// containers (decision 295).
 #[test]
+#[cfg(unix)]
 fn a_killed_run_is_cleaned_up_by_the_next_run() {
     let docker = Command::new("docker").arg("info").output();
     if !docker.is_ok_and(|out| out.status.success()) {

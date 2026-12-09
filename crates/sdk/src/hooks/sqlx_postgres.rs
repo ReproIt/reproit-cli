@@ -13,12 +13,13 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, OnceLock};
 
+use reproit_engine::bridge::{Address, Store};
 use reproit_record::{Call, System};
 use reproit_wire_postgres::types::PgTypes;
 use reproit_wire_postgres::value as pg_value;
 use serde_json::{Value, json};
 use sqlx::Column;
-use sqlx::postgres::{PgColumn, PgConnectOptions, PgRow};
+use sqlx::postgres::{PgColumn, PgConnectOptions, PgRow, PgSslMode};
 use sqlx::{Executor as _, Postgres, Row};
 
 use super::sqlx::{
@@ -74,7 +75,10 @@ impl PgPoolOptions {
             // In a seeded replay the app's URL is a mask: the pool goes to the
             // seeded server whatever it says.
             let connected = match mode::seeded().and_then(|seeded| seeded.sql.as_ref()) {
-                Some(seeded) => options.connect_with(seeded_options(seeded)).await,
+                Some(seeded) => match seeded_options(seeded) {
+                    Ok(seeded) => options.connect_with(seeded).await,
+                    Err(error) => Err(error),
+                },
                 None => options.connect(url).await,
             };
             pool = Some(connected.map_err(|e| error_json(&e))?);
@@ -85,14 +89,24 @@ impl PgPoolOptions {
     }
 }
 
-/// `postgres://reproit@localhost:5432/<database>?host=<dir>`, built from
-/// parts so a path with spaces needs no escaping.
-fn seeded_options(seeded: &SeededSql) -> PgConnectOptions {
-    PgConnectOptions::new_without_pgpass()
-        .socket(&seeded.path)
-        .port(5432)
+/// The bridge of the seeded Postgres as `reproit` with no password, built
+/// from parts so a path with spaces needs no escaping.
+fn seeded_options(seeded: &SeededSql) -> Result<PgConnectOptions, sqlx::Error> {
+    let options = PgConnectOptions::new_without_pgpass()
         .username("reproit")
         .database(&seeded.database)
+        .ssl_mode(PgSslMode::Disable);
+    let address = mode::seeded_address(Store::Postgres);
+    Ok(
+        match address.map_err(|e| sqlx::Error::Configuration(e.into()))? {
+            #[cfg(unix)]
+            Address::Unix(socket) => options
+                .socket(socket.parent().unwrap_or(&socket))
+                .port(5432),
+            #[cfg(windows)]
+            Address::Tcp(at) => options.host("127.0.0.1").port(at.port()),
+        },
+    )
 }
 
 fn bind(

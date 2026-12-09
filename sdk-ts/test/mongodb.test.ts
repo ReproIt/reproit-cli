@@ -26,7 +26,7 @@ import { fromJson, install, toJson } from "../src/hooks/mongodb.ts";
 import { localSink, readCapture } from "./keys.ts";
 import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
-import { CLI_SEEDED_SKIP, MONGO_RS_SKIP, serversMissing, startMongoReplicaSet, startServer, type TestServer } from "./servers.ts";
+import { MONGO_RS_SKIP, serversMissing, startMongoReplicaSet, startServer, type TestServer } from "./servers.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
@@ -152,7 +152,7 @@ void test("mongodb: record, check, fix, keep, and check again", { skip: SKIP }, 
 
   // A fix that changes the query by another field than _id: the seeded
   // MongoDB can hold orders that the capture never read.
-  await t.test("a changed query by another field than _id is incomplete (seeded)", { skip: CLI_SEEDED_SKIP }, () => {
+  await t.test("a changed query by another field than _id is incomplete (seeded)", () => {
     startWith(dir, app, "refiltered");
     const changed = JSON.parse(reproit(dir, "check", "--json", failure.id).stdout) as Verdict[];
     assert.equal(changed[0]?.verdict, "incomplete", changed[0]?.detail);
@@ -201,7 +201,7 @@ void test("mongodb: seeded replay proves a fix that changes an update", { skip: 
   const captures = await stored(dir, 3);
   const failure = captures.find((c) => c.label === "failure");
   assert.ok(failure, "no failure capture");
-  await t.test("the seeded check fails before the fix and proves the fix", { skip: CLI_SEEDED_SKIP }, () => {
+  await t.test("the seeded check fails before the fix and proves the fix", () => {
     const run = (...args: string[]): { status: number | null; out: string } => {
       const result = reproit(dir, ...args);
       return { status: result.status, out: result.stdout + result.stderr };
@@ -274,7 +274,7 @@ void test("mongodb: a session pool and a new env read on the fixed path", { skip
       assert.equal(verdict?.verdict, "still_fails", out);
     });
 
-    await t.test("the fixed read is proven with the env value of the process and answers", { skip: CLI_SEEDED_SKIP }, () => {
+    await t.test("the fixed read is proven with the env value of the process and answers", () => {
       const seeded = run(long.dir, "check", "--seeded", long.failure.id);
       assert.match(seeded.out, /still_fails \(seeded\)/, seeded.out);
       // The process read ENRICH_URL in earlier requests, so only the new
@@ -328,7 +328,7 @@ void test("mongodb: a changed read takes documents as an answer", { skip: SKIP, 
   assert.deepEqual(await record(dir, app, [["GET", "/customers/by-email/ann@example.com"]]), [500]);
   const failure = (await stored(dir, 2)).find((c) => c.label === "failure");
   assert.ok(failure, "no failure capture");
-  await t.test("the old code still fails, and the fix takes an answer", { skip: CLI_SEEDED_SKIP }, () => {
+  await t.test("the old code still fails, and the fix takes an answer", () => {
     type Stopped = Verdict & { stopped_at?: { target: string; call_key: string; command: string | null; answer: string } };
     const run = (...args: string[]): { status: number | null; out: string } => {
       const result = reproit(dir, ...args);
@@ -378,7 +378,7 @@ void test("mongodb: a read by a unique index is proven, and another read takes t
   const of = (kind: string): string => failures.find((c) => JSON.stringify(c.target.input).includes(`/signup/${kind}`))?.id ?? "";
   const [unique, plain] = [of("unique"), of("plain")];
   assert.ok(unique && plain, "each signup made a failure capture");
-  await t.test("the unique read is fixed, and the plain read is fixed with the answer that it found", { skip: CLI_SEEDED_SKIP }, () => {
+  await t.test("the unique read is fixed, and the plain read is fixed with the answer that it found", () => {
     const run = (...args: string[]): { status: number | null; out: string } => {
       const result = reproit(dir, ...args);
       return { status: result.status, out: result.stdout + result.stderr };
@@ -431,7 +431,7 @@ void test("mongodb: an answer must keep the BSON types that the capture holds", 
   assert.deepEqual(await record(dir, app, [["GET", `/customers/${id}`]]), [500]);
   const failure = (await stored(dir, 2)).find((c) => c.label === "failure");
   assert.ok(failure, "no failure capture");
-  await t.test("the string filter is not fixed, and the ObjectId filter is", { skip: CLI_SEEDED_SKIP }, () => {
+  await t.test("the string filter is not fixed, and the ObjectId filter is", () => {
     type Stopped = Verdict & { stopped_at?: { call_key: string } };
     const run = (...args: string[]): { status: number | null; out: string } => {
       const result = reproit(dir, ...args);

@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use reproit_engine::bridge::{Address, Store};
 use reproit_record::{Call, System};
 use reproit_wire_mysql::{Column, value};
 use serde_json::{Value, json};
@@ -74,7 +75,10 @@ impl MySqlPoolOptions {
         let mut pool = None;
         let live = || async {
             let connected = match mode::seeded().and_then(|seeded| seeded.sql.as_ref()) {
-                Some(seeded) => options.connect_with(seeded_options(seeded)).await,
+                Some(seeded) => match seeded_options(seeded) {
+                    Ok(seeded) => options.connect_with(seeded).await,
+                    Err(error) => Err(error),
+                },
                 None => options.connect(url).await,
             };
             pool = Some(connected.map_err(|e| error_json(&e))?);
@@ -85,14 +89,22 @@ impl MySqlPoolOptions {
     }
 }
 
-/// The seeded MySQL socket, as `root` with no password, which the CLI
-/// server allows.
-fn seeded_options(seeded: &mode::SeededSql) -> MySqlConnectOptions {
-    MySqlConnectOptions::new()
-        .socket(&seeded.path)
+/// The bridge of the seeded MySQL, as `root` with no password, which the
+/// CLI server allows.
+fn seeded_options(seeded: &mode::SeededSql) -> Result<MySqlConnectOptions, sqlx::Error> {
+    let options = MySqlConnectOptions::new()
         .username("root")
         .database(&seeded.database)
-        .ssl_mode(MySqlSslMode::Disabled)
+        .ssl_mode(MySqlSslMode::Disabled);
+    let address = mode::seeded_address(Store::Mysql);
+    Ok(
+        match address.map_err(|e| sqlx::Error::Configuration(e.into()))? {
+            #[cfg(unix)]
+            Address::Unix(socket) => options.socket(socket),
+            #[cfg(windows)]
+            Address::Tcp(at) => options.host("127.0.0.1").port(at.port()),
+        },
+    )
 }
 
 /// The result of `execute`, like `sqlx::mysql::MySqlQueryResult`.

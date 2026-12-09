@@ -108,8 +108,10 @@ impl Replay<'_> {
         matcher.seeded = seeding.is_some();
         let server = ReplayServer::bind(&dir.path().join("r.sock"), token.clone(), matcher)
             .map_err(|e| CliError::Replay(e.to_string()))?;
-        let seeded_env = seeding.as_mut().map(|seeding| seeding.prepare(dir.path()));
-        let mut seeded_env = seeded_env.unwrap_or(Ok(vec![])).map_err(CliError::Replay)?;
+        let seeded_env = seeding
+            .as_mut()
+            .map(|seeding| seeding.prepare(&server, dir.path()));
+        let mut seeded_env = seeded_env.unwrap_or_default();
         seeded_env.extend(crash::replay_env(capture.crash.as_ref()));
         let held = Held::of(capture).filter(|_| seeding.is_some());
         let held = held.map(|held| serde_json::to_string(&held).unwrap_or_default());

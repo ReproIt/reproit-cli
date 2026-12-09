@@ -700,25 +700,18 @@ fn a_query_pending_at_a_kill_replays_as_the_crash_and_a_timeout_fixes_it() {
     let fix = |id: &str| verdict(dir, &["--json", "fix", id, "--no-sandbox"]);
     assert_eq!(fix(&id), "still_fails");
     assert_eq!(fix(count.id.as_str()), "still_fails");
-    // Seeded replay is Unix only (decision 97). Windows names it.
-    if cfg!(windows) {
-        std::fs::write(dir.join("lock-timeout"), "").unwrap();
-        assert_eq!(fix(&id), "unsupported (seeded)");
-        std::fs::remove_file(dir.join("lock-timeout")).unwrap();
-    } else {
-        std::fs::write(dir.join("lock-timeout"), "").unwrap();
-        assert_eq!(fix(&id), "fixed (seeded)");
-        std::fs::remove_file(dir.join("lock-timeout")).unwrap();
-        // A kept check made before decision 241 holds the email raw. With no
-        // pending call, seeded replay stops at the query that sends it, as in
-        // trial 20, and the output masks the email.
-        let old = raw_kept_check(dir, &crash);
-        for args in [&["fix", &old][..], &["--json", "fix", &old], &["check"]] {
-            let (_, out) = reproit(dir, &[args, &["--no-sandbox"]].concat());
-            assert!(out.contains("incomplete"), "{out}");
-        }
-        std::fs::remove_file(dir.join(format!("reproit/kept/{old}.json"))).unwrap();
+    std::fs::write(dir.join("lock-timeout"), "").unwrap();
+    assert_eq!(fix(&id), "fixed (seeded)");
+    std::fs::remove_file(dir.join("lock-timeout")).unwrap();
+    // A kept check made before decision 241 holds the email raw. With no
+    // pending call, seeded replay stops at the query that sends it, as in
+    // trial 20, and the output masks the email.
+    let old = raw_kept_check(dir, &crash);
+    for args in [&["fix", &old][..], &["--json", "fix", &old], &["check"]] {
+        let (_, out) = reproit(dir, &[args, &["--no-sandbox"]].concat());
+        assert!(out.contains("incomplete"), "{out}");
     }
+    std::fs::remove_file(dir.join(format!("reproit/kept/{old}.json"))).unwrap();
     fix_keep_check(dir, &id);
 }
 
@@ -730,10 +723,6 @@ fn a_query_pending_at_a_kill_replays_as_the_crash_and_a_timeout_fixes_it() {
 /// reverted.
 #[test]
 fn a_lock_wait_crash_fixed_with_a_503_is_kept_as_an_expected_failure() {
-    // The new SET runs in seeded replay, which is Unix only (decision 97).
-    if cfg!(windows) {
-        return;
-    }
     let Some((_server, url)) = Server::start() else {
         eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
         return;
@@ -781,10 +770,6 @@ fn a_lock_wait_crash_fixed_with_a_503_is_kept_as_an_expected_failure() {
 /// keep the new result with `keep --expect <status>`. That fix and keep pass.
 #[test]
 fn a_lock_wait_crash_names_its_fix_and_keep_expect_holds_it() {
-    // The new SET runs in seeded replay, which is Unix only (decision 97).
-    if cfg!(windows) {
-        return;
-    }
     let Some((_server, url)) = Server::start() else {
         eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
         return;
@@ -962,11 +947,6 @@ fn a_mysql_insert_pending_at_a_kill_is_held_in_seeded_replay_and_a_lock_timeout_
     // `check --seeded` runs seeded replay of the unchanged app.
     let seeded = || verdict(dir, &["--json", "check", "--seeded", "--no-sandbox", &id]);
     assert_eq!(fix(), "still_fails");
-    // Seeded replay is Unix only (decision 97).
-    if cfg!(windows) {
-        assert_eq!(seeded(), "unsupported (seeded)");
-        return;
-    }
     // The unchanged app waits on the lock of seeded replay until the crash.
     assert_eq!(seeded(), "still_fails (seeded)");
     std::fs::write(dir.join("lock-timeout"), "").unwrap();
@@ -1025,10 +1005,6 @@ fn record_cancelled_insert(dir: &Path, url: &str) -> Capture {
 
 #[test]
 fn a_request_cancelled_in_a_lock_wait_replays_to_the_cancel_and_a_server_timeout_fixes_it() {
-    // The new SET runs in seeded replay, which is Unix only (decision 97).
-    if cfg!(windows) {
-        return;
-    }
     let Some((_server, url)) = Mysql::start() else {
         eprintln!("skipped: no REPROIT_TEST_MYSQL_URL and no Docker");
         return;
@@ -1295,10 +1271,6 @@ fn a_crash_recording_that_ends_after_begin_ends_there_and_a_moved_call_fixes_it(
         eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
         return;
     };
-    // Seeded replay is Unix only (decision 97), and the INSERT needs it.
-    if cfg!(windows) {
-        return;
-    }
     let project = project();
     let dir = project.path();
     let id = record_cut_crash(dir, &url, false);

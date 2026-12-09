@@ -890,27 +890,6 @@ fn a_check_that_cannot_run_does_not_stop_the_others() {
             .output()
             .unwrap()
     };
-    if cfg!(windows) {
-        // Seeded replay does not start on Windows (decision 97), so the
-        // seeded check gets `unsupported` and not an error. The other check
-        // still gets its verdict.
-        let shown = check(false);
-        let shown_text = text(&shown);
-        assert_eq!(shown.status.code(), Some(1), "{shown_text}");
-        assert!(shown_text.contains("FAIL diverged"), "{shown_text}");
-        let windows = "seeded replay does not run on Windows (decision 97)";
-        assert!(shown_text.contains(windows), "{shown_text}");
-        assert!(shown_text.contains("2 checked, 1 failed\n"), "{shown_text}");
-        let json = check(true);
-        assert_eq!(json.status.code(), Some(1), "{}", text(&json));
-        let results: Value = serde_json::from_slice(&json.stdout).unwrap();
-        assert_eq!(results[0]["id"], ids[0].as_str());
-        assert_eq!(results[0]["verdict"], "diverged", "{results}");
-        assert_eq!(results[1]["id"], ids[1].as_str());
-        assert_eq!(results[1]["verdict"], "unsupported", "{results}");
-        assert_eq!(results[1]["detail"], windows, "{results}");
-        return;
-    }
     let shown = check(false);
     let shown_text = text(&shown);
     assert_eq!(shown.status.code(), Some(2), "{shown_text}");
