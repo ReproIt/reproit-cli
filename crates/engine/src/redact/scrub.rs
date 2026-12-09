@@ -7,7 +7,7 @@ use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, digest};
 use serde_json::Value;
 
 use super::mask::mask_spans;
-use super::{Redactor, each_card_leaf, each_text, is_masked, pii, without_schema};
+use super::{Redactor, each_leaf, each_text, is_masked, pii, without_schema};
 
 /// Shorter values are not replaced inside other text: a short value such as
 /// `1` or `true` would match unrelated text.
@@ -220,8 +220,7 @@ pub(super) fn replace_all(text: &str, pairs: &[(String, String)]) -> String {
         if !out.contains(secret.as_str()) {
             return out;
         }
-        let mut done = String::with_capacity(out.len());
-        let mut from = 0;
+        let (mut done, mut from) = (String::with_capacity(out.len()), 0);
         for span in mask_spans(&out) {
             done.push_str(&out[from..span.start].replace(secret, mask));
             done.push_str(&out[span.clone()]);
@@ -232,9 +231,8 @@ pub(super) fn replace_all(text: &str, pairs: &[(String, String)]) -> String {
     })
 }
 
-/// Replaces each `(old, new)` text pair in every string of `value`, also in a
-/// typed value: `keep` gives each random value a fresh one, and an `ObjectId`
-/// holds random bytes.
+/// Replaces each `(old, new)` text pair in every string of `value`, also in a typed value: `keep`
+/// gives each random value a fresh one, and an `ObjectId` holds random bytes.
 pub fn replace_texts(value: &mut Value, pairs: &[(String, String)]) {
     each_text(value, &mut |text| *text = replace_all(text, pairs));
 }
@@ -243,14 +241,12 @@ pub fn replace_texts(value: &mut Value, pairs: &[(String, String)]) {
 /// card number that is a JSON number with the mask of its digits (a string).
 /// A typed date, time, bytes, or ID stays whole (decision 249).
 pub fn scrub_value(value: &mut Value, pairs: &[(String, String)]) {
-    each_card_leaf(value, &mut |leaf| match leaf {
+    each_leaf(value, true, &mut |leaf| match leaf {
         Value::String(text) => *text = replace_all(text, pairs),
         Value::Number(number) => {
             let text = pii::card_number(number);
             let pair = text.and_then(|text| pairs.iter().find(|(secret, _)| *secret == text));
-            if let Some((_, mask)) = pair {
-                *leaf = Value::String(mask.clone());
-            }
+            _ = pair.map(|(_, mask)| *leaf = Value::String(mask.clone()));
         }
         _ => {}
     });

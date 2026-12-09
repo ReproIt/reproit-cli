@@ -164,7 +164,9 @@ fn the_prefilter_decodes_as_the_scan_decodes() {
         "2026-12-02T10:15:30+00:00",
         "",
     ] {
-        let (decoded, starts) = super::url_decode(text.as_bytes());
+        let mut starts = Vec::new();
+        let decoded = super::decode_each(text.as_bytes(), |at| starts.push(at));
+        starts.push(text.len());
         let plain = super::decode_each(text.as_bytes(), |_| {});
         assert_eq!(plain, decoded, "{text}");
         assert_eq!(starts.len(), decoded.len() + 1, "{text}");

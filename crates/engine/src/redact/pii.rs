@@ -1,9 +1,8 @@
-//! Emails, phone numbers, US SSNs, and card numbers (`card`) in text that no
-//! field rule names (trials 9, 10, 14), in one pass over bytes. A match other
-//! than a card stands alone: not after ASCII alphanumeric, `-`, `_`, `.`, or
-//! `/`, and not before alphanumeric, `-`, `_`, or a `.` and a digit. So IDs,
-//! versions, dates, and IP addresses do not match. An email's local part takes
-//! all it can (`/users/a@corp.io`). Each text is also read URL-decoded.
+//! Emails, phone numbers, US SSNs, and card numbers (`card`) in text that no field rule names
+//! (trials 9, 10, 14), in one pass over bytes. A match other than a card stands alone: not after
+//! ASCII alphanumeric, `-`, `_`, `.`, or `/`, and not before alphanumeric, `-`, `_`, or a `.` and a
+//! digit. So IDs, versions, dates, and IP addresses do not match. An email's local part takes all
+//! it can (`/users/a@corp.io`). Each text is also read URL-decoded.
 
 use std::ops::Range;
 
@@ -28,8 +27,6 @@ const DOMAIN_BYTES: usize = 253;
 const FILE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "js", "mjs", "css", "map", "json", "html",
 ];
-/// The domain of an email mask. `.invalid` is reserved, so no person has it.
-const MASK_DOMAIN: &str = "redacted.invalid";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -58,7 +55,9 @@ pub fn find(text: &str) -> Vec<Found> {
     }
     let mut found = find_plain(bytes);
     if url_coded(bytes) {
-        let (decoded, starts) = url_decode(bytes);
+        let mut starts = Vec::with_capacity(bytes.len() + 1);
+        let decoded = decode_each(bytes, |at| starts.push(at));
+        starts.push(bytes.len());
         for hit in find_plain(&decoded) {
             let span = starts[hit.span.start]..starts[hit.span.end];
             // A `+` decodes to a space, which hides the sign of an exponent.
@@ -72,7 +71,17 @@ pub fn find(text: &str) -> Vec<Found> {
             found.push(Found { span, kind });
         }
     }
-    disjoint(found)
+    // No overlap: a card run can hold a phone number (`+86 138 0013 8000`).
+    // The earlier match stays, and either one masks.
+    found.sort_by_key(|hit| hit.span.start);
+    let mut end = 0;
+    found.retain(|hit| {
+        let alone = hit.span.start >= end;
+        end = end.max(hit.span.end);
+        alone
+    });
+    found.truncate(MATCHES_PER_TEXT);
+    found
 }
 
 fn find_plain(bytes: &[u8]) -> Vec<Found> {
@@ -89,28 +98,13 @@ fn find_plain(bytes: &[u8]) -> Vec<Found> {
     found
 }
 
-/// The matches in order with no overlap: a card run can hold a phone number
-/// (`+86 138 0013 8000`). The earlier match stays, and either one masks.
-fn disjoint(mut found: Vec<Found>) -> Vec<Found> {
-    found.sort_by_key(|hit| hit.span.start);
-    let mut end = 0;
-    found.retain(|hit| {
-        let alone = hit.span.start >= end;
-        end = end.max(hit.span.end);
-        alone
-    });
-    found.truncate(MATCHES_PER_TEXT);
-    found
-}
-
 /// The decoded text of a URL-encoded value, with `+` as a space.
 pub fn url_text(raw: &str) -> String {
     String::from_utf8_lossy(&decode_each(raw.as_bytes(), |_| {})).into_owned()
 }
 
-/// True when a journal record (JSON bytes) can hold what `find` finds in its
-/// strings, also after a JSON escape such as `\n` and URL-encoded. A false
-/// hit only costs a parse.
+/// True when a journal record (JSON bytes) can hold what `find` finds in its strings, also after a
+/// JSON escape such as `\n` and URL-encoded. A false hit costs a parse.
 pub fn has_any(bytes: &[u8]) -> bool {
     let any = |bytes: &[u8]| card::has_card(bytes) || !scan(bytes, Mode::Loose, &mut |_| false);
     let decoded = || decode_each(bytes, |_| {});
@@ -277,7 +271,7 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
     let end = end - dots.count();
     let domain = std::str::from_utf8(&bytes[from..end]).ok()?;
     let accepted = domain.len() <= DOMAIN_BYTES
-        && domain != MASK_DOMAIN
+        && Some(domain) != super::mask::MASK_DOMAIN.strip_prefix('@')
         && valid_domain(domain)
         && bytes.get(end) != Some(&b'_');
     let span = start..end;
@@ -415,22 +409,12 @@ pub(crate) fn url_coded(bytes: &[u8]) -> bool {
     })
 }
 
-/// `raw` decoded, and for each decoded byte and the end, the offset in `raw`
-/// where its raw form starts.
-fn url_decode(raw: &[u8]) -> (Vec<u8>, Vec<usize>) {
-    let mut starts = Vec::with_capacity(raw.len() + 1);
-    let out = decode_each(raw, |at| starts.push(at));
-    starts.push(raw.len());
-    (out, starts)
-}
-
 /// `raw` with percent escapes decoded and `+` as a space. Calls `start` with
 /// the offset in `raw` of each decoded byte. The journal prefilter needs no
 /// offsets: it decodes most records with a database time (`+00:00`).
 fn decode_each(raw: &[u8], mut start: impl FnMut(usize)) -> Vec<u8> {
     let hex = |b: u8| char::from(b).to_digit(16);
-    let mut out = Vec::with_capacity(raw.len());
-    let mut at = 0;
+    let (mut out, mut at) = (Vec::with_capacity(raw.len()), 0);
     while at < raw.len() {
         start(at);
         let escape = raw.get(at + 1..at + 3).filter(|_| raw[at] == b'%');

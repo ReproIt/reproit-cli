@@ -1,8 +1,7 @@
-//! Each crash journal record is redacted before it is written, with the masks
-//! of capture redaction. Records come in causal order, so a secret is known
-//! before a later record holds it. One scan finds known secrets, their
-//! digests, rule keys, and secret header names. Hits on known secrets only are
-//! replaced in the bytes. Any other hit parses the record with capture rules.
+//! Each crash journal record is redacted before it is written, with the masks of capture redaction.
+//! Records come in causal order, so a secret is known before a later record holds it. One scan
+//! finds known secrets, their digests, rule keys, and secret header names. Hits on known secrets
+//! only are replaced in the bytes. Any other hit parses the record.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -89,9 +88,8 @@ impl Redactor {
             _ => {
                 let value: Value = serde_json::from_slice(json).ok()?;
                 let fields = value.as_object().into_iter().flatten();
-                for (_, text) in fields.filter(|(key, _)| !is_recorder_key(key)) {
-                    self.pii_json(text, &mut secrets);
-                }
+                let fields = fields.filter(|(key, _)| !is_recorder_key(key));
+                fields.for_each(|(_, text)| self.pii_json(text, &mut secrets));
                 other = Some(value);
             }
         }
@@ -129,9 +127,8 @@ struct Known {
     mask: String,
 }
 
-/// The secrets this process knows, at most `JOURNAL_SECRETS`. When full, the
-/// oldest request secret goes first. Environment secrets go last: the app
-/// reads them once and uses them for its whole life.
+/// The secrets this process knows, at most `JOURNAL_SECRETS`. When full, the oldest request secret
+/// goes first. Environment secrets go last: the app reads them once and keeps them for life.
 #[derive(Default)]
 pub(super) struct Journaled {
     patterns: Patterns,
@@ -227,9 +224,8 @@ impl Journaled {
         (rule, known)
     }
 
-    /// Only a parse can redact the record: a Node.js body (raw base64)
-    /// whose bytes hold a pattern or an escape, or an HTTP body when a field
-    /// rule has no key to find.
+    /// Only a parse can redact the record: a Node.js body (raw base64) whose bytes hold a pattern
+    /// or an escape, or an HTTP body when a field rule has no key to find.
     fn unscannable(&self, json: &[u8]) -> bool {
         use base64::Engine as _;
         let find = |pattern: &[u8]| memchr::memmem::find(json, pattern);
@@ -421,9 +417,8 @@ fn person_words() -> impl Iterator<Item = String> {
     forms.chain(PERSON_ENDS.iter().map(|word| (*word).to_owned()))
 }
 
-/// True when the SQL text in `bytes` names a table of people as the parse
-/// reads it, in either SQL reading (decision 243). Text that does not
-/// decode counts when it holds a table word.
+/// True when the SQL text in `bytes` names a table of people as the parse reads it, in either SQL
+/// reading (decision 243). Text that does not decode counts when it holds a table word.
 fn on_person_table(bytes: &[u8]) -> bool {
     let Some((at, end)) = string_span(bytes, br#""sql":"#) else {
         return false;
@@ -473,10 +468,9 @@ fn string_span(json: &[u8], key: &[u8]) -> Option<(usize, usize)> {
     Some((quote + 1, shape::string_end(json, quote)? - 1))
 }
 
-/// The string value of the object key that holds the bytes `at..end`, when
-/// the key and the value have no escapes. A record is compact JSON, so an
-/// unescaped quote after `{` or `,` starts a key or an array item, and only
-/// a key has a colon after its closing quote.
+/// The string value of the object key that holds the bytes `at..end`, when the key and the value
+/// have no escapes. A record is compact JSON, so an unescaped quote after `{` or `,` starts a key
+/// or an array item, and only a key has a colon after its closing quote.
 fn key_value(json: &[u8], at: usize, end: usize) -> Option<&str> {
     let open = memchr::memrchr(b'"', json.get(..=at)?)?;
     let before = *json.get(open.checked_sub(1)?)?;
@@ -527,10 +521,9 @@ type Hit<'p> = (usize, &'p str, &'p Found);
 
 const HASH_BITS: u32 = 18;
 
-/// Finds many patterns in one pass: a rolling hash of the last four bytes
-/// selects the few patterns to compare. A pattern's anchor is the four bytes
-/// that the fewest other patterns share: all digests start `sha256:`, and one
-/// bucket of thousands of secrets made scans slow (decision 209).
+/// Finds many patterns in one pass: a rolling hash of the last four bytes selects the few patterns
+/// to compare. A pattern's anchor is the four bytes that the fewest other patterns share: all
+/// digests start `sha256:`, and one bucket of thousands of secrets made scans slow (decision 209).
 #[derive(Default)]
 struct Patterns {
     /// One bit for each hash an anchor has: a bitmap stays in cache.
