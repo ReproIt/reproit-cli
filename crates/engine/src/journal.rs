@@ -629,7 +629,7 @@ impl Recovered {
                 let open = self.open.remove(&id).filter(replays);
                 match open.and_then(|o| o.operation(id, outcome, at_us)) {
                     Some((op, _)) if op.kind() == OperationKind::Startup => self.startup = Some(op),
-                    Some((op, _)) => self.finished.push(op),
+                    Some((op, _)) => drop(self.finished.push(op)),
                     None => {}
                 }
             }

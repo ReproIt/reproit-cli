@@ -596,3 +596,75 @@ fn a_known_email_is_substituted_as_a_parse_masks_it() {
     let (hits, _) = journaled.scan(other.as_bytes());
     assert!(!journaled.known_pii(other.as_bytes(), &hits));
 }
+
+/// The bench of decision 337: each request verified a JWT whose claims hold a
+/// session id under `sid`, a secret name, and every such record was parsed.
+/// A secret name as an object key, whose string value a parse already
+/// taught the journal, needs no parse and gets the mask that a parse gives.
+/// The same name at another place, or with a new value, still parses.
+#[test]
+fn a_known_secret_under_a_secret_name_key_is_substituted_as_a_parse_masks_it() {
+    let redactor = redactor();
+    let sid = "aec75389-4e4b-4feb-adc0-a41a7dbd8ff0";
+    let verify = |claims: Value| {
+        let call =
+            json!({"op": "jwt_verify", "input_digest": "sha256:00", "key_digest": "sha256:01"});
+        effect("crypto", call, json!({"ok": {"claims": claims}}))
+    };
+    let first = verify(json!({"exp": 1, "sid": sid, "sub": "1"}));
+    let taught = redactor.journal(first.as_bytes(), false).unwrap();
+    assert!(!String::from_utf8_lossy(&taught).contains(sid));
+    let substituted = |json: &str| {
+        let journaled = redactor.journaled.read().unwrap();
+        let (hits, _) = journaled.scan(json.as_bytes());
+        journaled
+            .substitute(json.as_bytes(), &hits)
+            .map(Cow::into_owned)
+    };
+    let value = |out: &[u8]| -> Value { serde_json::from_slice(out).unwrap() };
+    let parsed = |json: &str| {
+        redactor
+            .journal(json.as_bytes(), true)
+            .unwrap()
+            .into_owned()
+    };
+    // The same claims again, and the id under another secret key.
+    let other_key = verify(json!({"access_token_id": sid, "sub": "2"}));
+    for json in [&first, &other_key] {
+        let quick = substituted(json).expect("a known value under a secret name key");
+        assert_eq!(value(&quick), value(&parsed(json)), "{json}");
+        assert!(!String::from_utf8_lossy(&quick).contains(sid));
+        let journaled = redactor.journal(json.as_bytes(), false).unwrap();
+        assert_eq!(value(&journaled), value(&quick), "{json}");
+    }
+    // A new value, an array item, the name as a value, a key with an
+    // escape, and a number under the name: only a parse can tell.
+    let unknown = verify(json!({"sid": "0f4c1d2e-new-session-id", "sub": "1"}));
+    let item = verify(json!({"list": ["sid", sid]}));
+    let named = verify(json!({"kind": "sid", "x": sid}));
+    let escaped = verify(json!({"secret\n": sid}));
+    let number = verify(json!({"sid": 1_234_567_890}));
+    for json in [&unknown, &item, &named, &escaped, &number] {
+        assert!(substituted(json).is_none(), "{json}");
+        let journaled = redactor.journal(json.as_bytes(), false).unwrap();
+        assert_eq!(value(&journaled), value(&parsed(json)), "{json}");
+    }
+}
+
+/// Decision 337: only a signed token or a password hash is a crypto output
+/// that no scan knows. Verified claims are app data.
+#[test]
+fn only_a_signed_or_hashed_crypto_output_is_secret() {
+    use reproit_record::Call;
+    let crypto = |op: &str| Call::Crypto {
+        op: op.into(),
+        input_digest: "sha256:00".into(),
+        key_digest: "sha256:01".into(),
+    };
+    for op in ["jwt_sign", "password_hash"] {
+        assert!(super::super::secret_output(&crypto(op)), "{op}");
+    }
+    for op in ["jwt_verify", "password_verify"] {
+        assert!(!super::super::secret_output(&crypto(op)), "{op}");
+    }
+}

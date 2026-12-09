@@ -393,7 +393,7 @@ fn the_prefix_holds_at_most_the_prefix_bytes() {
     let fit = PREFIX_BYTES / size;
     assert!(fit < PREFIX_OPERATIONS, "the byte limit must bind first");
     let mut ring = Ring::default();
-    (10..60).for_each(|index| ring.push(operation(index)));
+    (10..60).for_each(|index| drop(ring.push(operation(index))));
     let kept = ring.operations();
     let total: usize = kept.iter().map(estimated_size).sum();
     // At the limit: as many as fit. Beyond it: one more does not.

@@ -228,9 +228,7 @@ impl Redactor {
             }
             Call::Clock { .. } | Call::Random { .. } | Call::Env { .. } => {}
             call => {
-                // A signed token is a credential, and a password hash can be cracked.
-                let secret = |op: &str| op.ends_with("_sign") || op.ends_with("_hash");
-                let signed = matches!(call, Call::Crypto { op, .. } if secret(op));
+                let signed = secret_output(call);
                 let people = matches!(call, Call::Database { system, sql, .. }
                     if sql::on_person_table(*system, sql));
                 if let Call::Database {
@@ -474,6 +472,13 @@ impl Redactor {
 /// `origins`, `types`): schema, not data. A `$.name` rule that masked the
 /// column `name` made the scrub replace that word in every cached JSON key
 /// (trial 10). An environment value can equal a table name that replay needs.
+/// A crypto call whose output is a secret: a signed token is a credential,
+/// and a password hash can be cracked. Other outputs (verified claims) are
+/// app data, which the field rules mask.
+pub fn secret_output(call: &Call) -> bool {
+    matches!(call, Call::Crypto { op, .. } if op.ends_with("_sign") || op.ends_with("_hash"))
+}
+
 fn without_schema(call: &Call, result: &mut Value, f: impl FnOnce(&mut Value)) {
     let database = matches!(call.kind(), EffectKind::Database);
     let schema = ["origins", "fields", "types"].map(|key| {
