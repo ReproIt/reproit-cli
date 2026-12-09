@@ -262,7 +262,7 @@ fn outage(
 ) -> Option<String> {
     let alive = alive.err().map(|error| error.to_string());
     let cause = relay_fault.or(alive).or_else(|| server_failure(calls));
-    let cause = cause.or_else(|| mongodb::server_failure(calls))?;
+    let cause = cause.or_else(|| seed::mongodb::server_failure(calls))?;
     Some(format!(
         "a seeded store failed during the run, so the run proves nothing about the code: \
          {cause}. Check that the CLI can reach the containers, or set the local binaries \
