@@ -136,8 +136,7 @@ fn workspace_of(dir: &Path, work: &Path) -> Result<(PathBuf, PathBuf), CliError>
 
 fn copy_tree(from: &Path, to: &Path, count: &mut usize) -> Result<(), CliError> {
     std::fs::create_dir_all(to).map_err(|e| CliError::io(to.display(), &e))?;
-    let entries = std::fs::read_dir(from).map_err(|e| CliError::io(from.display(), &e))?;
-    for entry in entries {
+    for entry in std::fs::read_dir(from).map_err(|e| CliError::io(from.display(), &e))? {
         let entry = entry.map_err(|e| CliError::io(from.display(), &e))?;
         let (name, path) = (entry.file_name(), entry.path());
         let kind = entry.file_type();
@@ -418,8 +417,7 @@ fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String
         end -= usize::from(whole);
         let alias_match = alias.as_ref().and_then(|a| a.find(&item[end..]));
         end += alias_match.map_or(0, |m| m.end());
-        let leaf = &item[if whole { vis.len() + 3 } else { start }..end];
-        let name = leaf_name(leaf);
+        let name = leaf_name(&item[if whole { vis.len() + 3 } else { start }..end]);
         if !replacement.is_empty() {
             let same = replacement.rsplit("::").next() == Some(name);
             let alias = (!same).then(|| format!(" as {name}")).unwrap_or_default();
@@ -522,8 +520,7 @@ fn span(value: &Value, copy: &Path, prefix: &Path) -> Option<Span> {
     // Cargo names a file from the workspace root.
     let file = Path::new(value["file_name"].as_str()?);
     let file = file.strip_prefix(prefix).ok()?.to_path_buf();
-    let inside = file.is_relative() && copy.join(&file).is_file();
-    inside.then_some(Span {
+    (file.is_relative() && copy.join(&file).is_file()).then_some(Span {
         file,
         start: usize::try_from(value["byte_start"].as_u64()?).ok()?,
         end: usize::try_from(value["byte_end"].as_u64()?).ok()?,

@@ -235,8 +235,7 @@ fn test_sink(dir: &Path, new_key: Option<&str>) -> (String, Steps) {
     let keys = keys.map_err(|e| e.to_string()).transpose();
     let opened = sealed.as_ref().ok().zip(keys).map(|(sealed, keys)| {
         let plain = Opener::parse(Some(&keys?)).and_then(|keys| keys.open(sealed));
-        let plain = plain.map_err(|e| e.to_string())?;
-        let same = (plain == SEALED_BODY).then_some(());
+        let same = (plain.map_err(|e| e.to_string())? == SEALED_BODY).then_some(());
         same.ok_or_else(|| "the opened object is different".into())
     });
     steps.push(("seal", sealed.map(drop).map_err(|e| e.to_string())));
