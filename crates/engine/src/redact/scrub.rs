@@ -25,10 +25,9 @@ pub(super) struct Secrets {
     pub(super) env: BTreeSet<String>,
     /// The mask hex of each value a field rule hid: the subject index.
     pub(super) subjects: BTreeSet<String>,
-    /// The hex and UUID forms of the capture's random results. Replay needs
-    /// them raw, and `keep` gives them fresh values, so a secret equal to one
-    /// (a session ID) stays raw too, or replay sees the raw value where the
-    /// capture has its mask.
+    /// The hex and UUID forms of the capture's random results, which replay
+    /// needs raw and `keep` renews. So a secret equal to one (a session ID)
+    /// stays raw too, or replay sees the raw value where the capture masks it.
     pub(super) random: BTreeSet<String>,
     /// The personal data that the detector found. Only these are replaced in
     /// SQL text, because an environment value can also be a table name.
@@ -44,12 +43,8 @@ impl Secrets {
     /// Adds a secret that is not a mask yet, to `env` when `env_only`.
     pub(super) fn add(&mut self, text: &str, env_only: bool) {
         if !text.is_empty() && !is_masked(text) && !self.random.contains(text) {
-            let set = if env_only {
-                &mut self.env
-            } else {
-                &mut self.everywhere
-            };
-            set.insert(text.to_owned());
+            let (env, everywhere) = (&mut self.env, &mut self.everywhere);
+            (if env_only { env } else { everywhere }).insert(text.to_owned());
         }
     }
 

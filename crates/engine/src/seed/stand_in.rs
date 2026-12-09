@@ -1,9 +1,8 @@
-//! Stand-ins: the values that the seed writes where the capture holds no
-//! value of the column type (decisions 319 and 325). Each is valid for the
-//! type, differs for each row or original, and is the same for one original.
-//! A mask in a typed column gets the stand-in of its number (`StandIns`): the
-//! seed writes it, the SDK binds it in place of the masked parameter, and
-//! replay reads it as the mask where it compares with the recording.
+//! Stand-ins: the values that the seed writes where the capture holds no value of the
+//! column type (decisions 319 and 325). Each is valid for the type, differs for each row
+//! or original, and is the same for one original. A mask in a typed column gets the
+//! stand-in of its number (`StandIns`): the seed writes it, the SDK binds it in place of
+//! the masked parameter, and replay reads it as the mask where it compares.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,14 +54,10 @@ pub(super) fn postgres_form(kind: &str) -> Form {
 /// The largest whole number of `numeric(p, s)` or `decimal(p, s)`.
 pub(super) fn decimal_max(kind: &str) -> u64 {
     let digits = kind.split(['(', ')']).nth(1).unwrap_or("15");
-    let mut parts = digits
-        .split(',')
-        .map(|part| part.trim().parse::<u32>().unwrap_or(0));
-    let whole = parts
-        .next()
-        .unwrap_or(15)
-        .saturating_sub(parts.next().unwrap_or(0));
-    10_u64.pow(whole.min(15)) - 1
+    let parse = |part: &str| part.trim().parse::<u32>().unwrap_or(0);
+    let mut parts = digits.split(',').map(parse);
+    let (precision, scale) = (parts.next().unwrap_or(15), parts.next().unwrap_or(0));
+    10_u64.pow(precision.saturating_sub(scale).min(15)) - 1
 }
 
 /// The `n`th stand-in of a form, from 1, or `None` past the range of the form.
@@ -86,6 +81,18 @@ pub(super) fn nth(form: Form, n: u64) -> Option<Value> {
     })
 }
 
+/// The next stand-in of `form` after number `n` whose text `held` does not
+/// hold, or `None` past the range of the form. Each pass takes a new number.
+fn next_free(form: Form, n: &mut u64, held: &BTreeSet<String>) -> Option<Value> {
+    loop {
+        *n += 1;
+        match nth(form, *n) {
+            Some(value) if key_text(&value).is_some_and(|t| held.contains(&t)) => {}
+            other => return other,
+        }
+    }
+}
+
 /// The stand-ins of the unread `NOT NULL` columns with no default that a
 /// unique key holds, for each seeded row. A column of no other key keeps its
 /// typed zero: a zero is valid, and no key needs it to differ.
@@ -97,28 +104,16 @@ pub(super) fn unread(schema: &Schema, seeded: &Rows, form: fn(&str) -> Form) -> 
         };
         for column in keyed_columns(table) {
             let kind = form(&column.type_name);
-            let held: BTreeSet<String> = rows
-                .values()
-                .filter_map(|row| key_text(row.get(&column.name)?))
-                .collect();
+            let held = rows.values().filter_map(|r| key_text(r.get(&column.name)?));
+            let held: BTreeSet<String> = held.collect();
             let mut n = 0_u64;
-            for (key, _) in rows
-                .iter()
-                .filter(|(_, row)| !row.contains_key(&column.name))
-            {
-                let value = loop {
-                    n += 1;
-                    match nth(kind, n) {
-                        Some(value) if key_text(&value).is_some_and(|t| held.contains(&t)) => {}
-                        other => break other,
-                    }
-                };
+            let unfilled = rows.iter().filter(|(_, r)| !r.contains_key(&column.name));
+            for (key, _) in unfilled {
+                let value = next_free(kind, &mut n, &held);
                 let Some(value) = value else { break };
-                let row = stand_ins
-                    .entry(name.clone())
-                    .or_default()
-                    .entry(key.clone());
-                row.or_default().insert(column.name.clone(), value);
+                let table = stand_ins.entry(name.clone()).or_default();
+                let row = table.entry(key.clone()).or_default();
+                row.insert(column.name.clone(), value);
             }
         }
     }
@@ -132,10 +127,9 @@ fn keyed_columns(table: &Table) -> impl Iterator<Item = &Column> {
     (table.columns.iter()).filter(move |c| filled(c) && keyed.contains(&c.name))
 }
 
-/// The stand-in of each mask that a typed column holds (decision 325): its
-/// number and the form of the first such column. A mask stays the value
-/// that the app and the recording see. Only the seeded database holds the
-/// stand-in, so a typed column keeps its type, its order, and its keys.
+/// The stand-in of each mask that a typed column holds (decision 325): its number and the
+/// form of the first such column. A mask stays the value that the app and the recording
+/// see. Only the seeded database holds the stand-in, so a column keeps its type, order, and keys.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StandIns(BTreeMap<String, (u64, Form)>);
 
@@ -150,10 +144,9 @@ fn text(form: Form, n: u64) -> Option<String> {
 }
 
 impl StandIns {
-    /// Gives each mask that a typed column of `seeded` or `created` holds a
-    /// number, from 1 in mask order, past each number whose value a row
-    /// holds. Then writes the stand-ins into `seeded`. A text column takes the
-    /// text of the stand-in too, so one original has one value everywhere.
+    /// Gives each mask that a typed column of `seeded` or `created` holds a number, from 1
+    /// in mask order, past each number whose value a row holds. Then writes the stand-ins
+    /// into `seeded`, also as text in a text column, so one original has one value.
     pub(super) fn fill(
         schema: &Schema,
         seeded: &mut Rows,
@@ -182,28 +175,17 @@ impl StandIns {
         let mut stand_ins = StandIns::default();
         let mut n = 0_u64;
         for (mask, kind) in masks {
-            // Each pass takes the next number, so the loop ends at the range of the form.
-            let value = loop {
-                n += 1;
-                match nth(kind, n) {
-                    Some(value) if key_text(&value).is_some_and(|t| held.contains(&t)) => {}
-                    other => break other,
-                }
-            };
             let many = "the capture holds more masked values than a column type has stand-ins";
-            value.ok_or_else(|| many.to_owned())?;
+            next_free(kind, &mut n, &held).ok_or_else(|| many.to_owned())?;
             stand_ins.0.insert(mask.to_owned(), (n, kind));
         }
         for (table, rows) in seeded.iter_mut() {
             for (name, value) in rows.values_mut().flat_map(|row| row.iter_mut()) {
-                let Some(column) = column(table, name) else {
+                let Some(kind) = column(table, name).map(|c| form(&c.type_name)) else {
                     continue;
                 };
                 let never = |()| format!("{table}.{name} cannot hold the stand-in of a mask");
-                if let Some(stand_in) = stand_ins
-                    .value(form(&column.type_name), value)
-                    .map_err(never)?
-                {
+                if let Some(stand_in) = stand_ins.value(kind, value).map_err(never)? {
                     *value = stand_in;
                 }
             }
@@ -269,15 +251,13 @@ impl StandIns {
         }
     }
 
-    /// True when `live` is the stand-in of `mask` as a driver or the app
-    /// gives it: the same number, the same text (an address with its prefix
-    /// length), or for a date or a time a value on its day or a day next to
-    /// it, because a client in another time zone moves it.
+    /// True when `live` is the stand-in of `mask` as a driver or the app gives it: the same
+    /// number, the same text (an address with its prefix length), or for a date or a time a
+    /// value on its day or a day next to it, as a client in another time zone moves it.
     fn renders(&self, mask: &str, live: &Value) -> bool {
-        let Some(&(n, form)) = self.0.get(mask) else {
-            return false;
-        };
-        let (Some(live), Some(stand_in)) = (key_text(live), text(form, n)) else {
+        let found = |&(n, form): &(u64, Form)| Some((form, text(form, n)?));
+        let stand_in = self.0.get(mask).and_then(found);
+        let (Some(live), Some((form, stand_in))) = (key_text(live), stand_in) else {
             return false;
         };
         match form {

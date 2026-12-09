@@ -274,19 +274,16 @@ pub fn fill(
     // Rows and documents become seed state, checked against the table or
     // collection where seeded replay stopped. Strict replay never serves them
     // (see `Matcher::new`).
-    let result = match (&stop.call, &stop.unread) {
-        (Call::Database { .. }, Some(Unread::Rows(table))) => {
-            answer_rows(table, &stop.call, &answer.result).map_err(refused)?
-        }
-        (Call::Database { .. }, Some(Unread::Documents(db, collection))) => {
+    let (call, given) = (&stop.call, &answer.result);
+    let result = match &stop.unread {
+        _ if !matches!(call, Call::Database { .. }) => given.clone(),
+        Some(Unread::Rows(table)) => answer_rows(table, call, given).map_err(refused)?,
+        Some(Unread::Documents(db, collection)) => {
             let ns = (db.clone(), collection.clone());
-            answer_documents(capture, &ns, &answer.result).map_err(refused)?
+            answer_documents(capture, &ns, given).map_err(refused)?
         }
-        (Call::Database { .. }, Some(Unread::Result(live))) => {
-            answer_result(live, &stop.call, &answer.result).map_err(refused)?
-        }
-        (Call::Database { .. }, None) => return Err(refused(advice(&stop.call, None).1)),
-        _ => answer.result.clone(),
+        Some(Unread::Result(live)) => answer_result(live, call, given).map_err(refused)?,
+        None => return Err(refused(advice(call, None).1)),
     };
     let operation = capture.operations_mut().find(|op| op.id == stop.operation);
     let missing = || refused(format!("the capture has no operation {}", stop.operation));

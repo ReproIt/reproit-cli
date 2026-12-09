@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use reproit_record::{Call, Capture, System, config};
+use reproit_record::{Call, Capture, Effect, System, config};
 
 use super::{Address, DEFAULT_MAJOR, PG_SOCKET, POSTGRES_FAST, Servers, argv, mysql, output};
 use super::{ENV_MYSQL_BIN, ENV_POSTGRES_BIN, ENV_REDIS_SERVER, reach};
@@ -27,13 +27,10 @@ impl Stores {
     /// seeded replay seeds when the capture holds more than one.
     pub fn of(capture: &Capture, sql: System) -> Stores {
         let effects = capture.operations().flat_map(|op| &op.effects);
-        let add =
-            |s: Stores, e: &reproit_record::Effect| s.with_store_of(Some(&e.call)).unwrap_or(s);
-        let stores = effects.fold(Stores::default(), add);
-        Stores {
-            sql: stores.sql.map(|_| sql),
-            ..stores
-        }
+        let add = |s: Stores, e: &Effect| s.with_store_of(Some(&e.call)).unwrap_or(s);
+        let mut stores = effects.fold(Stores::default(), add);
+        stores.sql = stores.sql.and(Some(sql));
+        stores
     }
 
     /// These stores and the store of `call`, when `call` is the first call
@@ -68,8 +65,7 @@ pub fn listed(names: &[&str]) -> String {
     }
 }
 
-/// The seeded SQL server, its client command line, and in a container the
-/// `logs` command.
+/// The seeded SQL server, its client command line, and in a container the `logs` command.
 pub(super) struct SqlServer {
     pub system: System,
     pub address: Address,
@@ -90,8 +86,7 @@ impl SqlServer {
         }
     }
 
-    /// The image's first start runs a temporary server, then the real one:
-    /// each logs that it is ready.
+    /// The image's first start runs a temporary server, then the real one, and each logs ready.
     pub fn initialized(&self) -> bool {
         let Some(logs) = &self.logs else {
             return true;
@@ -114,10 +109,9 @@ pub(super) struct RedisServer {
     pub command: Vec<OsString>,
 }
 
-/// The SQL server and Redis of `stores` in containers. On Linux they listen
-/// on Unix sockets in a mounted directory and have no network. Docker
-/// Desktop on macOS cannot share a Unix socket with the host, so there they
-/// publish a loopback port.
+/// The SQL server and Redis of `stores` in containers. On Linux they listen on
+/// Unix sockets in a mounted directory, with no network. Docker Desktop on
+/// macOS cannot share a Unix socket with the host, so they publish a port.
 pub(super) fn run_containers(
     servers: &mut Servers,
     tool: &str,
@@ -125,16 +119,15 @@ pub(super) fn run_containers(
     major: Option<u64>,
 ) -> Result<(), CliError> {
     let name = format!("reproit-seeded-{}", crate::app::random_token());
-    let names: Vec<_> = (stores.sql.map(|s| s.to_string()).into_iter())
-        .chain(stores.redis.then(|| "redis".to_owned()))
-        .map(|suffix| format!("{name}-{suffix}"))
-        .collect();
+    let sql = stores.sql.map(|s| s.to_string());
+    let suffixes = sql.into_iter().chain(stores.redis.then(|| "redis".into()));
+    let names: Vec<_> = suffixes.map(|suffix| format!("{name}-{suffix}")).collect();
     let mut stop = Command::new(tool);
     // `-v`: the images declare volumes, and a removed container leaves them.
     // Added first, so an error below still removes the containers.
     stop.args(["rm", "-f", "-v"]).args(&names);
     servers.stop_commands.push(stop);
-    let (linux, root) = (cfg!(target_os = "linux"), servers.dir().to_owned());
+    let (linux, root) = (cfg!(target_os = "linux"), servers.dir.path().to_owned());
     // On Linux the servers run as the CLI's user, so the CLI can remove the
     // files that they make in its socket folders (decision 295).
     #[cfg(unix)]
@@ -224,14 +217,10 @@ pub(super) fn local(
         System::Mysql => (&seeded.mysql, ENV_MYSQL_BIN, system),
         _ => (&seeded.postgres, ENV_POSTGRES_BIN, system),
     });
-    let redis = stores
-        .redis
-        .then_some((&seeded.redis, ENV_REDIS_SERVER, System::Redis));
-    let missing: Vec<_> = sql
-        .into_iter()
-        .chain(redis)
-        .filter(|(bin, ..)| bin.is_none())
-        .collect();
+    let redis = (&seeded.redis, ENV_REDIS_SERVER, System::Redis);
+    let redis = stores.redis.then_some(redis);
+    let all = sql.into_iter().chain(redis);
+    let missing: Vec<_> = all.filter(|(bin, ..)| bin.is_none()).collect();
     if !missing.is_empty() {
         let names: Vec<_> = missing.iter().map(|m| product(m.2)).collect();
         let variables: Vec<_> = missing.iter().map(|m| m.1).collect();
@@ -243,7 +232,7 @@ pub(super) fn local(
              {variables} on this machine, or [seeded] {keys} in reproit.toml"
         )));
     }
-    let dir = servers.dir().to_owned();
+    let dir = servers.dir.path().to_owned();
     let spawn = |mut process: Command, name: &str| {
         let child = process.spawn();
         child.map_err(|e| CliError::Replay(format!("{name}: {e}")))

@@ -1,12 +1,9 @@
 //! Field rules, secret names, and person fields inside JSON text (decision
-//! 180): a row cached with `JSON.stringify`, a JSON body sent as text, a JSON
-//! parameter. The app gets the recorded bytes back, and its own writer
-//! decides the key order, spacing, and escapes (decision 153), so only the
-//! bytes of each hidden value change, to the mask as a JSON string. A mask
-//! holds only ASCII letters, digits, and `-.@:/$+=`, which no JSON writer
-//! escapes. A rule applies by its last name at any depth. The scrub cannot do
-//! this: it skips values under `MIN_SCRUB_CHARS` (`Mug` in trial 11) and
-//! escapes.
+//! 180): a cached row, a JSON body sent as text, a JSON parameter. The app's
+//! own writer decides key order, spacing, and escapes (decision 153), so only
+//! the bytes of each hidden value change, to the mask as a JSON string, which
+//! no writer escapes. A rule applies by its last name at any depth. The scrub
+//! skips escapes and values under `MIN_SCRUB_CHARS` (`Mug` in trial 11).
 
 use reproit_record::effect::{
     CardField, card_field, is_bare_name, is_person_field, is_secret_name, marks_person,
@@ -28,9 +25,6 @@ impl Redactor {
     /// Applies the rules inside `text` when it is JSON text, and returns
     /// false when it is not.
     pub(super) fn mask_json_text(&self, text: &mut String, secrets: &mut Secrets) -> bool {
-        if !starts_json(text) {
-            return false;
-        }
         let hidden = match read(text, &Mode::Rules(&self.fields.names)) {
             Read::NotJson => return false,
             Read::Hidden(hidden) => hidden,

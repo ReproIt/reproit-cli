@@ -1,8 +1,7 @@
-//! Calls in flight, for their pending records (decisions 240 and 246). A
-//! call that starts costs a clone and a map insert. The disk thread writes
-//! the pending record, with the start time, only for a call that is still
-//! in flight at its tick. So most calls never get one, and none is
-//! redacted twice.
+//! Calls in flight, for their pending records (decisions 240 and 246). A call that
+//! starts costs a clone and a map insert. The disk thread writes the pending record,
+//! with the start time, only for a call still in flight at its tick, so most calls
+//! never get one, and none is redacted twice.
 
 use std::sync::atomic::Ordering;
 
@@ -42,11 +41,10 @@ impl Recorder {
         Some(ticket)
     }
 
-    /// The call of `ticket` has its result (`answered`), or the app dropped
-    /// it. A dropped call whose pending record is written gets a settled
-    /// record, so a crash does not show it as waiting (decision 283). Its
-    /// operation keeps it for a cancel (decision 303). The lock orders it
-    /// after a pending record that a tick writes at the same time.
+    /// The call of `ticket` has its result (`answered`), or the app dropped it. A dropped
+    /// call with a written pending record gets a settled record, so a crash does not show
+    /// it as waiting (decision 283), and its operation keeps it for a cancel (decision
+    /// 303). The lock orders it after a pending record that a tick writes at that time.
     pub fn settled(&self, ticket: u64, answered: bool) {
         let Ok(mut in_flight) = self.in_flight.lock() else {
             return;

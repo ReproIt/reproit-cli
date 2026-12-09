@@ -49,6 +49,7 @@ impl Unreadable {
 
 /// A capture, or why the object of the ID cannot be read.
 pub type Read = Result<(Capture, Source), Unreadable>;
+type Decoded = Result<Capture, Unreadable>;
 
 /// Finds a capture by ID, or by a unique ID prefix. Kept checks win.
 pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> {
@@ -127,8 +128,7 @@ pub fn stored_key(store: &Store, id: &str) -> Result<Option<(String, Vec<u8>)>, 
     Ok(store.get(&key)?.map(|bytes| (key, bytes)))
 }
 
-/// The raw captures in the sink, newest first, and the objects that cannot
-/// be read.
+/// The raw captures in the sink, newest first, and the objects that cannot be read.
 pub type Stored = Split<Capture>;
 
 pub fn stored(project: &Project) -> Result<Stored, CliError> {
@@ -162,23 +162,12 @@ impl Keys {
     }
 
     /// The capture in the sealed sink object `id`, or why it cannot be read.
-    pub fn read(
-        &mut self,
-        sealed: &[u8],
-        id: &str,
-    ) -> Result<Result<Capture, Unreadable>, CliError> {
-        let opener = self.opener()?;
-        let capture = opened(opener, sealed).and_then(|plain| decode(&plain));
-        Ok(capture.map_err(|reason| Unreadable {
-            id: id.to_owned(),
-            reason,
-            kept: false,
-        }))
+    pub fn read(&mut self, sealed: &[u8], id: &str) -> Result<Decoded, CliError> {
+        Ok(decode(opened(self.opener()?, sealed), id, false))
     }
 
-    /// The subjects of a sealed sink object, from its top level, with no
-    /// other check: a capture and a sealed crash object both hold them there.
-    /// None when the object cannot be opened or holds no list.
+    /// The subjects at the top level of a sealed sink object, where a capture
+    /// and a sealed crash object hold them. Empty when it cannot be opened.
     fn subjects(&mut self, sealed: &[u8]) -> Result<Vec<String>, CliError> {
         #[derive(serde::Deserialize)]
         struct Top {
@@ -240,20 +229,18 @@ fn id_of(key: &str) -> Option<&str> {
     key.strip_prefix(CAPTURES)?.strip_suffix(".json")
 }
 
-fn read_file(path: &Path, id: &str) -> Result<Capture, Unreadable> {
+fn read_file(path: &Path, id: &str) -> Decoded {
     let bytes = std::fs::read(path).map_err(|error| error.to_string());
-    bytes
-        .and_then(|bytes| decode(&bytes))
-        .map_err(|reason| Unreadable {
-            id: id.to_owned(),
-            reason,
-            kept: true,
-        })
+    decode(bytes, id, true)
 }
 
-fn decode(bytes: &[u8]) -> Result<Capture, String> {
-    decode_capture(bytes).map_err(|error| match error {
-        DecodeError::Newer { found } => newer_format("it", found),
-        error => error.to_string(),
-    })
+fn decode(bytes: Result<Vec<u8>, String>, id: &str, kept: bool) -> Decoded {
+    let decoded = bytes.and_then(|bytes| {
+        decode_capture(&bytes).map_err(|error| match error {
+            DecodeError::Newer { found } => newer_format("it", found),
+            error => error.to_string(),
+        })
+    });
+    let id = id.to_owned();
+    decoded.map_err(|reason| Unreadable { id, reason, kept })
 }

@@ -1,9 +1,8 @@
 //! Windows: an `AppContainer` without `internetClient` or
-//! `privateNetworkClientServer` has no network, loopback included. It can
-//! reach only files whose ACL grants its SID, so the helper grants the replay
-//! directory (the socket), the project, and the program's directory. The app
-//! runs in a job object that kills it when the helper ends. The helper waits
-//! and exits with the app's exit code.
+//! `privateNetworkClientServer` has no network, loopback included, and reaches
+//! only files whose ACL grants its SID: the replay directory (the socket), the
+//! project, and the program's directory. A job object kills the app when the
+//! helper ends, and the helper exits with the app's exit code.
 
 // Win32 calls have no safe wrapper in the standard library. Each `unsafe`
 // block below states the invariant it relies on.
@@ -241,11 +240,9 @@ fn program_dir(program: &str) -> Option<PathBuf> {
         let dirs = std::env::split_paths(&path);
         dirs.map(|dir| dir.join(program)).collect()
     };
-    let found = bases
-        .iter()
-        .flat_map(|base| [base.clone(), base.with_extension("exe")])
-        .filter(|candidate| candidate.is_file())
-        .find_map(|candidate| candidate.canonicalize().ok())?;
+    let exe = |base: &PathBuf| [base.clone(), base.with_extension("exe")];
+    let mut found = bases.iter().flat_map(exe).filter(|c| c.is_file());
+    let found = found.find_map(|candidate| candidate.canonicalize().ok())?;
     found.parent().map(Path::to_path_buf)
 }
 

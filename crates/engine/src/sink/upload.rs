@@ -21,11 +21,10 @@ pub const SPOOL_RETRY: Duration = Duration::from_secs(30);
 /// How long a drain waits for the worker to finish writing to the spool.
 const SPOOL_WRITE: Duration = Duration::from_secs(1);
 
-/// Sends captures to a store from a background thread. The queue is bounded
-/// by count and bytes, and a full queue drops the capture and counts it, so
-/// the app never waits. A capture that fails after its retries goes to the
-/// spool, which the thread retries at start, after each success, and every
-/// 30 seconds.
+/// Sends captures to a store from a background thread, so the app never
+/// waits. The queue is bounded by count and bytes. A capture that fails after
+/// its retries waits in the spool, which the thread retries at start, after
+/// each success, and every 30 seconds.
 pub struct Uploader(Arc<Shared>);
 
 #[derive(Default)]
@@ -108,13 +107,10 @@ impl Uploader {
         Uploader(shared)
     }
 
-    /// Queues one capture. Returns false when it was dropped. Each capture
-    /// goes to the spool first, so a kill of the process does not lose it
-    /// (decision 327). The queue sends it at once and then deletes the spool
-    /// file. After a drain started, with a full queue, or with `durable`, the
-    /// capture waits only in the spool, and the worker sends it from there.
-    /// Without the spool (a full disk), only the queue holds it, and
-    /// `durable` drops it.
+    /// Queues one capture, and returns false when it was dropped. It goes to the
+    /// spool first, so a kill does not lose it (decision 327). After a drain, with
+    /// a full queue, or `durable`, it waits only in the spool. With no spool (a
+    /// full disk) only the queue holds it, and `durable` drops it.
     pub fn submit(&self, key: String, bytes: &[u8], durable: bool) -> bool {
         let shared = &self.0;
         let Some(Ok(sealed)) = shared.seal.as_ref().map(|seal| seal.seal(bytes)) else {
@@ -326,8 +322,8 @@ impl Drop for Alive<'_> {
     }
 }
 
-/// What this process saw of the sink since its last line. In an outage, the
-/// flag (`kept`) is what the last warning said: failed captures wait in the spool.
+/// What this process saw of the sink since its last line. `kept`: the last
+/// warning said that failed captures wait in the spool.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum SinkState {
     #[default]
@@ -338,9 +334,8 @@ enum SinkState {
     Recovered(bool),
 }
 
-/// One line when uploads start to fail and one when the sink takes a capture
-/// again and the spool is empty, never one per capture. The process that
-/// sends the shared spool can be one that saw no failure: it says so too.
+/// One line when uploads start to fail, and one when the sink takes a capture
+/// again and the spool is empty, also from a process that saw no failure.
 #[derive(Default)]
 struct Outage {
     state: SinkState,

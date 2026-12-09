@@ -1,9 +1,8 @@
-//! The lines of the app's own loggers (decisions 257 and 294): pino and
-//! winston lines, console output, and the `tracing` fmt output. A line keeps
-//! its form. Its message words stay, with the secret and person names, field
-//! rules, shapes, and known secrets masked. Each other field value (a JSON
-//! field, or `name=value` in text) also gets default masking (decision 244).
-//! A mask is the capture's mask of the same value.
+//! The lines of the app's loggers (decisions 257 and 294): pino, winston,
+//! console, and `tracing` fmt output. A line keeps its form and its message
+//! words, with secret and person names, field rules, shapes, and known secrets
+//! masked. Each other field value (JSON, or `name=value` in text) also gets
+//! default masking (decision 244), with the capture's mask of the same value.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -34,10 +33,9 @@ impl Redactor {
         self.rules.app_logs == AppLogs::Mask
     }
 
-    /// `line` with its personal data and secrets masked, or `None` when it
-    /// needs no change. Most lines have no hit and cost one scan. A JSON
-    /// object keeps its key order, and text keeps each byte that holds no
-    /// secret. A line with ANSI colors loses them when it changes.
+    /// `line` with its personal data and secrets masked, or `None` when it needs
+    /// no change (most lines, after one scan). A JSON object keeps its key order,
+    /// text each byte with no secret. ANSI colors go when the line changes.
     pub fn mask_log(&self, line: &str) -> Option<String> {
         if line.len() > LINE_BYTES {
             let bytes = line.len();
@@ -261,13 +259,11 @@ fn write_back(json: &str, before: &Value, after: &Value) -> String {
     out
 }
 
+type Changed<'a> = HashMap<&'a str, &'a str>;
+
 /// Collects each changed string as `old -> new`. False when another kind of
 /// value changed, or one string got two masks.
-fn changes<'a>(
-    before: &'a Value,
-    after: &'a Value,
-    changed: &mut HashMap<&'a str, &'a str>,
-) -> bool {
+fn changes<'a>(before: &'a Value, after: &'a Value, changed: &mut Changed<'a>) -> bool {
     match (before, after) {
         (Value::String(old), Value::String(new)) if old != new => {
             changed.insert(old, new).is_none_or(|other| other == new)

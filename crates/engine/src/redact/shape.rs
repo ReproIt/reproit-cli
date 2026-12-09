@@ -1,8 +1,7 @@
-//! The parts of a journal record that the recorder writes, not the app: the
-//! record's own `name` key, and the column metadata (`fields`, `origins`, `types`) of
-//! a database result. Capture redaction never masks them (`without_schema`),
-//! so a rule name there must not make the journal parse the record (trial
-//! 12). The scan reads only the JSON structure, with no allocation.
+//! The parts of a journal record that the recorder writes: the record's own
+//! `name` key, and the column metadata of a database result. Capture redaction
+//! never masks them, so a rule name there must not make the journal parse the
+//! record (trial 12). The scan reads only the JSON structure.
 
 use std::ops::Range;
 

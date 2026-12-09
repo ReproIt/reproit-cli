@@ -1,9 +1,8 @@
 //! Seeded replay: the order of the live state calls of the driven operations
 //! (decisions 104 and 178). `at_us` is when the app got a result, not when the
-//! database ran the call, so the first run's `at_us` order can hide a race.
-//! After each run the live results correct the order: equal calls swap their
-//! operations to fit the live results, and a call whose result still differs
-//! moves one step, only to an order that could have occurred.
+//! database ran the call, so its order can hide a race. After each run the live
+//! results correct the order: equal calls swap operations to fit them, and a call
+//! whose result still differs moves one step, only to an order that could occur.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -127,21 +126,19 @@ impl Turns {
         self.order.iter().map(seen).collect()
     }
 
-    /// Gives each position of a group of equal calls to an operation whose
-    /// recorded result is the live result there. The state before each
-    /// position stays the same, so each such operation gets its recorded
-    /// result. A change to an order that could not have occurred is left.
+    /// Gives each position of a group of equal calls to an operation whose recorded
+    /// result is the live result there. The state before each position stays, so each
+    /// such operation gets its recorded result. An order that cannot occur is not taken.
     fn regroup(&mut self, seen: &[Option<Value>]) {
         let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (n, _) in seen.iter().enumerate().filter(|(_, value)| value.is_some()) {
             let key = self.calls[self.order[n]].call.to_string();
             groups.entry(key).or_default().push(n);
         }
-        let groups: Vec<Vec<usize>> = (groups.into_values())
-            .filter(|p| (2..=GROUP_CALLS).contains(&p.len()))
-            .filter(|p| p.iter().any(|n| self.differs(seen, *n)))
-            .take(MOVES_PER_RUN)
-            .collect();
+        let sized = |p: &Vec<usize>| (2..=GROUP_CALLS).contains(&p.len());
+        let groups = groups.into_values().filter(sized);
+        let groups = groups.filter(|p| p.iter().any(|n| self.differs(seen, *n)));
+        let groups: Vec<Vec<usize>> = groups.take(MOVES_PER_RUN).collect();
         for positions in groups {
             let mut free: Vec<usize> = positions.iter().map(|&n| self.order[n]).collect();
             let mut placed: Vec<Option<usize>> = Vec::with_capacity(positions.len());
@@ -164,10 +161,9 @@ impl Turns {
         }
     }
 
-    /// True when the order could have occurred: each operation's calls are
-    /// in its own order, and each call comes after only calls that were
-    /// sent before it was done. A later operation never comes first, so the
-    /// gate does not wait for an operation that replay has not started.
+    /// True when the order could have occurred: each operation's calls keep their order,
+    /// and each call comes after only calls sent before it was done. A later operation
+    /// never comes first, so the gate never waits for an operation not yet started.
     fn possible(&self, order: &[usize]) -> bool {
         let mut next: HashMap<&OperationId, usize> = HashMap::new();
         let mut sent_us = 0;
@@ -181,9 +177,8 @@ impl Turns {
         })
     }
 
-    /// The moves for the call at position `at`, nearest first, alternating
-    /// between the call going earlier and a later call coming before it. A
-    /// move `(from, to)` takes the call at position `from` to position `to`.
+    /// The moves `(from, to)` of the call at position `at`, nearest first, alternating
+    /// between the call going earlier and a later call coming before it.
     fn moves(&self, at: usize) -> Vec<(usize, usize)> {
         let turn = |position: usize| &self.calls[self.order[position]];
         let this = turn(at);

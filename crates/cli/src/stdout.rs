@@ -26,19 +26,15 @@ pub fn write(args: std::fmt::Arguments<'_>) {
     }
 }
 
-/// A closed pipe: `EPIPE` on Unix, and `ERROR_NO_DATA` on Windows, which Rust
-/// also maps to `BrokenPipe`.
+/// A closed pipe: `EPIPE` on Unix, or `ERROR_NO_DATA` on Windows, both `BrokenPipe` in Rust.
 pub fn is_closed(error: &std::io::Error) -> bool {
     error.kind() == ErrorKind::BrokenPipe
 }
 
 /// The exit code of the command, or 2 when its output could not be written.
 pub fn finish(code: ExitCode) -> ExitCode {
-    if STATE.load(Relaxed) == FAILED {
-        ExitCode::from(2)
-    } else {
-        code
-    }
+    let failed = STATE.load(Relaxed) == FAILED;
+    if failed { ExitCode::from(2) } else { code }
 }
 
 /// `println!` through [`write`].

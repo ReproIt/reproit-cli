@@ -1,6 +1,5 @@
-//! `reproit check`: replays kept checks (or the given captures) and compares
-//! each outcome with the expected one. A check that cannot run gets an
-//! error, and the others run.
+//! `reproit check`: replays kept checks (or the given captures) and compares each outcome
+//! with the expected one. A check that cannot run gets an error, and the others run.
 
 use crate::stdout::outln;
 use std::path::Path;
@@ -61,8 +60,7 @@ pub struct CheckResult {
     pub expected: Option<String>,
 }
 
-/// A check whose replay stopped with an error. It always blocks: an
-/// unproven result never passes (decision 178).
+/// A check whose replay stopped with an error. It always blocks (decision 178).
 #[derive(Clone, Debug, Serialize)]
 pub struct CheckError {
     pub id: String,
@@ -71,8 +69,7 @@ pub struct CheckError {
     pub error: String,
 }
 
-/// A verdict, the error that stopped one check (decision 186), or a check
-/// that cannot be read (decision 302).
+/// A verdict, a check error (decision 186), or a check that cannot be read (decision 302).
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 pub enum Checked {
@@ -156,9 +153,8 @@ fn check_one(
 /// The end of the deciding replay, its comparison, and whether it was seeded.
 pub type Decided = (Option<ReplayEnd>, Comparison, bool);
 
-/// Strict replay, or seeded replay when a database or cache call changed,
-/// for any strict verdict: a changed write in the prefix (a cache delete)
-/// leaves the target reading state that the code no longer makes.
+/// Strict replay, or seeded replay when a database or cache call changed, for any
+/// verdict: a changed prefix write leaves the target reading state the code no longer makes.
 pub fn decide(replay: &Replay, capture: &Capture, force_seeded: bool) -> Result<Decided, CliError> {
     if !force_seeded {
         let (end, comparison, at_state) = replay.run(capture, None)?;
@@ -184,8 +180,7 @@ fn unseedable(end: &ReplayEnd) -> Option<Comparison> {
     Some(Comparison::new(Verdict::Unsupported, detail))
 }
 
-/// `diverged` and `incomplete` always block: an unproven result must never
-/// pass (decision 178). A check stale for too many commits blocks too.
+/// `diverged` and `incomplete` always block (decision 178), and so does a check stale too long.
 fn blocks(project: &Project, verdict: Verdict, source: &Source) -> bool {
     let stale = |path| commits_since_change(&project.root, path).is_some_and(|c| c > STALE_COMMITS);
     matches!(verdict, Verdict::Diverged | Verdict::Incomplete)

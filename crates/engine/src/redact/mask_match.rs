@@ -1,7 +1,6 @@
-//! How replay reads a recorded mask against a live value: the one rule for
-//! compare, the call matcher, and seeded replay. A card number that is a
-//! JSON number becomes a string mask (decision 179), and a millisecond time
-//! can pass the Luhn check, so a type change from a mask is no difference.
+//! How compare, the call matcher, and seeded replay read a recorded mask
+//! against a live value. A JSON number that passes the Luhn check (a card or
+//! a ms time) gets a string mask (decision 179), which is no difference.
 
 use std::borrow::Cow;
 
@@ -44,10 +43,9 @@ pub enum MaskRead {
 }
 
 /// Compare's rule for a recorded mask (decision 244). With `masker` the mask
-/// of the replayed value must be the recorded one. Without it, a kept check
-/// still sees a change: another mask, or a value that redaction leaves raw,
-/// differs. Only a value that the app made from masks, or a card number,
-/// which a rule masks, cannot be read.
+/// of the replayed value must be the recorded one. Without it, another mask or
+/// a value that redaction leaves raw differs. Only a value that the app made
+/// from masks, or a card number, cannot be read.
 pub fn read_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -> MaskRead {
     if !recorded.as_str().is_some_and(is_masked) {
         return MaskRead::Differs;
@@ -79,10 +77,9 @@ pub fn with_recorded_masks(recorded: &Value, live: &Value) -> Option<Value> {
 
 /// True when `live` text, masked by the replay rules, is `recorded` with a
 /// value in place of each mask: any mask, or a text with no quote that
-/// `matches_mask` and redaction accept (decision 244). So an app constant
-/// that redaction masked matches: an email in the SQL text of a startup
-/// migration (decision 241), or a name that a read of a table of people
-/// made a known value (decision 297).
+/// `matches_mask` and redaction accept (decision 244). So an app constant that
+/// redaction masked matches: an email in a migration (decision 241), or a name
+/// that a read of a table of people made known (decision 297).
 pub fn masked_free_text_matches(
     recorded: &str,
     live: &str,

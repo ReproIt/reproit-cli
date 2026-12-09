@@ -1,9 +1,8 @@
-//! `[record] sample` chooses at the start of each request whether it records
-//! in full. A request that is not sampled journals only its ID and method, so
-//! a crash still gives a capture. Its failure gives an incomplete capture and
-//! boosts its route to record in full until a full failure capture or
-//! `SAMPLE_BOOST` ends, so the next failure there replays. A failure is
-//! captured once per identity per interval. A success is captured only when
+//! `[record] sample` chooses at the start of each request whether it records in full.
+//! An unsampled request journals only its ID and method, so a crash still gives a
+//! capture. Its failure gives an incomplete capture and boosts its route to record in
+//! full until a full failure capture or `SAMPLE_BOOST` ends, so the next failure there
+//! replays. A failure is captured once per identity per interval, a success only when
 //! its path is new, within a budget per route and status per interval.
 
 use std::collections::{HashMap, HashSet};
@@ -120,9 +119,8 @@ impl Sampler {
     }
 }
 
-/// True when `name` (`GET /todos/5`) is `route` or matches its template with
-/// `:id`, `{id}`, `*rest`, or `{*rest}` segments. Express knows the template
-/// only at the end of a request, so at its start it gives the path.
+/// True when `name` (`GET /todos/5`) is `route` or fits its template of `:id`, `{id}`,
+/// `*rest`, or `{*rest}` segments. Express gives the path, as it knows the template late.
 fn on_route(route: &str, name: &str) -> bool {
     if route == name {
         return true;
@@ -187,9 +185,8 @@ impl Sampling {
 }
 
 impl Recorder {
-    /// Whether an inbound request records in full. `name` is the route
-    /// template in Rust, the method and path in Node.js. Asked once, before
-    /// any hook runs.
+    /// Whether an inbound request records in full, asked once before any hook runs.
+    /// `name` is the route template in Rust, the method and path in Node.js.
     pub fn sample(&self, name: &str) -> bool {
         let sampling = &self.sampling;
         if sampling.rate.is_all() {
@@ -228,9 +225,8 @@ impl Recorder {
         journal.write_json(json.as_bytes());
     }
 
-    /// A success writes only its end record. A failure journals its error,
-    /// redacted, and is captured as incomplete when `allow_unsampled` allows.
-    /// `failed` gives the final name and the input, only for a failure.
+    /// A success writes only its end record. A failure journals its redacted error and is
+    /// captured as incomplete when `allow_unsampled` allows. `failed` gives its name and input.
     pub fn end_unsampled(
         &self,
         id: &OperationId,
@@ -266,9 +262,8 @@ impl Recorder {
         self.submit(self.assemble((startup?, vec![], target, reason))?, false)
     }
 
-    /// Within the rate limit of its error identity. When allowed, the route
-    /// records every request in full from now on. The Node.js SDK asks this,
-    /// then sends the capture itself.
+    /// Within the rate limit of its error identity. Then its route records every request
+    /// in full. The Node.js SDK asks this, then sends the capture itself.
     pub fn allow_unsampled(&self, name: &str, status: u16, error: Option<&ErrorIdentity>) -> bool {
         if status < 500 && error.is_none() {
             return false;

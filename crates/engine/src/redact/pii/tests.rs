@@ -165,7 +165,8 @@ fn the_prefilter_decodes_as_the_scan_decodes() {
         "",
     ] {
         let (decoded, starts) = super::url_decode(text.as_bytes());
-        assert_eq!(super::url_decoded(text.as_bytes()), decoded, "{text}");
+        let plain = super::decode_each(text.as_bytes(), |_| {});
+        assert_eq!(plain, decoded, "{text}");
         assert_eq!(starts.len(), decoded.len() + 1, "{text}");
         assert_eq!(starts.last(), Some(&text.len()), "{text}");
     }

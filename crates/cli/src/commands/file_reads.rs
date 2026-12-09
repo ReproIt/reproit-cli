@@ -1,6 +1,5 @@
-//! File reads in app code, for `reproit init --check`. No SDK records a file
-//! read, so replay reads the file of the replay machine, or fails. The scan
-//! is a bounded line search for the common calls and their imports.
+//! File reads in app code, for `reproit init --check`: replay reads the file of the
+//! replay machine, or fails. A bounded line search for the common calls and imports.
 
 use std::path::{Path, PathBuf};
 

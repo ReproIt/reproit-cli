@@ -1,6 +1,5 @@
-//! Finds the recorded result for a live call: the earliest unused effect of the
-//! same operation, kind, and call key. A call with no match is a divergence:
-//! replay never uses a live system.
+//! Finds the recorded result for a live call: the earliest unused effect of the same
+//! operation, kind, and call key. No match is a divergence: replay never uses a live system.
 
 use std::collections::{HashMap, HashSet};
 
@@ -39,9 +38,8 @@ struct Slot {
     used: bool,
 }
 
-/// The target of a crash capture. A fix runs past the crash, where nothing
-/// was recorded, so a new clock read there repeats the latest recorded
-/// value of the clock (decision 255).
+/// The target of a crash capture. A fix runs past the crash, where nothing was recorded,
+/// so a new clock read there repeats the latest recorded clock value (decision 255).
 struct CrashTarget {
     id: OperationId,
     clocks: Vec<(Call, Value)>,
@@ -85,8 +83,7 @@ impl Matcher {
         };
         let id = capture.target.id.clone();
         let cut: HashSet<OperationId> = capture.replayability.cut().iter().cloned().collect();
-        let failed = capture.crash.is_some() || capture.cancelled();
-        let failed = failed.then(|| id.clone());
+        let failed = (capture.crash.is_some() || capture.cancelled()).then(|| id.clone());
         Matcher {
             operations,
             names,
@@ -102,9 +99,8 @@ impl Matcher {
         }
     }
 
-    /// The recorded position and result for `call`, or the divergence reason.
-    /// Seeded replay runs operations at the same time, so the reason names an
-    /// operation that is not the target: `h0 (POST /signup): clock wall`.
+    /// The recorded position and result for `call`, or the divergence reason. Seeded replay
+    /// runs operations at once, so the reason names its operation: `h0 (POST /signup): clock wall`.
     pub fn answer(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
         (self.find(operation, call)).map_err(|reason| match self.names.get(operation) {
             Some(name) if name == operation.as_str() => format!("{operation}: {reason}"),
@@ -202,10 +198,9 @@ impl Matcher {
                 self.startup_new += u32::from(startup);
                 Ok((u32::MAX, latest))
             }
-            // The environment belongs to the process: a read that its
-            // operation did not record takes the value that the capture
-            // recorded for the name elsewhere, when all agree (decision 251).
-            // The name of another variable is no help.
+            // The environment belongs to the process: a read that its operation did
+            // not record takes the value that the capture recorded for the name
+            // elsewhere, when all agree (decision 251). Another variable is no help.
             None if kind == EffectKind::Env => {
                 let all = self.operations.values().flatten();
                 let mut reads = all.filter(|s| s.effect.kind() == kind && s.effect.call_key == key);
@@ -280,10 +275,9 @@ fn same_length(recorded: &Call, live: &Call) -> bool {
     }
 }
 
-/// Seeded replay: the first live state call of a driven operation that the
-/// recording does not hold. A later stop can come from it (trial 11: a changed
-/// cache write in the prefix made a later read `incomplete`). An answered read
-/// is not in the recording by design, so it does not count.
+/// Seeded replay: the first live state call of a driven operation that the recording
+/// does not hold. A later stop can come from it (trial 11: a changed cache write in the
+/// prefix made a later read `incomplete`). An answered read is left out by design.
 pub fn first_left(capture: &Capture, calls: &[SeededCall]) -> Option<Divergence> {
     let mut matcher = Matcher::new(capture);
     let effects = capture.operations().flat_map(|op| &op.effects);
@@ -301,11 +295,10 @@ pub fn first_left(capture: &Capture, calls: &[SeededCall]) -> Option<Divergence>
     })
 }
 
-/// A recorded mask in a database parameter, a cache argument, or an outbound
-/// JSON body matches any live value that redaction masks. The app can make the
-/// value itself from recorded randomness, the recorded clock, or a constant,
-/// so replay holds the real value where the recording holds its mask. Every
-/// other value must be equal, so the call key is the recorded one.
+/// A recorded mask in a database parameter, a cache argument, or an outbound JSON body
+/// matches any live value that redaction masks. The app can make the value from recorded
+/// randomness, the recorded clock, or a constant, so replay holds the real value where the
+/// recording holds its mask. Every other value must be equal, as the call key is recorded.
 fn masked_match(recorded: &Effect, live: &Call, redactor: Option<&Redactor>) -> bool {
     let list = |masks: &[Value], values: &[Value]| {
         (masks.len() == values.len()).then_some(())?;

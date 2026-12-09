@@ -1,8 +1,7 @@
-//! The port of `reproit keep`: `--route` and `--set` translate a check
-//! to a reworked API, and `--answer` fills in a call that replay
-//! stopped at (decision 178). Changed calls get new call keys. The port is
-//! kept through `keep::expect` and `keep::finish` with every change stored,
-//! so the reviewer sees the translation. It does not shrink.
+//! The port of `reproit keep`: `--route` and `--set` translate a check to a reworked API,
+//! and `--answer` fills in a call that replay stopped at (decision 178). Changed calls get
+//! new call keys. `keep::expect` and `keep::finish` keep it unshrunk, with every change
+//! stored for the reviewer.
 
 use crate::stdout::outln;
 use std::collections::BTreeSet;
@@ -96,8 +95,7 @@ pub fn port_one(
     let kept = !is_new && edits.routes.is_empty() && edits.set.is_empty();
     let decided = fix::replay_answered(replay, &mut ported, &mut answers)?;
     let decided = proof::proven(replay.project, &ported, kept, decided)?;
-    // The changes come before `expect` sets a new expected outcome, which
-    // the review list shows.
+    // Before `expect` sets a new expected outcome, which the review list shows.
     let changes = changes_of(&before, &ported);
     let verb = ("ported", &*command(id, edits, flags));
     let holds = keep::expect(replay.project, &mut ported, &decided, verb, stated)?;
@@ -123,8 +121,7 @@ pub fn port_one(
     })
 }
 
-/// `capture` with each `--set` value, for `fix --set`. With none it is
-/// returned as it is.
+/// `capture` with each `--set` value, for `fix --set`.
 pub fn with_set(capture: Capture, set: &[String]) -> Result<Capture, CliError> {
     if set.is_empty() {
         return Ok(capture);
@@ -135,8 +132,7 @@ pub fn with_set(capture: Capture, set: &[String]) -> Result<Capture, CliError> {
     rebuild(&value, &id)
 }
 
-/// Each `--set <json pointer>=<json>` of `keep` and `fix`, on the capture
-/// as JSON.
+/// Each `--set <json pointer>=<json>` of `keep` and `fix`, on the capture as JSON.
 fn set_values(capture: &mut Value, set: &[String]) -> Result<(), CliError> {
     for setting in set {
         let error = |why: String| CliError::Usage(format!("--set {setting:?}: {why}"));

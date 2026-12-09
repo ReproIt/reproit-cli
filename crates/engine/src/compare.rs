@@ -1,7 +1,6 @@
-//! The verdict of one replay. A failure gives `fixed`, `still_fails`, or
-//! `different_failure`. A success gives `same` or `changed`. A failure kept
-//! after its fix expects its new outcome (a success, or a pinned failure), so
-//! a later wrong outcome is `changed` or `different_failure`.
+//! The verdict of one replay. A failure gives `fixed`, `still_fails`, or `different_failure`,
+//! a success `same` or `changed`. A failure kept after its fix expects its new outcome (a
+//! success, or a pinned failure), so a later wrong one is `changed` or `different_failure`.
 
 use reproit_record::config::IgnoreRule;
 use reproit_record::effect::is_secret_header;
@@ -49,9 +48,8 @@ pub enum ReplayEnd {
     PastCut(String),
     /// The app stopped or timed out before it gave an outcome.
     Crashed(String),
-    /// Prefix operations diverged and were ended, and replay went on. `prefix`
-    /// holds the first divergence of each, in order. `end` is what the target
-    /// then did.
+    /// Prefix operations diverged and were ended, and replay went on. `prefix` holds the
+    /// first divergence of each, in order. `end` is what the target then did.
     AfterPrefixDivergence {
         prefix: Vec<Divergence>,
         end: Box<ReplayEnd>,
@@ -158,9 +156,8 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
     }
 }
 
-/// A prefix operation that diverged leaves state that can differ from the
-/// recording. Only `still_fails`, `same`, and `fixed` can stand. Any other
-/// verdict becomes `diverged`. The proof step reads a `fixed` (decision 280).
+/// A diverged prefix operation leaves state that can differ from the recording, so only
+/// `still_fails`, `same`, and `fixed` stand, else `diverged`. The proof reads a `fixed` (280).
 fn after_prefix_divergence(comparison: Comparison, reason: &str) -> Comparison {
     let note = format!("{PREFIX_NOTE}{reason}");
     match comparison.verdict {
@@ -296,9 +293,8 @@ pub fn failure_text(outcome: &Outcome) -> String {
     }
 }
 
-/// The input is rejected now: no handler takes it, or a success capture's
-/// request no longer validates. A 404 from a handler is an ordinary outcome,
-/// because a fix can return it.
+/// The input is rejected now: no handler takes it, or a success capture's request no
+/// longer validates. A 404 from a handler is an ordinary outcome: a fix can return it.
 fn stale_reason(capture: &Capture, actual: &Outcome, handled: bool) -> Option<String> {
     let recorded = capture.target.outcome.status;
     (actual.status != recorded).then_some(())?;
@@ -327,10 +323,9 @@ fn same_detail(same: &str, unread: bool) -> String {
     format!("outcome is {same}{}", note.unwrap_or_default())
 }
 
-/// The first difference between two outcomes after the ignore rules, or
-/// `Ok(true)` when a recorded mask could not be read. With `masker` a recorded
-/// mask is compared with the mask of the replayed value. Without it,
-/// `read_mask` decides (decision 244).
+/// The first difference between two outcomes after the ignore rules, or `Ok(true)` when
+/// a recorded mask could not be read. With `masker` a recorded mask is compared with the
+/// mask of the replayed value, else `read_mask` decides (decision 244).
 pub(crate) fn compared(
     expected: &Outcome,
     actual: &Outcome,

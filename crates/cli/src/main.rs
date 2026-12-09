@@ -20,8 +20,7 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::{bugs, check, fix, init, keep, mcp, remove};
 
-/// `reproit --version` names the build, set by `build.rs`, so a user can tell
-/// which CLI runs (trial 15 ran a build that did not match the docs).
+/// `reproit --version` names the build (`build.rs`), so a user can tell which CLI runs (trial 15).
 const VERSION: &str = concat!(
     env!("REPROIT_BUILD_VERSION"),
     " (build ",

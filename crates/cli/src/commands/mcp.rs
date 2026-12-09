@@ -1,8 +1,7 @@
 //! `reproit mcp`: the same operations as the CLI for agents, as a Model
 //! Context Protocol server on stdio (JSON-RPC 2.0, one message per line).
 //! Tools: bugs, get, fix (with `--set` values), keep (with port edits),
-//! check, and remove. Every tool returns the JSON the CLI prints with
-//! `--json`.
+//! check, and remove. Each returns the JSON that the CLI prints with `--json`.
 
 use std::io::{BufRead, Read, Write};
 use std::process::ExitCode;
@@ -23,9 +22,8 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 /// One request line. A larger line is rejected.
 const LINE_BYTES: usize = 1024 * 1024;
 
-/// The tools as `tools/list` returns them, in a short form: `schema` is the
-/// input schema of type object, `ID` is the schema of an ID, `STR` of a
-/// string, and `STRS` of a string array.
+/// The tools of `tools/list`, short: `schema` is the object input schema, `ID` the
+/// schema of an ID, `STR` of a string, and `STRS` of a string array.
 const TOOLS: &str = r#"[
   {"name": "bugs",
    "description":

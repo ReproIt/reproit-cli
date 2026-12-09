@@ -18,9 +18,8 @@ use super::{Opened, Page, Remote};
 
 type Found = Fetched<Credentials>;
 
-/// An S3-compatible bucket. Requests use path-style URLs, also on AWS, so
-/// a bucket name with a dot still matches the TLS certificate. They use
-/// `SigV4` header signing.
+/// An S3-compatible bucket with `SigV4` header signing. Path-style URLs, also
+/// on AWS, keep a bucket name with a dot valid for the TLS certificate.
 struct S3Store {
     bucket_url: String,
     region: String,

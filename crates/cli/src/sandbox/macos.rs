@@ -1,9 +1,7 @@
 //! macOS: a sandbox profile that denies all network access except Unix
-//! sockets inside the replay directory.
-//!
-//! The helper applies the profile with `sandbox_init` and then replaces
-//! itself with the app, which keeps the sandbox. `sandbox-exec` does the
-//! same, but it is a system binary that a debugger may not attach to.
+//! sockets inside the replay directory. The helper applies it with
+//! `sandbox_init`, then replaces itself with the app, which keeps it. Not
+//! `sandbox-exec`: a debugger may not attach to a system binary.
 
 // `sandbox_init` has no Rust wrapper. The one `unsafe` block states its
 // invariants.

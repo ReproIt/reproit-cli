@@ -41,8 +41,7 @@ struct Sdk {
 struct Tested {
     oldest: String,
     newest: String,
-    /// The unhooked library this one makes hooked, as the pg adapter does
-    /// for `@prisma/client`.
+    /// The unhooked library this one hooks, as the pg adapter does `@prisma/client`.
     covers: Option<String>,
 }
 
@@ -94,10 +93,9 @@ pub fn run(dir: &Path, json: bool, mask_key: Result<(), String>) -> Result<ExitC
     Ok(ExitCode::from(u8::from(failed || mask_key.is_some())))
 }
 
-/// Runs the checks: the report, and true when one failed. In text mode it
-/// prints the result at once. `new_key` is the private key that `init` made
-/// in this run: the sink test opens with it, not with `REPROIT_PRIVATE_KEY`,
-/// which can still hold the key of another project.
+/// Runs the checks: the report, and true when one failed. Text prints at once.
+/// The sink test opens with `new_key`, the key that `init` made in this run, not
+/// with `REPROIT_PRIVATE_KEY`, which can hold the key of another project.
 pub fn check(dir: &Path, json: bool, new_key: Option<&str>) -> Result<(Value, bool), CliError> {
     let dir = std::fs::canonicalize(dir).map_err(|e| CliError::io(dir.display(), &e))?;
     let mut native = None;
@@ -171,15 +169,13 @@ fn text(lockfile: &Path, dependencies: &[Dependency], store: &str, steps: &[Valu
     }
 }
 
-/// Each direct dependency with its status. A hooked library's version is in
-/// range from the oldest tested version up to the next breaking version
-/// after the newest, because the semver rules make those compatible.
+/// Each direct dependency with its status. A hooked version is in range from
+/// the oldest tested one up to the semver break after the newest.
 fn classify(sdk: &Sdk, found: Vec<(String, String)>) -> Vec<Dependency> {
     let covers = |(name, _): &(String, String)| sdk.hooked.get(name)?.covers.clone();
     let covered: Vec<String> = found.iter().filter_map(covers).collect();
     // The SDK itself is neither a hooked library nor an unknown one.
-    let not_sdk =
-        |(name, _): &(String, String)| !matches!(name.as_str(), "@reproit/sdk" | "reproit");
+    let not_sdk = |(n, _): &(String, String)| !matches!(n.as_str(), "@reproit/sdk" | "reproit");
     let dependency = |(name, version): (String, String)| {
         let hooked = sdk.hooked.get(&name);
         let status = match hooked {
@@ -380,9 +376,8 @@ fn node_platform() -> String {
     }
 }
 
-/// The SDK's error when it is installed and its platform package is not
-/// (trial 15: npm ci skipped it, and the app recorded nothing). npm puts the
-/// package beside the SDK or in it. A source build has `native/`.
+/// The SDK's error when its platform package, beside it, in it, or a source build in
+/// `native/`, is not installed (trial 15: npm ci skipped it, and nothing was recorded).
 fn missing_platform_package(dir: &Path, platform: &str) -> Option<String> {
     let mut ups = dir.ancestors().map(|up| up.join("node_modules/@reproit"));
     let reproit = ups.find(|modules| modules.join("sdk").is_dir())?;

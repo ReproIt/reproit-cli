@@ -1,8 +1,7 @@
-//! Default masking (decision 244): each string in a request, a response, a
+//! Default masking (decision 244): each string of a request, a response, a
 //! database or cache call and its result, and a job message gets a mask,
-//! unless it is clearly not personal data (`stays_raw`) or a `[redact] keep`
-//! rule keeps it. It runs after the rules, the detector, and the scrub, so a
-//! value that they masked keeps its mask. A default mask is not a subject.
+//! unless it `stays_raw` or a `[redact] keep` rule keeps it. It runs last, so
+//! a value masked before keeps its mask. A default mask is not a subject.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -378,10 +377,9 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// True for a random value of the capture, or a key or a path that the
-    /// app made from one (`todos/7/<uuid>`): with the random values taken
-    /// out, the parts between `/` and `:` are plain. `keep` gives each
-    /// random value a fresh one, which must replace it here too.
+    /// True for a random value of the capture, or a key or path that the app
+    /// made from one (`todos/7/<uuid>`) whose other parts are plain. `keep`
+    /// gives each random value a fresh one, which must replace it here too.
     fn made_from_random(&self, text: &str) -> bool {
         let mut rest = Cow::Borrowed(text);
         for random in self.random.iter().filter(|r| r.len() >= MIN_RANDOM_CHARS) {

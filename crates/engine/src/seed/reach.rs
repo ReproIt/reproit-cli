@@ -1,8 +1,7 @@
-//! Reads that can reach no row the capture never read, although no seeded row
-//! has their key (decision 186). Decision 96 alone failed on unrelated prefix
-//! requests (trial 13). Such a read: gives its recorded result at its place,
-//! binds a null parameter, binds a parameter the column type refuses, or binds
-//! a full unique key that a recorded read found absent before any write.
+//! Reads that can reach no row the capture never read, although no seeded row has their
+//! key (decision 186). Decision 96 alone failed on unrelated prefix requests (trial 13).
+//! Such a read: gives its recorded result at its place, binds a null parameter or one the
+//! column type refuses, or binds a full unique key that a recorded read found absent.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,20 +78,14 @@ const VAR_STRING: u64 = 253;
 const FIRST_USER_OID: u64 = 16_384;
 const TEXT_OID: u64 = 25;
 
-/// A result with each column as the seeded database gives it, which widens
-/// a column so that a mask fits: no MySQL width (decision 296), and an `ENUM`
-/// or `SET` as a `VARCHAR`, and a Postgres type that the app made, such as
-/// an enum, as `text` (decision 297). The OID of such a type is not the same
-/// in two databases.
+/// A result with each column as the seeded database gives it, which widens a column so
+/// that a mask fits: no MySQL width (decision 296), an `ENUM` or `SET` as a `VARCHAR`,
+/// and a Postgres type that the app made, such as an enum, as `text` (decision 297),
+/// because the OID of such a type differs in two databases.
 pub(super) fn widthless(mut result: Value) -> Value {
-    let fields = result
-        .pointer_mut("/ok/fields")
-        .and_then(Value::as_array_mut);
-    for field in fields
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object_mut)
-    {
+    let fields = result.pointer_mut("/ok/fields");
+    let fields = fields.and_then(Value::as_array_mut).into_iter().flatten();
+    for field in fields.filter_map(Value::as_object_mut) {
         field.remove("max_length");
         field.remove("columnLength");
         let flags = field.get("flags").and_then(Value::as_u64).unwrap_or(0);
@@ -131,9 +124,8 @@ fn is_select(effect: &Effect, system: System) -> Option<bool> {
     sql_of(&effect.call, system).map(|(sql, _)| verb(&sql) == "select")
 }
 
-/// True when a one-table `SELECT` can return no row and read no row: a term
-/// that every row must meet has a null parameter, or one the column type
-/// refuses.
+/// True when a one-table `SELECT` can return no row and read no row: a term that every
+/// row must meet has a null parameter, or one the column type refuses.
 pub(super) fn matches_no_row(schema: &Schema, sql: &str, params: &[Value], system: System) -> bool {
     let Some(filter) = filter(sql) else {
         return false;
@@ -167,13 +159,11 @@ fn column<'a>(table: &'a Table, name: &str) -> Option<&'a Column> {
     found.or_else(|| table.columns.iter().find(|c| c.name == lower))
 }
 
-/// True when Postgres refuses `param` for a column of type `kind` before it
-/// reads a row. Only sure cases count: an integer from text with no digit and
-/// a UUID that does not have the UUID form. A text parameter (Node.js `pg`)
-/// fails in the type's input function, and a typed one (Rust) has no `=`
-/// operator with the column type. A number for an integer column can compare
-/// as a `numeric`, and a mask stands for a value that the app had, so neither
-/// counts.
+/// True when Postgres refuses `param` for a column of type `kind` before it reads a row.
+/// Only sure cases count: an integer from text with no digit, and a UUID without the UUID
+/// form. A text parameter (Node.js `pg`) fails in the type's input function, and a typed
+/// one (Rust) has no `=` operator with the column type. A number for an integer column can
+/// compare as a `numeric`, and a mask stands for a value that the app had: neither counts.
 fn refused(kind: &str, param: &Value) -> bool {
     match (kind, param) {
         (_, Value::String(text)) if is_masked(text) => false,
@@ -194,12 +184,11 @@ fn uuid_form(text: &str) -> bool {
     text.chars().all(allowed) && digits == 32
 }
 
-/// The recorded `SELECT`s that found no row and finished before any write of
-/// the capture that can remove a row could start, as (SQL, parameters).
-/// Before that write no operation can have removed a row, so an empty result
-/// shows the seeded state. A plain insert removes none (decision 304). The
-/// startup runs before the seed in both places, so it does not count. A
-/// capture without times gives none.
+/// The recorded `SELECT`s that found no row and finished before any write of the capture
+/// that can remove a row could start, as (SQL, parameters). Before that write no operation
+/// can have removed a row, so an empty result shows the seeded state. A plain insert
+/// removes none (decision 304). The startup runs before the seed in both places, so it
+/// does not count. A capture without times gives none.
 pub(super) fn empty_reads(capture: &Capture, system: System) -> Vec<(String, Vec<Value>)> {
     let startup = OperationId::startup();
     let driven = || capture.operations().filter(|op| op.id != startup);
@@ -231,9 +220,8 @@ pub(super) fn empty_reads(capture: &Capture, system: System) -> Vec<(String, Vec
 pub(super) struct Absent(BTreeSet<UniqueKey>);
 
 impl Absent {
-    /// Only a read whose condition is the key and nothing more, and that no
-    /// `LIMIT 0`, `OFFSET`, `FETCH`, or `HAVING` cut, shows that no row has
-    /// the key.
+    /// Only a read whose condition is the key and nothing more, and that no `LIMIT 0`,
+    /// `OFFSET`, `FETCH`, or `HAVING` cut, shows that no row has the key.
     pub fn of(schema: &Schema, reads: &[(String, Vec<Value>)]) -> Absent {
         let shows = |sql: &str, params: &[Value]| {
             let only_terms = filter(sql).is_some_and(|filter| filter.only_terms);
@@ -284,9 +272,8 @@ pub(super) fn bound_keys(schema: &Schema, sql: &str, params: &[Value]) -> Vec<Un
     keys.filter_map(bound_key).collect()
 }
 
-/// Where a live call ran, for a reason that people read: a long prefix can
-/// hold many requests, and the one that stopped replay can be unrelated to
-/// the target.
+/// Where a live call ran, for a reason that people read: a long prefix can hold many
+/// requests, and the one that stopped replay can be unrelated to the target.
 pub(super) fn places(capture: &Capture) -> BTreeMap<String, String> {
     let name = |op: &Operation| format!("{} ({})", op.id, op.name);
     let before = |op| format!("the prefix operation {}, before the target", name(op));

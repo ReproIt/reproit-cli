@@ -1,8 +1,7 @@
-//! Column names for positional SQL parameters, read from the SQL text. A
-//! value bound as `$1` has no name, so the name rules miss it. Only two
-//! simple forms are read: `INSERT INTO t (a, b) VALUES ($1, $2), ...` and
-//! `a = $1` (in `SET` and `WHERE`). Other SQL gives no names. Postgres
-//! numbers its parameters (`$1`). MySQL binds `?` in order, and its `??` (an
+//! Column names for positional SQL parameters, which the name rules miss,
+//! read from the SQL text. Only two forms give names: `INSERT INTO t (a, b)
+//! VALUES ($1, $2), ...` and `a = $1` (in `SET` and `WHERE`). Postgres
+//! numbers its parameters (`$1`). MySQL binds `?` in order, and `??` (an
 //! identifier) takes a value too.
 
 use reproit_record::System;
@@ -47,10 +46,9 @@ pub(crate) fn on_person_table(system: System, sql: &str) -> bool {
     (0..tokens.len()).any(|at| names(at).contains(&true) && table(at))
 }
 
-/// `None` for SQL that is too long or has text this reader does not know:
-/// a comment or a dollar-quoted string can hold any text. In MySQL a
-/// backslash in a string can escape its quote, and a `?` in a string is a
-/// placeholder only for some drivers, so either gives `None`.
+/// `None` for SQL that is too long or has text this reader does not know: a
+/// comment or a dollar-quoted string, or in MySQL a string with a backslash
+/// (an escaped quote) or a `?` (a placeholder for some drivers).
 fn tokens(sql: &str, system: System) -> Option<Vec<Token<'_>>> {
     let bytes = sql.as_bytes();
     (bytes.len() <= MAX_SQL_BYTES).then_some(())?;
@@ -136,9 +134,8 @@ fn insert_names<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
     }
 }
 
-/// Words that make `filter` give up: a row could pass the filter without the
-/// equality, or come from another table. `BETWEEN` and `CASE` hold an `AND` or
-/// a `WHEN` that joins no terms.
+/// Words that make `filter` give up: a row could pass without the equality or
+/// come from another table. `BETWEEN` and `CASE` can hold an `AND` that joins no terms.
 const NOT_CONJUNCTIVE: &str = "or join union intersect except using between case";
 const CONDITION_END: &str = "group having window order limit offset fetch for returning";
 
@@ -151,9 +148,8 @@ pub(crate) struct Filter<'a> {
     pub table: Vec<&'a str>,
     pub terms: Vec<(usize, &'a str)>,
     /// The `WHERE` holds only these terms, and the select list calls no
-    /// function that can give no row for a row (`unnest`). So a result with
-    /// no row, when no `LIMIT`, `OFFSET`, or `HAVING` cut it, means that no
-    /// row had these values.
+    /// function that can give no row for a row (`unnest`). So an empty result
+    /// that no `LIMIT`, `OFFSET`, or `HAVING` cut means no row had the values.
     pub only_terms: bool,
 }
 

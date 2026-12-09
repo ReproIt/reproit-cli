@@ -1,7 +1,6 @@
-//! `reproit init` for Rust: in a copy of the project, clippy with the ban list
-//! reports each banned call and type, and init rewrites it to its replacement
-//! until clippy reports none, the rule that CI enforces. Then it prints the
-//! diff and copies the changed files back after confirmation.
+//! `reproit init` for Rust: in a copy of the project, init rewrites each call
+//! and type that clippy's ban list reports until clippy reports none, as CI
+//! enforces. It prints the diff and copies the files back after confirmation.
 
 use crate::stdout::outln;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -121,8 +120,7 @@ fn confirm(out: &impl Fn(&str), prompt: Prompt) -> Result<bool, CliError> {
     Ok(matches!(answer?.trim(), "y" | "Y" | "yes"))
 }
 
-/// The workspace root of the project at `dir`, and the path of `dir` in it. The path is
-/// empty when the project is its own root or when cargo cannot place it.
+/// The workspace root of `dir`, and the path of `dir` in it: empty for a root or no place.
 fn workspace_of(dir: &Path, work: &Path) -> Result<(PathBuf, PathBuf), CliError> {
     let own = || (dir.to_path_buf(), PathBuf::new());
     let args = ["locate-project", "--workspace", "--message-format", "plain"];
@@ -144,7 +142,7 @@ fn copy_tree(from: &Path, to: &Path, count: &mut usize) -> Result<(), CliError> 
     let entries = std::fs::read_dir(from).map_err(|e| CliError::io(from.display(), &e))?;
     for entry in entries {
         let entry = entry.map_err(|e| CliError::io(from.display(), &e))?;
-        let name = entry.file_name();
+        let (name, path) = (entry.file_name(), entry.path());
         let kind = entry.file_type();
         let kind = kind.map_err(|e| CliError::io(name.display(), &e))?;
         if [".git", "target", ".reproit", "node_modules"].contains(&name.to_str().unwrap_or("")) {
@@ -156,10 +154,9 @@ fn copy_tree(from: &Path, to: &Path, count: &mut usize) -> Result<(), CliError> 
             return Err(CliError::Usage(reason));
         }
         if kind.is_dir() {
-            copy_tree(&entry.path(), &to.join(&name), count)?;
-        } else if !(kind.is_symlink() && entry.path().is_dir()) {
-            std::fs::copy(entry.path(), to.join(&name))
-                .map_err(|e| CliError::io(entry.path().display(), &e))?;
+            copy_tree(&path, &to.join(&name), count)?;
+        } else if !(kind.is_symlink() && path.is_dir()) {
+            std::fs::copy(&path, to.join(&name)).map_err(|e| CliError::io(path.display(), &e))?;
         }
     }
     Ok(())
@@ -251,8 +248,7 @@ fn rust_files(dir: &Path, rel: &str) -> Result<Vec<PathBuf>, CliError> {
     Ok(files)
 }
 
-/// Runs clippy and rewrites what it reports until it reports no ban that
-/// init can fix. Returns one line for each ban that is left.
+/// Rewrites what clippy reports until no fixable ban is left. Returns a line per ban left.
 fn fix_bans(
     copy: &Path,
     prefix: &Path,
@@ -410,9 +406,8 @@ fn replaced_path(found: &str, replacement: &str) -> String {
     format!("{replacement}{generics}")
 }
 
-/// A `use` item with each reported leaf moved to its own `use` of the replacement, as lines.
-/// A leaf keeps its name, so the code that uses it compiles. A leaf without a replacement is
-/// only removed. No lines means the item goes.
+/// A `use` item as lines, each reported leaf moved to its own `use` of the replacement under
+/// its old name, so the code compiles. An empty replacement removes the leaf, no lines the item.
 fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String> {
     let vis = &item[..item.find("use").unwrap_or(0)];
     let (mut kept, mut added) = (item.to_owned(), Vec::new());
@@ -478,9 +473,8 @@ fn apply(text: &str, mut edits: Vec<Edit>) -> String {
     text
 }
 
-/// One clippy pass over every target. Spans outside the project are not the app's code, so
-/// they are left out. In a workspace member, cargo checks only that member and names its
-/// files from the workspace root, under `prefix`.
+/// One clippy pass over every target, without spans outside the project. In a workspace
+/// member, cargo checks only that member and names its files from the root, under `prefix`.
 fn clippy(copy: &Path, prefix: &Path, work: &Path) -> Result<Report, CliError> {
     let all = prefix.as_os_str().is_empty().then_some("--workspace");
     let args = ["clippy", "--all-targets", "--message-format=json"];

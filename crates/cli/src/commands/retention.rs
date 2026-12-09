@@ -1,6 +1,5 @@
-//! The bucket lifecycle rule that expires captures after
-//! `[sink] retention_days`. `init` sets it with the credentials of the
-//! machine where it runs, and `init --check` prints it.
+//! The bucket lifecycle rule that expires captures after `[sink] retention_days`. `init`
+//! sets it with the credentials of its machine, and `init --check` prints it.
 
 use crate::stdout::outln;
 use std::path::Path;

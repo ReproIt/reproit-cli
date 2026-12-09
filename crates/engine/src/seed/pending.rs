@@ -1,8 +1,7 @@
-//! Seeded replay of the calls that were pending at a crash (decisions 240
-//! and 253). A live server would answer them, so each run holds them as they
-//! waited in production: a SQL session locks the tables that a statement
-//! names, Redis pauses its clients, and MongoDB holds a lock. A timeout of a
-//! fix ends the wait. An app that still waits ends as the recorded crash.
+//! Seeded replay of the calls that were pending at a crash (decisions 240 and 253). A
+//! live server would answer them, so each run holds them as they waited in production:
+//! a SQL session locks the tables that a statement names, Redis pauses its clients, and
+//! MongoDB holds a lock. A timeout of a fix ends the wait, else the app ends as recorded.
 
 use std::collections::BTreeMap;
 
@@ -45,10 +44,9 @@ pub struct Holds {
 }
 
 impl Holds {
-    /// The holds of `pending` for `hold_ms`. `system` is the SQL system that
-    /// the run seeds: a statement of the other one comes from the recording,
-    /// which never answers it. An error says why a call cannot be held, so
-    /// the run proves nothing.
+    /// The holds of `pending` for `hold_ms`. `system` is the SQL system that the run
+    /// seeds: a statement of the other one comes from the recording, which never answers
+    /// it. An error says why a call cannot be held, so the run proves nothing.
     pub fn of(
         schema: &Schema,
         system: System,
@@ -113,11 +111,10 @@ fn sql_hold(schema: &Schema, system: System, texts: &[String]) -> Result<Option<
     Ok(Some(script))
 }
 
-/// Redis has no locks. A blocking command waits for the state, which the
-/// seeded Redis holds too: a list that the capture never read is empty. Any
-/// other command waited because the server did not answer, so `CLIENT PAUSE`
-/// holds every client, or only writes when each such command is a write. The
-/// pause ends by itself.
+/// Redis has no locks. A blocking command waits for state, which the seeded Redis holds
+/// too: a list that the capture never read is empty. Any other command waited because the
+/// server did not answer, so `CLIENT PAUSE` holds every client, or only writes when each
+/// such command is a write. The pause ends by itself.
 fn redis_hold(calls: &[(&str, &[Value])], hold_ms: u64) -> Option<String> {
     let upper = |c: &str| c.to_ascii_uppercase();
     let blocks = |(c, args): &&(&str, &[Value])| {
@@ -141,19 +138,16 @@ pub fn locks_hold(statement: &str) -> bool {
     MONGODB_READS.contains(&op) || MONGODB_WRITES.contains(&op)
 }
 
-/// A MongoDB `sleep` command (a test command) that holds a lock: a shared
-/// lock on the collection when every pending call writes to that one
-/// collection, else the global write lock, because a read takes no
-/// collection lock. Both end at `maxTimeMS` of a fix, as a real lock does.
+/// A MongoDB `sleep` command (a test command) that holds a lock: a shared lock on the
+/// collection when every pending call writes to it, else the global write lock, as a read
+/// takes no collection lock. Both end at `maxTimeMS` of a fix, as a real lock does.
 fn mongodb_hold(statements: &[&str], hold_ms: u64) -> Option<String> {
     let mut targets = Vec::new();
     for statement in statements.iter().filter(|s| locks_hold(s)) {
         let statement: Value = serde_json::from_str(statement).unwrap_or_default();
         let op = statement["op"].as_str().unwrap_or_default();
         let (db, collection) = (statement["db"].as_str(), statement["collection"].as_str());
-        let ns = db
-            .zip(collection)
-            .map(|(db, collection)| format!("{db}.{collection}"));
+        let ns = db.zip(collection).map(|(db, c)| format!("{db}.{c}"));
         targets.push(ns.filter(|_| MONGODB_WRITES.contains(&op)));
     }
     let first = targets.first()?;

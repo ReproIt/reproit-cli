@@ -1,8 +1,7 @@
-//! The record-mode buffer: open operations collect their effects, and each
-//! finished one enters a bounded ring. A failure or a sampled success becomes
-//! a capture of the startup, the ring (the prefix), and the operation. It runs
-//! in hooked code, so it never blocks for long or fails the app: a problem
-//! drops the capture and counts it.
+//! The record-mode buffer: open operations collect their effects, and each finished one
+//! enters a bounded ring. A failure or a sampled success becomes a capture of the startup,
+//! the ring (the prefix), and the operation. It runs in hooked code, so it never blocks
+//! for long or fails the app: a problem drops the capture and counts it.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -116,9 +115,8 @@ pub fn elapsed_us() -> u64 {
 }
 
 impl Recorder {
-    /// The SDK recorder: `reproit.toml` from `REPROIT_CONFIG` or the working
-    /// directory, and `REPROIT_FAULT`. It reports the crashes of ended
-    /// processes first, then starts this process's journal.
+    /// The SDK recorder: `reproit.toml` from `REPROIT_CONFIG` or the working directory,
+    /// and `REPROIT_FAULT`. It reports the crashes of ended processes, then starts its journal.
     pub fn from_environment(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
         // First, so a record mode that stays off prints only its reason.
         let recorder = Recorder::configured(revision, runtime, sdk)?;
@@ -292,9 +290,8 @@ impl Recorder {
         self.journal().inspect(|journal| journal.mark_clean());
     }
 
-    /// Marks the journal clean, and deletes it when no operation is open, no
-    /// fatal error was seen, `keep` is false (the Node.js SDK tracks its own
-    /// operations), and the spool is empty.
+    /// Marks the journal clean, and deletes it when no operation is open, no fatal error
+    /// was seen, the spool is empty, and `keep` is false (the Node.js SDK tracks operations).
     pub fn finish_clean(&self, keep: bool) {
         self.mark_clean();
         let open = self.state.lock().map_or(true, |s| !s.open.is_empty());
@@ -307,9 +304,8 @@ impl Recorder {
         }
     }
 
-    /// Queues captures made elsewhere, such as crash captures. The start runs
-    /// before the disk thread, so the spool is retried here. `durable`: see
-    /// `Uploader::submit`.
+    /// Queues captures made elsewhere, such as crash captures. The start runs before the
+    /// disk thread, so the spool is retried here. `durable`: see `Uploader::submit`.
     pub fn submit_all(&self, captures: Vec<Capture>, durable: bool) -> usize {
         self.retry_disk();
         let submitted = captures.into_iter().filter_map(|c| self.submit(c, durable));
@@ -402,9 +398,8 @@ impl Recorder {
         self.uploader.seal().is_some() && self.journal().is_some() && kept
     }
 
-    /// Keeps the operation in the ring, and captures it when it fails or is
-    /// sampled. A capture that waits for overlapping operations (`Pending`)
-    /// returns no ID.
+    /// Keeps the operation in the ring, and captures it when it fails or is sampled. A
+    /// capture that waits for overlapping operations (`Pending`) returns no ID.
     pub fn end(&self, id: &OperationId, outcome: Outcome) -> Option<CaptureId> {
         self.inject(Fault::End);
         let error = outcome.error.as_ref();
@@ -459,11 +454,10 @@ impl Recorder {
         self.assemble_pending(target?)
     }
 
-    /// The caller dropped the operation before its end, as a client that
-    /// disconnects or a timeout around the handler (decision 303). With a
-    /// call that waited then, the operation fails as `cancelled` and holds
-    /// the calls that the drop ended as calls with no end, so replay waits
-    /// at them. With none, it ends with no capture.
+    /// The caller dropped the operation before its end: a client disconnected, or a
+    /// timeout wraps the handler (decision 303). With a call that waited then, the
+    /// operation fails as `cancelled` and holds the calls that the drop ended as calls
+    /// with no end, where replay waits. With none, it ends with no capture.
     pub fn cancel(&self, id: &OperationId, error: ErrorIdentity) -> Option<CaptureId> {
         let waited = {
             let mut state = self.state.lock().ok()?;
@@ -539,9 +533,8 @@ impl Recorder {
         assert!(!injected, "injected fault: {fault:?}");
     }
 
-    /// Whether a finished operation is captured. It counts against the
-    /// sampling budget, so ask once per operation. `shapes` gives the call
-    /// shapes of a success, one per line.
+    /// Whether a finished operation is captured. It counts against the sampling budget, so
+    /// ask once per operation. `shapes` gives the call shapes of a success, one per line.
     pub fn wants(
         &self,
         name: &str,
@@ -564,9 +557,8 @@ impl Recorder {
         (self.sampler.lock()).is_ok_and(|mut s| s.allow_success(name, status, path, now))
     }
 
-    /// Captures `target` with operations the SDK kept itself: the Node.js SDK
-    /// keeps its ring in JavaScript, so a request not captured is never
-    /// encoded.
+    /// Captures `target` with operations that the SDK kept: the Node.js SDK keeps its
+    /// ring in JavaScript, so a request not captured is never encoded.
     pub fn capture(&self, parts: CaptureParts) -> Option<CaptureId> {
         self.inject(Fault::End);
         self.submit(self.assemble(parts)?, false)
@@ -628,10 +620,9 @@ pub(crate) fn assemble_capture(
     // A stream is unsupported even when a limit was also hit, because a
     // larger limit would not make it replay.
     let stream = stream_reason(&target).map(|reason| Replayability::Unsupported { reason });
-    // Every capture is made here, also the one the CLI makes from a sealed
-    // crash object. So a capture always has the limits that validation
-    // checks, and a request body that replay cannot send or an operation
-    // that lost effects is never `complete` (decision 302).
+    // Every capture is made here, also one that the CLI makes from a sealed crash object,
+    // so it has the limits that validation checks: a request body that replay cannot send
+    // or an operation that lost effects is never `complete` (decision 302).
     let ops = [&mut startup, &mut target].into_iter().chain(&mut prefix);
     // An operation at the effect limit is cut: only what came after is unknown (306).
     let cut_at = |op: &mut Operation| cap_effects(op).then(|| op.id.clone());
@@ -672,10 +663,9 @@ pub(crate) fn effects_reason() -> String {
     format!("more than {EFFECTS_PER_OPERATION} effects")
 }
 
-/// Keeps at most `EFFECTS_PER_OPERATION` effects: the calls with no end,
-/// which show where a crash waited, and the first of the others. A journal
-/// can hold more, from a writer that dropped the effects above the limit
-/// (trial 33). True when the operation is at the limit, so it is cut (306).
+/// Keeps at most `EFFECTS_PER_OPERATION` effects: the calls with no end, which show where
+/// a crash waited, then the first others. A journal from a writer that dropped effects
+/// above the limit can hold more (trial 33). True at the limit, where it is cut (306).
 fn cap_effects(operation: &mut Operation) -> bool {
     if operation.effects.len() <= EFFECTS_PER_OPERATION {
         return operation.effects.len() == EFFECTS_PER_OPERATION;
@@ -739,10 +729,8 @@ pub(crate) fn mark_oversized(capture: &mut Capture) {
     let replays =
         capture.replayability == Replayability::Complete || !capture.replayability.cut().is_empty();
     if let Some(reason) = reason.filter(|_| replays) {
-        capture.replayability = Replayability::Incomplete {
-            reason,
-            cut: vec![],
-        };
+        let cut = vec![];
+        capture.replayability = Replayability::Incomplete { reason, cut };
     }
 }
 
@@ -766,10 +754,9 @@ fn capture_required() -> bool {
     config::capture_required(&std::fs::read_to_string(config_path()).unwrap_or_default())
 }
 
-/// Why the start must fail, when record mode cannot run for `reason` and
-/// `reproit.toml` asks for capture: a config error that a deploy must see
-/// (decision 256). `None`: record mode stays off and the app runs. The SDK
-/// prints the line after `reproit: ` and exits with `EXIT_CAPTURE_OFF`.
+/// Why the start must fail when record mode cannot run for `reason` and `reproit.toml`
+/// asks for capture: a config error that a deploy must see (decision 256). With `None` the
+/// app runs. The SDK prints it after `reproit: ` and exits with `EXIT_CAPTURE_OFF`.
 pub fn required_failure(reason: &str) -> Option<String> {
     let why = format!(
         "[capture] required is set, so the app does not start with capture off: {reason}. To \
@@ -794,10 +781,8 @@ pub fn rules_redactor() -> &'static Redactor {
 
 /// The redactor of the project rules with `key` (decision 328).
 pub(crate) fn rules_redactor_with(key: [u8; 32]) -> Redactor {
-    Redactor::with_key(
-        project_config().map(|c| c.redact).unwrap_or_default(),
-        Some(key),
-    )
+    let rules = project_config().map(|c| c.redact).unwrap_or_default();
+    Redactor::with_key(rules, Some(key))
 }
 
 fn project_config() -> Option<Config> {

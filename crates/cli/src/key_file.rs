@@ -1,7 +1,6 @@
 //! Key custody (decisions 236 and 250). `init` never prints a seal private
 //! key or the mask key. It writes them to files in the user config folder
-//! that only the user can read. The CLI reads `REPROIT_PRIVATE_KEY` first,
-//! then the private key file.
+//! that only the user can read.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Write as _};
@@ -133,8 +132,7 @@ pub fn save_mask_key(key_file: &Path, key: &str) -> Result<PathBuf, CliError> {
 }
 
 /// Writes `bytes` to a new file at `path` that only the user can read, from
-/// its creation on. It never replaces a file. When the write fails, the file
-/// is removed.
+/// its creation on, and never replaces a file. A failed write removes it.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     let io = |e: std::io::Error| CliError::io(path.display(), &e);
     let mut options = OpenOptions::new();
@@ -167,8 +165,7 @@ fn user_only(_: &Path, _: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The folder passes its user-only entry to each new file, so a new file is
-/// never open to others.
+/// The folder passes its user-only entry to each new file, so none is open to others.
 #[cfg(windows)]
 fn private_folder(folder: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;

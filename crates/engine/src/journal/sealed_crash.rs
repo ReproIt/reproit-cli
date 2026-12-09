@@ -1,9 +1,8 @@
 //! Crash captures of a process whose journal key is gone (decision 176). The
-//! next start finds the unfinished operations from the clear frames and
-//! uploads, for each one, a sealed crash object: the still sealed records of
-//! the startup, the operation, and the operations before it, with the record
-//! key sealed to `[sink] public_key`. The CLI opens it with
-//! `REPROIT_PRIVATE_KEY` (`open`).
+//! next start finds each unfinished operation from the clear frames and
+//! uploads a sealed crash object: the sealed records of the startup, the
+//! operation, and those before it, with the record key sealed to `[sink]
+//! public_key`. The CLI opens it with `REPROIT_PRIVATE_KEY` (`open`).
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
@@ -250,9 +249,8 @@ pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, Strin
             object.sealed_crash
         ));
     }
-    let base64 = |text: &str| {
-        (STANDARD.decode(text)).map_err(|_| "the sealed crash object is damaged".to_owned())
-    };
+    let damaged = |_| "the sealed crash object is damaged".to_owned();
+    let base64 = |text: &str| STANDARD.decode(text).map_err(damaged);
     let key = RecordKey::unwrap(&base64(&object.record_key)?, private)?;
     let mut recovered = Recovered {
         meta: object.meta.clone(),

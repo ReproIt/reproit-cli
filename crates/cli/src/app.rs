@@ -248,11 +248,10 @@ fn pending_wait(capture: &Capture) -> Option<Duration> {
     (capture.pending_wait_ms()).map(|ms| Duration::from_millis(ms) + PENDING_GRACE)
 }
 
-/// Replay of a crash target reached the point where its recording ends, where
-/// the crash came (decision 279). Either the app made a call past the last
-/// recorded effect (decision 266), or after the recorded wait it still
-/// `waits` for a call with no end (decision 240). A cancelled target ends at
-/// its wait too (decision 303), and either one at its cut (decision 306).
+/// Replay of a crash target reached where its recording ends, at the crash
+/// (decision 279): the app made a call past the last recorded effect (266), or
+/// after the recorded wait it still `waits` for a call with no end (240). A
+/// cancelled target ends at its wait too (303), and either one at its cut (306).
 fn at_crash(server: &ReplayServer, capture: &Capture, waits: bool) -> Option<ReplayEnd> {
     if capture.crash.is_none() && !capture.cancelled() {
         return None;

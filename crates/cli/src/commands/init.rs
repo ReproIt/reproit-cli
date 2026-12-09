@@ -1,8 +1,7 @@
-//! `reproit init`: writes `reproit.toml`, and for Rust `clippy.toml` (the
-//! ban list that makes the compiler enforce complete capture) and `build.rs`.
-//! For TypeScript it adds the register import and the middleware. It makes
-//! the seal key pair and the mask key, runs the checks of `init --check`, sets
-//! the bucket lifecycle rule, and ends with the one secret for the server.
+//! `reproit init`: writes `reproit.toml`, for Rust `clippy.toml` (the ban list
+//! that enforces complete capture) and `build.rs`, for TypeScript the register
+//! import and the middleware. It makes the seal key pair and the mask key, runs
+//! `init --check`, sets the lifecycle rule, and ends with the server secret.
 
 use crate::stdout::{out, outln};
 use std::io::{BufRead, IsTerminal};
@@ -66,9 +65,8 @@ const DEFAULT_FIELDS: [&str; 3] = ["$.email", "$.password", "$.token"];
 
 /// One ban per line: the raw call, the crate that must be a dependency for
 /// the path to resolve (`crate/feature` when it needs a feature too), and
-/// the replacement. `init` rewrites the path to the
-/// replacement, except after `~`: that replacement has another signature, so
-/// the call needs a manual edit.
+/// the replacement. `init` rewrites the path, except after `~`: that
+/// replacement has another signature, so the call needs a manual edit.
 pub(crate) const RUST_BANS: &str = "\
 std::time::SystemTime::now std reproit::time::now
 std::time::Instant::now std ~reproit::time::Instant::now
@@ -109,13 +107,11 @@ argon2::PasswordHasher::hash_password argon2 reproit::crypto::Argon2::hash_passw
 argon2::PasswordVerifier::verify_password argon2 reproit::crypto::Argon2::verify_password
 axum::serve axum reproit::serve";
 
-/// Banned types, in the same form. The `sqlx`, `redis`, `reqwest`, and crypto
-/// types have wrappers with the same methods, so a path rewrite also moves the
-/// method calls that the ban list reports. The wrapper `PgArguments` keeps its
-/// values for the call key, which the binary `sqlx` type hides.
-/// `sqlx::postgres::PgRow` and `sqlx::mysql::MySqlRow` are not banned: the
-/// wrapper returns those types, so app code decodes rows unchanged. The
-/// MySQL types exist only with the `mysql` feature of `sqlx`.
+/// Banned types, in the same form. Each wrapper has the same methods, so a
+/// path rewrite also moves the method calls that the ban list reports. The
+/// wrapper `PgArguments` keeps its values for the call key. `PgRow` and
+/// `MySqlRow` are not banned: the wrapper returns them, so app code decodes
+/// rows unchanged. The MySQL types need the `mysql` feature of `sqlx`.
 pub(crate) const RUST_BANNED_TYPES: &str = "\
 rand::rngs::OsRng rand ~reproit::rand::fill
 rand::rngs::ThreadRng rand ~reproit::rand::fill
@@ -226,10 +222,9 @@ fn init(args: &Args, json: bool, prompt: Prompt, keys: &Path) -> Result<ExitCode
     Ok(finish(dir, report, key, mask, json))
 }
 
-/// A new key pair in place of `[sink] public_key`. The SDK seals only to the
-/// newest key, and the CLI opens a capture with any key it has, so the new
-/// key file also holds the old keys: those of the old key file, or
-/// `REPROIT_PRIVATE_KEY` for a project from before key files.
+/// A new key pair in place of `[sink] public_key`. The CLI opens a capture
+/// with any key it has, so the new key file also holds the old keys: those of
+/// the old key file, or `REPROIT_PRIVATE_KEY` from before key files.
 fn rotate_key(dir: &Path, keys: &Path, json: bool) -> Result<ExitCode, CliError> {
     let public_key = |text: &str| -> Result<Option<String>, CliError> {
         let sink = toml_table(text)?.remove("sink");
@@ -282,9 +277,8 @@ fn rotate_key(dir: &Path, keys: &Path, json: bool) -> Result<ExitCode, CliError>
 }
 
 /// Runs the checks, sets the lifecycle rule, and prints where the server
-/// secret is, never the secret (decision 250). `mask` is the mask key file,
-/// and whether this run made it. A check that cannot run (no lockfile yet) is
-/// a note, not a failure.
+/// secret is, never the secret (decision 250). `mask`: the mask key file, and
+/// whether this run made it. A check that cannot run is a note, not a failure.
 fn finish(
     dir: &Path,
     mut report: Value,
@@ -316,9 +310,8 @@ fn finish(
     ExitCode::from(u8::from(failed))
 }
 
-/// Whether init can ask a person. `main` decides it once from stdin. Tests
-/// pass `Never`: on Windows a test process with a console has a terminal as
-/// stdin, and init waited there for an answer.
+/// Whether init can ask a person, from stdin. Tests pass `Never`: on Windows
+/// a test process has a terminal as stdin, and init waited there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Prompt {
     Terminal,
@@ -399,8 +392,7 @@ fn config_text(build: Option<&str>, start: Option<&str>, fields: &[String]) -> S
     )
 }
 
-/// The binary that `cargo build` makes: the single `[[bin]]`, or the package
-/// when it has `src/main.rs`. `None` when the manifest names no single binary.
+/// The binary of `cargo build`: the single `[[bin]]`, or the package with `src/main.rs`.
 fn rust_start(dir: &Path, manifest: &str) -> Result<Option<String>, CliError> {
     let table: toml::Table = toml::from_str(manifest)
         .map_err(|e| CliError::Usage(format!("Cargo.toml: {}", toml_error(manifest, &e))))?;
@@ -435,8 +427,7 @@ fn node_entry(dir: &Path, package: &Value, start: Option<&str>) -> Option<String
     entry.map(str::to_owned)
 }
 
-/// New key files: the private key file, the private key in it, and the mask
-/// key file.
+/// New key files: the private key file, its private key, and the mask key file.
 #[derive(Debug, PartialEq, Eq)]
 struct Saved {
     key_file: PathBuf,
@@ -469,9 +460,8 @@ pub(crate) fn bans(table: &str) -> impl Iterator<Item = [&str; 3]> {
 }
 
 /// The ban list, limited to crates the app depends on: clippy rejects a path
-/// it cannot resolve. A `sqlx/mysql` ban needs the `mysql` feature in the
-/// manifest, or `mysql_pool` when the app names `MySqlPool`, for a member
-/// that takes the features of `sqlx` from its workspace.
+/// it cannot resolve. A `sqlx/mysql` ban needs the `mysql` feature, or
+/// `mysql_pool` for a member that takes `sqlx` features from its workspace.
 pub fn clippy_toml(manifest: &str, mysql_pool: bool) -> String {
     let entry = |[path, _, to]: [&str; 3]| {
         let to = to.trim_start_matches('~');
@@ -615,11 +605,10 @@ fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
     Ok(vec![".gitignore".into()])
 }
 
-/// Adds a new public key under `[sink]` when the config has none, and the
-/// sink URL when it is given and the config has none. The private key goes to
-/// a new file in `keys` before the config names the public key. Returns the
-/// file and the private key. The result must parse, so a bad edit is never
-/// written. The file may still lack a start command, so it is read as TOML.
+/// Adds a public key and the given sink URL under `[sink]` when the config
+/// has none. The private key goes to a new file in `keys` before the config
+/// names the public key. The result must parse, so a bad edit is never
+/// written. It is read as TOML: the file may still lack a start command.
 fn add_key(path: &Path, url: Option<&str>, keys: &Path) -> Result<Option<Saved>, CliError> {
     let text = read(path)?;
     let sink = toml_table(&text)?.remove("sink");
@@ -654,8 +643,7 @@ fn add_key(path: &Path, url: Option<&str>, keys: &Path) -> Result<Option<Saved>,
     let save = |(public, private_key): (String, String)| {
         let key_file = key_file::save(keys, dir, &public, &private_key)?;
         // The mask key goes with a new key pair, so a second run keeps the
-        // masks. No config names the new key file yet, so a failed mask key
-        // write removes it.
+        // masks. No config names the key file yet: a failed write removes it.
         let mask_key = new_mask_key().and_then(|mask| key_file::save_mask_key(&key_file, &mask));
         let mask_key_file = mask_key.inspect_err(|_| drop(std::fs::remove_file(&key_file)))?;
         Ok::<_, CliError>(Saved {
@@ -722,8 +710,7 @@ fn new_mask_key() -> Result<String, CliError> {
     Ok(hex::encode(key))
 }
 
-/// Writes a file only when it does not exist yet, so init never overwrites
-/// the user's work.
+/// Writes a new file only, so init never overwrites the user's work.
 fn write_new(path: &Path, text: &str) -> Result<Option<String>, CliError> {
     if path.exists() {
         return Ok(None);
@@ -752,8 +739,7 @@ pub(crate) fn has_feature(manifest: &str, krate: &str, feature: &str) -> bool {
     features.flatten().any(|f| f.as_str() == Some(feature))
 }
 
-/// A crate in the manifest's dependency tables, by line prefix. The manifest
-/// is user input, so this only reads names and never fails.
+/// A crate in the manifest's dependency tables, by line prefix. Never fails on user input.
 pub(crate) fn has_dependency(manifest: &str, krate: &str) -> bool {
     let declares = |r: &str| r.trim_start().starts_with('=') || r.starts_with(".workspace");
     let mut lines = manifest.lines();

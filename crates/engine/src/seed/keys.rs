@@ -1,8 +1,7 @@
-//! Where a read row goes when it does not return its primary key (decision 183).
-//! A row found by `sku = $1` takes the parameter as its key column. A row found
-//! by another unique key takes the primary key of a recorded row with that key.
-//! A row with neither is not seeded, and a replay that reads it again is
-//! `incomplete`.
+//! Where a read row goes when it does not return its primary key (decision 183). A row
+//! found by `sku = $1` takes the parameter as its key column. A row found by another
+//! unique key takes the primary key of a recorded row with that key. A row with neither
+//! is not seeded, and a replay that reads it again is `incomplete`.
 
 use std::collections::BTreeMap;
 
@@ -40,10 +39,9 @@ pub(super) fn bound(sql: &str, params: &[Value]) -> Row {
     pairs.filter_map(value).collect()
 }
 
-/// `row` with each value of `bound` whose column is in a unique key of
-/// `table`. Only key columns get a bound value: they identify the row, and
-/// an equal key is the same value. Postgres folds an unquoted name to
-/// lowercase, so a bound name also matches its lowercase form.
+/// `row` with each value of `bound` whose column is in a unique key of `table`: key
+/// columns identify the row, and an equal key is the same value. Postgres folds an
+/// unquoted name to lowercase, so a bound name also matches its lowercase form.
 pub(super) fn with_bound(table: Option<&Table>, mut row: Row, bound: &Row) -> Row {
     let Some(table) = table else { return row };
     let keys = unique_keys(table);
@@ -64,7 +62,7 @@ fn held(schema: &Schema, table: &str, row: &Row) -> Vec<(Vec<String>, Vec<String
     };
     let keys = schema.tables.get(table).into_iter().flat_map(unique_keys);
     let keys = keys.filter(|key| !key.is_empty());
-    keys.filter_map(|key| Some((key.to_vec(), values(key)?)))
+    keys.filter_map(|k| Some((k.to_vec(), values(k)?)))
         .collect()
 }
 

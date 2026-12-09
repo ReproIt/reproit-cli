@@ -1,9 +1,8 @@
-//! Seeded replay: the state a capture read, and what it cannot know.
-//! `Recorded::of` collects the rows that reads returned (decision 93), the tables
-//! read in full, and the cache keys whose first command was a read. `Recorded::plan`
-//! writes them as SQL and Redis commands (decision 95), and `Plan::incomplete`
-//! applies decision 96 to the live calls. `mongodb` is the MongoDB seed part
-//! (decision 228). The CLI runs the servers: nothing here does I/O.
+//! Seeded replay: the state a capture read, and what it cannot know. `Recorded::of`
+//! collects the rows that reads returned (decision 93), the tables read in full, and
+//! the cache keys first read. `Recorded::plan` writes them as SQL and Redis commands
+//! (decision 95), and `Plan::incomplete` applies decision 96 to the live calls.
+//! `mongodb` is the MongoDB seed part (decision 228). Nothing here does I/O.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -222,9 +221,8 @@ impl Recorded {
     }
 }
 
-/// The rows that an insert made: the rows that it returned, or the MySQL
-/// `$insert_id` row. An upsert can return a row that was there before, so
-/// it makes none.
+/// The rows that an insert made: the rows it returned, or the MySQL `$insert_id` row.
+/// An upsert can return a row that was there before, so it makes none.
 fn made_rows(sql: &str, params: &[Value], result: &Value) -> Vec<(String, Map<String, Value>)> {
     let words = words(sql);
     if words.first().is_none_or(|w| w != "insert") || words.iter().any(|w| w == "update") {
@@ -299,9 +297,8 @@ fn row_columns<'a>(origins: &'a [Value], row: &Value) -> BTreeMap<String, Map<St
     by_table
 }
 
-/// A recorded value in the form Postgres reads from JSON. The Node.js SDK
-/// tags dates, bytes, and big integers (decision 82). A rule masks the value
-/// inside a tag (a birth date), and such a value is its mask (decision 325).
+/// A recorded value in the form Postgres reads from JSON. The Node.js SDK tags dates,
+/// bytes, and big integers (decision 82). A masked value in a tag is its mask (325).
 fn seed_value(value: &Value) -> Value {
     let tagged = value.as_object().filter(|tag| tag.len() == 1);
     let inner = tagged.and_then(|tag| tag.iter().find(|(name, _)| name.starts_with('$')));
@@ -342,9 +339,8 @@ fn text_of(value: &Value) -> String {
     }
 }
 
-/// The lowercase words of a SQL text, outside string literals. A quoted
-/// identifier is one word, a placeholder keeps its `$`, and `1=1` reads as
-/// `true`.
+/// The lowercase words of a SQL text, outside string literals. A quoted identifier is
+/// one word, a placeholder keeps its `$`, and `1=1` reads as `true`.
 fn words(sql: &str) -> Vec<String> {
     let sql = sql.replace("1=1", " true ").replace("1 = 1", " true ");
     let mut words = Vec::new();
@@ -372,9 +368,8 @@ fn verb(sql: &str) -> String {
     words(sql).into_iter().next().unwrap_or_default()
 }
 
-/// True when a query can have left out rows of its table. ORMs add filters
-/// that cut nothing (Prisma: `WHERE 1=1 ... OFFSET $1` with 0), so those do
-/// not count, and neither does a `LIMIT` above the rows that came back.
+/// True when a query can have left out rows of its table. ORM filters that cut nothing
+/// (Prisma: `WHERE 1=1 ... OFFSET $1` with 0) and a `LIMIT` above the rows found do not.
 fn is_filtered(words: &[String], params: &[Value], rows: usize) -> bool {
     let value = |at: usize| clause_value(words, params, at);
     let clause_end = ["order", "limit", "offset", "group", "returning", "for"];

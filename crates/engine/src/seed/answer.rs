@@ -16,13 +16,12 @@ pub fn answerable_read(call: &Call) -> bool {
     sql.is_some_and(|(sql, _)| matches!(verb(&sql).as_str(), "select" | "with"))
 }
 
-/// Checks the answer rows and gives the result to store. The rows get their
-/// origins, so `Recorded::of` seeds them like rows that a read returned. Each
-/// row must hold the primary key, and no two rows may have the same key. The
-/// seeded database, not this check, shows that the rows match the query: the
-/// read is proven only when its live result holds each row (decision 293).
-/// No row says that no row matches, which the live result must show too
-/// (decision 304).
+/// Checks the answer rows and gives the result to store. The rows get their origins, so
+/// `Recorded::of` seeds them like rows that a read returned. Each row must hold the
+/// primary key, and no two rows may share a key. The seeded database, not this check,
+/// shows that the rows match the query: the read is proven only when its live result
+/// holds each row (decision 293). No row says that no row matches, which the live result
+/// must show too (decision 304).
 pub fn answer_rows(table: &Table, call: &Call, result: &Value) -> Result<Value, String> {
     if !answerable_read(call) {
         let why = "a write takes no answer: seeded replay runs it against the seeded rows";
@@ -65,10 +64,9 @@ pub fn answer_rows(table: &Table, call: &Call, result: &Value) -> Result<Value, 
 /// instead of the seeded server, as the JSON of `Served` (decision 314).
 pub const ENV_SEEDED_SERVED: &str = "REPROIT_SEEDED_SERVED";
 
-/// The answered SQL reads with a computed column, by operation and call key.
-/// The seeded database cannot check such an answer, because the capture holds
-/// only part of the rows that the column is computed over. So the answer is
-/// the result of the read, as an http answer is (decision 314).
+/// The answered SQL reads with a computed column, by operation and call key. The seeded
+/// database cannot check such an answer, because the capture holds only part of the rows
+/// that the column is computed over, so the answer is the result, as an http answer is (314).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Served {
     pub calls: Vec<(String, String)>,
@@ -95,10 +93,8 @@ impl Served {
 /// True for an answered SQL read whose result has a computed column: replay
 /// serves its result, and its rows are not seed state (decision 314).
 pub fn serves(effect: &Effect) -> bool {
-    let sql = matches!(
-        effect.call.statement(),
-        Some((System::Postgres | System::Mysql, ..))
-    );
+    let statement = effect.call.statement();
+    let sql = matches!(statement, Some((System::Postgres | System::Mysql, ..)));
     let answered = sql && effect.is_answer() && effect.result().get("ok").is_some();
     answered && computed(&ok_of(&effect.call, effect.result()))
 }
@@ -109,10 +105,9 @@ pub(super) fn computed(result: &Value) -> bool {
     origins.iter().any(|o| o["table"].is_null())
 }
 
-/// Checks the result rows of an answer for a read with a computed column, and
-/// gives the result to store: the live result of the read with these rows. Each
-/// row holds each column of the live result, and no other. A value is null or
-/// has the JSON type of the column (decision 314).
+/// Checks the result rows of an answer for a read with a computed column, and gives the
+/// result to store: the live result of the read with these rows. Each row holds each column
+/// of the live result and no other, and a value is null or has the column's JSON type (314).
 pub fn answer_result(live: &Value, call: &Call, result: &Value) -> Result<Value, String> {
     if !answerable_read(call) {
         let why = "a write takes no answer: seeded replay runs it against the seeded rows";

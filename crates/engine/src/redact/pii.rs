@@ -1,10 +1,9 @@
-//! Personal data in text that no field rule names (trials 9, 10, 14):
-//! emails, phone numbers, US SSNs, and card numbers (`card`), in one pass
-//! over bytes. A match other than a card stands alone: the byte before it is
-//! not ASCII alphanumeric, `-`, `_`, `.`, or `/`, and the byte after it is
-//! not alphanumeric, `-`, `_`, or a `.` before a digit. So IDs, versions,
-//! dates, and IP addresses do not match. An email's local part takes all it
-//! can, so `/users/a@corp.io` matches. Each text is also read URL-decoded.
+//! Emails, phone numbers, US SSNs, and card numbers (`card`) in text that no
+//! field rule names (trials 9, 10, 14), in one pass over bytes. A match other
+//! than a card stands alone: not after ASCII alphanumeric, `-`, `_`, `.`, or
+//! `/`, and not before alphanumeric, `-`, `_`, or a `.` and a digit. So IDs,
+//! versions, dates, and IP addresses do not match. An email's local part takes
+//! all it can (`/users/a@corp.io`). Each text is also read URL-decoded.
 
 use std::ops::Range;
 
@@ -106,7 +105,7 @@ fn disjoint(mut found: Vec<Found>) -> Vec<Found> {
 
 /// The decoded text of a URL-encoded value, with `+` as a space.
 pub fn url_text(raw: &str) -> String {
-    String::from_utf8_lossy(&url_decoded(raw.as_bytes())).into_owned()
+    String::from_utf8_lossy(&decode_each(raw.as_bytes(), |_| {})).into_owned()
 }
 
 /// True when a journal record (JSON bytes) can hold what `find` finds in its
@@ -114,7 +113,8 @@ pub fn url_text(raw: &str) -> String {
 /// hit only costs a parse.
 pub fn has_any(bytes: &[u8]) -> bool {
     let any = |bytes: &[u8]| card::has_card(bytes) || !scan(bytes, Mode::Loose, &mut |_| false);
-    bytes.len() > RECORD_BYTES || any(bytes) || (url_coded(bytes) && any(&url_decoded(bytes)))
+    let decoded = || decode_each(bytes, |_| {});
+    bytes.len() > RECORD_BYTES || any(bytes) || (url_coded(bytes) && any(&decoded()))
 }
 
 /// The one form of a phone number (`+` and digits, a North American number
@@ -375,10 +375,9 @@ fn north_american(bytes: &[u8], at: usize) -> Option<usize> {
     (digits(bytes, p) == 4).then_some(p + 4)
 }
 
-/// After the `+`: a first digit 1 to 9, then digit groups with at most one
-/// separator between them and at most one group in parentheses, 8 to 15
-/// digits. A number from `+1` stops at 11 digits, so a following word of
-/// digits is not taken into it.
+/// After the `+`: a digit 1 to 9, then digit groups with at most one
+/// separator between them and one group in parentheses, 8 to 15 digits. A
+/// `+1` number stops at 11 digits, so it takes no following word of digits.
 fn e164(bytes: &[u8], at: usize) -> Option<usize> {
     let first = *bytes.get(at)?;
     let cap = if first == b'1' { 11 } else { 15 };
@@ -404,8 +403,7 @@ fn e164(bytes: &[u8], at: usize) -> Option<usize> {
 
 /// True when decoding a URL can make a match that the raw bytes lack: an
 /// escaped `+`, space, parenthesis, `-`, or `.`, an escape before a digit
-/// (`%3D4111`, where the `D` joins the digits to a word), or `+` (a space
-/// in a query) before a digit or parenthesis.
+/// (`%3D4111`), or `+` (a space) before a digit or parenthesis.
 pub(crate) fn url_coded(bytes: &[u8]) -> bool {
     memchr::memchr2_iter(b'%', b'+', bytes).any(|at| {
         let next = bytes.get(at + 1..).unwrap_or_default();
@@ -426,14 +424,9 @@ fn url_decode(raw: &[u8]) -> (Vec<u8>, Vec<usize>) {
     (out, starts)
 }
 
-/// `raw` decoded without the offsets: the journal prefilter decodes most
-/// records with a database time (`+00:00`).
-fn url_decoded(raw: &[u8]) -> Vec<u8> {
-    decode_each(raw, |_| {})
-}
-
 /// `raw` with percent escapes decoded and `+` as a space. Calls `start` with
-/// the offset in `raw` of each decoded byte.
+/// the offset in `raw` of each decoded byte. The journal prefilter needs no
+/// offsets: it decodes most records with a database time (`+00:00`).
 fn decode_each(raw: &[u8], mut start: impl FnMut(usize)) -> Vec<u8> {
     let hex = |b: u8| char::from(b).to_digit(16);
     let mut out = Vec::with_capacity(raw.len());

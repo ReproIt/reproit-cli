@@ -1,8 +1,7 @@
-//! The replay socket between the CLI and the app. The SDK connects twice: an
-//! effects channel, where it asks for the recorded result of each hooked call,
-//! and a control channel, where the CLI names the operation to run and the SDK
-//! answers with its outcome. A frame is a 4-byte big-endian length, then
-//! canonical JSON, at most `FRAME_BYTES`.
+//! The replay socket between the CLI and the app. The SDK connects twice: an effects
+//! channel, where it asks for the recorded result of each hooked call, and a control
+//! channel, where the CLI names the operation to run and the SDK answers with its
+//! outcome. A frame is a 4-byte big-endian length, then canonical JSON (`FRAME_BYTES`).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
@@ -46,11 +45,10 @@ pub const ENV_SEEDED_STAND_INS: &str = "REPROIT_SEEDED_STAND_INS";
 const STAND_INS_MAX_BYTES: u64 = 16 * 1024 * 1024;
 static STAND_INS: OnceLock<HashMap<String, String>> = OnceLock::new();
 
-/// The stand-in that the SDK binds in place of a masked SQL parameter in
-/// seeded replay, so a typed column and a cast such as `$1::uuid` take it.
-/// The file appears after the seed: a read before it finds nothing, and the
-/// first read after it keeps the file. A file that is not valid keeps no
-/// stand-in and says so once, so the query fails as it would with the mask.
+/// The stand-in that the SDK binds in place of a masked SQL parameter in seeded replay,
+/// so a typed column and a cast such as `$1::uuid` take it. The file appears after the
+/// seed: a read before it finds nothing, and the first read after it keeps the file. A
+/// file that is not valid keeps no stand-in and says so once: the query fails as with the mask.
 pub fn seeded_stand_in(text: &str) -> Option<String> {
     if !crate::redact::is_masked(text) {
         return None;
@@ -226,9 +224,8 @@ struct Shared {
 /// calls an operation makes does not wait: see `Order::may_run`.
 pub const TURN_WAIT: Duration = Duration::from_secs(2);
 
-/// Seeded replay: a live state call waits until the calls before it in other
-/// operations are done, so a race happens again as in production (decisions
-/// 104 and 178).
+/// Seeded replay: a live state call waits until the calls before it in other operations
+/// are done, so a race happens again as in production (decisions 104 and 178).
 #[derive(Default)]
 struct Order {
     /// (operation, index among its state calls), in the order of this run.
@@ -289,10 +286,8 @@ pub struct Divergence {
 impl Divergence {
     /// A divergence with no call: the replay stopped for another reason.
     pub fn text(reason: impl Into<String>) -> Divergence {
-        Divergence {
-            reason: reason.into(),
-            unrecorded: None,
-        }
+        let (reason, unrecorded) = (reason.into(), None);
+        Divergence { reason, unrecorded }
     }
 
     /// A divergence at `call` of `operation`, which had no recording.
@@ -566,9 +561,8 @@ impl ReplayClient {
         })
     }
 
-    /// Seeded replay: waits until the next database or cache call of
-    /// `operation` may run. It blocks, so it uses its own connection, and
-    /// other operations go on meanwhile.
+    /// Seeded replay: waits until the next database or cache call of `operation` may run.
+    /// It blocks, so it uses its own connection, and other operations go on meanwhile.
     pub fn turn(&self, operation: &OperationId) -> Result<(), ServeError> {
         let (path, hello) = &self.hello;
         let mut stream = connect(path, hello.each_ref().map(String::as_str), Channel::Effects)?;

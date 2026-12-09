@@ -1,10 +1,8 @@
-//! Redaction runs before a capture is written or sent. First the rules mask
-//! values in place and collect each secret: credential headers, secret
-//! names, `[redact] fields`, environment values, and signed tokens. Then the
-//! detector collects personal data (`pii`), and the scrub replaces each
-//! secret in the rest of the capture (`scrub`). The journal is redacted one
-//! record at a time (`journal`). Effect results have the SDK wire shape
-//! `{"ok": ...}` or `{"error": ...}`.
+//! Redaction before a capture is written or sent. The rules mask values in
+//! place and collect each secret: credential headers, secret names, `[redact]
+//! fields`, environment values, and signed tokens. The detector (`pii`) adds
+//! personal data, and the scrub replaces each secret in the rest of the
+//! capture. Effect results have the SDK shape `{"ok": ...}` or `{"error": ...}`.
 
 use std::collections::BTreeSet;
 use std::sync::RwLock;
@@ -136,11 +134,9 @@ impl Redactor {
         each_leaf(value, &mut mask);
     }
 
-    /// The input digest of a crypto call over JSON (JWT claims), taken after
-    /// redaction, so record (real values) and replay (masks) agree. A value
-    /// under a rule name becomes `redacted`, not a mask: masks differ between
-    /// processes, and the app can put a constant there. A known secret
-    /// becomes its mask, which the replayed app holds instead.
+    /// The input digest of a crypto call over JSON (JWT claims) after redaction,
+    /// so record and replay agree. A value under a rule name becomes `redacted`,
+    /// as its masks differ between processes. A known secret becomes its mask.
     pub fn crypto_json_digest(&self, json: &str) -> String {
         let Ok(mut value) = serde_json::from_str::<Value>(json) else {
             return crypto_digest(json.as_bytes());
@@ -192,9 +188,8 @@ impl Redactor {
     }
 
     /// A replayed outcome that `keep` stores as the expected one, masked as
-    /// `redact` masks the expected outcome. The app makes some values itself
-    /// (a time can pass the Luhn check, decision 179). `random` holds the
-    /// capture's `random_forms`. Also returns the subject of each new mask.
+    /// `redact` masks it (decision 179). `random` holds the capture's
+    /// `random_forms`. Also returns the subject of each new mask.
     pub fn redact_outcome(
         &self,
         mut outcome: Outcome,
@@ -244,13 +239,7 @@ impl Redactor {
                     params,
                 } = call
                 {
-                    if *system == System::Mongodb {
-                        for param in params {
-                            self.mask_document(param, secrets);
-                        }
-                    } else {
-                        self.mask_params(*system, sql, params, secrets);
-                    }
+                    self.mask_params(*system, sql, params, secrets);
                 }
                 let params = call.params_mut().into_iter().flatten();
                 params.for_each(|param| self.mask_json_texts(param, secrets));
@@ -270,13 +259,15 @@ impl Redactor {
         }
     }
 
-    /// Masks each positional parameter whose column in the SQL text has a
-    /// field rule's name, or a secret or person name that hides its value
-    /// (decisions 153, 195, and 221). The parameters of one statement are one object for a
-    /// card expiry (decision 197) and for a bare name, as is a table of
-    /// people (decision 234). MySQL binds an object to one `?` as
-    /// `key = value` pairs (`SET ?`), so its keys name columns too.
+    /// Masks each positional parameter whose SQL column has a field rule's name,
+    /// or a secret or person name that hides its value (decisions 153, 195, 221).
+    /// One statement's parameters are one object for a card expiry (decision 197)
+    /// and a bare name (decision 234). MySQL `SET ?` object keys name columns.
     fn mask_params(&self, system: System, sql: &str, params: &mut [Value], secrets: &mut Secrets) {
+        if system == System::Mongodb {
+            let document = |param: &mut Value| self.mask_document(param, secrets);
+            return params.iter_mut().for_each(document);
+        }
         let people = sql::on_person_table(system, sql);
         if system == System::Mysql {
             for object in params.iter_mut().filter(|param| param.is_object()) {
@@ -300,11 +291,9 @@ impl Redactor {
         }
     }
 
-    /// A MongoDB statement holds its values as one JSON command parameter.
-    /// Secret names and field rules apply inside it at any depth, to each
-    /// string and number, so `{"email": {"$in": [...]}}` keeps its shape and
-    /// a live value still matches the mask at its place. A log line gets
-    /// the same rules.
+    /// A MongoDB command parameter or a log line: secret names and field rules
+    /// apply at any depth to each string and number, so `{"email": {"$in":
+    /// [...]}}` keeps its shape and a live value matches the mask at its place.
     fn mask_document(&self, param: &mut Value, secrets: &mut Secrets) {
         let mut named = |name: &str, found: &mut Value| self.mask_named(name, found, secrets);
         secret_strings(param, None, false, &mut named);
@@ -377,10 +366,9 @@ impl Redactor {
         }
     }
 
-    /// Masks each `name=value` pair whose name is secret, a person field, or
-    /// a field rule's name. The mask is of the decoded value, so it matches
-    /// the value where the app passes it on. All pairs are one object for a
-    /// card expiry (decision 197).
+    /// Masks each `name=value` pair whose name is secret, a person field, or a
+    /// field rule's name, with the mask of the decoded value, as the app passes
+    /// it on. All pairs are one object for a card expiry (decision 197).
     fn mask_pairs(&self, pairs: &str, secrets: &mut Secrets) -> String {
         let person = beside_person(pairs.split('&').map(|p| p.split('=').next().unwrap_or("")));
         let subject =
@@ -482,12 +470,10 @@ impl Redactor {
     }
 }
 
-/// Runs `f` on a result with the column metadata of a database result
-/// (`fields`, `origins`, `types`) taken out. Table and column names are schema, not
-/// data. A rule for `$.name` must not mask the column called `name`, or the
-/// scrub replaces that word in every cached JSON key (trial 10). An
-/// environment value such as a bucket name can equal a table name, and
-/// seeded replay needs the real names.
+/// Runs `f` on a database result without its column metadata (`fields`,
+/// `origins`, `types`): schema, not data. A `$.name` rule that masked the
+/// column `name` made the scrub replace that word in every cached JSON key
+/// (trial 10). An environment value can equal a table name that replay needs.
 fn without_schema(call: &Call, result: &mut Value, f: impl FnOnce(&mut Value)) {
     let database = matches!(call.kind(), EffectKind::Database);
     let schema = ["origins", "fields", "types"].map(|key| {
@@ -532,11 +518,10 @@ pub fn is_secret(name: &str, card: bool) -> bool {
 }
 
 /// True when the members of one object hold a card, which makes a card
-/// expiry secret (decision 197): a CVC name, a card number name with a
-/// value, or a value that the card rule matches. The card can be masked
-/// already, so its name or its raw value counts before any member is
-/// masked. With `masked`, a mask under a name that is not secret counts as
-/// well: a card that is masked now looks like a phone number or SSN mask.
+/// expiry secret (decision 197): a CVC name, a card number name with a value,
+/// or a value that the card rule matches, read before any member is masked.
+/// With `masked`, a mask under a name that is not secret counts too: a masked
+/// card looks like a phone number or SSN mask.
 pub fn holds_card<'a>(
     members: impl IntoIterator<Item = (&'a str, &'a Value)>,
     masked: bool,
@@ -659,10 +644,9 @@ pub fn uuid_form(bytes: &[u8]) -> String {
     text
 }
 
-/// An environment value is masked only when it is a secret (trial 16): a
-/// secret name, or a value with the shape of a secret: credentials in a URL
-/// or connection string, a private key, a known token format, or 20 or more
-/// token characters with high entropy. So a tax rate replays as it was.
+/// An environment value is masked only when it is a secret (trial 16): a secret
+/// name, or credentials in a URL or connection string, a private key, a known
+/// token, or 20 or more high-entropy token characters. A tax rate stays.
 fn is_secret_env(name: &str, value: &Value) -> bool {
     let word = |w: &str| SECRET_ENV_WORDS.iter().any(|s| s.eq_ignore_ascii_case(w));
     let secret = |(k, v): (&str, &str)| !v.is_empty() && is_secret_name(k);
