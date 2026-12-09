@@ -14,7 +14,7 @@ use crate::error::CliError;
 const REDIS_ARGS: [&str; 4] = ["--save", "", "--appendonly", "no"];
 
 /// The stores that a capture used. Seeded replay starts, checks, resets,
-/// relays, and seeds only these. `sql` is only Postgres or MySQL.
+/// forwards, and seeds only these. `sql` is only Postgres or MySQL.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stores {
     pub sql: Option<System>,

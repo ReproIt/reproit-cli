@@ -44,14 +44,6 @@ const CALL_MS = 30_000;
 const REDIS_DATABASES = 16;
 const REDIS_CLAIM = "reproit-test:claim";
 
-/** Seeded replay in the CLI on Windows gives `unsupported` (decision 97). */
-export const CLI_SEEDED_SKIP = process.platform === "win32"
-  && "Unix only: seeded replay in the CLI is unsupported on Windows, because the sandboxed app cannot reach the seeded servers (decision 97)";
-
-/** The app reaches a seeded server through a Unix socket path. */
-export const SOCKET_SKIP = process.platform === "win32"
-  && "Unix only: Node.js on Windows connects to a socket path as a named pipe, not a Unix socket, so the app cannot reach the relayed seeded servers (decision 97)";
-
 let docker: boolean | undefined;
 
 function hasDocker(): boolean {

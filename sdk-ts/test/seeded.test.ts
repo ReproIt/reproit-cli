@@ -2,9 +2,9 @@
 // spans in record mode, live database and cache calls in seeded replay, and
 // operations that run at the same time. Postgres and Redis come from
 // REPROIT_TEST_POSTGRES_URL and REPROIT_TEST_REDIS_URL or from Docker
-// (servers.ts), and the tests skip only when neither is there. Each part
-// that needs seeded replay is Unix only (decision 97). The replay server is
-// the engine's `ReplayServer` in a test-only binary
+// (servers.ts), and the tests skip only when neither is there. The app
+// reaches them only through the replay channel (decision 338). The replay
+// server is the engine's `ReplayServer` in a test-only binary
 // (`sdk-ts/native/examples/replay_server.rs`). Needs `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";

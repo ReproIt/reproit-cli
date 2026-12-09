@@ -1,6 +1,6 @@
-//! Runs the app with no network. The only allowed socket is the replay
-//! socket in the replay directory. Each host has its own mechanism, and none
-//! needs privileges.
+//! Runs the app with no network. The app reaches the outside only through
+//! the replay channel in the replay directory (decision 338). Each host has
+//! its own mechanism, and none needs privileges.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};

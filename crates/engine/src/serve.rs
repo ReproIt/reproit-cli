@@ -442,12 +442,9 @@ fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, controls: &Sender<
             continue;
         };
         if token != shared.token {
-            if let Some(store) = store {
-                let store = store.name();
-                shared
-                    .fault
-                    .record(format!("a seeded {store} stream had a wrong token"));
-            }
+            let name = store.map(Store::name);
+            let wrong = name.map(|name| format!("a seeded {name} stream had a wrong token"));
+            wrong.into_iter().for_each(|text| shared.fault.record(text));
             continue;
         }
         let running = match (channel, store) {
@@ -628,12 +625,8 @@ impl ReplayClient {
     /// It blocks, so it uses its own connection, and other operations go on meanwhile.
     pub fn turn(&self, operation: &OperationId) -> Result<(), ServeError> {
         let (path, hello) = &self.hello;
-        let mut stream = connect(
-            path,
-            hello.each_ref().map(String::as_str),
-            Channel::Effects,
-            None,
-        )?;
+        let hello = hello.each_ref().map(String::as_str);
+        let mut stream = connect(path, hello, Channel::Effects, None)?;
         let operation_id = operation.clone();
         write_frame(&mut stream, &SdkMessage::Turn { operation_id })?;
         match read_frame::<CliMessage>(&mut stream)? {

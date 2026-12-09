@@ -1,6 +1,6 @@
 //! The MySQL server of seeded replay (decision 227): the `mysql` image, or
 //! the `[seeded] mysql` binaries. The app connects as `root` with no password
-//! through the relay. Each run copies the template database with
+//! through the replay channel. Each run copies the template database with
 //! `mysqldump`, because MySQL has no template databases.
 
 use std::ffi::OsString;

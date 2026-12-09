@@ -242,7 +242,7 @@ fn exchange_echo(app: &mut App) -> Vec<u8> {
 }
 
 /// The CLI serves `CONNECTIONS` streams of a store at once. One more is a
-/// fault, as the relay's was.
+/// fault (decision 183).
 #[test]
 fn the_forward_records_a_stream_over_its_limit() {
     let app = App::new(vec![(Store::Redis, "Redis", echo_server())]);
