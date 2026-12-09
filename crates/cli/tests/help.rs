@@ -139,3 +139,26 @@ fn a_word_that_is_no_command_and_no_id_is_refused() {
         );
     }
 }
+
+/// A replay flag before a command name is refused with its name, before the
+/// CLI looks for a project. `--json` stays a flag of every command.
+#[test]
+fn a_replay_flag_before_a_command_is_refused() {
+    for (args, flag, command) in [
+        (
+            &["--no-sandbox", "keep", "f-1796315793721-1a"][..],
+            "--no-sandbox",
+            "keep",
+        ),
+        (&["--answer", "y", "z.json", "check"], "--answer", "check"),
+    ] {
+        let output = reproit(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let expected = format!("error: {flag} applies only to `reproit <id>`, not to `{command}`");
+        assert!(stderr.starts_with(&expected), "{args:?}: {stderr}");
+    }
+    let output = reproit(&["--json", "check"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no reproit.toml"), "{stderr}");
+}

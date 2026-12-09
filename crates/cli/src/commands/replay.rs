@@ -54,6 +54,24 @@ pub struct Flags {
     pub replay: ReplayFlags,
 }
 
+impl Flags {
+    /// The flags that were given, by name. A command refuses them, because they
+    /// would else change nothing without a message.
+    pub fn given(&self) -> Vec<&'static str> {
+        let named = [
+            ("--answer", !self.answers.is_empty()),
+            ("--set", !self.set.is_empty()),
+            ("--debugger", self.debugger),
+            ("--rr", self.rr),
+            ("--no-replay", self.no_replay),
+            ("--no-sandbox", self.replay.no_sandbox),
+            ("--no-build", self.replay.no_build),
+        ];
+        let given = named.into_iter().filter(|(_, given)| *given);
+        given.map(|(name, _)| name).collect()
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ReplayReport {
     pub id: String,

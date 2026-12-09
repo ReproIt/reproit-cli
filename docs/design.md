@@ -69,7 +69,9 @@ with one letter, a dash, and a digit, and no command name holds a dash, so
 an ID never equals a command name. A first word that is a command name
 runs that command. Any other first word must be an ID, a unique ID prefix,
 or an error identity, else the CLI stops with exit code 2 and lists the
-commands, as for `reproit fxi`.
+commands, as for `reproit fxi`. A replay flag before a command name, as in
+`reproit --no-sandbox keep <id>`, stops with exit code 2 and names the flag.
+`--json` is a flag of every command.
 
 A reader that closes stdout early, as `reproit bugs | head` does, ends
 no command with an error (decision 324). The lines after that are dropped,
