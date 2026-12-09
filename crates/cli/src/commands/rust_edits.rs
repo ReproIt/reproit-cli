@@ -104,11 +104,8 @@ pub fn run(
         let reason = format!("{} banned uses need a manual edit", unfixed.len());
         return Err(CliError::Usage(reason));
     }
-    Ok(match (dry_run, apply || changed.is_empty()) {
-        (true, _) => Some(ExitCode::SUCCESS),
-        (false, true) => None,
-        (false, false) => Some(ExitCode::FAILURE),
-    })
+    let stop = dry_run || !(apply || changed.is_empty());
+    Ok(stop.then_some(ExitCode::from(u8::from(!dry_run))))
 }
 
 /// Asks on a terminal. Without one, it changes nothing and says how to apply.
@@ -425,8 +422,7 @@ fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String
         let name = leaf_name(leaf);
         if !replacement.is_empty() {
             let same = replacement.rsplit("::").next() == Some(name);
-            let alias = (!same).then(|| format!(" as {name}"));
-            let alias = alias.unwrap_or_default();
+            let alias = (!same).then(|| format!(" as {name}")).unwrap_or_default();
             added.push(format!("{vis}use {replacement}{alias};"));
         }
         if whole {

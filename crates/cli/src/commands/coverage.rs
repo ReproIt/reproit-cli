@@ -111,8 +111,7 @@ pub fn check(dir: &Path, json: bool, new_key: Option<&str>) -> Result<(Value, bo
     found.sort();
     let dependencies = classify(&sdk, found);
     let (store, steps) = test_sink(&dir, new_key);
-    // A file read is a warning, not a failure: a file that the app ships
-    // reads the same in replay.
+    // A file read is a warning, not a failure: a file that the app ships reads the same in replay.
     let file_reads = file_reads::scan(&dir);
     let failed = dependencies.iter().any(|d| d.status == Status::Unhooked)
         || steps.iter().any(|(_, result)| result.is_err())

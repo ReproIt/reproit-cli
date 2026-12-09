@@ -34,9 +34,8 @@ IDs and no kept checks, check exits with code 2: an empty check proves nothing."
 pub struct Args {
     /// Capture or kept check IDs. Without IDs, every kept check runs.
     pub ids: Vec<String>,
-    /// Run seeded replay at once: a temporary database with the recorded
-    /// rows. Without it, seeded replay runs when strict replay diverges at a
-    /// database or cache call.
+    /// Run seeded replay at once: a temporary database with the recorded rows. Without it, seeded
+    /// replay runs when strict replay diverges at a database or cache call.
     #[arg(long)]
     pub seeded: bool,
     #[command(flatten)]

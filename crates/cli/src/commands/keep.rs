@@ -45,9 +45,8 @@ pub struct Args {
     /// capture on the code with the bug must have given `still_fails`.
     #[arg(long)]
     pub expect_failure: bool,
-    /// The status that replay must give, when the recorded outcome is a bug
-    /// that was not a failure, such as a wrong 404. The check fails until a
-    /// fix gives the status (decision 281).
+    /// The status that replay must give, when the recorded outcome is a bug that was not a failure,
+    /// such as a wrong 404. The check fails until a fix gives the status (decision 281).
     #[arg(long, value_name = "STATUS")]
     pub expect: Option<u16>,
     #[command(flatten)]
@@ -115,7 +114,12 @@ pub fn keep_one(
     state(&mut capture, stated);
     let is_new = !matches!(source, Source::Kept(_));
     if is_new && let Some(twin) = corpus_twin(&sink::kept(replay.project)?.0, &capture) {
-        return Err(CliError::capture(&capture.id, covered(twin)));
+        let (id, name, status) = (&twin.id, &twin.target.name, twin.target.outcome.status);
+        let reason = format!(
+            "not kept: kept check {id} already covers {name} with status {status} and the same \
+             kinds of calls. Run reproit check {id}"
+        );
+        return Err(CliError::capture(&capture.id, reason));
     }
     let decided = check::decide(replay, &capture, false)?;
     let decided = proof::proven(replay.project, &capture, !is_new, decided)?;
@@ -534,14 +538,6 @@ fn corpus_twin<'a>(kept: &'a [(PathBuf, Capture)], capture: &Capture) -> Option<
     kept.iter().map(|(_, other)| other).find(|other| {
         other.label == Label::Success && other.id != capture.id && corpus_key(other) == key
     })
-}
-
-fn covered(twin: &Capture) -> String {
-    let (id, name, status) = (&twin.id, &twin.target.name, twin.target.outcome.status);
-    format!(
-        "not kept: kept check {id} already covers {name} with status {status} and the same \
-         kinds of calls. Run reproit check {id}"
-    )
 }
 
 fn room_for_another(kept: usize) -> bool {

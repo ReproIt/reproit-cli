@@ -1,7 +1,6 @@
-//! `reproit mcp`: the same operations as the CLI for agents, as a Model
-//! Context Protocol server on stdio (JSON-RPC 2.0, one message per line).
-//! Tools: bugs, get, fix (with `--set` values), keep (with port edits),
-//! check, and remove. Each returns the JSON that the CLI prints with `--json`.
+//! `reproit mcp`: the same operations as the CLI for agents, as a Model Context Protocol server on
+//! stdio (JSON-RPC 2.0, one message per line). Tools: bugs, get, fix (with `--set` values), keep
+//! (with port edits), check, and remove. Each returns the JSON that the CLI prints with `--json`.
 
 use std::io::{BufRead, Read, Write};
 use std::process::ExitCode;
@@ -25,20 +24,17 @@ const LINE_BYTES: usize = 1024 * 1024;
 /// The tools of `tools/list`, short: `schema` is the object input schema, `ID` the
 /// schema of an ID, `STR` of a string, and `STRS` of a string array.
 const TOOLS: &str = r#"[
-  {"name": "bugs",
-   "description":
+  {"name": "bugs", "description":
      "List failure groups, newest first, or with captures each capture in the sink.",
    "schema": {"required": [], "properties": {"captures": {"type": "boolean"},
      "label": {"type": "string", "enum": ["failure", "success"]}}}},
   {"name": "get", "description": "Read one capture or kept check.",
    "schema": {"required": ["id"], "properties": {"id": "ID"}}},
-  {"name": "fix",
-   "description":
+  {"name": "fix", "description":
      "Replay a capture, with set as in keep, and diff it with a success. An identity: diff only.",
    "schema": {"required": ["id"], "properties": {"id": "ID", "set": "STRS",
      "no_replay": {"type": "boolean"}}}},
-  {"name": "keep",
-   "description":
+  {"name": "keep", "description":
      "Keep a capture as a check. routes or set port it. expect a status, expect_failure a failure.",
    "schema": {"required": ["id"], "properties": {"id": "ID", "routes": "STRS", "set": "STRS",
      "expect_failure": {"type": "boolean"}, "expect": {"type": "integer"}}}},
@@ -129,10 +125,7 @@ struct Capture {
     #[serde(default)]
     no_replay: bool,
     #[serde(default)]
-    routes: Vec<String>,
-    #[serde(default)]
     expect_failure: bool,
-    #[serde(default)]
     expect: Option<u16>,
 }
 
@@ -192,11 +185,7 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
         }
         "keep" => {
             let capture: Capture = parse(arguments)?;
-            let edits = Edits {
-                routes: capture.routes,
-                set: capture.set,
-                ..Edits::default()
-            };
+            let edits: Edits = parse(arguments)?;
             let pin = keep::stated(capture.expect, capture.expect_failure)?;
             let id = &capture.id;
             if edits.any() {

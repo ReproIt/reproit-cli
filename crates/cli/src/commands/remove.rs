@@ -120,12 +120,10 @@ pub fn remove_subject(
     limit: usize,
     sealed: &mut Keys,
 ) -> Result<SubjectReport, CliError> {
-    if value.trim().is_empty() {
-        return Err(CliError::Usage("--subject is empty".into()));
-    }
     // A subject is masked in its subject form (decision 221).
     let mask = redactor.mask(&subject_form(value));
-    let hex = mask_hex(&mask).ok_or_else(|| CliError::Usage("--subject is empty".into()))?;
+    let hex = mask_hex(&mask).filter(|_| !value.trim().is_empty());
+    let hex = hex.ok_or_else(|| CliError::Usage("--subject is empty".into()))?;
     let store = project.store()?;
     let index = store.list(&format!("subjects/{hex}/"))?;
     if index.len() > limit {
