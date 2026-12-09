@@ -35,6 +35,7 @@ mod hold;
 mod mongodb;
 mod mysql;
 mod reach;
+mod relay;
 mod stores;
 use stores::{RedisServer, SqlServer, Stores, listed, product};
 
@@ -95,11 +96,22 @@ fn migrate(replay: &Replay, servers: &mut Servers) -> Result<(), CliError> {
         return Ok(());
     };
     let mut migrate = app::shell(replay.project, command);
-    let sql = servers.sql.as_ref();
-    migrate.envs(sql.map(|sql| ("DATABASE_URL", sql.url(TEMPLATE))));
-    let mongo = servers.mongodb.as_ref();
-    migrate.envs(mongo.map(|mongo| ("MONGODB_URL", mongo.url())));
-    output(&mut migrate, "", "[seeded] migrate")?;
+    // A relay gets a loopback port for the time of migrate (decision 340).
+    let (fault, mut kept) = (Fault::default(), Vec::new());
+    if let Some(sql) = &servers.sql {
+        let at = relay::local(&sql.address, product(sql.system), &fault, &mut kept)?;
+        migrate.env("DATABASE_URL", sql.url(&at, TEMPLATE));
+    }
+    if let Some(mongo) = &servers.mongodb {
+        let at = relay::local(mongo.address(), "MongoDB", &fault, &mut kept)?;
+        migrate.env("MONGODB_URL", mongodb::url(&at));
+    }
+    let ran = output(&mut migrate, "", "[seeded] migrate");
+    drop(kept);
+    ran.map_err(|error| match fault.first() {
+        Some(cause) => CliError::Replay(format!("{error}. The forward failed: {cause}")),
+        None => error,
+    })?;
     if let Some(mongo) = &mut servers.mongodb {
         mongo.keep_schema()?;
     }
@@ -437,9 +449,18 @@ impl Run<'_> {
     }
 }
 
-/// Where a server listens.
+/// Where the CLI reaches a server: a socket on this machine, or a relay in
+/// its container (decision 340).
 #[derive(Clone, Debug)]
 pub enum Address {
+    Unix(PathBuf),
+    Tcp(String),
+    Exec(relay::Exec),
+}
+
+/// Where a client on this machine, such as `[seeded] migrate`, connects.
+#[derive(Clone, Debug)]
+pub enum Local {
     Unix(PathBuf),
     Tcp(String),
 }
@@ -466,29 +487,48 @@ impl Servers {
         of: &Recorded,
         images: bool,
     ) -> Result<Servers, CliError> {
-        let mut servers = Servers {
+        let mut servers = Servers::new()?;
+        if stores.sql.is_none() && !stores.redis {
+            return Ok(servers);
+        }
+        let daemon = reach::container_tool(images);
+        servers.run(seeded, stores, of, daemon.as_ref())?;
+        Ok(servers)
+    }
+
+    fn new() -> Result<Servers, CliError> {
+        Ok(Servers {
             sql: None,
             redis: None,
             mongodb: None,
             stop_commands: Vec::new(),
             processes: Vec::new(),
             dir: reach::temp_dir()?,
-        };
-        if stores.sql.is_none() && !stores.redis {
-            return Ok(servers);
+        })
+    }
+
+    /// Starts the SQL server and Redis of `stores` on `daemon`, else from
+    /// the binaries, and connects once to each when it is ready.
+    fn run(
+        &mut self,
+        seeded: &config::Seeded,
+        stores: Stores,
+        of: &Recorded,
+        daemon: Option<&reach::Daemon>,
+    ) -> Result<(), CliError> {
+        match daemon {
+            Some(daemon) => stores::run_containers(self, daemon, stores, of.major)?,
+            None => stores::local(self, seeded, stores)?,
         }
-        match reach::container_tool(images)? {
-            Some(tool) => stores::run_containers(&mut servers, tool, stores, of.major)?,
-            None => stores::local(&mut servers, seeded, stores)?,
+        self.wait_ready()?;
+        let endpoint = daemon.map_or("local binaries", |daemon| &daemon.endpoint);
+        if let Some(sql) = &self.sql {
+            reach::reach(product(sql.system), &sql.address, endpoint)?;
         }
-        servers.wait_ready()?;
-        if let Some(sql) = &servers.sql {
-            reach::reach(product(sql.system), &sql.address)?;
+        if let Some(redis) = &self.redis {
+            reach::reach("Redis", &redis.address, endpoint)?;
         }
-        if let Some(redis) = &servers.redis {
-            reach::reach("Redis", &redis.address)?;
-        }
-        Ok(servers)
+        Ok(())
     }
 
     /// The SQL server. A call that needs it when the capture used no SQL store is a fault.
@@ -653,6 +693,9 @@ fn forward(to: Vec<(Store, &'static str, Address)>) -> Forward {
                     UnixStream::connect(at).and_then(|s| pipe(app, s, slot, broke))
                 }
                 Address::Tcp(at) => TcpStream::connect(at).and_then(|s| pipe(app, s, slot, broke)),
+                Address::Exec(exec) => exec
+                    .open(broke.clone())
+                    .and_then(|s| pipe(app, s, slot, broke)),
             };
             if let Err(error) = piped {
                 fault.record(format!("cannot reach the seeded {name}: {error}"));
