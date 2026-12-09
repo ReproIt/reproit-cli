@@ -1,8 +1,9 @@
 //! Windows: an `AppContainer` without `internetClient` or
-//! `privateNetworkClientServer` has no network, loopback included, and reaches
-//! only files whose ACL grants its SID: the replay directory (the socket), the
-//! project, and the program's directory. A job object kills the app when the
-//! helper ends, and the helper exits with the app's exit code.
+//! `privateNetworkClientServer` has no network. Loopback reaches only a
+//! listener in the same container, such as a seeded bridge of the app. The
+//! app reaches only files whose ACL grants its SID: the replay directory (the
+//! socket), the project, and the program's directory. A job object kills the
+//! app when the helper ends, and the helper exits with the app's exit code.
 
 // Win32 calls have no safe wrapper in the standard library. Each `unsafe`
 // block below states the invariant it relies on.

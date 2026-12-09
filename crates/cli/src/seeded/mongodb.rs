@@ -1,6 +1,6 @@
 //! The MongoDB seed part of seeded replay (decision 228): one node of a replica
 //! set, as a hosted MongoDB is, so transactions run. The app reaches it only
-//! through a relay. Each run starts from the schema that `[seeded] migrate` made.
+//! through the replay channel. Each run starts from the schema that `[seeded] migrate` made.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -11,17 +11,10 @@ use reproit_engine::seed::mongodb::{Documents, Found};
 use reproit_engine::serve::SeededCall;
 use reproit_record::{Capture, config};
 
-#[cfg(unix)]
-use super::relay::Relay;
 use super::{Address, READY_TIMEOUT, argv, output};
 use crate::app;
 use crate::error::CliError;
 
-/// The socket of the relay in the replay directory. The SDK connects to it.
-#[cfg(unix)]
-pub const SOCKET: &str = "mongodb.sock";
-#[cfg(unix)]
-pub const ENV_SEEDED_MONGODB: &str = "REPROIT_SEEDED_MONGODB";
 /// The `[seeded] mongodb` directory of this machine (decision 186).
 pub const ENV_MONGODB_BIN: &str = "REPROIT_SEEDED_MONGODB_BIN";
 /// MongoDB 8 refuses to start on Linux 6.19 to 7.0.13 (SERVER-121912), such
@@ -162,11 +155,9 @@ impl Mongo {
         Ok(documents.incomplete(live, rows))
     }
 
-    /// The relay at `at` and the app's environment value for it.
-    #[cfg(unix)]
-    pub fn relay(&self, at: &Path) -> Result<(Relay, (&'static str, String)), String> {
-        let value = (ENV_SEEDED_MONGODB, at.to_string_lossy().into_owned());
-        Ok((Relay::start("MongoDB", at, &self.address)?, value))
+    /// Where the CLI forwards the app's MongoDB streams.
+    pub fn address(&self) -> &Address {
+        &self.address
     }
 
     pub(super) fn script(&self, script: &str) -> Result<String, CliError> {
@@ -354,5 +345,4 @@ fn encoded(path: &Path) -> String {
 }
 
 #[cfg(test)]
-#[cfg(unix)]
 mod tests;

@@ -37,6 +37,9 @@ interface Native {
   sessionDeadline(system: string, sql: string, sessionJson: string): string | null;
   holdsStatement(operation: string, callJson: string): boolean;
   seeded(operation: string, seq: number, callJson: string, resultJson: string): void;
+  /** The address of the seeded bridge of `store`: a socket path, or
+   * `127.0.0.1:<port>` on Windows (decision 338). */
+  seededAddress(store: string, version: string): string;
   connectControl(version: string): void;
   nextOperation(): Promise<string | null>;
   sendOutcome(operation: string, outcomeJson: string, handled: boolean): void;

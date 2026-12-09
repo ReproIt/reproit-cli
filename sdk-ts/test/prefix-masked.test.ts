@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { localSink, readCapture } from "./keys.ts";
 import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
-import { CLI_SEEDED_SKIP, serversMissing, startServer, type TestServer } from "./servers.ts";
+import { serversMissing, startServer, type TestServer } from "./servers.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const target = process.env.CARGO_TARGET_DIR ?? join(here, "..", "..", "target");
@@ -141,11 +141,11 @@ async function seededQueryFix(env: Record<string, string>): Promise<void> {
   assert.match(out, /ok {3}fixed \(seeded\)/, out);
 }
 
-void test("pg: a masked prefix branch does not hide a query fix", { skip: SKIP || CLI_SEEDED_SKIP, timeout: TEST_MS }, async () => {
+void test("pg: a masked prefix branch does not hide a query fix", { skip: SKIP, timeout: TEST_MS }, async () => {
   await seededQueryFix({ DATABASE_URL: postgres!.url });
 });
 
-void test("mysql2: a masked prefix branch does not hide a query fix", { skip: SKIP || CLI_SEEDED_SKIP, timeout: TEST_MS }, async () => {
+void test("mysql2: a masked prefix branch does not hide a query fix", { skip: SKIP, timeout: TEST_MS }, async () => {
   await seededQueryFix({ MYSQL_URL: mysql!.url });
 });
 

@@ -1,9 +1,9 @@
 //! Seeded replay (decisions 94 to 97): the code runs against real temporary
 //! stores, only those that the capture used (`stores`, decision 320), that
 //! hold what it read. Every other call comes from the recording. The app
-//! reaches the stores only through relays on Unix sockets in the replay
-//! directory. A capture with overlap runs `SEEDED_RUNS` times, and each later
-//! run moves the calls whose live result differed (`Turns`, decision 178).
+//! reaches the stores only through seeded streams of the replay channel
+//! (decision 338). A capture with overlap runs `SEEDED_RUNS` times, and each
+//! later run moves the calls whose live result differed (`Turns`, decision 178).
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
@@ -11,14 +11,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use reproit_engine::bridge::{Fault, Limit, Store, pipe};
 use reproit_engine::compare::{Comparison, ReplayEnd};
 use reproit_engine::matcher::first_left;
 use reproit_engine::seed::{
     self, Holds, Plan, Recorded, SCHEMA_QUERY, Schema, StandIns, server_failure,
 };
 use reproit_engine::serve::{
-    Divergence, ENV_SEEDED_DATABASE, ENV_SEEDED_MYSQL, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS,
-    ENV_SEEDED_STAND_INS, SeededCall, SeededCalls, Unrecorded,
+    Divergence, ENV_SEEDED_DATABASE, ENV_SEEDED_STAND_INS, ENV_SEEDED_STORES, ReplayServer,
+    SeededCall, SeededCalls, UnixStream, Unrecorded,
 };
 use reproit_engine::turns::Turns;
 use reproit_record::limits::{SEEDED_RUNS, SEEDED_TIME};
@@ -55,10 +56,6 @@ pub fn check(
     replay: &Replay,
     capture: &Capture,
 ) -> Result<(Option<ReplayEnd>, Comparison), CliError> {
-    if cfg!(windows) {
-        let detail = "seeded replay does not run on Windows (decision 97)";
-        return Ok((None, Comparison::new(Verdict::Unsupported, detail)));
-    }
     let recorded = Recorded::of(capture);
     let machine = [ENV_POSTGRES_BIN, ENV_MYSQL_BIN, ENV_REDIS_SERVER].map(std::env::var_os);
     // A machine that names its binaries means them, also where Docker runs
@@ -199,8 +196,6 @@ fn one_run(
         servers,
         recorded,
         database,
-        #[cfg(unix)]
-        relays: Vec::new(),
         seeded: None,
         calls: SeededCalls::default(),
         order: turns.order(),
@@ -256,12 +251,12 @@ fn one_run(
 /// Why a seeded run proves nothing about the code, when its servers or the
 /// connections to them failed (decision 183).
 fn outage(
-    relay_fault: Option<String>,
+    fault: Option<String>,
     alive: Result<(), CliError>,
     calls: &[SeededCall],
 ) -> Option<String> {
     let alive = alive.err().map(|error| error.to_string());
-    let cause = relay_fault.or(alive).or_else(|| server_failure(calls));
+    let cause = fault.or(alive).or_else(|| server_failure(calls));
     let cause = cause.or_else(|| seed::mongodb::server_failure(calls))?;
     Some(format!(
         "a seeded store failed during the run, so the run proves nothing about the code: \
@@ -315,13 +310,11 @@ pub struct Run<'a> {
     servers: &'a Servers,
     recorded: &'a Recorded,
     database: String,
-    #[cfg(unix)]
-    relays: Vec<relay::Relay>,
     seeded: Option<Result<(Schema, Plan), String>>,
     calls: SeededCalls,
     /// The order of the live state calls in this run.
     pub order: Vec<(OperationId, usize)>,
-    /// The first failure of a relay to reach a server.
+    /// The first failure on the way to a server.
     fault: Option<String>,
     /// The holds of the pending calls (`hold`).
     held: hold::Held,
@@ -332,42 +325,35 @@ pub struct Run<'a> {
 }
 
 impl Run<'_> {
-    /// Starts the relays and gives the app's seeded environment, for the stores that run.
-    #[cfg_attr(not(unix), allow(unused_mut, unused_variables))]
-    pub fn prepare(&mut self, dir: &Path) -> Result<Vec<(&'static str, String)>, String> {
-        let text = |path: &Path| path.to_string_lossy().into_owned();
+    /// Forwards the seeded streams of `server` to the stores that run, and
+    /// gives the app's seeded environment. The app gets no store addresses.
+    pub fn prepare(&mut self, server: &ReplayServer, dir: &Path) -> Vec<(&'static str, String)> {
+        let mut to = Vec::new();
         let mut env = Vec::new();
         if let Some(sql) = &self.servers.sql {
-            // A Postgres client takes the directory of the socket.
-            let (variable, given, socket) = match sql.system {
-                System::Mysql => (ENV_SEEDED_MYSQL, "mysql.sock", "mysql.sock"),
-                _ => (ENV_SEEDED_POSTGRES, "pg", "pg/.s.PGSQL.5432"),
+            let store = if sql.system == System::Mysql {
+                Store::Mysql
+            } else {
+                Store::Postgres
             };
-            let (given, socket) = (dir.join(given), dir.join(socket));
-            std::fs::create_dir_all(socket.parent().unwrap_or(dir)).map_err(|e| e.to_string())?;
-            let server = sql.system.to_string();
-            #[cfg(unix)]
-            self.relays
-                .push(relay::Relay::start(&server, &socket, &sql.address)?);
-            env.push((variable, text(&given)));
+            to.push((store, product(sql.system), sql.address.clone()));
             env.push((ENV_SEEDED_DATABASE, self.database.clone()));
             let stand_ins = self.stand_ins.insert(dir.join("stand-ins.json"));
-            env.push((ENV_SEEDED_STAND_INS, text(stand_ins)));
+            env.push((
+                ENV_SEEDED_STAND_INS,
+                stand_ins.to_string_lossy().into_owned(),
+            ));
         }
         if let Some(redis) = &self.servers.redis {
-            let socket = dir.join("redis.sock");
-            #[cfg(unix)]
-            self.relays
-                .push(relay::Relay::start("Redis", &socket, &redis.address)?);
-            env.push((ENV_SEEDED_REDIS, text(&socket)));
+            to.push((Store::Redis, "Redis", redis.address.clone()));
         }
-        #[cfg(unix)]
         if let Some(mongo) = &self.servers.mongodb {
-            let (relay, value) = mongo.relay(&dir.join(mongodb::SOCKET))?;
-            self.relays.push(relay);
-            env.push(value);
+            to.push((Store::Mongodb, "MongoDB", mongo.address().clone()));
         }
-        Ok(env)
+        let names: Vec<_> = to.iter().map(|(store, ..)| store.name()).collect();
+        env.push((ENV_SEEDED_STORES, names.join(",")));
+        server.forward_seeded(forward(to));
+        env
     }
 
     /// Writes the recorded state after the app's startup made the schema (none without SQL).
@@ -452,12 +438,7 @@ impl Run<'_> {
         if let Err(error) = self.held.release(self.servers) {
             self.fault.get_or_insert(error.to_string());
         }
-        #[cfg(unix)]
-        {
-            let relay = self.relays.iter().find_map(relay::Relay::fault);
-            self.fault = self.fault.take().or(relay);
-            self.relays.clear();
-        }
+        self.fault = self.fault.take().or(self.calls.fault.take());
     }
 }
 
@@ -651,156 +632,45 @@ fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliE
     Err(CliError::Replay(format!("{what} failed: {}", error.trim())))
 }
 
-/// Copies bytes between the app's Unix socket and a server, so the app needs no network.
-#[cfg(unix)]
-mod relay {
-    use std::io::{self, ErrorKind, Read as _, Write as _};
-    use std::net::{Shutdown, TcpStream};
-    use std::os::fd::OwnedFd;
-    use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::Path;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
-    use std::thread::JoinHandle;
-    use std::time::Duration;
-
-    use super::Address;
-
-    /// Connections one relay serves at once. A pool rarely opens more than
-    /// ten, and each one costs two threads.
-    pub const RELAYED: usize = 64;
-
-    /// The first failure on the way to a server, shared by the relay
-    /// threads. The app sees it as an error of its own, so the run must
-    /// report it apart (decision 183).
-    type Fault = Arc<Mutex<Option<String>>>;
-
-    fn record(fault: &Fault, text: String) {
-        if let Ok(mut slot) = fault.lock() {
-            slot.get_or_insert(text);
-        }
-    }
-
-    pub struct Relay {
-        stop: Arc<AtomicBool>,
-        thread: Option<JoinHandle<()>>,
-        fault: Fault,
-    }
-
-    impl Relay {
-        /// `server` names the server in a fault.
-        pub fn start(server: &str, at: &Path, to: &Address) -> Result<Relay, String> {
-            let listener =
-                UnixListener::bind(at).map_err(|e| format!("relay {}: {e}", at.display()))?;
-            listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-            let (stop, to) = (Arc::new(AtomicBool::new(false)), to.clone());
-            let (active, stopped) = (Arc::new(AtomicUsize::new(0)), Arc::clone(&stop));
-            let (fault, server) = (Fault::default(), server.to_owned());
-            let found = fault.clone();
-            let thread = std::thread::Builder::new().name("reproit-seeded-relay".into());
-            let thread = thread.spawn(move || {
-                let note = |text: String| record(&found, text);
-                while !stopped.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((client, _)) if active.load(Ordering::Relaxed) < 2 * RELAYED => {
-                            let _ = client.set_nonblocking(false);
-                            if let Err(error) = pipe(client, &to, &active, &found, &server) {
-                                note(format!("cannot reach the seeded {server}: {error}"));
-                            }
-                        }
-                        Ok(_) => note(format!(
-                            "the app opened more than {RELAYED} connections to the seeded \
-                             {server} at once"
-                        )),
-                        Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                        Err(error) => {
-                            note(format!("the relay to the seeded {server}: {error}"));
-                            return;
-                        }
-                    }
-                }
-            });
-            let thread = Some(thread.map_err(|e| e.to_string())?);
-            Ok(Relay {
-                stop,
-                thread,
-                fault,
-            })
-        }
-
-        pub fn fault(&self) -> Option<String> {
-            self.fault.lock().ok()?.clone()
-        }
-    }
-
-    impl Drop for Relay {
-        fn drop(&mut self) {
-            self.stop.store(true, Ordering::Relaxed);
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-        }
-    }
-
-    /// A server that refuses the connection closes the app's side too. A TCP
-    /// server's socket is held as a `UnixStream`, because the relay only
-    /// reads, writes, and shuts down, which work the same on any socket.
-    fn pipe(
-        client: UnixStream,
-        to: &Address,
-        active: &Arc<AtomicUsize>,
-        fault: &Fault,
-        server_name: &str,
-    ) -> io::Result<()> {
-        let server = match to {
-            Address::Unix(path) => UnixStream::connect(path)?,
-            Address::Tcp(address) => UnixStream::from(OwnedFd::from(TcpStream::connect(address)?)),
+/// Forwards each seeded stream to the server of its store, at most
+/// `CONNECTIONS` at once for each store. A store that does not run, a stream
+/// too many, and a server that the CLI cannot reach close the stream with a
+/// fault (decision 183).
+fn forward(to: Vec<(Store, &'static str, Address)>) -> reproit_engine::serve::Forward {
+    let to: Vec<_> = to
+        .into_iter()
+        .map(|(s, name, at)| (s, name, at, Limit::default()))
+        .collect();
+    Box::new(move |store, app, fault: &Fault| {
+        let Some((_, name, address, limit)) = to.iter().find(|(s, ..)| *s == store) else {
+            let store = store.name();
+            return fault.record(format!(
+                "the app opened a stream to {store}, which does not run"
+            ));
         };
-        let (client_copy, server_copy) = (client.try_clone()?, server.try_clone()?);
-        active.fetch_add(2, Ordering::Relaxed);
-        copy(client, server_copy, Arc::clone(active), None);
-        let from_server = (fault.clone(), server_name.to_owned());
-        copy(server, client_copy, Arc::clone(active), Some(from_server));
-        Ok(())
-    }
-
-    /// Copies until the end of `from`. A read error on the server side is a
-    /// fault: the server broke the connection. Another error ends the
-    /// connection, as when the app process ends.
-    fn copy(
-        mut from: UnixStream,
-        mut to: UnixStream,
-        active: Arc<AtomicUsize>,
-        server: Option<(Fault, String)>,
-    ) {
-        let pipe = std::thread::Builder::new().name("reproit-seeded-pipe".into());
-        let _ = pipe.spawn(move || {
-            let mut buffer = vec![0_u8; 64 * 1024];
-            loop {
-                let read = match from.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(read) => read,
-                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                    Err(error) => {
-                        if let Some((fault, name)) = &server {
-                            let text = format!("the seeded {name} broke a connection: {error}");
-                            record(fault, text);
-                        }
-                        break;
-                    }
-                };
-                if to.write_all(&buffer[..read]).is_err() {
-                    break;
+        let Some(slot) = limit.take() else {
+            let limit = reproit_engine::bridge::CONNECTIONS;
+            let text = format!("the app opened more than {limit} connections to the seeded {name}");
+            return fault.record(format!("{text} at once"));
+        };
+        let (address, fault, name) = (address.clone(), fault.clone(), *name);
+        let thread = std::thread::Builder::new().name("reproit-seeded-forward".into());
+        let _ = thread.spawn(move || {
+            let broke = Some((fault.clone(), name.to_owned()));
+            let piped = match &address {
+                Address::Unix(path) => {
+                    UnixStream::connect(path).and_then(|s| pipe(app, s, slot, broke))
                 }
+                Address::Tcp(at) => {
+                    std::net::TcpStream::connect(at).and_then(|s| pipe(app, s, slot, broke))
+                }
+            };
+            if let Err(error) = piped {
+                fault.record(format!("cannot reach the seeded {name}: {error}"));
             }
-            let _ = to.shutdown(Shutdown::Write);
-            active.fetch_sub(1, Ordering::Relaxed);
         });
-    }
+    })
 }
 
 #[cfg(test)]
-#[cfg(unix)]
 mod tests;

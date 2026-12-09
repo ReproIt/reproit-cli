@@ -1,7 +1,8 @@
 //! Record mode, in the app: `buffer`, `disk`, `journal`, `memory`, `redact`,
 //! `sample`, and `sink`. Replay: `serve`, `matcher`, `timers`, `compare`,
-//! `minimize`, and for seeded replay `seed` and `turns`. Root cause: `diff`.
+//! `minimize`, and for seeded replay `seed`, `turns`, and `bridge`. Root cause: `diff`.
 
+pub mod bridge;
 pub mod buffer;
 pub mod compare;
 mod crash_limit;

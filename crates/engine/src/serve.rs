@@ -23,6 +23,7 @@ pub use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
 pub use uds_windows::{UnixListener, UnixStream};
 
+use crate::bridge::{Fault, Store};
 use crate::compare::ReplayEnd;
 use crate::matcher::Matcher;
 use crate::seed::Unread;
@@ -30,14 +31,11 @@ use crate::seed::Unread;
 pub const ENV_MODE: &str = "REPROIT_MODE";
 pub const ENV_SOCKET: &str = "REPROIT_REPLAY_SOCKET";
 pub const ENV_TOKEN: &str = "REPROIT_REPLAY_TOKEN";
-/// Seeded replay: the directory of the Postgres socket, the database name, and
-/// the Redis socket path. With them set, the SDK runs database and cache calls
-/// live (user `reproit`, no password) and reports each as `SdkMessage::Seeded`.
-pub const ENV_SEEDED_POSTGRES: &str = "REPROIT_SEEDED_POSTGRES";
+/// Seeded replay: the stores that run, as a comma list (`bridge::Store`), and
+/// the database name. With them set, the SDK runs database and cache calls
+/// live through the bridges and reports each as `SdkMessage::Seeded`.
+pub const ENV_SEEDED_STORES: &str = "REPROIT_SEEDED_STORES";
 pub const ENV_SEEDED_DATABASE: &str = "REPROIT_SEEDED_DATABASE";
-pub const ENV_SEEDED_REDIS: &str = "REPROIT_SEEDED_REDIS";
-/// Seeded replay of MySQL: the path of the MySQL socket, in place of the Postgres one.
-pub const ENV_SEEDED_MYSQL: &str = "REPROIT_SEEDED_MYSQL";
 /// Seeded replay: the file of the stand-in of each mask in a typed column,
 /// as one JSON object (decision 325). The CLI writes it after the seed.
 pub const ENV_SEEDED_STAND_INS: &str = "REPROIT_SEEDED_STAND_INS";
@@ -84,6 +82,8 @@ pub fn read_stand_ins(path: &Path) -> Result<Option<HashMap<String, String>>, St
 pub enum Channel {
     Effects,
     Control,
+    /// After the hello, the bytes of the store's own protocol (decision 338).
+    Seeded,
 }
 
 /// Messages from the SDK to the CLI.
@@ -95,6 +95,9 @@ pub enum SdkMessage {
         sdk: String,
         version: String,
         channel: Channel,
+        /// The store of a seeded stream, and only of one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        store: Option<Store>,
     },
     Effect {
         id: u64,
@@ -218,7 +221,13 @@ struct Shared {
     seeded: Mutex<SeededCalls>,
     order: Mutex<Order>,
     turned: Condvar,
+    forward: OnceLock<Forward>,
+    fault: Fault,
 }
+
+/// What the CLI does with a seeded stream after the hello: it forwards it to
+/// the server of its store, or records in the fault why it cannot.
+pub type Forward = Box<dyn Fn(Store, UnixStream, &Fault) + Send + Sync>;
 
 /// How long a live call waits for its turn. A fix that changes how many
 /// calls an operation makes does not wait: see `Order::may_run`.
@@ -260,6 +269,8 @@ pub struct SeededCalls {
     pub overflow: bool,
     /// The first operation whose turn did not come in `TURN_WAIT`.
     pub stalled: Option<OperationId>,
+    /// The first failure of a seeded stream (decision 183).
+    pub fault: Option<String>,
 }
 
 /// A call that had no recording, and the operation that made it.
@@ -336,6 +347,8 @@ impl ReplayServer {
             seeded: Mutex::default(),
             order: Mutex::default(),
             turned: Condvar::new(),
+            forward: OnceLock::new(),
+            fault: Fault::default(),
         });
         let (sender, controls) = channel();
         let accept_shared = Arc::clone(&shared);
@@ -405,23 +418,53 @@ impl ReplayServer {
     }
 
     pub fn seeded_calls(&self) -> SeededCalls {
-        (self.shared.seeded.lock()).map_or_else(|_| SeededCalls::default(), |s| s.clone())
+        let calls = self.shared.seeded.lock();
+        let mut calls = calls.map_or_else(|_| SeededCalls::default(), |s| s.clone());
+        calls.fault = self.shared.fault.first();
+        calls
+    }
+
+    /// Seeded replay: takes each seeded stream after its hello. Set once.
+    pub fn forward_seeded(&self, forward: Forward) {
+        _ = self.shared.forward.set(forward);
     }
 }
 
 fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, controls: &Sender<UnixStream>) {
     for mut stream in listener.incoming().filter_map(Result::ok) {
-        let channel = match read_frame::<SdkMessage>(&mut stream) {
-            Ok(Some(SdkMessage::Hello { token, channel, .. })) if token == shared.token => channel,
-            _ => continue,
+        let Ok(Some(SdkMessage::Hello {
+            token,
+            channel,
+            store,
+            ..
+        })) = read_frame::<SdkMessage>(&mut stream)
+        else {
+            continue;
         };
-        let running = match channel {
-            Channel::Control => controls.send(stream).is_ok(),
-            Channel::Effects => {
+        if token != shared.token {
+            let name = store.map(Store::name);
+            let wrong = name.map(|name| format!("a seeded {name} stream had a wrong token"));
+            wrong.into_iter().for_each(|text| shared.fault.record(text));
+            continue;
+        }
+        let running = match (channel, store) {
+            (Channel::Control, None) => controls.send(stream).is_ok(),
+            (Channel::Effects, None) => {
                 let shared = Arc::clone(shared);
                 let thread = std::thread::Builder::new().name("reproit-replay-effects".into());
                 thread.spawn(move || serve_effects(stream, &shared)).is_ok()
             }
+            (Channel::Seeded, Some(store)) => {
+                match shared.forward.get() {
+                    Some(forward) => forward(store, stream, &shared.fault),
+                    None => shared.fault.record(format!(
+                        "the app opened a seeded {} stream, but no store runs",
+                        store.name()
+                    )),
+                }
+                true
+            }
+            _ => true,
         };
         if !running {
             return;
@@ -570,7 +613,7 @@ pub struct ReplayClient {
 
 impl ReplayClient {
     pub fn connect(path: &Path, token: &str, sdk: &str, version: &str) -> Result<Self, ServeError> {
-        let stream = connect(path, [token, sdk, version], Channel::Effects)?;
+        let stream = connect(path, [token, sdk, version], Channel::Effects, None)?;
         Ok(ReplayClient {
             stream: Mutex::new(stream),
             next_id: AtomicU64::new(0),
@@ -582,7 +625,8 @@ impl ReplayClient {
     /// It blocks, so it uses its own connection, and other operations go on meanwhile.
     pub fn turn(&self, operation: &OperationId) -> Result<(), ServeError> {
         let (path, hello) = &self.hello;
-        let mut stream = connect(path, hello.each_ref().map(String::as_str), Channel::Effects)?;
+        let hello = hello.each_ref().map(String::as_str);
+        let mut stream = connect(path, hello, Channel::Effects, None)?;
         let operation_id = operation.clone();
         write_frame(&mut stream, &SdkMessage::Turn { operation_id })?;
         match read_frame::<CliMessage>(&mut stream)? {
@@ -648,7 +692,7 @@ pub struct ControlClient(UnixStream);
 
 impl ControlClient {
     pub fn connect(path: &Path, token: &str, sdk: &str, version: &str) -> Result<Self, ServeError> {
-        let stream = connect(path, [token, sdk, version], Channel::Control)?;
+        let stream = connect(path, [token, sdk, version], Channel::Control, None)?;
         Ok(ControlClient(stream))
     }
 
@@ -689,7 +733,12 @@ impl ControlClient {
 }
 
 /// Connects and says hello with the token, the SDK name, and its version.
-fn connect(path: &Path, hello: [&str; 3], channel: Channel) -> Result<UnixStream, ServeError> {
+pub(crate) fn connect(
+    path: &Path,
+    hello: [&str; 3],
+    channel: Channel,
+    store: Option<Store>,
+) -> Result<UnixStream, ServeError> {
     let mut stream = UnixStream::connect(path)?;
     let [token, sdk, version] = hello.map(str::to_owned);
     let hello = SdkMessage::Hello {
@@ -697,6 +746,7 @@ fn connect(path: &Path, hello: [&str; 3], channel: Channel) -> Result<UnixStream
         sdk,
         version,
         channel,
+        store,
     };
     write_frame(&mut stream, &hello)?;
     Ok(stream)
@@ -944,6 +994,71 @@ mod tests {
         // first, because B neither asked again nor ended.
         let stalled = server.seeded_calls().stalled.map(|id| id.to_string());
         assert_eq!(stalled, Some("ha".into()));
+    }
+
+    /// Decision 338: a seeded hello with the token hands the stream, after
+    /// the hello, to the forward. A wrong token, or no store that runs,
+    /// closes it, and the run reports the fault.
+    #[test]
+    fn a_seeded_hello_hands_its_stream_to_the_forward() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replay.sock");
+        let capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        let server = ReplayServer::bind(&path, "t".into(), Matcher::new(&capture)).unwrap();
+        let hello = |token: &str| {
+            let stream = connect(
+                &path,
+                [token, "test", "0"],
+                Channel::Seeded,
+                Some(Store::Mysql),
+            );
+            let mut stream = stream.unwrap();
+            stream.write_all(b"after the hello").unwrap();
+            stream
+        };
+        let fault_after = |mut stream: UnixStream| {
+            let mut rest = Vec::new();
+            _ = stream.read_to_end(&mut rest);
+            assert!(rest.is_empty(), "the stream is closed");
+            server.seeded_calls().fault
+        };
+        let fault = fault_after(hello("t")).unwrap();
+        assert!(
+            fault.contains("seeded mysql stream, but no store runs"),
+            "{fault}"
+        );
+        let (sent, got) = channel();
+        let sent = Mutex::new(sent);
+        server.forward_seeded(Box::new(move |store, mut stream, _| {
+            let mut first = [0_u8; 15];
+            stream.read_exact(&mut first).unwrap();
+            _ = sent.lock().unwrap().send((store, first));
+        }));
+        let _kept = hello("t");
+        let (store, first) = got.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((store, &first), (Store::Mysql, b"after the hello"));
+        let wrong = ReplayServer::bind(
+            &dir.path().join("w.sock"),
+            "t".into(),
+            Matcher::new(&capture),
+        );
+        let wrong = wrong.unwrap();
+        wrong.forward_seeded(Box::new(|_, _, _| {
+            panic!("a wrong token is never forwarded")
+        }));
+        let mut stream = connect(
+            &dir.path().join("w.sock"),
+            ["x", "test", "0"],
+            Channel::Seeded,
+            Some(Store::Redis),
+        )
+        .unwrap();
+        _ = stream.read_to_end(&mut Vec::new());
+        let fault = wrong.seeded_calls().fault.unwrap();
+        assert!(
+            fault.contains("seeded redis stream had a wrong token"),
+            "{fault}"
+        );
     }
 
     #[test]

@@ -3,10 +3,10 @@
 
 use std::io::ErrorKind;
 use std::net::{IpAddr, TcpStream, ToSocketAddrs as _};
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+
+use reproit_engine::serve::UnixStream;
 
 use super::{Address, CliError, output};
 
@@ -123,13 +123,7 @@ fn is_remote(endpoint: &str) -> bool {
 /// only a TCP connection can wait, and at most `REACH_TIMEOUT`.
 pub(super) fn reach(server: &str, address: &Address) -> Result<(), CliError> {
     let (shown, error) = match address {
-        #[cfg(unix)]
         Address::Unix(path) => (path.display().to_string(), UnixStream::connect(path).err()),
-        #[cfg(not(unix))]
-        Address::Unix(path) => (
-            path.display().to_string(),
-            Some(ErrorKind::Unsupported.into()),
-        ),
         Address::Tcp(at) => (at.clone(), tcp(at).err()),
     };
     let Some(error) = error else { return Ok(()) };
