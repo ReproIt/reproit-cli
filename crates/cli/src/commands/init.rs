@@ -4,7 +4,8 @@
 //! the seal key pair and the mask key, runs the checks of `init --check`, sets
 //! the bucket lifecycle rule, and ends with the one secret for the server.
 
-use std::io::{BufRead, IsTerminal, Write};
+use crate::stdout::{out, outln};
+use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -213,11 +214,11 @@ fn init(args: &Args, json: bool, prompt: Prompt, keys: &Path) -> Result<ExitCode
     if !json {
         let wrote = written.iter().map(|path| format!("wrote {path}"));
         for line in wrote.chain(notes.iter().map(ToString::to_string)) {
-            println!("{line}");
+            outln!("{line}");
         }
         if let Some(file) = file {
-            println!("wrote {PUBLIC_KEY} in {FILE_NAME}. The SDK seals each capture to it.");
-            println!("{}", key_file::note(file));
+            outln!("wrote {PUBLIC_KEY} in {FILE_NAME}. The SDK seals each capture to it.");
+            outln!("{}", key_file::note(file));
         }
     }
     let key = saved.as_ref().map(|saved| saved.private_key.as_str());
@@ -267,7 +268,7 @@ fn rotate_key(dir: &Path, keys: &Path, json: bool) -> Result<ExitCode, CliError>
     }
     let report = json!({ "key_file": file, "removed": old_file, "redact_key_file": mask });
     Ok(print(json, &report, |_| {
-        println!(
+        outln!(
             "wrote a new {PUBLIC_KEY} in {FILE_NAME}. The SDK seals to it after the next deploy.\n\
              The new key file also holds the old keys. Remove an old key when the captures \
              sealed with it expire (retention_days).\n{}",
@@ -275,7 +276,7 @@ fn rotate_key(dir: &Path, keys: &Path, json: bool) -> Result<ExitCode, CliError>
         );
         if let Some(mask) = &mask {
             let mask = mask.display();
-            println!("The mask key does not change. Its file moved to:\n{mask}");
+            outln!("The mask key does not change. Its file moved to:\n{mask}");
         }
     }))
 }
@@ -296,20 +297,20 @@ fn finish(
         (json!({ "error": error }), false)
     });
     if let (false, Some(error)) = (json, check["error"].as_str()) {
-        println!("The check did not run: {error}");
+        outln!("The check did not run: {error}");
     }
     report["check"] = check;
     report["lifecycle"] = retention::set(dir, json).unwrap_or_default();
     let _ = print(json, &report, |_| {
         if mask.is_none_or(|(_, new)| !new) {
-            println!(
+            outln!(
                 "The keys exist from an earlier init, so init changed no key. Its key file \
                  holds the private key. The server keeps its {REDACT_KEY}. \
                  For a new key pair, run reproit init --rotate-key."
             );
         }
         if let Some((file, _)) = mask {
-            println!("{}", key_file::mask_note(file));
+            outln!("{}", key_file::mask_note(file));
         }
     });
     ExitCode::from(u8::from(failed))
@@ -337,8 +338,7 @@ impl Prompt {
     /// there is no one to ask.
     pub(crate) fn ask(self, question: &str) -> Option<Result<String, CliError>> {
         (self == Prompt::Terminal).then(|| {
-            print!("{question}");
-            let _ = std::io::stdout().flush();
+            out!("{question}");
             let mut line = String::new();
             let read = std::io::stdin().lock().read_line(&mut line);
             read.map(|_| line).map_err(|e| CliError::io("stdin", &e))

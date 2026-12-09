@@ -9562,3 +9562,25 @@ for each.
       the Mac has. strix and the DGX have no edge proxy.
     - The stranger check is not run again: no change after `b08ed5cf298a`
       touched an install or quickstart step.
+
+324. **A closed stdout is a normal end.** Trial 52: `reproit bugs | head`
+    panicked when `head` closed the pipe. `println!` panics on a write
+    error, and Rust ignores `SIGPIPE`, so each write to a closed pipe gets
+    `EPIPE` (`ERROR_NO_DATA` on Windows), and both map to `BrokenPipe`.
+    - **Decision.** One writer, `crates/cli/src/stdout.rs`, writes all
+      command output. After the reader closes the pipe, it drops the later
+      lines. The command runs to its end, so the cleanup of seeded
+      containers and temporary folders still runs, and the exit code is the
+      command's own. Another write error (a full disk under a redirect)
+      prints one line on stderr and gives exit code 2, so a lost output is
+      never silent. `mcp` ends with code 0 when the client closes stdout.
+    - **Rejected.** The default `SIGPIPE` handler: the process dies at the
+      next write and skips cleanup, and Windows has no `SIGPIPE`.
+      `process::exit` at the first closed write: it also skips cleanup
+      (the `Drop` of seeded containers).
+    - **Tests.** `crates/cli/tests/closed_pipe.rs` starts `bugs`, `bugs
+      --captures`, and `--json bugs --captures` with the read end of the
+      pipe already closed, and `mcp` with a closed stdout. Each ends with
+      code 0 and no stderr. On Linux, stdout on `/dev/full` gives code 2
+      and one error line. The tests fail on the old code with the
+      `stdio.rs` panic.

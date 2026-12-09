@@ -3,6 +3,7 @@
 //! until clippy reports none, the rule that CI enforces. Then it prints the
 //! diff and copies the changed files back after confirmation.
 
+use crate::stdout::outln;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::Read;
@@ -88,7 +89,7 @@ pub fn run(
     let out: fn(&str) = if json {
         |text| eprintln!("{text}")
     } else {
-        |text| println!("{text}")
+        |text| outln!("{text}")
     };
     let diff = Some(diff(dir, work.path(), &prefix, &changed)).filter(|d| !d.is_empty());
     let lines = diff.iter().chain(&notes);

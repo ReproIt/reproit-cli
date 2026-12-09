@@ -2,6 +2,7 @@
 //! each outcome with the expected one. A check that cannot run gets an
 //! error, and the others run.
 
+use crate::stdout::outln;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
@@ -100,7 +101,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let _ = print(json, &results, |all| {
         let could_not = (errors > 0).then(|| format!(", {errors} could not run"));
         let could_not = could_not.unwrap_or_default();
-        println!("{} checked, {failed} failed{could_not}", all.len());
+        outln!("{} checked, {failed} failed{could_not}", all.len());
     });
     let code = if errors > 0 { 2 } else { u8::from(failed > 0) };
     Ok(ExitCode::from(code))
@@ -241,9 +242,9 @@ fn print_checked(checked: &Checked) {
         // `run` printed its line on stderr.
         Checked::Unreadable(_) => return,
     };
-    println!("{head}");
+    outln!("{head}");
     for line in details {
-        println!("       {line}");
+        outln!("       {line}");
     }
 }
 

@@ -70,7 +70,11 @@ pub fn run() -> Result<ExitCode, CliError> {
         };
         if let Some(reply) = reply {
             let written = writeln!(stdout, "{reply}").and_then(|()| stdout.flush());
-            written.map_err(|e| CliError::io("stdout", &e))?;
+            // A client that closes stdout has ended the session (decision 324).
+            match written {
+                Err(e) if crate::stdout::is_closed(&e) => return Ok(ExitCode::SUCCESS),
+                written => written.map_err(|e| CliError::io("stdout", &e))?,
+            }
         }
     }
 }

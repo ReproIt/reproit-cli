@@ -3,6 +3,7 @@
 //! deterministic, so each rerun after an edit reaches the same point. An
 //! error identity, or `--no-replay`, prints only the clues.
 
+use crate::stdout::outln;
 use std::process::ExitCode;
 
 use reproit_engine::compare::{Comparison, ReplayEnd};
@@ -77,19 +78,19 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     Ok(print(json, &report, |report| {
         let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered, None);
         let label = check::sandbox_label(report.sandboxed);
-        println!("{} {verdict}{label}: {}", report.id, report.detail);
+        outln!("{} {verdict}{label}: {}", report.id, report.detail);
         for line in report.stopped_at.iter().flat_map(Stop::lines) {
-            println!("  {line}");
+            outln!("  {line}");
         }
         if let (Some(next), Some(keep)) = (&report.next, &report.hint) {
-            println!("{next}: {keep}");
+            outln!("{next}: {keep}");
         }
         if args.rr {
-            println!("debug the recording with `rr replay`");
+            outln!("debug the recording with `rr replay`");
         }
         match (&report.diff, &report.no_diff) {
             (Some(diff), _) => print_diff(diff),
-            (None, Some(reason)) => println!("no diff: {reason}"),
+            (None, Some(reason)) => outln!("no diff: {reason}"),
             (None, None) => {}
         }
     }))
@@ -220,15 +221,15 @@ pub fn diff(project: &Project, target: &str) -> Result<Diff, CliError> {
 }
 
 fn print_diff(diff: &Diff) {
-    println!("failures:  {}", diff.failures.join(", "));
-    println!("successes: {}", diff.successes.join(", "));
+    outln!("failures:  {}", diff.failures.join(", "));
+    outln!("successes: {}", diff.successes.join(", "));
     for difference in &diff.differences {
-        println!("  {difference}");
+        outln!("  {difference}");
     }
     match (diff.differences.len(), diff.omitted) {
-        (0, _) => println!("no field separates the failures from the successes"),
+        (0, _) => outln!("no field separates the failures from the successes"),
         (_, 0) => {}
-        (_, omitted) => println!("  {omitted} more differences are not shown"),
+        (_, omitted) => outln!("  {omitted} more differences are not shown"),
     }
 }
 

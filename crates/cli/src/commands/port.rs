@@ -4,6 +4,7 @@
 //! kept through `keep::expect` and `keep::finish` with every change stored,
 //! so the reviewer sees the translation. It does not shrink.
 
+use crate::stdout::outln;
 use std::collections::BTreeSet;
 
 use reproit_engine::compare;
@@ -64,10 +65,10 @@ pub struct PortReport {
 pub fn print_report(report: &PortReport) {
     let pin = report.expected.as_deref();
     let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered, pin);
-    println!("ported {}: {verdict} -> {}", report.id, report.path);
+    outln!("ported {}: {verdict} -> {}", report.id, report.path);
     for change in &report.changes {
         let (before, after) = (review::shown(&change.before), review::shown(&change.after));
-        println!("  {}: {before} -> {after}", change.pointer);
+        outln!("  {}: {before} -> {after}", change.pointer);
     }
     review::print_fields(&report.fields);
 }

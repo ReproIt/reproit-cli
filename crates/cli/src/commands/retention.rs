@@ -2,6 +2,7 @@
 //! `[sink] retention_days`. `init` sets it with the credentials of the
 //! machine where it runs, and `init --check` prints it.
 
+use crate::stdout::outln;
 use std::path::Path;
 
 use reproit_engine::sink::Store;
@@ -19,14 +20,14 @@ pub fn set(dir: &Path, json: bool) -> Option<Value> {
     let error = set.as_ref().err().map(ToString::to_string);
     if !json {
         match &set {
-            Ok(true) => println!(
+            Ok(true) => outln!(
                 "Set the bucket lifecycle rule: captures expire after {} days.",
                 sink.retention_days()
             ),
             Ok(false) => print_lifecycle(&rule, &apply),
             Err(error) => {
                 print_lifecycle(&rule, &apply);
-                println!("init could not set this rule: {error}");
+                outln!("init could not set this rule: {error}");
             }
         }
     }
@@ -36,7 +37,7 @@ pub fn set(dir: &Path, json: bool) -> Option<Value> {
 /// Prints the bucket rules of `lifecycle` and how to apply them.
 pub fn print_lifecycle(rule: &Value, apply: &str) {
     let rule = serde_json::to_string_pretty(rule).unwrap_or_default();
-    println!(
+    outln!(
         "Lifecycle rule for the sink bucket. Save it as reproit-lifecycle.json:\n{rule}\n\
          Apply it with: {apply}\nThis replaces the rules the bucket has. Merge them \
          first."
