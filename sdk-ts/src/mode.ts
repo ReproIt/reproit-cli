@@ -897,15 +897,19 @@ export function rethrow(error: unknown): never {
 }
 
 /** The first stack frame in application code: `frame` is `file:line`,
- * relative to the working directory, with `/` separators, and `function` is
- * the name V8 gives its function. The group key uses the file and the
- * function, not the line, so an edit above the error keeps the group
- * (decision 178). An anonymous function has no name. */
-export function appPlace(stack: string | undefined): { frame: string; function?: string } {
-  const cwd = process.cwd().replaceAll("\\", "/");
+ * relative to the project root (the working directory, where replay runs the
+ * app), with `/` separators, and `function` is the name V8 gives its
+ * function. So a capture from any system names the same frame (decision
+ * 339). The group key uses the file and the function, not the line, so an
+ * edit above the error keeps the group (decision 178). An anonymous function
+ * has no name. */
+export function appPlace(stack: string | undefined, root = process.cwd()): { frame: string; function?: string } {
+  const prefix = `${root.replaceAll("\\", "/")}/`;
+  // A Windows path ignores case: a drive letter can differ between the stack and the root.
+  const fold = (path: string): string => (/^[a-z]:\//i.test(prefix) ? path.toLowerCase() : path);
   for (const { file, line, name } of frames(stack)) {
     if (file.includes("/node_modules/") || file.startsWith("node:") || file.startsWith(SDK_ROOT)) continue;
-    const relative = file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file;
+    const relative = fold(file).startsWith(fold(prefix)) ? file.slice(prefix.length) : file;
     const frame = `${relative}:${line}`;
     return name === "" ? { frame } : { frame, function: name };
   }

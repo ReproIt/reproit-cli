@@ -73,8 +73,8 @@ pub mod outcome;
 
 pub use body::Body;
 pub use capture::{
-    Capture, CaptureId, Crash, CrashKind, CrashSource, FORMAT, Format, Label, PortChange, Ported,
-    Replayability, Revision, newer_format,
+    Capture, CaptureId, Crash, CrashKind, CrashSource, FORMAT, Format, Label, Os, PortChange,
+    Ported, Replayability, Revision, newer_format,
 };
 pub use effect::{Call, Effect, EffectKind, End, System};
 pub use encode::{DecodeError, decode_capture, digest, encode_capture};

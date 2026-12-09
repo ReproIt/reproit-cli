@@ -83,6 +83,9 @@ pub struct Meta {
     /// both SDKs use for `at_us`.
     pub started_at_ms: u64,
     pub memory_limit_bytes: Option<u64>,
+    /// The system that wrote the journal: a sealed crash opens on another one (decision 339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<reproit_record::Os>,
 }
 
 /// One journal record. The Node.js SDK writes the same JSON, with an HTTP
@@ -818,7 +821,7 @@ pub(crate) fn crash_captures_with(
             let incomplete = item.incomplete.or_else(|| reason.map(str::to_owned));
             let parts = (startup.clone(), earlier.clone(), target, incomplete);
             let mut capture = assemble_capture(settings.as_ref()?, id, parts)?;
-            capture.crash = Some(crash.clone());
+            (capture.crash, capture.os) = (Some(crash.clone()), meta.os);
             Some(capture)
         })
         .collect()

@@ -61,6 +61,19 @@ pub fn newer_format(subject: &str, found: u64) -> String {
 
 named_enum!(Label { Failure = "failure", Success = "success", });
 
+// The system of the server that recorded a capture (decision 339).
+named_enum!(Os { Linux = "linux", Macos = "macos", Windows = "windows", });
+
+impl Os {
+    /// The system of this build. `None` on a system that the SDKs do not support.
+    pub const HOST: Option<Os> = match std::env::consts::OS.as_bytes() {
+        b"linux" => Some(Os::Linux),
+        b"macos" => Some(Os::Macos),
+        b"windows" => Some(Os::Windows),
+        _ => None,
+    };
+}
+
 /// Whether replay can reproduce the capture.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -158,6 +171,9 @@ pub struct Capture {
     pub revision: Revision,
     /// For example `rust` or `node 22.12.0`.
     pub runtime: String,
+    /// The system that recorded the capture. `None`: an unknown system (before decision 339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<Os>,
     pub sdk_version: String,
     /// The request ID header that links the capture to a frontend session.
     pub request_id: Option<String>,
@@ -244,6 +260,30 @@ mod tests {
         assert!(CaptureId::try_from("f-01".to_owned()).is_ok());
         assert!(CaptureId::try_from("F-01".to_owned()).is_err());
         assert!(CaptureId::try_from("../x".to_owned()).is_err());
+    }
+
+    /// Decision 339: a capture stores the system that recorded it, and one
+    /// from before that stores none and still loads, as an unknown system.
+    #[test]
+    fn a_capture_names_its_system() {
+        let mut capture = crate::encode::tests::sample_capture();
+        let json = crate::encode_capture(&capture).unwrap();
+        assert!(!String::from_utf8_lossy(&json).contains("\"os\""));
+        assert_eq!(crate::decode_capture(&json).unwrap().os, None);
+        for (os, name) in [
+            (Os::Linux, "linux"),
+            (Os::Macos, "macos"),
+            (Os::Windows, "windows"),
+        ] {
+            capture.os = Some(os);
+            let json = crate::encode_capture(&capture).unwrap();
+            assert!(String::from_utf8_lossy(&json).contains(&format!("\"os\":\"{name}\"")));
+            assert_eq!(crate::decode_capture(&json).unwrap().os, Some(os));
+        }
+        assert!(
+            Os::HOST.is_some(),
+            "the SDKs run on Linux, macOS, and Windows"
+        );
     }
 
     /// An OOM kill came after the headers of the target and before its body

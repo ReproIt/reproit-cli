@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use reproit_engine::compare::{Comparison, ReplayEnd, recorded_failure};
 use reproit_engine::serve::Divergence;
 use reproit_record::encode::digest_json;
-use reproit_record::{Capture, Expect, Verdict, encode_capture};
+use reproit_record::{Capture, Expect, Label, Os, Verdict, encode_capture};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -98,12 +98,42 @@ pub fn proven(
     let comparison = match comparison.verdict {
         Verdict::StillFails => {
             write(project, capture, proof(capture, end.as_ref(), seeded)?)?;
+            if let Some(marker) = other_system(project, capture) {
+                let made = std::fs::create_dir_all(marker.with_file_name(""));
+                let made = made.and_then(|()| std::fs::write(&marker, ""));
+                made.map_err(|error| CliError::io(marker.display(), &error))?;
+            }
             comparison
+        }
+        Verdict::Fixed | Verdict::Changed | Verdict::DifferentFailure
+            if capture.label == Label::Failure
+                && other_system(project, capture).is_some_and(|marker| !marker.is_file()) =>
+        {
+            let (before, host) = (&comparison.detail, host_name());
+            let os = capture.os.map_or("", Os::as_str);
+            let detail = format!(
+                "{before}\nthe failure did not reproduce on {host}. It was recorded on {os}: \
+                 replay it there"
+            );
+            Comparison::new(Verdict::Unsupported, detail)
         }
         Verdict::Fixed if !kept => judged(capture, comparison, reproduced(project, capture)?),
         _ => comparison,
     };
     Ok((end, comparison, seeded))
+}
+
+/// `.reproit/reproduced/<system>/<id>` when this system is not the recorded one. A replay
+/// on another system that ends without the failure can meet a bug of the recorded system,
+/// so it proves no fix there until this system gave `still_fails` (decision 339).
+fn other_system(project: &Project, capture: &Capture) -> Option<PathBuf> {
+    capture.os.filter(|os| Os::HOST != Some(*os))?;
+    let dir = project.root.join(".reproit/reproduced").join(host_name());
+    Some(dir.join(capture.id.as_str()))
+}
+
+fn host_name() -> &'static str {
+    Os::HOST.map_or(std::env::consts::OS, Os::as_str)
 }
 
 /// True when a replay of the input of `capture` gave `still_fails`.
@@ -177,7 +207,6 @@ fn write(project: &Project, capture: &Capture, proof: String) -> Result<(), CliE
 #[cfg(test)]
 mod tests {
     use reproit_engine::compare::compare;
-    use reproit_record::Label;
     use reproit_record::{
         Body, Call, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, OperationId, Outcome,
     };
@@ -392,6 +421,57 @@ mod tests {
             // A different failure stays diverged also with a proof.
             assert_eq!(verdict(&ended("A", 503), false), Verdict::Diverged);
         }
+    }
+
+    /// Decision 339: on a system other than the recorded one, a failure that
+    /// does not reproduce is `unsupported`, never `fixed`, until a replay on
+    /// this system gave `still_fails` and wrote its marker. A capture of an
+    /// unknown system or of this system keeps today's verdicts.
+    #[test]
+    fn a_bug_of_another_system_proves_no_fix_until_it_reproduced_here() {
+        let fresh = project;
+        let (_dir, project) = fresh();
+        let mut capture = capture();
+        let other = [Os::Linux, Os::Macos, Os::Windows]
+            .into_iter()
+            .find(|os| Some(*os) != Os::HOST);
+        capture.os = other;
+        let (host, os) = (host_name(), other.unwrap());
+        for (kept, end) in [
+            (false, replied(200)),
+            (true, replied(200)),
+            (false, replied(503)),
+        ] {
+            let ran = decided(&project, &capture, kept, &end, false);
+            assert_eq!(ran.verdict, Verdict::Unsupported, "{}", ran.detail);
+            let why = format!("did not reproduce on {host}. It was recorded on {os}: replay it");
+            assert!(ran.detail.contains(&why), "{}", ran.detail);
+        }
+        let marker = project
+            .root
+            .join(".reproit/reproduced")
+            .join(host)
+            .join("f-1");
+        assert!(!marker.exists());
+        let still = decided(&project, &capture, false, &replied(500), false);
+        assert_eq!(still.verdict, Verdict::StillFails);
+        assert!(marker.is_file(), "{}", marker.display());
+        let fix = decided(&project, &capture, false, &replied(200), false);
+        assert_eq!(fix.verdict, Verdict::Fixed, "{}", fix.detail);
+        // An unknown system and this system keep the proof rule of decision 252.
+        for os in [None, Os::HOST] {
+            let (_dir, project) = fresh();
+            capture.os = os;
+            let fix = decided(&project, &capture, false, &replied(200), false);
+            assert_eq!(fix.verdict, Verdict::Incomplete, "{os:?}: {}", fix.detail);
+            decided(&project, &capture, false, &replied(500), false);
+            assert!(!project.root.join(".reproit/reproduced").exists());
+        }
+        // A success of another system compares as usual.
+        let (_dir, project) = fresh();
+        (capture.os, capture.label) = (other, Label::Success);
+        let changed = decided(&project, &capture, false, &replied(200), false);
+        assert_eq!(changed.verdict, Verdict::Changed, "{}", changed.detail);
     }
 
     /// The record keeps the newest 32 proofs, and refuses a file that is

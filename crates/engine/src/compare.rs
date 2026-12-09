@@ -341,10 +341,11 @@ pub(crate) fn compared(
         }
         MaskRead::Differs => false,
     };
-    // JSON text in a string can hold masks too (decision 180).
+    // JSON text in a string can hold masks too (decision 180). `\r\n` is `\n` (decision 339).
     let same_text = |before: &str, after: &str| {
-        let text = |value: &str| Value::String(value.to_owned());
-        same_value(&text(before), &text(after)) || masked_text_matches(before, after, &same_value)
+        let [before, after] = [before, after].map(|text| text.replace("\r\n", "\n"));
+        let mask_same = same_value(&before.as_str().into(), &after.as_str().into());
+        before == after || mask_same || masked_text_matches(&before, &after, &same_value)
     };
     let (before, after) = (expected.status, actual.status);
     if before != after {

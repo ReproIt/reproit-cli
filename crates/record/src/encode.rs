@@ -240,6 +240,7 @@ pub(crate) mod tests {
             label: Label::Success,
             revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
             runtime: "rust".into(),
+            os: None,
             sdk_version: "0.1.0".into(),
             request_id: None,
             captured_at_ms: 1,
