@@ -310,10 +310,9 @@ impl Call {
                 }
                 fields
             }
-            Call::Cache { command, args } => json!({
-                "command": command.to_ascii_uppercase(),
-                "args": args,
-            }),
+            Call::Cache { command, args } => {
+                json!({ "command": command.to_ascii_uppercase(), "args": args })
+            }
             Call::Env { name } => json!({ "name": name }),
             Call::Crypto {
                 op,
@@ -476,10 +475,10 @@ impl Effect {
 
     /// The time from the start of a call with no end to the crash.
     pub fn waited_ms(&self) -> Option<u64> {
-        match self.end {
-            End::Missing { waited_ms } => Some(waited_ms),
-            _ => None,
-        }
+        let End::Missing { waited_ms } = self.end else {
+            return None;
+        };
+        Some(waited_ms)
     }
 
     pub fn is_answer(&self) -> bool {

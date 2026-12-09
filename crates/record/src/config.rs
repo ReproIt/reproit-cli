@@ -357,15 +357,12 @@ pub struct Redact {
     pub app_logs: AppLogs,
 }
 
-/// `[redact] app_logs`: `mask` (the default) masks personal data and secrets
-/// in the lines that the app's loggers write. `raw` writes them as they are.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AppLogs {
-    #[default]
-    Mask,
-    Raw,
-}
+named_enum!(
+    /// `[redact] app_logs`: `mask` (the default) masks personal data and secrets
+    /// in the lines that the app's loggers write. `raw` writes them as they are.
+    #[derive(Default)]
+    AppLogs { #[default] Mask = "mask", Raw = "raw", }
+);
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -432,9 +429,7 @@ impl JsonPath {
             return;
         };
         let mut remove_last = |parent: &mut Value| match (last, parent) {
-            (Segment::Field(name), Value::Object(map)) => {
-                map.remove(name);
-            }
+            (Segment::Field(name), Value::Object(map)) => drop(map.remove(name)),
             (Segment::AnyDepth(name), value) => holders(value, name, &mut |map| {
                 map.remove(name);
             }),

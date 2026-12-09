@@ -124,11 +124,8 @@ impl ErrorIdentity {
 
     /// One line for people. A crash with no fatal error shows only its kind, never an empty place.
     pub fn describe(&self) -> String {
-        let parts = [
-            (" in ", &self.function),
-            (" at ", &self.frame),
-            (": ", &self.message),
-        ];
+        let (function, frame, message) = (&self.function, &self.frame, &self.message);
+        let parts = [(" in ", function), (" at ", frame), (": ", message)];
         let shown = parts.into_iter().filter(|(_, part)| !part.is_empty());
         let shown = shown.flat_map(|(prefix, part)| [prefix, part.as_str()]);
         let head = std::iter::once(self.error_type.as_str());
