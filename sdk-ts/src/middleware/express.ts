@@ -23,7 +23,7 @@ import {
   operations,
   sampleRequest,
 } from "../mode.ts";
-import { OPERATION_HEADER, NAME_HEADER, reportOutcome } from "../serve.ts";
+import { markMiddleware, OPERATION_HEADER, NAME_HEADER, reportOutcome } from "../serve.ts";
 import { httpInput, httpOutcome, journalBegin, READ_EARLY, readTooEarly, unwatchBody, watchBody, watchResponse } from "./begin.ts";
 
 interface ExpressRequest extends IncomingMessage {
@@ -40,7 +40,8 @@ function routeName(request: ExpressRequest): string {
 }
 
 export function express(): (request: ExpressRequest, response: ServerResponse, next: Next) => void {
-  return function reproit(request, response, next): void {
+  // Replay finds the server of the app that holds it (decision 331).
+  return markMiddleware(function reproit(request: ExpressRequest, response: ServerResponse, next: Next): void {
     const mode = currentMode();
     if (mode === "off") return next();
     if (mode === "record" && !sampleRequest(startName(request))) return notSampled(request, response, next);
@@ -68,7 +69,7 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
       finishOperation(context, input, outcome, Buffer.concat(received), sentBytes);
     });
     operations.run(context, () => next());
-  };
+  });
 }
 
 /** The method and the path without the query. The route is known only at the

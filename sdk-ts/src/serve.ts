@@ -44,7 +44,74 @@ export function reportOutcome(id: string, outcome: RawOutcome, handled: boolean)
  * itself is the outcome. */
 const OUTCOME_WAIT_MS = 2_000;
 
-async function runHttp(server: http.Server, operation: RunOperation): Promise<Replayed> {
+/** How long an HTTP operation waits for the server of the middleware to
+ * listen, when the middleware exists and no server of it listens yet. */
+const APP_SERVER_WAIT_MS = 10_000;
+
+/** The servers of the SDK middleware: the Fastify instance server, and each
+ * server whose Express app holds an `express()` middleware. */
+const appServers = new WeakSet<http.Server>();
+/** Each `express()` middleware, to find its app server at `listen`. */
+const middlewares = new WeakSet<object>();
+/** Replay mode: the servers that called `listen`, in order. */
+const listening: http.Server[] = [];
+let middlewareMade = false;
+let fallback: http.Server | null = null;
+const listenWaiters = new Set<() => void>();
+
+export function markAppServer(server: unknown): void {
+  middlewareMade = true;
+  if (server instanceof http.Server) appServers.add(server as http.Server);
+}
+
+export function markMiddleware<T extends object>(middleware: T): T {
+  middlewareMade = true;
+  middlewares.add(middleware);
+  return middleware;
+}
+
+type Stack = { handle?: unknown }[];
+type Routed = { router?: { stack?: Stack }; _router?: { stack?: Stack } };
+
+/** True when a request listener of `server` is an Express app with an
+ * `express()` middleware in its own stack, where the docs put it. */
+function holdsMiddleware(server: http.Server): boolean {
+  return server.listeners("request").some((listener) => {
+    const app = listener as Routed;
+    const stack = app._router?.stack ?? app.router?.stack;
+    return Array.isArray(stack) && stack.some((layer) => typeof layer.handle === "function" && middlewares.has(layer.handle));
+  });
+}
+
+/** The server that replays an HTTP operation: the one the middleware runs on,
+ * as in production. A helper server in the same process can listen first
+ * (trial 53). Without the middleware, or when no server of it listens in
+ * `APP_SERVER_WAIT_MS`, the first server that listened. */
+async function appServer(): Promise<http.Server> {
+  const find = (): http.Server | undefined => listening.find((server) => appServers.has(server));
+  if (!find() && middlewareMade && !fallback) {
+    await new Promise<void>((resolve) => {
+      const timer = real.setTimeout(done, APP_SERVER_WAIT_MS);
+      function done(): void {
+        real.clearTimeout(timer);
+        listenWaiters.delete(check);
+        resolve();
+      }
+      function check(): void {
+        if (find()) done();
+      }
+      listenWaiters.add(check);
+    });
+  }
+  const found = find();
+  if (found) return found;
+  fallback ??= listening[0] ?? null;
+  if (!fallback) throw new Error("no server listens");
+  return fallback;
+}
+
+async function runHttp(operation: RunOperation): Promise<Replayed> {
+  const server = await appServer();
   const { method = "GET", path = "/", headers = [], body = { encoding: "empty" } } = operation.input.input;
   const bytes = bodyBytes(body) ?? Buffer.alloc(0);
   const requestHeaders: Record<string, string> = {};
@@ -92,9 +159,9 @@ async function runHttp(server: http.Server, operation: RunOperation): Promise<Re
   return Promise.race([reported, fallback]);
 }
 
-async function runOperation(server: http.Server, operation: RunOperation): Promise<Replayed> {
+async function runOperation(operation: RunOperation): Promise<Replayed> {
   const { kind, input } = operation.input;
-  if (kind === "http") return runHttp(server, operation);
+  if (kind === "http") return runHttp(operation);
   if (kind === "job") return runJob(newContext(operation.id, operation.name), operation.name, input.message ?? null);
   const error = { error_type: "unsupported_operation", frame: "", route: operation.name, message: "" };
   return { outcome: { status: 500, headers: [], body: EMPTY_BODY, error }, handled: false };
@@ -109,7 +176,7 @@ function replayFailed(error: unknown): void {
 /** Runs each operation the CLI starts without waiting for the earlier ones,
  * and sends each outcome when it finishes (decision 94). Strict replay
  * starts one at a time, so it still runs them in order. */
-async function replayLoop(server: http.Server): Promise<void> {
+async function replayLoop(): Promise<void> {
   native.connectControl(SDK_VERSION);
   // An uncaught error ends the app while a worker thread still waits for the
   // next operation, and Node.js waits for that thread at exit.
@@ -118,7 +185,7 @@ async function replayLoop(server: http.Server): Promise<void> {
     const json = await native.nextOperation();
     if (json === null) break;
     const operation = JSON.parse(json) as RunOperation;
-    runOperation(server, operation).then(({ outcome, handled }) => {
+    runOperation(operation).then(({ outcome, handled }) => {
       native.sendOutcome(operation.id, JSON.stringify(outcome), handled);
     }, replayFailed).catch(replayFailed);
   }
@@ -135,18 +202,21 @@ export function install(): void {
     // Watch each body before any body parser reads it (decision 264).
     if (currentMode() === "record") this.prependListener("request", (request: http.IncomingMessage) => watchBody(request));
     if (currentMode() !== "replay") return realListen.apply(this, args as Parameters<typeof realListen>);
-    if (started) return this;
-    started = true;
+    listening.push(this);
+    if (holdsMiddleware(this)) appServers.add(this);
+    for (const check of listenWaiters) check();
     const callback = args.find((arg) => typeof arg === "function") as (() => void) | undefined;
     // Frameworks read the address once listening (Fastify logs it). The
     // server is bound to nothing, so it reports the requested port.
     const requested = args.find((arg) => typeof arg === "number" || (typeof arg === "object" && arg !== null));
     const port = typeof requested === "number" ? requested : Number((requested as { port?: unknown } | undefined)?.port ?? 0);
     this.address = () => ({ address: "127.0.0.1", family: "IPv4", port });
+    const first = !started;
+    started = true;
     process.nextTick(() => {
       if (callback) callback();
       this.emit("listening");
-      replayLoop(this).catch(replayFailed);
+      if (first) replayLoop().catch(replayFailed);
     });
     return this;
   };
