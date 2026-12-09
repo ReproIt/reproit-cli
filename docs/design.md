@@ -463,6 +463,7 @@ Capture
   mask_key: Option<digest>      // which redaction key made the masks
   subjects: [mask]              // for remove --subject
   ported: Option<Port>          // flags of a ported check, old values masked
+  proof: Option<KeptProof>      // reproduced and fixed: the systems of a kept fix
 
 Operation
   id, kind, name, parent: Option<OperationId>, span
@@ -908,6 +909,8 @@ them:
 - It refuses to write unmasked emails, tokens, keys, card numbers, or values
   under secret names.
 - It prints every stored field whole, escaped, for review.
+- It stores the proof of a fix: the system where the failure reproduced
+  and the system where the fix passed (see "Proof of a fix").
 
 ### Deletion
 
@@ -1456,6 +1459,13 @@ it (decision 339).
   system that gives `still_fails` writes
   `.reproit/reproduced/<system>/<id>`. After that, the system reproduced
   the bug, and a fix on it is proven as usual.
+- **A kept fix:** `.reproit/` is not in git, so the marker stays on one
+  machine. A kept check of a fix holds its own proof instead: `proof`,
+  with `reproduced`, the system where `keep` saw the recorded failure,
+  and `fixed`, the system where the fix passed. `check` of an unedited
+  kept check with a proof gives the real verdict on any system, and the
+  detail names both systems (decision 343). A kept check with no proof
+  keeps the rule above. The marker stays for `fix` before a `keep`.
 
 ### Crashes
 
@@ -1677,6 +1687,18 @@ of the same capture gave `still_fails` (decision 259, which joins decisions
 - **Pinned failures.** `keep --expect-failure` needs a proof of the same
   input, from any replay kind, also for a kept check. The flag never skips
   the proof.
+- **The proof in a kept check.** When `keep` or a port holds a `fixed`,
+  the check stores `proof`: `reproduced` and `fixed` (decision 343).
+  `reproduced` is this system when a proof of the same input is in
+  `.reproit/proofs/` or this system has its `.reproit/reproduced/` marker.
+  Else it is the `reproduced` of the unedited kept check that `keep`
+  replaces. `fixed` is this system. A check that `keep` holds as
+  `still_fails` or `same`, or a fix with no system that reproduced it,
+  stores no proof. The proof is not part of the input digest.
+- **Trust.** The proof is in a committed file, so anyone can edit it.
+  The expected outcome is in the same file, so the proof has the trust
+  of the check. Review sees it with the other stored fields. There is no
+  signature.
 
 ### Stale checks
 

@@ -10454,3 +10454,37 @@ for each.
     no more to cut without a change of behavior. The owner raised the hard
     ceiling to 26,000 lines and set the rule: feature work runs no size
     pass, and one size pass runs at release. The other limits stay.
+343. **A kept fix holds its proof, so `check` on any system gives a real
+    verdict.** Decision 339 keeps the proof that a system reproduced a bug
+    in `.reproit/reproduced/<system>/<id>`, and `.reproit/` is not in git.
+    So a team with Windows servers and Linux CI got `unsupported` for each
+    kept check in CI, and those checks guarded nothing.
+    - **The rule of the owner.** `keep` already proves that the bug fails
+      before the fix and passes after it. The kept check now stores that
+      proof: `proof`, with `reproduced`, the system where the recorded
+      failure gave `still_fails`, and `fixed`, the system where the fix
+      passed. `check` of an unedited kept check with a proof gives the real
+      verdict on any system (`fixed`, `still_fails`, `different_failure`,
+      and so on), and the detail names both systems.
+    - **When `keep` stores it.** Only when `keep` or a port holds `fixed`.
+      `reproduced` is this system when `.reproit/proofs/` has a proof of
+      the same input, or this system has its marker. Else it is the
+      `reproduced` of the unedited kept check that `keep` replaces. With
+      neither, `keep` stores no proof. A check held as `still_fails` or
+      `same` proves no fix and stores none. The proof is not part of the
+      input digest of decision 259.
+    - **No proof.** A kept check with no proof, or an edited one (`--set`,
+      `--route`), keeps the rule of decision 339: `unsupported` with the
+      reason. The marker stays for `fix` before a `keep`.
+    - **Trust.** The proof is in a committed file, so anyone can edit it.
+      The expected outcome is in the same file, and an edit to it changes
+      the check in the same way. So the proof has the trust of the check
+      itself, and review shows it with the other stored fields. No
+      signature.
+    - **Format.** `proof` is an optional field of format 2. A reader that
+      does not know it ignores it, so the format number stays (decision
+      223). A check with no `proof` loads as before.
+    - **Limit.** On another system, the check guards only what replay
+      there can show. A bug that only the recorded system has gives
+      `fixed` there also before the fix. The proof says that the fix was
+      real where it was made.

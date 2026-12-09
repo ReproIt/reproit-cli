@@ -637,6 +637,7 @@ pub(crate) fn assemble_capture(
         crash: None,
         mask_key: None,
         subjects: vec![],
+        proof: None,
     })
 }
 

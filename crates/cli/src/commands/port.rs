@@ -92,10 +92,12 @@ pub fn port_one(
     let kept = !is_new && edits.routes.is_empty() && edits.set.is_empty();
     let decided = fix::replay_answered(replay, &mut ported, &mut answers)?;
     let decided = proof::proven(replay.project, &ported, kept, decided)?;
+    let reproduced = proof::reproduced_on(replay.project, &ported, kept)?;
     // Before `expect` sets a new expected outcome, which the review list shows.
     let changes = changes_of(&before, &ported);
     let verb = ("ported", &*command(id, edits, flags));
     let holds = keep::expect(replay.project, &mut ported, &decided, verb, stated)?;
+    ported.proof = proof::of_fix(reproduced, holds);
     answer::refuse_unused(&answers, &decided)?;
     let from = original.id.clone();
     ported.ported = Some(Ported { from, changes });
