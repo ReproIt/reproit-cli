@@ -10245,3 +10245,36 @@ for each.
       process that claims the spool file and then exits or takes `SIGKILL`.
       Both fail on the old code and pass now. `a_claimed_file_is_uploaded_once`
       checks that a live claim is not taken.
+
+335. **Release gate loop, round 1 and the round 2 fixes.** The loop ran
+    on the hardened build of decision 330.
+    - **Round 1 trials, 23:38 to 00:42** (Pacific time, 2026-12-08 to
+      2026-12-09), build `bfcb0d922c2f`. Trial 53 (Fastify, Postgres,
+      Redis): 1 blocker, every failure replayed as `incomplete` with
+      status 200. Trial 54 (Axum, sqlx, MySQL, Redis): 0 blockers. Trial 55
+      (Express, MongoDB, Redis): 1 blocker, crash captures could not be
+      fixed and kept. The first start failed in 1 s for all three: Codex
+      trusts a folder only inside a git repository, so the runner now runs
+      `git init` in each new trial folder (an environment fault, no trial
+      was lost).
+    - **Fix phase, 00:44 to 02:02.** Four fixes, one subagent each:
+      decision 331 (replay used the first server that listened, which was
+      the app's own helper server in trial 53), 332 (a pending MongoDB call
+      ends as the driver's own timeout ends it), 333 (a MongoDB 6
+      transaction state in replay, and a cap of 16 kept divergences that let
+      a prefix operation decide the target's verdict), and 334 (a spool
+      claim is a file lock). Trial 54 counted 0 blockers, but its stranded
+      spool claim is a lost capture, which item 5 of this release covers,
+      so 334 is not a backlog concern. Nothing rolled over.
+    - **Round checks, 02:02 to 02:38,** on `c531d1d`. On strix (Node.js
+      v24.11.1): fmt and clippy `-D warnings` are clean, every workspace
+      test passes, and sdk-ts passes 189 of 189. Node.js CPU gate on the
+      DGX, 30 rounds: 140 us added (gate 150 us), and 29.2% of the peak of
+      `POST /orders` lost (gate 30%). Core is 24,915 of 25,000.
+    - **Published** build `c531d1d58c13`, version
+      `0.1.0-dev.20261209103038`. The install test passed on all targets.
+      setup.txt and the global CLI name this build.
+    - **Open.** Decision 331 notes a Fastify `app.log.error` in a route that
+      answers 200 that made a success capture in its test app, while the
+      trial app made an `error_log` failure. It is not reproduced in a
+      trial and stays in the backlog until one is.
