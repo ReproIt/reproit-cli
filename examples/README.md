@@ -162,3 +162,52 @@ with seeded replay.
 A third marked edit, `INCOMPLETE`, is not a fix. `examples/seeded.sh` uses
 it to make the order route also read a coupon. No capture of the script read
 the `coupons` table, so seeded replay of the race must give `incomplete`.
+
+## Cross-OS replay matrix
+
+A release check: a capture recorded on one system must replay with the same
+verdict on Linux, macOS, and Windows. `examples/matrix.mjs` runs on all three
+systems with Node.js, so Windows needs no bash.
+
+Two apps record one planted bug each:
+
+- `todo-axum`: bug D (`POST /coupons/apply` with `LEGACY`).
+- `bench-fastify`: `GET /price/1`. The route reads the item from Postgres
+  and its discount from Redis. No discount is cached, so the route reads a
+  field of null and fails with a 500 (the `// BUG` line).
+
+Each capture replays on each system in strict replay (`reproit fix <id>
+--json`) and in seeded replay (`reproit check <id> --seeded --json`, because
+`fix` has no `--seeded` flag). For unchanged code each cell must give
+`still_fails`, and the seeded cell must say `seeded`.
+
+Run it from a Mac. Each host needs Docker, Rust, and Node.js. A host other
+than `local` runs through the `on` tool:
+
+```sh
+MATRIX_SETUP_LINUX='export PATH=<node bin folder>:$PATH' \
+  examples/matrix.sh macos=local linux=<linux host> windows=<windows host>
+```
+
+The driver makes one key pair and mask key, so every host opens the
+captures of the others. It copies the source and the keys to each host,
+records on each host, gives each host all captures, replays on each host,
+and prints the table. It exits with 1 when a cell fails. The results stay in
+the work folder that it prints. The keys are removed at the end.
+
+The steps also run alone, on one host:
+
+```sh
+node examples/matrix.mjs keys keys.json
+node examples/matrix.mjs record todo-axum --keys keys.json --out captures
+node examples/matrix.mjs replay captures --keys keys.json > replay-linux.jsonl
+node examples/matrix.mjs table replay-*.jsonl
+```
+
+`record` starts its own containers on loopback ports and removes them. It
+writes the captures to `captures/<system>-<app>`. `replay` prints one JSON
+line for each cell: the recorded system, the replay system, the app, the
+mode, the verdict, and the detail. A cell with another verdict fails, unless
+`KNOWN` in `matrix.mjs` labels it with a reason. Until decision 338 is
+merged, seeded replay on Windows gives `unsupported`, and that label covers
+it.
