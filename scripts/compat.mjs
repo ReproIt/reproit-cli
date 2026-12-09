@@ -5,11 +5,12 @@
 //   node scripts/compat.mjs run SDK LIBRARY VERSION  test one library at one version
 //
 // `run` works in a temporary copy, so the checkout keeps its lockfiles. Node.js
-// entries install the version into a copy of sdk-ts and run the test file that
-// exercises the library. They need `npm ci` and `npm run build:native` in
-// sdk-ts first, and `cargo build -p reproit-node --example replay_server` for
-// the seeded test. Rust entries pin the crate with `cargo update --precise`,
-// build the CLI, and run each SDK test that `test` names (one name or a list).
+// entries install the version into a copy of sdk-ts and run the test files
+// that exercise the library, at the same time. They need `npm ci` and `npm
+// run build:native` in sdk-ts first, and `cargo build -p reproit-node
+// --example replay_server` for the seeded test. Rust entries pin the crate
+// with `cargo update --precise`, build the CLI, and run each SDK test that
+// `test` names (one name or a list).
 // The tests start Postgres, Redis, and MySQL in Docker, and they skip
 // those tests without Docker, so `run` fails when Docker is absent or a test
 // was skipped: a skipped test proves nothing about the version.
@@ -63,7 +64,7 @@ function runNode(library, version, test) {
     const installed = JSON.parse(readFileSync(join(sdk, "node_modules", library, "package.json"), "utf8")).version;
     if (installed !== version) fail(`npm installed ${library} ${installed}, not ${version}`);
     const env = { ...process.env, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? join(repo, "target") };
-    const args = ["--test", "--test-concurrency=1", "--test-reporter=tap", test];
+    const args = ["--test", "--test-reporter=tap", test];
     const output = sh(process.execPath, args, { cwd: sdk, env });
     const count = (name) => Number(output.match(new RegExp(`^# ${name} (\\d+)$`, "m"))?.[1] ?? NaN);
     const [pass, failed, cancelled, skipped] = ["pass", "fail", "cancelled", "skipped"].map(count);

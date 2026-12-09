@@ -10,14 +10,19 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { after, before, test, type TestContext } from "node:test";
+import { after, before, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localConfig, localSink, readCapture, readJournal } from "./keys.ts";
+import { testsInParts } from "./part.ts";
 import { appPort } from "./port.ts";
 import { type DirScope, killApp, projectWithApp, tempDir } from "./project.ts";
 import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
 import { shellQuoted, shellWords } from "./shell.ts";
+
+// The parts run at the same time (part.ts). Each pattern holds about as much time as
+// the other parts on the Windows VM.
+const test = testsInParts([/^seeded reads of rows/, /^a computed read|^a read by a key/]);
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");

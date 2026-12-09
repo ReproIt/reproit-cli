@@ -17,17 +17,22 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { createRequire } from "node:module";
 import { createServer as createHttpServer } from "node:http";
 import { dirname, join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { BSON, Binary, Decimal128, Double, Int32, Long, MaxKey, MongoClient, ObjectId, Timestamp, UUID } from "mongodb";
 
 import { fromJson, install, toJson } from "../src/hooks/mongodb.ts";
 import { localSink, readCapture } from "./keys.ts";
+import { testsInParts } from "./part.ts";
 import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 import { MONGO_RS_SKIP, serversMissing, startMongoReplicaSet, startServer, type TestServer } from "./servers.ts";
 import { shellQuoted, shellWords } from "./shell.ts";
+
+// The parts run at the same time (part.ts). Each pattern holds about as much time as
+// the other parts on the Windows VM.
+const test = testsInParts([/session pool/, /BSON types/, /changed read|unique index/]);
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
