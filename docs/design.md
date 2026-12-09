@@ -1752,8 +1752,11 @@ temporary database that holds the recorded state.
   runs. It gets `DATABASE_URL` only when a SQL store runs and
   `MONGODB_URL` only when MongoDB runs. Each run gets a fresh
   database, Redis, MongoDB, and app. A container is removed with its
-  anonymous volumes (`rm -f -v`, decision 271). Seeded replay runs on all
-  three systems (decision 338).
+  anonymous volumes (`rm -f -v`, decision 271). The MySQL container keeps
+  its data folder in memory (`--tmpfs`): its first start writes a new data
+  folder with many syncs, which made it start in 40 s on the disk of a
+  Docker Desktop VM on Windows. Seeded replay runs on all three systems
+  (decision 338).
 - **Docker endpoint:** the CLI uses the endpoint of `DOCKER_HOST`, else
   of the current context, as `docker` does, so rootless Docker, Podman,
   and a remote daemon work (decision 340).
