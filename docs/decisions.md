@@ -10447,3 +10447,10 @@ for each.
     Node.js tests on Windows needed a server. The MongoDB replica-set
     tests also take `REPROIT_TEST_MONGODB_RS_URL` now. On Windows only the
     tests of a Unix-only mechanism skip.
+342. **The core limit is 26,000 lines, and size passes run only at
+    release.** The replay channel (decision 338) and any-system replay
+    (decision 339) took core to 25,209 lines. The size pass of this round
+    saved 426 lines and kept behavior: core is 24,783. Its five parts found
+    no more to cut without a change of behavior. The owner raised the hard
+    ceiling to 26,000 lines and set the rule: feature work runs no size
+    pass, and one size pass runs at release. The other limits stay.
