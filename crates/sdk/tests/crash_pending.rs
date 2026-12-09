@@ -1203,9 +1203,12 @@ fn cut_after_begin(dir: &Path) {
         .find(|t| t.contains(r#""t":"begin""#) && t.contains("enrich"));
     let id: serde_json::Value = serde_json::from_str(id.expect("no begin of enrich")).unwrap();
     let ours = |t: &&String| t.contains(&format!(r#""id":{}"#, id["id"]));
+    // The result of BEGIN, not its pending record: the disk thread writes a
+    // pending record only for a call still in flight at its tick, so BEGIN
+    // has one in some runs.
     let begin = texts
         .iter()
-        .position(|t| ours(&t) && t.contains(r#""sql":"BEGIN""#));
+        .position(|t| ours(&t) && t.contains(r#""t":"effect""#) && t.contains(r#""sql":"BEGIN""#));
     let cut = starts[begin.expect("no BEGIN record") + 1];
     bytes[cut..cut + 4].fill(0);
     std::fs::write(&path, bytes).unwrap();
@@ -1242,7 +1245,9 @@ fn record_cut_crash(dir: &Path, url: &str, sealed: bool) -> String {
     app.0.kill().unwrap();
     app.0.wait().unwrap();
     // A slow startup call can leave its own pending record before its
-    // result, so only the pending record of the target counts.
+    // result, so only the pending record of the target counts. Only its
+    // partner call waits at the crash: a BEGIN can have a pending record
+    // that its result ends.
     let target_pending = |dir: &Path| {
         let text = journal_text(dir);
         let begin = text
@@ -1251,8 +1256,9 @@ fn record_cut_crash(dir: &Path, url: &str, sealed: bool) -> String {
         let id: serde_json::Value =
             serde_json::from_str(begin.expect("no begin of enrich")).unwrap();
         let ours = format!(r#""id":{}"#, id["id"]);
-        text.lines()
-            .any(|l| l.contains(r#""t":"pending""#) && l.contains(&ours))
+        text.lines().any(|l| {
+            l.contains(r#""t":"pending""#) && l.contains(&ours) && l.contains(r#""kind":"http""#)
+        })
     };
     assert!(target_pending(dir));
     cut_after_begin(dir);
