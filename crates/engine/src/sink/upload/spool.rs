@@ -1,8 +1,7 @@
-//! The disk spool: failed uploads wait in the journal directory. A file
-//! `<ms>-<pid>-<seq>.capture` (oldest first) holds the key line, a newline, and
-//! the sealed capture, written to `.tmp` and renamed. A process claims a file
-//! with an exclusive lock before it sends it. The system frees the lock when
-//! the process ends in any way, so no claim outlives its process (decision 334).
+//! The disk spool: failed uploads wait in the journal directory. A file `<ms>-<pid>-<seq>.capture`
+//! (oldest first) holds the key line, a newline, and the sealed capture, written to `.tmp` and
+//! renamed. A process claims a file with an exclusive lock before it sends it. The system frees the
+//! lock when the process ends in any way, so no claim outlives its process (decision 334).
 
 use std::io::{ErrorKind::NotFound, Read};
 use std::path::{Path, PathBuf};
@@ -31,16 +30,10 @@ pub(super) struct Claim {
 }
 
 impl Claim {
-    /// Deletes the file before the lock is freed, so no other process sends
-    /// it again.
+    /// Deletes the file before the lock is freed, so no other process sends it again.
     pub(super) fn done(self) {
         let _ = std::fs::remove_file(&self.path);
     }
-}
-
-struct File {
-    path: PathBuf,
-    len: u64,
 }
 
 impl Spool {
@@ -60,13 +53,13 @@ impl Spool {
             Ok(files) => files,
             Err(error) => return (Err(error), 0),
         };
-        let (mut total, mut evicted) = (files.iter().map(|file| file.len).sum::<u64>(), 0);
-        for file in &files {
+        let (mut total, mut evicted) = (files.iter().map(|(_, len)| len).sum::<u64>(), 0);
+        for (path, len) in &files {
             if total + size <= SPOOL_BYTES {
                 break;
             }
-            evicted += u64::from(std::fs::remove_file(&file.path).is_ok());
-            total -= file.len;
+            evicted += u64::from(std::fs::remove_file(path).is_ok());
+            total -= len;
         }
         if total + size > SPOOL_BYTES {
             return (Ok(None), evicted);
@@ -75,9 +68,7 @@ impl Spool {
         let path = partial.with_extension(PENDING);
         let written =
             write_private(&partial, &content).and_then(|()| std::fs::rename(&partial, &path));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&partial);
-        }
+        _ = written.is_err().then(|| std::fs::remove_file(&partial));
         (written.map(|()| Some(path)), evicted)
     }
 
@@ -106,10 +97,14 @@ impl Spool {
         self.scan().is_ok_and(|files| files.is_empty())
     }
 
-    /// Claims the oldest pending capture that `skip` does not name. `None`
-    /// when there is none.
+    /// Claims the oldest pending capture that `skip` does not name. `None` when there is none.
     pub(super) fn claim(&self, skip: impl Fn(&Path) -> bool) -> Option<Claim> {
-        for File { path, .. } in self.scan().ok()?.into_iter().filter(|f| !skip(&f.path)) {
+        let pending = self
+            .scan()
+            .ok()?
+            .into_iter()
+            .filter(|(path, _)| !skip(path));
+        for (path, _) in pending {
             // Locked by a live upload, or sent and deleted by another process.
             let Ok(mut lock) = std::fs::File::open(&path) else {
                 continue;
@@ -138,8 +133,8 @@ impl Spool {
         None
     }
 
-    /// Every spool file, oldest first. Stale partial files are deleted.
-    fn scan(&self) -> std::io::Result<Vec<File>> {
+    /// Every spool file and its length, oldest first. Stale partial files are deleted.
+    fn scan(&self) -> std::io::Result<Vec<(PathBuf, u64)>> {
         let entries = match std::fs::read_dir(&self.0) {
             Err(error) if error.kind() == NotFound => return Ok(Vec::new()),
             entries => entries?,
@@ -153,11 +148,10 @@ impl Spool {
             if has_extension(&path, PARTIAL) && metadata.modified().is_ok_and(old) {
                 let _ = std::fs::remove_file(&path);
             } else if has_extension(&path, PENDING) || has_extension(&path, CLAIMED) {
-                let len = metadata.len();
-                files.push(File { path, len });
+                files.push((path, metadata.len()));
             }
         }
-        files.sort_by(|a, b| a.path.file_name().cmp(&b.path.file_name()));
+        files.sort_by(|(a, _), (b, _)| a.file_name().cmp(&b.file_name()));
         Ok(files)
     }
 }

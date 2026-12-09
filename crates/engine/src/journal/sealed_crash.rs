@@ -1,7 +1,6 @@
-//! Crash captures of a process whose journal key is gone (decision 176). The
-//! next start finds each unfinished operation from the clear frames and
-//! uploads a sealed crash object: the sealed records of the startup, the
-//! operation, and those before it, with the record key sealed to `[sink]
+//! Crash captures of a process whose journal key is gone (decision 176). The next start finds each
+//! unfinished operation from the clear frames and uploads a sealed crash object: the sealed records
+//! of the startup, the operation, and those before it, with the record key sealed to `[sink]
 //! public_key`. The CLI opens it with `REPROIT_PRIVATE_KEY` (`open`).
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -151,16 +150,11 @@ impl<'a> Walk<'a> {
 #[cfg(test)]
 pub(crate) use self::tests::objects;
 
-/// What an ended journal that no key here opens holds.
-#[derive(Default)]
-pub(crate) struct Found {
-    pub objects: Vec<(String, Vec<u8>)>,
-    /// Operations in flight at the end that the process already reported for
-    /// memory pressure (decision 315).
-    pub reported: usize,
-}
+/// What an ended journal that no key here opens holds: the sealed crash objects with their
+/// store keys, and the operations in flight at the end that the process already reported for
+/// memory pressure (decision 315).
+pub(crate) type Found = (Vec<(String, Vec<u8>)>, usize);
 
-/// `objects`, and the count of operations with a pressure mark.
 pub(crate) fn found(bytes: &[u8], recorder: &Recorder) -> Option<Found> {
     let meta = meta_of(bytes).ok()?;
     let wrapped = wrapped_of(bytes)?;
@@ -171,8 +165,7 @@ pub(crate) fn found(bytes: &[u8], recorder: &Recorder) -> Option<Found> {
     let Some(startup) = &walk.startup else {
         return Some(Found::default());
     };
-    // As `crash_captures_with`: no task, and only the operations that a
-    // fatal error names when there is one.
+    // As `crash_captures_with`: no task, and only the operations that a fatal error names, if any.
     let (reported, mut targets): (Vec<_>, Vec<_>) = (walk.order.iter())
         .filter(|token| !frame::is_task(token))
         .filter_map(|token| Some((*token, walk.open.get(token)?)))
@@ -198,15 +191,11 @@ pub(crate) fn found(bytes: &[u8], recorder: &Recorder) -> Option<Found> {
         (json.len() <= CAPTURE_BYTES).then(|| (format!("captures/{}.json", object.id), json))
     };
     let objects = targets.into_iter().take(UPLOAD_CAPTURES).filter_map(object);
-    Some(Found {
-        objects: objects.collect(),
-        reported: reported.len(),
-    })
+    Some((objects.collect(), reported.len()))
 }
 
-/// The records of the startup, the target, and the newest ended operations
-/// that fit in one capture, in write order. `None` when the startup and the
-/// target alone do not fit.
+/// The records of the startup, the target, and the newest ended operations that fit in one capture,
+/// in write order. `None` when the startup and the target alone do not fit.
 fn select<'a>(startup: &Op<'a>, target: &Op<'a>, done: &VecDeque<Op<'a>>) -> Option<Vec<&'a [u8]>> {
     let budget = CAPTURE_BYTES - OBJECT_SLACK_BYTES;
     let mut used = startup.bytes + target.bytes;
@@ -224,8 +213,7 @@ fn select<'a>(startup: &Op<'a>, target: &Op<'a>, done: &VecDeque<Op<'a>>) -> Opt
     Some(records.into_iter().map(|&(_, record)| record).collect())
 }
 
-/// The subject masks in the frames of `records`, sorted, as a capture holds
-/// them.
+/// The subject masks in the frames of `records`, sorted, as a capture holds them.
 fn subjects(records: &[&[u8]]) -> Vec<String> {
     let frames = records.iter().filter_map(|record| frame::split(record));
     let all = frames.flat_map(|(frame, _)| frame.subjects().map(hex::encode).collect::<Vec<_>>());
@@ -283,9 +271,8 @@ pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, Strin
     let id = |_| Some(object.id.clone());
     let mut captures = crash_captures_with(recovered, how, &id, &mut |_| true);
     let at = (captures.iter().position(|c| c.target.id == target)).ok_or(missing)?;
-    // As at a next start, it redacts again, which also fills the body digests.
-    // Masking a mask changes nothing. The key comes from the object, so each
-    // read gives the same capture.
+    // As at a next start, it redacts again, which also fills the body digests. Masking a mask
+    // changes nothing. The key comes from the object, so each read gives the same capture.
     let mut capture = rules_redactor_with(key.mask_key()).redact(captures.swap_remove(at));
     capture.captured_at_ms = object.captured_at_ms;
     capture.subjects = object.subjects;
@@ -311,7 +298,7 @@ mod tests {
     /// their store keys. `None` when the journal holds no sealed record key
     /// (`[sink] public_key` was not set): then nothing can open it.
     pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, Vec<u8>)>> {
-        found(bytes, recorder).map(|found| found.objects)
+        found(bytes, recorder).map(|(objects, _)| objects)
     }
     use crate::test_support::{http_input, keys};
 

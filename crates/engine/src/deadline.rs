@@ -1,8 +1,7 @@
-//! The deadlines that a database server keeps for a session (decision 303). A
-//! statement with no end at a crash or a cancel waited for a lock, as seeded replay
-//! holds it (decision 240). The server ends such a wait at the session's first
-//! deadline with its own error. Replay does not run that statement, so the SDK ends
-//! it the same way.
+//! The deadlines that a database server keeps for a session (decision 303). A statement with no end
+//! at a crash or a cancel waited for a lock, as seeded replay holds it (decision 240). The server
+//! ends such a wait at the session's first deadline with its own error. Replay does not run that
+//! statement, so the SDK ends it the same way.
 //!
 //! A server default is not a deadline here: a recorded wait under it ends at the crash
 //! first, and a wait past it shows that it did not hold (a metadata lock, a global value).
@@ -36,8 +35,7 @@ impl Held {
         })
     }
 
-    /// True for a held statement of the target. A retry is held too: in
-    /// production the lock was still there.
+    /// True for a held statement of the target. A retry is held too: the lock was still there.
     pub fn holds(&self, operation: &str, call: &Call) -> bool {
         let held = |sql: &str| self.statements.iter().any(|held| held == sql);
         operation == self.operation && held_text(call).is_some_and(held)
@@ -82,8 +80,7 @@ impl Setting {
         })
     }
 
-    /// The value in milliseconds, in the unit of the setting. 0 turns the
-    /// deadline off, as on the server.
+    /// The value in ms, in the unit of the setting. 0 turns the deadline off, as on the server.
     fn millis(self, value: &str) -> Option<u64> {
         match self {
             Setting::InnodbLockWaitTimeout | Setting::LockWaitTimeout => {
@@ -125,8 +122,7 @@ impl Setting {
     }
 }
 
-/// A Postgres time value: a number of milliseconds, or a number with one
-/// of the units of Postgres.
+/// A Postgres time value: a number of milliseconds, or a number with one of the units of Postgres.
 fn postgres_millis(value: &str) -> Option<u64> {
     let split = value.find(|c: char| !c.is_ascii_digit() && c != '.');
     let (number, unit) = value.split_at(split.unwrap_or(value.len()));
@@ -150,8 +146,7 @@ fn postgres_millis(value: &str) -> Option<u64> {
     Some(us.saturating_add(500) / 1_000)
 }
 
-/// The error of a deadline that ended a statement, for each driver to build
-/// in its own shape.
+/// The error of a deadline that ended a statement, for each driver to build in its own shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Expired {
     pub ms: u64,
@@ -159,8 +154,7 @@ pub struct Expired {
     pub sqlstate: &'static str,
     /// The MySQL error number.
     pub number: Option<u16>,
-    /// The `code` of the Node.js drivers: the SQLSTATE for `pg`, the error
-    /// name for `mysql2`.
+    /// The `code` of the Node.js drivers: the SQLSTATE for `pg`, the error name for `mysql2`.
     pub code: &'static str,
     pub message: &'static str,
 }
@@ -168,10 +162,9 @@ pub struct Expired {
 /// The deadlines of one session. `transaction` holds the Postgres `SET LOCAL`
 /// values, which end with the transaction.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Session {
-    #[serde(default)]
     session: BTreeMap<Setting, u64>,
-    #[serde(default)]
     transaction: BTreeMap<Setting, u64>,
 }
 
@@ -277,6 +270,7 @@ fn execution_hint(sql: &str) -> Option<u64> {
 fn words(sql: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut chars = sql.chars().peekable();
+    let word_char = |c: &char| c.is_alphanumeric() || "_@.".contains(*c);
     while let Some(c) = chars.next() {
         match c {
             '\'' | '"' | '`' => words.push(chars.by_ref().take_while(|q| *q != c).collect()),
@@ -293,13 +287,10 @@ fn words(sql: &str) -> Vec<String> {
                 chars.next();
                 words.push(":=".into());
             }
-            c if c.is_alphanumeric() || matches!(c, '_' | '@' | '.') => {
-                let mut word = c.to_ascii_lowercase().to_string();
-                while let Some(next) = chars.next_if(|n| n.is_alphanumeric() || "_@.".contains(*n))
-                {
-                    word.push(next.to_ascii_lowercase());
-                }
-                words.push(word);
+            c if word_char(&c) => {
+                let rest = std::iter::from_fn(|| chars.next_if(word_char));
+                let word = (std::iter::once(c).chain(rest)).map(|c| c.to_ascii_lowercase());
+                words.push(word.collect());
             }
             _ => {}
         }

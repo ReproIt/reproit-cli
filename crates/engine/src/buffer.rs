@@ -226,11 +226,9 @@ impl Recorder {
 
     /// Whether the startup operation runs, and the finished one.
     pub(crate) fn startup(&self) -> (bool, Option<Operation>) {
-        let Ok(state) = self.state.lock() else {
-            return (true, None);
-        };
-        let running = state.open.contains_key(&OperationId::startup());
-        (running, state.startup.clone())
+        let running = |s: &State| s.open.contains_key(&OperationId::startup());
+        let state = self.state.lock();
+        (state.as_deref()).map_or((true, None), |s| (running(s), s.startup.clone()))
     }
 
     /// The record is made only when there is a journal.
@@ -298,12 +296,8 @@ impl Recorder {
         self.mark_clean();
         let open = self.state.lock().map_or(true, |s| !s.open.is_empty());
         let keep = keep || open || self.fatal_seen.load(Ordering::Relaxed);
-        if let Some(journal) = self.journal()
-            && !keep
-            && self.uploader.spool_empty()
-        {
-            let _ = journal.delete();
-        }
+        let journal = (self.journal()).filter(|_| !keep && self.uploader.spool_empty());
+        let _ = journal.map(Journal::delete);
     }
 
     /// Queues captures made elsewhere, such as crash captures. The start runs before the
@@ -326,9 +320,7 @@ impl Recorder {
             at_us: Some(started_us),
             unsampled: false,
         });
-        if let Some(reason) = &incomplete {
-            self.mark_incomplete(&id, reason);
-        }
+        _ = (incomplete.as_ref()).map(|reason| self.mark_incomplete(&id, reason));
         let mut open = Open::new(name, parent, Some(input));
         (open.incomplete, open.started_us) = (incomplete, Some(started_us));
         if let Ok(mut state) = self.state.lock() {
@@ -340,8 +332,7 @@ impl Recorder {
     /// so a kill while the body arrives still finds the operation (decision
     /// 327). The record has no headers: the reader keeps those of the begin.
     pub fn input(&self, id: &OperationId, input: Input) {
-        let state = self.state.lock().ok();
-        let Some(name) = state.and_then(|s| Some(s.open.get(id)?.name.clone())) else {
+        let Some(name) = self.with_open(id, |open| open.name.clone()) else {
             return;
         };
         self.journal_write(|| {
@@ -355,13 +346,13 @@ impl Recorder {
                 input: value,
             }
         });
-        if let Some(reason) = body_reason(&input) {
-            self.mark_incomplete(id, &reason);
-        }
-        let mut state = self.state.lock();
-        if let Some(open) = state.as_mut().ok().and_then(|s| s.open.get_mut(id)) {
-            open.input = Some(input);
-        }
+        _ = body_reason(&input).map(|reason| self.mark_incomplete(id, &reason));
+        self.with_open(id, |open| open.input = Some(input));
+    }
+
+    /// Runs `change` on the open operation `id`, when there is one.
+    fn with_open<T>(&self, id: &OperationId, change: impl FnOnce(&mut Open) -> T) -> Option<T> {
+        self.state.lock().ok()?.open.get_mut(id).map(change)
     }
 
     pub fn effect(&self, operation: &OperationId, call: Call, result: Value) {
@@ -441,13 +432,8 @@ impl Recorder {
                     deadline: Instant::now() + CAPTURE_WAIT,
                 }
             });
-            // A cancelled operation stopped where no replay can stop it as
-            // a prefix (decision 303).
-            let out = if cancelled {
-                Vec::new()
-            } else {
-                state.ring.push(operation)
-            };
+            // A cancelled operation stopped where no replay can stop it as a prefix (decision 303).
+            let out = (!cancelled).then(|| state.ring.push(operation));
             let later = target.take_if(|p| !p.waiting.is_empty());
             state.pending.extend(later);
             (target, settled, out)
@@ -463,12 +449,10 @@ impl Recorder {
     /// operation fails as `cancelled` and holds the calls that the drop ended as calls
     /// with no end, where replay waits. With none, it ends with no capture.
     pub fn cancel(&self, id: &OperationId, error: ErrorIdentity) -> Option<CaptureId> {
-        let waited = {
-            let mut state = self.state.lock().ok()?;
-            let open = state.open.get_mut(id)?;
+        let waited = self.with_open(id, |open| {
             open.keep_dropped();
             open.effects.iter().any(|e| e.waited_ms().is_some())
-        };
+        })?;
         let outcome = Outcome::new(CANCELLED_STATUS, vec![], Body::Empty, Some(error));
         if !waited {
             self.journal_write(|| JournalRecord::end(id, &outcome, Some(elapsed_us())));
@@ -513,11 +497,9 @@ impl Recorder {
     pub fn mark_incomplete(&self, operation: &OperationId, reason: &str) {
         let (id, text) = (operation.clone(), reason.to_owned());
         self.journal_write(|| JournalRecord::Incomplete { id, reason: text });
-        if let Ok(mut state) = self.state.lock()
-            && let Some(open) = state.open.get_mut(operation)
-        {
+        self.with_open(operation, |open| {
             open.incomplete.get_or_insert_with(|| reason.to_owned());
-        }
+        });
     }
 
     pub fn dropped(&self) -> u64 {
@@ -549,13 +531,10 @@ impl Recorder {
         let now = Instant::now();
         if status >= 500 || error.is_some() {
             let key = error.map_or_else(|| format!("{name}:{status}"), ErrorIdentity::key);
-            return self.sampler.lock().is_ok_and(|mut sampler| {
-                let allowed = sampler.allow(&key, now, Captured::Full);
-                if allowed {
-                    self.end_boost(&mut sampler, name);
-                }
-                allowed
-            });
+            let mut guard = self.sampler.lock();
+            let sampler = guard.as_deref_mut().ok();
+            let allowed = sampler.and_then(|s| s.allow(&key, now, Captured::Full).then_some(s));
+            return allowed.map(|s| self.end_boost(s, name)).is_some();
         }
         let path = path_digest(name, status, &shapes());
         (self.sampler.lock()).is_ok_and(|mut s| s.allow_success(name, status, path, now))
@@ -595,8 +574,7 @@ impl Recorder {
     }
 }
 
-/// The startup, the earlier operations, the target, and why replay cannot
-/// reproduce the target in full.
+/// The startup, the earlier operations, the target, and why replay cannot reproduce it in full.
 pub type CaptureParts = (Operation, Vec<Operation>, Operation, Option<String>);
 
 /// `id` names the capture by its label. A crash capture is assembled with
@@ -621,8 +599,7 @@ pub(crate) fn assemble_capture(
     children.drain(..children.len().saturating_sub(CHILD_OPERATIONS));
     let fail = target.outcome.is_failure();
     let label = if fail { Label::Failure } else { Label::Success };
-    // A stream is unsupported even when a limit was also hit, because a
-    // larger limit would not make it replay.
+    // A stream is unsupported even with a limit hit: a larger limit would not make it replay.
     let stream = stream_reason(&target).map(|reason| Replayability::Unsupported { reason });
     // Every capture is made here, also one that the CLI makes from a sealed crash object,
     // so it has the limits that validation checks: a request body that replay cannot send
@@ -777,8 +754,7 @@ pub fn capture_rules() -> &'static CaptureRules {
     RULES.get_or_init(|| project_config().map(|c| c.capture).unwrap_or_default())
 }
 
-/// The `[redact]` rules with no known secrets, for the crypto digests of
-/// replay, which has no recorder.
+/// The `[redact]` rules with no known secrets, for the crypto digests of replay (no recorder).
 pub fn rules_redactor() -> &'static Redactor {
     static REDACTOR: OnceLock<Redactor> = OnceLock::new();
     REDACTOR.get_or_init(|| Redactor::new(project_config().map(|c| c.redact).unwrap_or_default()))
@@ -834,8 +810,7 @@ impl State {
     }
 }
 
-/// Estimated without encoding: record mode runs this for every request, and
-/// the ring limit needs no precision.
+/// Estimated, not encoded: it runs for every request, and the ring limit needs no precision.
 pub(crate) fn estimated_size(operation: &Operation) -> usize {
     let input = match &operation.input {
         Input::Http {

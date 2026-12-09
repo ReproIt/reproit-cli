@@ -25,8 +25,7 @@ const REFRESH_BEFORE: Duration = Duration::from_secs(300);
 /// The instance metadata service of EC2 and Azure.
 pub(super) const IMDS: &str = "http://169.254.169.254";
 
-/// Reads an environment variable. Tests give a fixed map instead of the
-/// process environment.
+/// Reads an environment variable. Tests give a fixed map instead of the process environment.
 pub(super) type Env = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 pub(super) fn process_env() -> Env {

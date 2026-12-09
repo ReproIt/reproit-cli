@@ -128,8 +128,7 @@ impl Remote for AzureStore {
     }
 }
 
-/// A SAS token or an account key from the environment, or else a managed
-/// identity token.
+/// A SAS token or an account key from the environment, or else a managed identity token.
 fn azure_auth(env: &Env) -> Fetched<Auth> {
     if let Some(sas) = env("AZURE_STORAGE_SAS_TOKEN") {
         let sas = sas.trim_start_matches('?').to_owned();

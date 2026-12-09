@@ -21,10 +21,9 @@ pub const SPOOL_RETRY: Duration = Duration::from_secs(30);
 /// How long a drain waits for the worker to finish writing to the spool.
 const SPOOL_WRITE: Duration = Duration::from_secs(1);
 
-/// Sends captures to a store from a background thread, so the app never
-/// waits. The queue is bounded by count and bytes. A capture that fails after
-/// its retries waits in the spool, which the thread retries at start, after
-/// each success, and every 30 seconds.
+/// Sends captures to a store from a background thread, so the app never waits. The queue is bounded
+/// by count and bytes. A capture that fails after its retries waits in the spool, which the thread
+/// retries at start, after each success, and every 30 seconds.
 pub struct Uploader(Arc<Shared>);
 
 #[derive(Default)]
@@ -60,8 +59,7 @@ struct Queue {
     worker_gone: bool,
 }
 
-/// The key line (the store key, then the subjects), the sealed capture, and
-/// its file in the spool.
+/// The key line (the store key, then the subjects), the sealed capture, and its file in the spool.
 type Item = (String, Vec<u8>, Option<PathBuf>);
 
 #[derive(Default, serde::Deserialize)]
@@ -123,8 +121,7 @@ impl Uploader {
         let subjects = parsed.subjects.into_iter().filter(hex);
         let line = std::iter::once(key).chain(subjects);
         let line = line.collect::<Vec<_>>().join(" ");
-        // Under the lock, so the spool retry of the worker never takes the
-        // file of a capture that the queue sends.
+        // Under the lock, so the worker's spool retry never takes the file of a queued capture.
         let mut queue = shared.lock();
         let copy = shared.spool_copy(&line, &sealed);
         let size = sealed.len();
@@ -186,8 +183,7 @@ impl Uploader {
         self.0.disk.stopped() && self.0.sink_down.load(Relaxed)
     }
 
-    /// The public key that seals captures, also the record key of the
-    /// journal (decision 176).
+    /// The public key that seals captures, also the record key of the journal (decision 176).
     pub(crate) fn seal(&self) -> Option<&Seal> {
         self.0.seal.as_ref()
     }
@@ -203,8 +199,7 @@ impl Uploader {
         false
     }
 
-    /// The worker checks the sink once and logs one line with the result.
-    /// The app never waits for it.
+    /// The worker checks the sink once and logs one line with the result. The app never waits.
     pub fn check_sink(&self) {
         if self.0.seal.is_some() {
             self.0.check.store(true, Relaxed);
@@ -223,8 +218,7 @@ impl Shared {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes one capture to the spool, and returns its file. While writing
-    /// is stopped, nothing is written.
+    /// Writes one capture to the spool, and returns its file. It writes nothing while stopped.
     fn spool_copy(&self, key: &str, bytes: &[u8]) -> Option<PathBuf> {
         let written = (!self.disk.stopped()).then(|| self.spool.write(key, bytes));
         let (stored, evicted) = written.unwrap_or((Ok(None), 0));
@@ -284,9 +278,8 @@ impl Shared {
         }
     }
 
-    /// The worker is done with its item. A failed item goes to the spool,
-    /// unless a drain took it first. Returns false when a failed item was
-    /// dropped because the spool did not take it.
+    /// The worker is done with its item. A failed item goes to the spool, unless a drain took it
+    /// first. Returns false when a failed item was dropped because the spool did not take it.
     fn finish(&self, sent: bool) -> bool {
         let mut queue = self.lock();
         let Some(item) = queue.in_flight.take() else {
@@ -295,9 +288,7 @@ impl Shared {
         queue.bytes -= item.1.len();
         let mut kept = true;
         if sent {
-            if let Some(copy) = &item.2 {
-                let _ = std::fs::remove_file(copy);
-            }
+            let _ = item.2.as_ref().map(std::fs::remove_file);
             self.uploaded.fetch_add(1, Relaxed);
         } else {
             queue.spooling = true;
@@ -311,8 +302,7 @@ impl Shared {
     }
 }
 
-/// Marks the worker as gone when it ends, also by a panic, so a drain does
-/// not wait for it.
+/// Marks the worker as gone when it ends, also by a panic, so a drain does not wait for it.
 struct Alive<'a>(&'a Shared);
 
 impl Drop for Alive<'_> {
@@ -329,8 +319,7 @@ enum SinkState {
     #[default]
     Working,
     Failing(bool),
-    /// The sink took a capture after a failure. A new failure before the
-    /// spool is empty is the same outage.
+    /// The sink took a capture after a failure. A failure before the spool empties is one outage.
     Recovered(bool),
 }
 

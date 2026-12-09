@@ -63,8 +63,7 @@ impl Frame<'_> {
     }
 }
 
-/// A token above 255 bytes cannot come from an `OperationId`. Only the first
-/// `FRAME_SUBJECTS` subjects are kept.
+/// No `OperationId` gives a token above 255 bytes. Only the first `FRAME_SUBJECTS` subjects stay.
 pub(crate) fn write(out: &mut Vec<u8>, kind: Kind, token: &str, subjects: &[[u8; SUBJECT_BYTES]]) {
     let token = &token.as_bytes()[..token.len().min(u8::MAX.into())];
     let subjects = &subjects[..subjects.len().min(FRAME_SUBJECTS)];
@@ -130,8 +129,7 @@ pub(crate) fn generated_id(id: &str) -> bool {
         && parts.all(|part| numbered(part, 't') || numbered(part, 'j'))
 }
 
-/// A spawned task is replayed inside its parent, so no crash capture
-/// targets one.
+/// A spawned task is replayed inside its parent, so no crash capture targets one.
 pub(crate) fn is_task(token: &[u8]) -> bool {
     let last = token.rsplit(|b| *b == b'/').next().unwrap_or_default();
     let number = last.strip_prefix(b"t").unwrap_or_default();

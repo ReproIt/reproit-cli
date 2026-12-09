@@ -1,6 +1,5 @@
-//! Disk full: the journal has its blocks, so only the spool needs new space.
-//! When it cannot be written, the spool stops and says so once. `watch_disk`
-//! tries again every `DISK_RETRY` on its own thread.
+//! Disk full: the journal has its blocks, so only the spool needs new space. When it is not
+//! writable, the spool stops and warns once. `watch_disk` retries every `DISK_RETRY` on a thread.
 
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -25,8 +24,7 @@ pub fn retry_interval(setting: Option<&str>) -> Duration {
     given.filter(valid).unwrap_or(DISK_RETRY)
 }
 
-/// The directory that could not be written, and what comes back when it can
-/// be, while the spool is stopped.
+/// The directory that could not be written, and what comes back when it can, while the spool stops.
 #[derive(Default)]
 pub struct Disk(Mutex<Option<(PathBuf, &'static str)>>);
 
