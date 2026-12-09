@@ -11,6 +11,7 @@ use reproit_record::{Capture, Effect, Operation, OperationId, System};
 use serde_json::Value;
 
 use super::keys::UniqueKey;
+use super::stand_in::StandIns;
 use super::{Column, Schema, Table, clause_value, key_text, sql_of, unique_keys, verb, words};
 use crate::redact::is_masked;
 use crate::redact::sql::{Filter, filter};
@@ -44,11 +45,16 @@ impl Results {
     }
 
     /// True when `live` is the `nth` call with its key in its operation, a
-    /// `SELECT`, and gives the result that the recording holds there.
-    pub fn same_as_recorded(&self, live: &SeededCall, nth: usize) -> bool {
+    /// `SELECT`, and gives the result that the recording holds there. A
+    /// stand-in reads as its mask (decision 325).
+    pub fn same_as_recorded(&self, live: &SeededCall, nth: usize, stand_ins: &StandIns) -> bool {
         let key = (live.operation_id.to_string(), live.call.key());
-        let recorded = self.0.get(&key).and_then(|list| list.get(nth));
-        recorded.is_some_and(|recorded| *recorded == widthless(state_of(&live.result)))
+        let Some(recorded) = self.0.get(&key).and_then(|list| list.get(nth)) else {
+            return false;
+        };
+        let mut live = widthless(state_of(&live.result));
+        stand_ins.adopt(recorded, &mut live);
+        *recorded == live
     }
 
     /// True when the call at the place of `live` failed in the capture with a

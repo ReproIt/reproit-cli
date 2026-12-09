@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use reproit_record::{Call, Capture, Operation, System};
 use serde_json::{Map, Value, json};
 
+use crate::redact::is_masked;
+
 mod answer;
 mod incomplete;
 mod keys;
@@ -32,6 +34,7 @@ pub use outage::server_failure;
 pub use pending::{Holds, MYSQL_HELD, POSTGRES_HELD};
 pub use schema::{Column, SCHEMA_QUERY, Schema, Sequence, Table};
 use schema::{same_key, unique_keys};
+pub use stand_in::StandIns;
 
 /// What an answer gives for a read where seeded replay stopped (decisions
 /// 178 and 268).
@@ -106,6 +109,8 @@ pub struct Plan {
     absent: reach::Absent,
     places: BTreeMap<String, String>,
     system: System,
+    /// The stand-in of each mask in a typed column (decision 325).
+    pub stand_ins: StandIns,
 }
 
 impl Plan {
@@ -295,8 +300,14 @@ fn row_columns<'a>(origins: &'a [Value], row: &Value) -> BTreeMap<String, Map<St
 }
 
 /// A recorded value in the form Postgres reads from JSON. The Node.js SDK
-/// tags dates, bytes, and big integers (decision 82).
+/// tags dates, bytes, and big integers (decision 82). A rule masks the value
+/// inside a tag (a birth date), and such a value is its mask (decision 325).
 fn seed_value(value: &Value) -> Value {
+    let tagged = value.as_object().filter(|tag| tag.len() == 1);
+    let inner = tagged.and_then(|tag| tag.iter().find(|(name, _)| name.starts_with('$')));
+    if let Some((_, mask)) = inner.filter(|(_, v)| v.as_str().is_some_and(is_masked)) {
+        return mask.clone();
+    }
     if let Some(ms) = value.get("$date_ms").and_then(Value::as_i64) {
         return json!(iso_from_ms(ms));
     }

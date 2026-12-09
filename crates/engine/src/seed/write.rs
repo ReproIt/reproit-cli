@@ -7,7 +7,8 @@ use reproit_record::{System, limits::SEEDED_ROWS};
 use serde_json::{Map, Value, json};
 
 use super::keys::KeyIndex;
-use super::{Column, Plan, Read, Recorded, Schema, Table, mysql, reach, stand_in};
+use super::stand_in::{self, StandIns};
+use super::{Column, Plan, Read, Recorded, Schema, Table, mysql, reach};
 
 impl Recorded {
     /// The SQL and Redis commands that write the recorded state into a database with `schema`.
@@ -37,12 +38,19 @@ impl Recorded {
             return plan;
         }
         plan.redis = self.writes.concat();
+        let form = match self.system {
+            System::Mysql => mysql::form,
+            _ => stand_in::postgres_form,
+        };
+        match StandIns::fill(schema, &mut plan.seeded, &self.created, form) {
+            Ok(stand_ins) => plan.stand_ins = stand_ins,
+            Err(reason) => plan.incomplete = Some(reason),
+        }
         if self.system == System::Mysql {
             return mysql::with_script(plan, schema, &self.created);
         }
         plan.sql = String::from("BEGIN;\nSET LOCAL session_replication_role = replica;\n");
         plan.sql += &super::schema::widened(schema, table_ident);
-        plan.sql += &stand_in::retyped(schema, &plan.seeded, &self.created);
         let stand_ins = stand_in::unread(schema, &plan.seeded, stand_in::postgres_form);
         for (table, rows) in &plan.seeded {
             let (definition, target) = (&schema.tables[table], table_ident(table));
@@ -212,11 +220,11 @@ fn zero(column: &Column) -> Option<Value> {
     })
 }
 
-pub(super) fn ident(name: &str) -> String {
+fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-pub(super) fn table_ident(table: &str) -> String {
+fn table_ident(table: &str) -> String {
     table.split('.').map(ident).collect::<Vec<_>>().join(".")
 }
 

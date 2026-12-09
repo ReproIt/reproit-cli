@@ -121,7 +121,7 @@ fn bind(param: Param, query: Statement<'_>) -> Statement<'_> {
         Param::Int(value) => query.bind(value),
         Param::UInt(value) => query.bind(value),
         Param::Float(value) => query.bind(value),
-        Param::Text(value) => query.bind(value),
+        Param::Text(value) => query.bind(mode::seeded_text(value)),
         Param::Timestamp(value) => query.bind(value),
         Param::Uuid(value) => query.bind(value),
         Param::Json(value) => query.bind(sqlx::types::Json(value)),

@@ -7,7 +7,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::key_text;
-use super::stand_in::ForeignKey;
 
 /// The tables of the seeded database as one JSON array. The CLI runs it with
 /// `psql` after the app's startup has created the schema.
@@ -36,17 +35,7 @@ pub const SCHEMA_QUERY: &str = "SELECT coalesce(json_agg(json_build_object( \
  'sequences', (SELECT json_agg(json_build_object('column', a.attname, 'sequence', s.seq)) \
    FROM pg_attribute a, LATERAL (SELECT pg_get_serial_sequence( \
      quote_ident(n.nspname) || '.' || quote_ident(c.relname), a.attname) AS seq) s \
-   WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND s.seq IS NOT NULL), \
- 'foreign_keys', (SELECT json_agg(json_build_object('name', k.conname, \
-   'columns', (SELECT json_agg(a.attname ORDER BY array_position(k.conkey, a.attnum)) \
-     FROM pg_attribute a WHERE a.attrelid = k.conrelid AND a.attnum = ANY(k.conkey)), \
-   'references', (SELECT CASE WHEN rn.nspname = 'public' THEN r.relname \
-     ELSE rn.nspname || '.' || r.relname END FROM pg_class r \
-     JOIN pg_namespace rn ON rn.oid = r.relnamespace WHERE r.oid = k.confrelid), \
-   'referenced', (SELECT json_agg(a.attname ORDER BY array_position(k.confkey, a.attnum)) \
-     FROM pg_attribute a WHERE a.attrelid = k.confrelid AND a.attnum = ANY(k.confkey)), \
-   'definition', pg_get_constraintdef(k.oid))) \
-   FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'f'))), \
+   WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND s.seq IS NOT NULL))), \
  '[]') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
  WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
  AND n.nspname NOT LIKE 'pg_toast%'";
@@ -59,9 +48,6 @@ pub struct Table {
     /// Every unique key with plain columns, the primary key too.
     pub unique_keys: Option<Vec<Vec<String>>>,
     pub sequences: Option<Vec<Sequence>>,
-    /// The foreign keys of the table. Only Postgres gives them (decision 319).
-    #[serde(default)]
-    pub foreign_keys: Option<Vec<ForeignKey>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

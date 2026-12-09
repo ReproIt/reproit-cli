@@ -24,7 +24,7 @@ use reproit_engine::deadline::{ENV_SEEDED_HELD, Held};
 use reproit_engine::seed::{ENV_SEEDED_SERVED, Served};
 use reproit_engine::serve::{
     ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_MYSQL, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS,
-    ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError, is_ordered_state_call,
+    ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError, is_ordered_state_call, seeded_stand_in,
 };
 use reproit_record::limits::UPLOAD_DRAIN;
 use reproit_record::{Body, Call, ErrorIdentity, Input, OperationId, Outcome, System};
@@ -331,6 +331,16 @@ fn connect_replay() -> Runtime {
 /// The seeded servers, in a seeded replay only.
 pub(crate) fn seeded() -> Option<&'static Seeded> {
     SEEDED.get()
+}
+
+/// A text parameter as the seeded SQL server takes it: the stand-in of a
+/// mask in a typed column (decision 325), else the text as it is. The call
+/// keeps the mask, as the capture does.
+pub(crate) fn seeded_text(text: String) -> String {
+    let stand_in = seeded()
+        .and_then(|s| s.sql.as_ref())
+        .and_then(|_| seeded_stand_in(&text));
+    stand_in.unwrap_or(text)
 }
 
 /// True when a call runs live in this replay: a call of a system with a seed

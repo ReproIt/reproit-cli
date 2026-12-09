@@ -613,3 +613,237 @@ fn containers_start_only_the_stores_used() {
         assert!(left.is_empty(), "{suffix}: the container stayed");
     }
 }
+
+const M_CUSTOMER: &str = "redacted-11111111111111111111111111111111";
+const M_OTHER: &str = "redacted-22222222222222222222222222222222";
+const M_DATE: &str = "redacted-33333333333333333333333333333333";
+const M_ACCOUNT: &str = "redacted-44444444444444444444444444444444";
+const M_EMAIL: &str = "redacted-55555555555555555555555555555555@redacted.invalid";
+
+/// A capture whose target made these reads, each as (SQL, rows, table, columns).
+fn reads_capture(system: System, reads: &[(&str, Value, &str, &[&str])]) -> Capture {
+    let mut capture = capture();
+    let effects = reads
+        .iter()
+        .enumerate()
+        .map(|(seq, (sql, rows, table, names))| {
+            let origin = |name: &&str| json!({"name": name, "table": table, "column": name});
+            let origins: Vec<Value> = names.iter().map(origin).collect();
+            let system = system.to_string().to_ascii_lowercase();
+            json!({"seq": seq, "kind": "database", "call_key": "k", "end": "result",
+            "call": {"system": system, "sql": sql, "params": []},
+            "result": {"ok": {"rows": rows, "origins": origins}}})
+        });
+    capture.target.effects = serde_json::from_value(Value::Array(effects.collect())).unwrap();
+    capture
+}
+
+/// The SDK's view of the stand-in file that the seed writes.
+fn stand_in_of(plan: &Plan, mask: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stand-ins.json");
+    write_stand_ins(&path, &plan.stand_ins).unwrap();
+    let table = reproit_engine::serve::read_stand_ins(&path)
+        .unwrap()
+        .unwrap();
+    table
+        .get(mask)
+        .cloned()
+        .unwrap_or_else(|| panic!("no stand-in of {mask}"))
+}
+
+/// Starts the seeded server of `system` in a container, or `None` without Docker.
+fn sql_server(system: System) -> Option<Servers> {
+    let stores = Stores {
+        sql: Some(system),
+        redis: false,
+        mongodb: false,
+    };
+    match Servers::start(
+        &config::Seeded::default(),
+        stores,
+        &Recorded::default(),
+        true,
+    ) {
+        Ok(servers) => Some(servers),
+        Err(error) if error.to_string().contains("needs Docker") => None,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// Decision 325 on Postgres 17: a masked `uuid` key with a foreign key join,
+/// a masked `integer` key with a foreign key join, and a masked `date` seed
+/// as stand-ins of their types. The schema keeps its types and foreign keys,
+/// and the app's parameter, bound as its stand-in, passes a `$1::uuid` cast.
+/// Before, the seed made the `uuid` columns `text`, and the cast refused the
+/// mask with "invalid input syntax for type uuid".
+#[test]
+fn postgres_seeds_typed_stand_ins_that_keep_joins_and_casts() {
+    let Some(servers) = sql_server(System::Postgres) else {
+        eprintln!("skipped: no Docker or Podman");
+        return;
+    };
+    servers.sql(None, "CREATE DATABASE t;").unwrap();
+    let schema_sql = "CREATE TABLE customers (id uuid PRIMARY KEY, email text NOT NULL UNIQUE, \
+          born date); \
+        CREATE TABLE orders (id int PRIMARY KEY, \
+          customer_id uuid NOT NULL REFERENCES customers (id)); \
+        CREATE TABLE accounts (id int PRIMARY KEY, opened date NOT NULL); \
+        CREATE TABLE payments (id int PRIMARY KEY, \
+          account_id int NOT NULL REFERENCES accounts (id)); \
+        CREATE TABLE people (id int PRIMARY KEY, email text NOT NULL UNIQUE);";
+    servers.sql(Some("t"), schema_sql).unwrap();
+    let schema = Schema::parse(&servers.sql(Some("t"), SCHEMA_QUERY).unwrap()).unwrap();
+    let capture = reads_capture(
+        System::Postgres,
+        &[
+            (
+                "SELECT id, email, born FROM customers",
+                json!([
+                    [M_CUSTOMER, M_EMAIL, M_DATE],
+                    [M_OTHER, "b@example.com", null]
+                ]),
+                "customers",
+                &["id", "email", "born"],
+            ),
+            (
+                "SELECT id, customer_id FROM orders",
+                json!([[5, M_CUSTOMER], [6, M_OTHER]]),
+                "orders",
+                &["id", "customer_id"],
+            ),
+            (
+                "SELECT id, opened FROM accounts",
+                json!([[M_ACCOUNT, M_DATE], [1, "2020-01-02"]]),
+                "accounts",
+                &["id", "opened"],
+            ),
+            (
+                "SELECT id, account_id FROM payments",
+                json!([[7, M_ACCOUNT], [8, 1]]),
+                "payments",
+                &["id", "account_id"],
+            ),
+            // Decision 319: an unread unique column gets a stand-in per row.
+            (
+                "SELECT id FROM people",
+                json!([[1], [2]]),
+                "people",
+                &["id"],
+            ),
+        ],
+    );
+    let plan = Recorded::of(&capture).plan(&schema);
+    assert_eq!(plan.incomplete, None);
+    servers.sql(Some("t"), &plan.sql).unwrap();
+    let ask = |sql: &str| servers.sql(Some("t"), sql).unwrap().trim().to_owned();
+    let types = "SELECT string_agg(format_type(atttypid, atttypmod), ',' \
+        ORDER BY attname, attrelid::regclass::text) \
+        FROM pg_attribute WHERE attrelid IN ('customers'::regclass, 'orders'::regclass) \
+        AND attname IN ('id', 'customer_id', 'born');";
+    assert_eq!(ask(types), "date,uuid,uuid,integer");
+    assert_eq!(
+        ask("SELECT count(*) FROM pg_constraint WHERE contype = 'f';"),
+        "2"
+    );
+    let joined = "SELECT count(*) FROM orders o JOIN customers c ON c.id = o.customer_id;";
+    assert_eq!(ask(joined), "2");
+    let paid = "SELECT count(*) FROM payments p JOIN accounts a ON a.id = p.account_id;";
+    assert_eq!(ask(paid), "2");
+    // One original has one stand-in in two tables.
+    assert_eq!(
+        ask("SELECT count(*) FROM customers c JOIN accounts a ON a.opened = c.born;"),
+        "1"
+    );
+    assert_eq!(
+        ask("SELECT email FROM customers WHERE email LIKE '%@redacted.invalid';"),
+        M_EMAIL
+    );
+    let key = stand_in_of(&plan, M_CUSTOMER);
+    let cast = format!(
+        "PREPARE q(text) AS SELECT email FROM customers WHERE id = $1::uuid; EXECUTE q('{key}');"
+    );
+    assert_eq!(ask(&cast), M_EMAIL);
+    let account = stand_in_of(&plan, M_ACCOUNT);
+    let by_int = format!(
+        "PREPARE p(text) AS SELECT id FROM payments WHERE account_id = $1::int; \
+         EXECUTE p('{account}');"
+    );
+    assert_eq!(ask(&by_int), "7");
+    let people = "SELECT string_agg(email, ',' ORDER BY id) FROM people;";
+    assert_eq!(ask(people), "reproit-stand-in-1,reproit-stand-in-2");
+}
+
+/// Decision 325 on MySQL 8.4: a masked `INT` key with a foreign key join, a
+/// masked `DATE`, `DATETIME`, and `DECIMAL` seed as stand-ins of their
+/// types. MySQL refuses to change the type of a column that a foreign key
+/// uses, so nothing changes a type. Before, the seed stopped with "Incorrect
+/// integer value".
+#[test]
+fn mysql_seeds_typed_stand_ins_that_keep_joins() {
+    let Some(servers) = sql_server(System::Mysql) else {
+        eprintln!("skipped: no Docker or Podman");
+        return;
+    };
+    servers.sql(None, "CREATE DATABASE t;").unwrap();
+    let schema_sql = "CREATE TABLE accounts (id INT PRIMARY KEY, opened DATE NOT NULL, \
+          seen DATETIME, balance DECIMAL(10,2)); \
+        CREATE TABLE payments (id INT PRIMARY KEY AUTO_INCREMENT, account_id INT NOT NULL, \
+          FOREIGN KEY (account_id) REFERENCES accounts (id)); \
+        CREATE TABLE people (id INT PRIMARY KEY, email VARCHAR(80) NOT NULL UNIQUE);";
+    servers.sql(Some("t"), schema_sql).unwrap();
+    let schema_text = servers.sql(Some("t"), seed::MYSQL_SCHEMA_QUERY).unwrap();
+    let schema = Schema::parse(&schema_text).unwrap();
+    let capture = reads_capture(
+        System::Mysql,
+        &[
+            (
+                "SELECT id, opened, seen, balance FROM accounts",
+                json!([
+                    [M_ACCOUNT, M_DATE, M_OTHER, M_CUSTOMER],
+                    [1, "2020-01-02", "2020-01-02 03:04:05", "3.50"]
+                ]),
+                "accounts",
+                &["id", "opened", "seen", "balance"],
+            ),
+            (
+                "SELECT id, account_id FROM payments",
+                json!([[7, M_ACCOUNT], [8, 1]]),
+                "payments",
+                &["id", "account_id"],
+            ),
+            (
+                "SELECT id FROM people",
+                json!([[1], [2]]),
+                "people",
+                &["id"],
+            ),
+        ],
+    );
+    let plan = Recorded::of(&capture).plan(&schema);
+    assert_eq!(plan.incomplete, None);
+    servers.sql(Some("t"), &plan.sql).unwrap();
+    let ask = |sql: &str| servers.sql(Some("t"), sql).unwrap().trim().to_owned();
+    let types = "SELECT GROUP_CONCAT(DATA_TYPE ORDER BY COLUMN_NAME) FROM \
+        information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'accounts';";
+    assert_eq!(ask(types), "decimal,int,date,datetime");
+    let keys = "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS \
+        WHERE CONSTRAINT_SCHEMA = DATABASE();";
+    assert_eq!(ask(keys), "1");
+    let paid = "SELECT COUNT(*) FROM payments p JOIN accounts a ON a.id = p.account_id;";
+    assert_eq!(ask(paid), "2");
+    let account = stand_in_of(&plan, M_ACCOUNT);
+    let bound = format!(
+        "SET @a = '{account}'; PREPARE q FROM 'SELECT id FROM payments WHERE account_id = ?'; \
+         EXECUTE q USING @a;"
+    );
+    assert_eq!(ask(&bound), "7");
+    let opened = stand_in_of(&plan, M_DATE);
+    let dated = format!("SELECT COUNT(*) FROM accounts WHERE opened = '{opened}';");
+    assert_eq!(ask(&dated), "1");
+    // The next ID is past the seeded ones, as for any seeded key.
+    ask("INSERT INTO payments (account_id) VALUES (1);");
+    assert_eq!(ask("SELECT MAX(id) FROM payments;"), "9");
+    let people = "SELECT GROUP_CONCAT(email ORDER BY id) FROM people;";
+    assert_eq!(ask(people), "reproit-stand-in-1,reproit-stand-in-2");
+}

@@ -22,8 +22,8 @@ use axum::routing::get;
 use reproit::sqlx::{PgRow, Row};
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{
-    ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, ENV_SOCKET, ENV_TOKEN,
-    ReplayServer,
+    ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, ENV_SEEDED_STAND_INS,
+    ENV_SOCKET, ENV_TOKEN, ReplayServer,
 };
 use reproit_record::{Call, Capture, Input, Operation, OperationId, Replayability, decode_capture};
 use serde_json::{Value, json};
@@ -55,6 +55,9 @@ const MIGRATION: &str = "
     INSERT INTO owners VALUES (1, 'ada') ON CONFLICT DO NOTHING;
     INSERT INTO todos VALUES (1, 'write', 1), (2, 'test', 1) ON CONFLICT DO NOTHING;
     INSERT INTO audit.events VALUES (1, 'created') ON CONFLICT DO NOTHING;
+    CREATE TABLE IF NOT EXISTS tokens (token uuid PRIMARY KEY, note text NOT NULL);
+    INSERT INTO tokens VALUES ('00000000-0000-4000-8000-000000000001', 'reset')
+        ON CONFLICT DO NOTHING;
     DO $$ BEGIN CREATE TYPE mood AS ENUM ('happy');
         EXCEPTION WHEN duplicate_object THEN NULL; END $$;";
 
@@ -65,6 +68,10 @@ const MOOD_SQL: &str = "SELECT 'happy'::mood AS m";
 /// The `REPROIT_REDACT_KEY` of the recording app: record mode needs one
 /// (decision 222).
 const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
+
+/// A cast of a text parameter, which refuses a mask (decision 325).
+const TOKEN_SQL: &str = "SELECT note FROM tokens WHERE token = $1::uuid";
+const TOKEN_MASK: &str = "redacted-0123456789abcdef0123456789abcdef";
 
 const JOIN_SQL: &str =
     "SELECT t.id, t.title, o.id, o.name FROM todos t JOIN owners o ON o.id = t.owner ORDER BY t.id";
@@ -185,6 +192,20 @@ async fn join(axum::extract::State(state): axum::extract::State<State>) -> axum:
     axum::Json(json!([joined, events]))
 }
 
+async fn token(
+    axum::extract::State(state): axum::extract::State<State>,
+    axum::extract::Path(token): axum::extract::Path<String>,
+) -> String {
+    let row = reproit::sqlx::query(TOKEN_SQL)
+        .bind(token)
+        .fetch_one(&state.pool)
+        .await;
+    row.map_or_else(
+        |error| error.to_string(),
+        |row| row.get::<String, _>("note"),
+    )
+}
+
 async fn cache(axum::extract::State(mut state): axum::extract::State<State>) -> String {
     let mut set = reproit::redis::cmd("SET");
     set.arg("seeded:key").arg("v1");
@@ -233,6 +254,7 @@ fn app() {
             .route("/wait", get(wait))
             .route("/decode", get(decode))
             .route("/mood", get(mood))
+            .route("/token/{token}", get(token))
             .with_state(State { pool, redis })
             .layer(reproit::Layer::new());
         reproit::serve(common::listen().await, router)
@@ -569,6 +591,8 @@ fn record(dir: &Path, pg_port: u16, redis_port: u16) -> Vec<Capture> {
 fn seeded_replay(dir: &Path, list: &Capture, sockets: &Path, redis_socket: &Path) {
     let socket = dir.join("replay.sock");
     let server = ReplayServer::bind(&socket, "token".into(), Matcher::new(list)).unwrap();
+    // The CLI writes the stand-ins after the seed, so the app starts without them.
+    let stand_ins = dir.join("stand-ins.json");
     let mut app = spawn_app(
         dir,
         &[
@@ -578,6 +602,7 @@ fn seeded_replay(dir: &Path, list: &Capture, sockets: &Path, redis_socket: &Path
             (ENV_SEEDED_POSTGRES, sockets.display().to_string()),
             (ENV_SEEDED_DATABASE, "seeded".into()),
             (ENV_SEEDED_REDIS, redis_socket.display().to_string()),
+            (ENV_SEEDED_STAND_INS, stand_ins.display().to_string()),
         ],
     );
     let mut control = server.accept_control(Duration::from_secs(30)).unwrap();
@@ -598,6 +623,30 @@ fn seeded_replay(dir: &Path, list: &Capture, sockets: &Path, redis_socket: &Path
         &server,
         |call| matches!(call, Call::Database { sql, .. } if sql == MIGRATION),
     );
+
+    // Decision 325: the app binds the mask, and the seeded server gets its
+    // stand-in, so the cast takes it. The seeded call keeps the mask.
+    let stand_in = json!({ TOKEN_MASK: "00000000-0000-4000-8000-000000000001" });
+    std::fs::write(&stand_ins, stand_in.to_string()).unwrap();
+    let path = format!("/token/{TOKEN_MASK}");
+    let ran = control.run(
+        &operation(&list.target, "h899", &path),
+        Duration::from_secs(20),
+    );
+    let ran = ran.unwrap();
+    assert!(
+        body_text(&ran.outcome).contains("reset"),
+        "{:?}",
+        ran.outcome
+    );
+    let read = |call: &Call| matches!(call, Call::Database { sql, .. } if sql == TOKEN_SQL);
+    seeded_call(&server, read);
+    let calls = server.seeded_calls().calls;
+    let token = calls.iter().find(|c| read(&c.call)).map(|c| c.call.clone());
+    let Some(Call::Database { params, .. }) = token else {
+        panic!("no token read");
+    };
+    assert_eq!(params, vec![json!(TOKEN_MASK)]);
 
     let cache = operation(&list.target, "h900", "/cache");
     let ran = control.run(&cache, Duration::from_secs(20)).unwrap();

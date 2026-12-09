@@ -18,7 +18,7 @@ import { fits } from "../drift.ts";
 import type { Call } from "../engine.ts";
 import {
   bindCaller, current, currentMode, driverWork, effect, type Expired, HookError, markIncomplete, passThrough, poolCallback, quietly,
-  type SeededSql, seededSql, serverDeadline, sessionAfter, waitForPool,
+  type SeededSql, seededSql, seededValues, serverDeadline, sessionAfter, waitForPool,
 } from "../mode.ts";
 import { decodeValue, encodeValue, inColumnOrder } from "./pg.ts";
 import { owner } from "./redis.ts";
@@ -196,6 +196,22 @@ function withCallback(args: unknown[], statement: Statement, done: Callback): un
   return args.map((arg) => (arg === statement.callback ? done : arg));
 }
 
+/** The arguments with the values that the seeded server takes (decision
+ * 325). The statement keeps the app's values, so the call keeps the masks. */
+function seededArgs(args: unknown[], statement: Statement): unknown[] {
+  const values = seededValues(statement.values);
+  if (values === statement.values) return args;
+  if (statement.command) {
+    statement.command.values = values;
+    return args;
+  }
+  return args.map((arg, at) => {
+    if (at === 1 && arg !== undefined && typeof arg !== "function") return values;
+    if (at === 0 && arg && typeof arg === "object" && "values" in arg) return { ...arg, values };
+    return arg;
+  });
+}
+
 function statementCall(statement: Statement): Call {
   return { kind: "database", call: { system: "mysql", sql: statement.sql, params: encodeValue(paramsOf(statement.values)) } };
 }
@@ -241,7 +257,7 @@ function hookedCall(real: Method, execute: boolean): Method {
           if (error) reject(error);
           else resolve({ recorded: new Lazy(() => resultJson(rows, fields)), value: { rows, fields } });
         };
-        returned = real.apply(this, withCallback(args, statement, done));
+        returned = real.apply(this, withCallback(seededArgs(args, statement), statement, done));
       });
     const params = paramsOf(statement.values);
     const replayed = currentMode() === "replay";

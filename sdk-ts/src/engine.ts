@@ -28,6 +28,8 @@ interface Native {
   replayEffect(operation: string, seq: number, callJson: string): string;
   callSummary(callJson: string): string;
   runsSeeded(callJson: string): boolean;
+  /** The stand-in of a masked SQL parameter in seeded replay, or null. */
+  seededStandIn(text: string): string | null;
   servesAnswer(operation: string, callJson: string): boolean;
   sessionAfter(system: string, sql: string, sessionJson: string): string;
   sessionDeadline(system: string, sql: string, sessionJson: string): string | null;
@@ -161,6 +163,10 @@ const MASK = new RegExp(
     "|\\$2[abxy]?\\$[0-9]{2}\\$redacted[0-9a-fA-F]{13}\\.[0-9a-fA-F]{30}\\." +
     "|\\$argon2(?:id|i|d)\\$[a-z0-9=,$]{0,120}\\$redacted[A-Za-z0-9+/]{14}\\$[A-Za-z0-9+/]{43})$",
 );
+
+export function isMasked(text: string): boolean {
+  return MASK.test(text);
+}
 
 /** The engine's crypto digest (`redact::crypto_digest`): a mask is its own
  * digest, anything else is `sha256:<hex>`. Computed here, because it runs for
