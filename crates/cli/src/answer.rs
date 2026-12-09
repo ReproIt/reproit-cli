@@ -88,7 +88,8 @@ impl Stop {
         let rows = &found["ok"][format!("{noun}s")];
         let count = rows.as_array().map_or(0, Vec::len);
         let (plural, verb) = [("s", "match"), ("", "matches")][usize::from(count == 1)];
-        let dir = root.join(".reproit/answers").join(id);
+        // Each part joined alone, so the printed path has one separator on Windows.
+        let dir = root.join(".reproit").join("answers").join(id);
         let file = dir.join(format!("{}.json", self.call_key));
         std::fs::create_dir_all(&dir).map_err(|e| CliError::io(dir.display(), &e))?;
         crate::commands::init::write(&file, &found.to_string())?;

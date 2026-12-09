@@ -17,6 +17,7 @@ import { localConfig, localSink, readCapture, readJournal } from "./keys.ts";
 import { appPort } from "./port.ts";
 import { type DirScope, killApp, projectWithApp, tempDir } from "./project.ts";
 import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
+import { shellQuoted, shellWords } from "./shell.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
@@ -808,14 +809,14 @@ void test("a read by a unique column is proven, and a read by another column tak
     const stop = stopped.stopped_at;
     const file = join(dir, ".reproit", "answers", plain, `${stop?.call_key ?? ""}.json`);
     assert.ok(stop?.command, JSON.stringify(stopped));
-    assert.ok(stop.command.endsWith(` --answer ${stop.call_key} ${file}`), stop.command);
+    assert.ok(stop.command.endsWith(` --answer ${stop.call_key} ${shellQuoted(file)}`), stop.command);
     assert.match(stop.answer, /holds 1 row of signup_plain: the row that the capture saw and that matches this read\. Production may have had more/);
     const answer = JSON.parse(readFileSync(file, "utf8")) as { ok: { rows: { email: string }[] } };
     assert.equal(answer.ok.rows.length, 1, JSON.stringify(answer));
     assert.match(answer.ok.rows[0]?.email ?? "", /^redacted-[0-9a-f]+@redacted\.invalid$/);
     const printed = run("fix", plain);
     assert.ok(printed.out.includes(`answer it: ${stop.command}`), printed.out);
-    const fixed = run(...stop.command.split(" ").slice(1));
+    const fixed = run(...shellWords(stop.command).slice(1));
     assert.match(fixed.out, /fixed \(seeded, 1 answered call/, fixed.out);
     const kept = run("keep", plain, "--answer", stop.call_key, file);
     assert.equal(kept.status, 0, kept.out);

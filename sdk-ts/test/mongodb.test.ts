@@ -27,6 +27,7 @@ import { localSink, readCapture } from "./keys.ts";
 import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 import { MONGO_RS_SKIP, serversMissing, startMongoReplicaSet, startServer, type TestServer } from "./servers.ts";
+import { shellQuoted, shellWords } from "./shell.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
@@ -394,12 +395,12 @@ void test("mongodb: a read by a unique index is proven, and another read takes t
     const stop = stopped.stopped_at;
     const file = join(dir, ".reproit", "answers", plain, `${stop?.call_key ?? ""}.json`);
     assert.ok(stop?.command, JSON.stringify(stopped));
-    assert.ok(stop.command.endsWith(` --answer ${stop.call_key} ${file}`), stop.command);
+    assert.ok(stop.command.endsWith(` --answer ${stop.call_key} ${shellQuoted(file)}`), stop.command);
     assert.match(stop.answer, /holds 1 document of \S*signup\.signup_plain: the document that the capture saw and that matches this read\. Production may have had more/);
     const answer = JSON.parse(readFileSync(file, "utf8")) as { ok: { documents: { email: string }[] } };
     assert.equal(answer.ok.documents.length, 1, JSON.stringify(answer));
     assert.match(answer.ok.documents[0]?.email ?? "", /^redacted-[0-9a-f]+@redacted\.invalid$/);
-    const fixed = run(...stop.command.split(" ").slice(1));
+    const fixed = run(...shellWords(stop.command).slice(1));
     assert.match(fixed.out, /fixed \(seeded, 1 answered call/, fixed.out);
     const kept = run("keep", plain, "--answer", stop.call_key, file);
     assert.equal(kept.status, 0, kept.out);
