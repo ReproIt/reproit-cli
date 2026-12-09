@@ -104,17 +104,22 @@ where
     if !mode::guarded(|| recorder.sample(&name)).unwrap_or(true) {
         return not_sampled(inner, Request::from_parts(parts, body), name, recorder).await;
     }
-    let (stored, body) = buffer_request(body, content_type(&parts.headers)).await;
+    // The begin record comes before the body is read, so a kill while the
+    // body arrives still finds the operation (decision 327).
     let context = OpContext::new(mode::next_http_id(), name.clone(), true);
-    let input = Input::Http {
+    let input = |body| Input::Http {
         method: parts.method.to_string(),
         path: path_and_query(&parts.uri),
         headers: header_pairs(&parts.headers),
-        body: stored,
+        body,
     };
-    mode::guarded(|| recorder.begin(context.id.clone(), name, None, input));
-    let request = Request::from_parts(parts, body);
+    mode::guarded(|| recorder.begin(context.id.clone(), name, None, input(Body::Empty)));
     let mut cancel = Cancel(Some((recorder, Arc::clone(&context))));
+    let (stored, body) = buffer_request(body, content_type(&parts.headers)).await;
+    if stored != Body::Empty {
+        mode::guarded(|| recorder.input(&context.id, input(stored)));
+    }
+    let request = Request::from_parts(parts, body);
     let call = AssertUnwindSafe(inner.oneshot(request)).catch_unwind();
     let (result, outcome) = match OPERATION.scope(Arc::clone(&context), call).await {
         Ok(Ok(response)) => {

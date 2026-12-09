@@ -336,6 +336,34 @@ impl Recorder {
         }
     }
 
+    /// The request with its body, which the SDK reads after the begin record,
+    /// so a kill while the body arrives still finds the operation (decision
+    /// 327). The record has no headers: the reader keeps those of the begin.
+    pub fn input(&self, id: &OperationId, input: Input) {
+        let state = self.state.lock().ok();
+        let Some(name) = state.and_then(|s| Some(s.open.get(id)?.name.clone())) else {
+            return;
+        };
+        self.journal_write(|| {
+            let mut value = serde_json::to_value(&input).unwrap_or_default();
+            if let Some(headers) = value.pointer_mut("/input/headers") {
+                *headers = Value::Array(vec![]);
+            }
+            JournalRecord::Input {
+                id: id.clone(),
+                name,
+                input: value,
+            }
+        });
+        if let Some(reason) = body_reason(&input) {
+            self.mark_incomplete(id, &reason);
+        }
+        let mut state = self.state.lock();
+        if let Some(open) = state.as_mut().ok().and_then(|s| s.open.get_mut(id)) {
+            open.input = Some(input);
+        }
+    }
+
     pub fn effect(&self, operation: &OperationId, call: Call, result: Value) {
         self.inject(Fault::Effect);
         // Serialized and redacted before the lock, so concurrent requests do not wait on it.

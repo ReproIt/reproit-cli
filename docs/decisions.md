@@ -9693,3 +9693,73 @@ for each.
       with no stand-in form (a Postgres `time`) still refuses a mask, and a
       number stand-in in an outbound call does not match the recorded
       mask.
+
+327. **A capture is on disk once it is made, and a request is in the journal
+    once it arrives.** Trial 51 (Axum, sqlx, MySQL, Redis) lost two
+    captures. An OOM kill under 100 concurrent 200 KB requests at a 32 MiB
+    limit gave "no operation was in flight". A sink outage and a SIGKILL
+    soon after a failure gave no capture after the sink returned. Trial 41
+    took the crash limit in an OOM restart loop as a possible loss.
+    - **Repeats** (strix, Docker, the trial 51 app built against this
+      source, MinIO from the local image). Twenty requests that sent half
+      of their body, then `docker kill -s KILL`: the next start printed
+      "no operation was in flight". The OOM load at 32 MiB with slow
+      bodies: one operation in flight of 150 requests. MinIO stopped, one
+      502, then SIGKILL after 0, 0, and 6 seconds: the spool was empty,
+      and no capture came after MinIO returned. After 20 seconds the
+      capture was in the spool. An OOM kill with MinIO down, then a second
+      SIGKILL 3 s after the restart that queued the crash capture: no new
+      capture after MinIO returned. The crash limit itself held back only
+      the other operations of a group that already had its capture.
+    - **Fault 1, the journal model.** The Rust layer read the whole request
+      body before it wrote the begin record. A kill while bodies arrived
+      found no operation. The Node.js SDK already begins when the request
+      arrives (trial 12). Rule: an HTTP operation begins when the head of
+      its request arrives. The Rust layer now writes the begin record with
+      the headers and no body, reads the body, then writes an input record
+      with the body and no headers (`Recorder::input`), as the Node.js SDK
+      does. A crash capture of a request that declared a body and has none
+      in the journal is `incomplete`: "the process ended before the request
+      body was read". Replay cannot send that body.
+    - **Fault 2, the upload model.** A capture waited in the upload queue
+      in memory. It went to the spool only after 4 failed attempts, which
+      take more than 13 s when the sink host does not answer. The crash
+      captures of the next start also waited in memory after the start
+      deleted the journal. Rule: each capture goes to the spool first. The
+      queue sends it and then deletes the spool file. A failed upload
+      leaves the file, so the failure path writes nothing more. A full
+      queue now leaves the capture in the spool instead of dropping it.
+      Only when the spool cannot take a file (a full disk) does a capture
+      wait in memory alone, as before. The spool retry skips the files of
+      captures in this process's queue, so this process sends each capture
+      once. Another process that shares the spool can send a queued
+      capture a second time to the same key, which does no harm.
+    - **Trial 41.** No capture was lost there. The limit holds back the
+      other crashes of a group in the same minute. With fault 2 fixed, the
+      admitted capture of a restart loop is on disk before the journal is
+      deleted, so each group keeps one capture. The limit stays.
+    - **After the fix**, the same repeats: the half-body kill gives "1
+      crash capture", the OOM load counts all 150 operations in flight
+      (each with a `memory_pressure` capture), the outage kill after 0 s
+      leaves one spool file that uploads when MinIO returns (twice), and
+      the restart loop adds the crash capture to MinIO.
+    - **Rejected.** Writing the begin record twice, once with the body: the
+      reader would drop the effects between the two. Durable submits only
+      while the sink is known to be down: the first capture of an outage
+      is the one that trial 51 lost.
+    - **Tests.** `crates/sdk/tests/crash_loss.rs` runs the app as a child
+      process: a SIGKILL while a request body arrives gives an incomplete
+      crash capture of `POST /echo`, and a SIGKILL right after a 500 with
+      the sink down leaves one spool file that the next start uploads.
+      Both fail on the old code. The uploader tests check that a queued
+      capture is in the spool when `submit` returns and that another
+      uploader sends it, that a successful upload deletes the spool file,
+      and that a capture above the queue bound waits in the spool. In
+      `sdk-ts/test/outage.test.ts`, a SIGKILL after a 500 with the sink
+      down leaves one spool file, and the outage test now lets its sink
+      fail 8 uploads, because a capture in the spool is no longer one that
+      failed.
+    - **Open.** A kill can still lose a capture in three short windows,
+      listed in the backlog: the Node.js encode after the response, the
+      wait for overlapping operations, and a spool claim of a killed
+      process, which waits 10 minutes.

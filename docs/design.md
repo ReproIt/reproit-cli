@@ -963,8 +963,16 @@ systemd or Docker.
   secret words, in any case, and is parsed only on a hit or with personal
   data. Personal data that is all known secrets, outside SQL text, is
   replaced in the bytes with no parse (decision 246). Only environment and
-  crypto records are always parsed (decision 209). The Node.js SDK journals the request headers once, in the begin
-  record. The body record has none, and the reader keeps those of the begin.
+  crypto records are always parsed (decision 209).
+- An HTTP operation begins when the head of its request arrives, before the
+  SDK reads the body. Each SDK journals the begin record with the headers,
+  then a record with the body when it has the body. The body record has no
+  headers, and the reader keeps those of the begin. So a kill while bodies
+  arrive, as in an out-of-memory kill under many large requests, still
+  finds each request. A request that declared a body (`content-length`
+  above 0, or `transfer-encoding`) and has none in the journal gives a crash
+  capture that is `incomplete` with the reason `the process ended before
+  the request body was read` (decision 327).
 - A fatal error that the process still sees (a Node.js uncaught exception, a
   Rust panic) writes its error identity to the journal before exit.
 - Location: `REPROIT_JOURNAL_DIR`, default `.reproit/journal/`. Files are
@@ -1011,6 +1019,10 @@ systemd or Docker.
 - An effect record after the end record of its operation stays in that
   operation, as in a capture of the live process. Fastify and pino-http log
   a line after the response, and the line reads the clock (decision 255).
+- The crash limit admits one capture per crash group per minute, and holds
+  back the others of the group. The admitted capture is in the spool before
+  the journal is deleted, so a restart loop never leaves a group with no
+  capture (decision 327).
 - This needs the journal directory to survive the restart: a VM, systemd, a
   Docker restart, or a Kubernetes `emptyDir` volume. The README says so.
 - The next start cannot open the old process's journal key. It uploads a
@@ -1036,11 +1048,15 @@ systemd or Docker.
 
 ### Spool and shutdown
 
-- A capture that fails to upload after its retries goes to a bounded spool
-  in the journal directory, shared by the processes that use the directory.
-  The SDK retries the spool at start, after each upload that works, and
-  every 30 seconds. When the spool is full, the oldest capture is deleted
-  and counted.
+- Each capture goes to a bounded spool in the journal directory first,
+  shared by the processes that use the directory. Then the upload queue
+  sends it and deletes its spool file. So a kill after the SDK made a
+  capture never loses it, also during a sink outage (decision 327). A
+  capture that fails to upload after its retries stays in the spool. A
+  capture that the full queue cannot take waits only in the spool. The SDK
+  retries the spool at start, after each upload that works, and every 30
+  seconds. When the spool is full, the oldest capture is deleted and
+  counted.
 - The SDK logs one warning for each sink outage, one line when it sends
   spooled captures, and one warning when it deletes from a full spool.
 - On `SIGTERM`, the SDK stops new uploads and drains the queue for at most 5
@@ -1052,10 +1068,10 @@ systemd or Docker.
 ### Disk full
 
 The journal has all its blocks when it is made, so a full disk does not
-stop it, and crash captures still work. Captures upload straight to the
-sink from memory. Only the spool needs new space. When it cannot take a
-file, the spool stops, the SDK logs one warning, and the app continues. A
-capture whose upload fails is then dropped and counted. The SDK probes the
+stop it, and crash captures still work. Only the spool needs new space.
+When it cannot take a file, the spool stops, the SDK logs one warning, and
+the app continues. Captures then upload straight to the sink from memory,
+and a capture whose upload fails is dropped and counted. The SDK probes the
 spool every 30 seconds with a 64 KiB file, so it sees a full disk before a
 failed upload needs the spool (decision 267). The spool resumes when a probe
 works (decision 290). A journal that cannot be made at start stops crash
@@ -2474,10 +2490,7 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   - A seeded query fix in Postgres stopped as `incomplete`, and the
     printed no-row answer did not help, because replay did not stop at
     that call again (trial 48).
-  - An OOM kill gave no crash capture ("no operation in flight") in one
-    trial (51), and in another the OOM capture stopped before an
-    outbound call (52). A sink outage followed by SIGKILL lost the
-    capture (51).
+  - An OOM capture stopped before an outbound call (trial 52).
   - A crash during a MongoDB lock wait could not hold the pending
     `abortTransaction`, so the fix could not be kept (trial 52).
   - The Node.js init output names the import but not the Fastify
@@ -2529,8 +2542,7 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
     passes, so a green check does not prove every masked response value
     (trial 38).
   - OOM crash captures replayed to an unrecorded outbound HTTP call and
-    could not be kept. Repeated OOM restarts reach the limit of one crash
-    capture per crash group per minute (trial 41).
+    could not be kept (trial 41).
   - `init --check` prints the lifecycle rule for an S3 sink but does not
     apply it on MinIO (trial 41).
   - When the disk and the sink both fail, captures are dropped and
@@ -2539,6 +2551,14 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   - Express with MongoDB at 20 workers: record mode had 38% lower
     throughput and 57% higher p95 (trial 41). The Node.js CPU gate covers
     CPU per request, not throughput at saturation.
+- Open limits of decision 327, crash captures that a kill can still lose:
+  - The Node.js SDK encodes a capture after the response, so a kill in the
+    few milliseconds between the two loses it.
+  - A capture that waits for overlapping operations (`CAPTURE_WAIT`, at
+    most 5 s) is only in memory until the wait ends.
+  - A spool file that a killed process claimed waits 10 minutes before
+    another process sends it, because a container gives each process the
+    same PID.
 - The `seed mongodb` adapter group is at 1,115 of 1,000 lines after
   decision 311. The release size pass brings it under (decision 312).
 - `examples/crash.sh` on a Linux host with SELinux: the bind mounts need

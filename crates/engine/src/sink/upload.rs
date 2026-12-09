@@ -4,7 +4,7 @@
 mod spool;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -61,8 +61,9 @@ struct Queue {
     worker_gone: bool,
 }
 
-/// The key line (the store key, then the subjects), and the sealed capture.
-type Item = (String, Vec<u8>);
+/// The key line (the store key, then the subjects), the sealed capture, and
+/// its file in the spool.
+type Item = (String, Vec<u8>, Option<PathBuf>);
 
 #[derive(Default, serde::Deserialize)]
 struct Subjects {
@@ -107,10 +108,13 @@ impl Uploader {
         Uploader(shared)
     }
 
-    /// Queues one capture. Returns false when it was dropped. After a drain
-    /// started, or with `durable`, the capture goes to the spool at once: it
-    /// is on disk when this returns true, and a kill of the process does not
-    /// lose it. The worker then sends it from the spool.
+    /// Queues one capture. Returns false when it was dropped. Each capture
+    /// goes to the spool first, so a kill of the process does not lose it
+    /// (decision 327). The queue sends it at once and then deletes the spool
+    /// file. After a drain started, with a full queue, or with `durable`, the
+    /// capture waits only in the spool, and the worker sends it from there.
+    /// Without the spool (a full disk), only the queue holds it, and
+    /// `durable` drops it.
     pub fn submit(&self, key: String, bytes: &[u8], durable: bool) -> bool {
         let shared = &self.0;
         let Some(Ok(sealed)) = shared.seal.as_ref().map(|seal| seal.seal(bytes)) else {
@@ -122,24 +126,23 @@ impl Uploader {
         let hex = |s: &String| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
         let subjects = parsed.subjects.into_iter().filter(hex);
         let line = std::iter::once(key).chain(subjects);
-        let item = Arc::new((line.collect::<Vec<_>>().join(" "), sealed));
+        let line = line.collect::<Vec<_>>().join(" ");
+        // Under the lock, so the spool retry of the worker never takes the
+        // file of a capture that the queue sends.
         let mut queue = shared.lock();
-        if queue.phase != Phase::Open || durable {
-            drop(queue);
-            let stored = shared.spool_item(&item);
+        let copy = shared.spool_copy(&line, &sealed);
+        let size = sealed.len();
+        let full = queue.items.len() >= UPLOAD_CAPTURES || queue.bytes + size > UPLOAD_BYTES;
+        if queue.phase != Phase::Open || durable || full {
+            let stored = shared.count(copy.is_some());
             shared.retry_spool.fetch_or(stored, Relaxed);
             // The lock orders the flag before the worker's next wait.
-            drop(shared.lock());
+            drop(queue);
             shared.changed.notify_all();
             return stored;
         }
-        let size = item.1.len();
-        if queue.items.len() >= UPLOAD_CAPTURES || queue.bytes + size > UPLOAD_BYTES {
-            shared.dropped.fetch_add(1, Relaxed);
-            return false;
-        }
         queue.bytes += size;
-        queue.items.push_back(item);
+        queue.items.push_back(Arc::new((line, sealed, copy)));
         shared.changed.notify_all();
         true
     }
@@ -224,23 +227,41 @@ impl Shared {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// While writing is stopped, the capture is dropped without a write.
-    fn spool_item(&self, (key, bytes): &Item) -> bool {
+    /// Writes one capture to the spool, and returns its file. While writing
+    /// is stopped, nothing is written.
+    fn spool_copy(&self, key: &str, bytes: &[u8]) -> Option<PathBuf> {
         let written = (!self.disk.stopped()).then(|| self.spool.write(key, bytes));
-        let (stored, evicted) = written.unwrap_or((Ok(false), 0));
-        let full = evicted > 0 || matches!(stored, Ok(false)) && !self.disk.stopped();
+        let (stored, evicted) = written.unwrap_or((Ok(None), 0));
+        let full = evicted > 0 || matches!(stored, Ok(None)) && !self.disk.stopped();
         if full && !self.spool_full.swap(true, Relaxed) {
             let (dir, mib) = (self.spool.dir().display(), SPOOL_BYTES >> 20);
             eprintln!("reproit: the spool in {dir} is full ({mib} MiB): captures are dropped");
         }
-        let stored = stored.unwrap_or_else(|error| {
-            self.disk.stop("spool", self.spool.dir(), &error);
-            false
-        });
         self.dropped.fetch_add(evicted, Relaxed);
+        stored.unwrap_or_else(|error| {
+            self.disk.stop("spool", self.spool.dir(), &error);
+            None
+        })
+    }
+
+    /// Keeps a queued capture in the spool. One with a spool file is there
+    /// already, or another process sends it from there.
+    fn spool_item(&self, (key, bytes, copy): &Item) -> bool {
+        self.count(copy.is_some() || self.spool_copy(key, bytes).is_some())
+    }
+
+    /// Counts a capture that the spool keeps, or else a dropped one.
+    fn count(&self, stored: bool) -> bool {
         let counter = if stored { &self.spooled } else { &self.dropped };
         counter.fetch_add(1, Relaxed);
         stored
+    }
+
+    /// The spool file of a capture in the queue, which the queue sends.
+    fn queued(&self, path: &Path) -> bool {
+        let queue = self.lock();
+        let mut items = queue.items.iter().chain(&queue.in_flight);
+        items.any(|item| item.2.as_deref() == Some(path))
     }
 
     fn next(&self, spool_due: Instant) -> Next {
@@ -278,6 +299,9 @@ impl Shared {
         queue.bytes -= item.1.len();
         let mut kept = true;
         if sent {
+            if let Some(copy) = &item.2 {
+                let _ = std::fs::remove_file(copy);
+            }
             self.uploaded.fetch_add(1, Relaxed);
         } else {
             queue.spooling = true;
@@ -388,7 +412,7 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
                 }
             }
             Next::RetrySpool => {
-                let Some(claim) = shared.spool.claim() else {
+                let Some(claim) = shared.spool.claim(|path| shared.queued(path)) else {
                     let ended = outage.spool_empty();
                     shared.spool_full.fetch_and(ended.is_none(), Relaxed);
                     log(ended);
@@ -618,7 +642,7 @@ mod tests {
             ..Shared::default()
         };
         let in_flight = |shared: &Shared| {
-            let item = Arc::new(("captures/a.json".to_owned(), b"{}".to_vec()));
+            let item = Arc::new(("captures/a.json".to_owned(), b"{}".to_vec(), None));
             let mut queue = shared.lock();
             queue.bytes += item.1.len();
             queue.in_flight = Some(item);
@@ -666,34 +690,48 @@ mod tests {
     fn uploader_writes_and_counts() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Local(dir.path().to_path_buf());
-        let uploader = Uploader::start(
-            store,
-            dir.path().join("spool"),
-            SPOOL_RETRY,
-            false,
-            Some(keys().0.clone()),
-        );
+        let spool = dir.path().join("spool");
+        let seal = Some(keys().0.clone());
+        let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, false, seal);
         assert!(uploader.submit("captures/b.json".into(), b"{}", false));
         assert!(wait_until(Duration::from_secs(2), || uploader.uploaded() == 1));
         assert!(dir.path().join("captures/b.json").exists());
+        assert_eq!(files(&spool), 0, "the upload deletes the spool file");
     }
 
     #[test]
-    fn uploader_drops_above_byte_limit() {
+    fn a_queued_capture_is_in_the_spool_before_its_upload_ends() {
+        // Trial 51: the sink was down, and a kill while the queue retried
+        // the upload lost the capture (decision 327). The injected fault
+        // ends the worker before its upload, as a kill does.
+        let dir = tempfile::tempdir().unwrap();
+        let (root, spool) = (dir.path().join("sink"), dir.path().join("spool"));
+        let seal = Some(keys().0.clone());
+        let store = || Store::Local(root.clone());
+        let killed = Uploader::start(store(), spool.clone(), SPOOL_RETRY, true, seal.clone());
+        assert!(killed.submit("captures/a.json".into(), b"{}", false));
+        assert_eq!(files(&spool), 1, "on disk when submit returns");
+        assert_eq!((killed.uploaded(), killed.spooled()), (0, 0));
+        let next = Uploader::start(store(), spool.clone(), SPOOL_RETRY, false, seal);
+        assert!(wait_until(Duration::from_secs(5), || next.uploaded() == 1));
+        assert!(root.join("captures/a.json").is_file());
+        assert_eq!(files(&spool), 0);
+    }
+
+    #[test]
+    fn a_capture_above_the_queue_bound_waits_in_the_spool() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Local(dir.path().to_path_buf());
-        let uploader = Uploader::start(
-            store,
-            dir.path().join("spool"),
-            SPOOL_RETRY,
-            false,
-            Some(keys().0.clone()),
-        );
-        assert!(!uploader.submit(
-            "captures/big.json".into(),
-            &vec![0; UPLOAD_BYTES + 1],
-            false
-        ));
+        let seal = Some(keys().0.clone());
+        let uploader = Uploader::start(store, dir.path().join("spool"), SPOOL_RETRY, false, seal);
+        let big = vec![0; UPLOAD_BYTES + 1];
+        assert!(uploader.submit("captures/big.json".into(), &big, false));
+        assert_eq!((uploader.spooled(), uploader.dropped()), (1, 0));
+        assert!(wait_until(Duration::from_secs(5), || uploader.uploaded() == 1));
+        // With no spool, only the queue can hold it, and it is too large.
+        let error = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        uploader.0.disk.stop("spool", dir.path(), &error);
+        assert!(!uploader.submit("captures/big2.json".into(), &big, false));
         assert_eq!(uploader.dropped(), 1);
     }
 
@@ -847,6 +885,7 @@ mod tests {
                     .write(&format!("captures/{index}.json"), b"{}")
                     .0
                     .unwrap()
+                    .is_some()
             );
         }
         let writing = writing.elapsed();
