@@ -48,9 +48,7 @@ static STAND_INS: OnceLock<HashMap<String, String>> = OnceLock::new();
 /// seed: a read before it finds nothing, and the first read after it keeps the file. A
 /// file that is not valid keeps no stand-in and says so once: the query fails as with the mask.
 pub fn seeded_stand_in(text: &str) -> Option<String> {
-    if !crate::redact::is_masked(text) {
-        return None;
-    }
+    crate::redact::is_masked(text).then_some(())?;
     if STAND_INS.get().is_none() {
         let path = std::env::var_os(ENV_SEEDED_STAND_INS)?;
         let table = read_stand_ins(Path::new(&path)).unwrap_or_else(|error| {
@@ -64,13 +62,12 @@ pub fn seeded_stand_in(text: &str) -> Option<String> {
 
 /// The stand-in file at `path`, or `None` when it is not there yet.
 pub fn read_stand_ins(path: &Path) -> Result<Option<HashMap<String, String>>, String> {
-    let file = match std::fs::File::open(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        file => file.map_err(|e| e.to_string())?,
-    };
     let mut bytes = Vec::new();
-    let read = file.take(STAND_INS_MAX_BYTES + 1).read_to_end(&mut bytes);
-    read.map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(path);
+    match file.and_then(|file| file.take(STAND_INS_MAX_BYTES + 1).read_to_end(&mut bytes)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        read => read.map_err(|e| e.to_string())?,
+    };
     if bytes.len() as u64 > STAND_INS_MAX_BYTES {
         return Err(format!("it has more than {STAND_INS_MAX_BYTES} bytes"));
     }
@@ -214,6 +211,7 @@ pub struct ReplayServer {
     controls: Receiver<UnixStream>,
 }
 
+#[derive(Default)]
 struct Shared {
     token: String,
     matcher: Mutex<Matcher>,
@@ -343,12 +341,7 @@ impl ReplayServer {
         let shared = Arc::new(Shared {
             token,
             matcher: Mutex::new(matcher),
-            divergences: Mutex::default(),
-            seeded: Mutex::default(),
-            order: Mutex::default(),
-            turned: Condvar::new(),
-            forward: OnceLock::new(),
-            fault: Fault::default(),
+            ..Shared::default()
         });
         let (sender, controls) = channel();
         let accept_shared = Arc::clone(&shared);
@@ -442,9 +435,8 @@ fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, controls: &Sender<
             continue;
         };
         if token != shared.token {
-            let name = store.map(Store::name);
-            let wrong = name.map(|name| format!("a seeded {name} stream had a wrong token"));
-            wrong.into_iter().for_each(|text| shared.fault.record(text));
+            let wrong = store.map(|s| format!("a seeded {} stream had a wrong token", s.name()));
+            _ = wrong.map(|text| shared.fault.record(text));
             continue;
         }
         let running = match (channel, store) {
@@ -455,12 +447,11 @@ fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, controls: &Sender<
                 thread.spawn(move || serve_effects(stream, &shared)).is_ok()
             }
             (Channel::Seeded, Some(store)) => {
+                let name = store.name();
+                let none = || format!("the app opened a seeded {name} stream, but no store runs");
                 match shared.forward.get() {
                     Some(forward) => forward(store, stream, &shared.fault),
-                    None => shared.fault.record(format!(
-                        "the app opened a seeded {} stream, but no store runs",
-                        store.name()
-                    )),
+                    None => shared.fault.record(none()),
                 }
                 true
             }
@@ -513,23 +504,18 @@ fn answer(shared: &Shared, id: u64, operation: &OperationId, call: &Call) -> Cli
         Err(reason) => reason,
     };
     if !ended && let Ok(mut divergences) = shared.divergences.lock() {
-        divergences.count += 1;
-        divergences.at_state |= call.statement().is_some();
+        let d = &mut *divergences;
+        d.count += 1;
+        d.at_state |= call.statement().is_some();
         let divergence = Divergence::at(reason.clone(), operation, call, None);
-        let of = |d: &Divergence| {
-            d.unrecorded
-                .as_ref()
-                .is_some_and(|u| u.operation == *operation)
-        };
-        if !divergences.firsts.iter().any(of) {
-            divergences.firsts_cut |= divergences.firsts.len() >= KEPT_OPERATIONS;
-            if !divergences.firsts_cut {
-                divergences.firsts.push(divergence.clone());
-            }
+        let mine = |u: &Unrecorded| u.operation == *operation;
+        let of = |first: &Divergence| first.unrecorded.as_ref().is_some_and(mine);
+        if !d.firsts.iter().any(of) {
+            d.firsts_cut |= d.firsts.len() >= KEPT_OPERATIONS;
+            d.firsts.extend((!d.firsts_cut).then(|| divergence.clone()));
         }
-        if divergences.kept.len() < KEPT_DIVERGENCES {
-            divergences.kept.push(divergence);
-        }
+        let room = d.kept.len() < KEPT_DIVERGENCES;
+        d.kept.extend(room.then_some(divergence));
     }
     CliMessage::Diverged { id, reason }
 }
@@ -624,9 +610,8 @@ impl ReplayClient {
     /// Seeded replay: waits until the next database or cache call of `operation` may run.
     /// It blocks, so it uses its own connection, and other operations go on meanwhile.
     pub fn turn(&self, operation: &OperationId) -> Result<(), ServeError> {
-        let (path, hello) = &self.hello;
-        let hello = hello.each_ref().map(String::as_str);
-        let mut stream = connect(path, hello, Channel::Effects, None)?;
+        let hello = self.hello.1.each_ref().map(String::as_str);
+        let mut stream = connect(&self.hello.0, hello, Channel::Effects, None)?;
         let operation_id = operation.clone();
         write_frame(&mut stream, &SdkMessage::Turn { operation_id })?;
         match read_frame::<CliMessage>(&mut stream)? {
@@ -660,9 +645,9 @@ impl ReplayClient {
         seq: u32,
         call: &Call,
     ) -> Result<(u32, Value), ReplayError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let asked = self.next_id.fetch_add(1, Ordering::Relaxed);
         let message = SdkMessage::Effect {
-            id,
+            id: asked,
             operation_id: operation.clone(),
             seq,
             call_key: call.key(),
@@ -671,11 +656,7 @@ impl ReplayClient {
         let mut stream = self.lock()?;
         write_frame(&mut *stream, &message)?;
         match read_frame::<CliMessage>(&mut *stream)? {
-            Some(CliMessage::Result {
-                id: got,
-                seq,
-                result,
-            }) if got == id => Ok((seq, result)),
+            Some(CliMessage::Result { id, seq, result }) if id == asked => Ok((seq, result)),
             Some(CliMessage::Diverged { reason, .. }) => Err(ReplayError::Diverged(reason)),
             Some(other) => Err(ServeError::Message(format!("unexpected reply {other:?}")).into()),
             None => Err(ServeError::Closed.into()),

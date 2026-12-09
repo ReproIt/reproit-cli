@@ -1,14 +1,15 @@
-//! Seeded streams (decision 338). The app reaches each seeded store only
-//! through the replay channel. A driver cannot write the hello, so the app
-//! runs one bridge for each store: the driver connects to it as to its
-//! server, and the bridge opens one channel connection for each driver
-//! connection, writes the seeded hello, and copies the bytes. The CLI
-//! forwards the stream to the server with the same `pipe`.
+//! Seeded streams (decision 338). The app reaches each seeded store only through the replay
+//! channel. A driver cannot write the hello, so the app runs one bridge for each store: the driver
+//! connects to it as to its server, and the bridge opens one channel connection for each driver
+//! connection, writes the seeded hello, and copies the bytes. The CLI forwards the stream to the
+//! server with the same `pipe`.
 
 use std::io::{self, ErrorKind, Read, Write};
 #[cfg(windows)]
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener as Listener, TcpStream as Connection};
 use std::net::{Shutdown, TcpStream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener as Listener, UnixStream as Connection};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,12 +41,10 @@ impl Store {
     /// The stores of `REPROIT_SEEDED_STORES`, a comma list. An unknown name
     /// is an error: replay fails closed on a CLI fault.
     pub fn parse_list(text: &str) -> Result<Vec<Store>, String> {
-        let store = |name: &str| serde_json::from_value(name.into());
-        let names = text.split(',').filter(|name| !name.is_empty());
         let unknown = |name: &str| format!("{ENV_SEEDED_STORES} names no store {name:?}");
-        names
-            .map(|name| store(name).map_err(|_| unknown(name)))
-            .collect()
+        let store = |name: &str| serde_json::from_value(name.into()).map_err(|_| unknown(name));
+        let names = text.split(',').filter(|name| !name.is_empty());
+        names.map(store).collect()
     }
 }
 
@@ -86,9 +85,7 @@ pub struct Fault(Arc<Mutex<Option<String>>>);
 
 impl Fault {
     pub fn record(&self, text: String) {
-        if let Ok(mut slot) = self.0.lock() {
-            slot.get_or_insert(text);
-        }
+        _ = self.0.lock().map(|mut slot| _ = slot.get_or_insert(text));
     }
 
     pub fn first(&self) -> Option<String> {
@@ -105,6 +102,7 @@ pub struct Slot(Arc<AtomicUsize>);
 
 impl Limit {
     pub fn take(&self) -> Option<Slot> {
+        // The slot exists before the count, so a refused one also counts down.
         let slot = Slot(Arc::clone(&self.0));
         (self.0.fetch_add(1, Ordering::AcqRel) < CONNECTIONS).then_some(slot)
     }
@@ -116,9 +114,8 @@ impl Drop for Slot {
     }
 }
 
-/// Copies both ways between `app` and `server` on two threads, each until
-/// its source ends. A read error on the server side breaks the connection,
-/// so it is a fault of `server` when one is given.
+/// Copies both ways between `app` and `server` on two threads, each until its source ends. A read
+/// error on the server side breaks the connection, so it is a fault of `server` when one is given.
 pub fn pipe<A: Duplex, B: Duplex>(
     app: A,
     server: B,
@@ -163,11 +160,6 @@ fn copy<R: Duplex, W: Duplex>(
     Ok(())
 }
 
-#[cfg(unix)]
-type Listener = std::os::unix::net::UnixListener;
-#[cfg(windows)]
-type Listener = TcpListener;
-
 /// The hello of each channel connection: the channel path, the token, the
 /// SDK name, and its version.
 pub type Hello = (PathBuf, [String; 3]);
@@ -188,10 +180,9 @@ impl Bridge {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let thread = std::thread::Builder::new().name("reproit-seeded-bridge".into());
-        let thread = thread.spawn(move || {
+        let thread = Some(thread.spawn(move || {
             let limit = Limit::default();
-            let (path, [token, sdk, version]) = &hello;
-            let hello = [token.as_str(), sdk, version];
+            let (path, hello) = (&hello.0, hello.1.each_ref().map(String::as_str));
             for driver in listener.incoming() {
                 if stopped.load(Ordering::Acquire) {
                     return;
@@ -207,8 +198,7 @@ impl Bridge {
                     let _ = pipe(driver, channel, slot, None);
                 }
             }
-        })?;
-        let thread = Some(thread);
+        })?);
         Ok(Bridge {
             address,
             stop,
@@ -243,16 +233,12 @@ fn listen(_: Store, _: &Path) -> io::Result<(Listener, Address)> {
 
 impl Address {
     /// A connection to the bridge, as a driver opens it.
-    #[cfg(unix)]
-    pub fn open(&self) -> io::Result<std::os::unix::net::UnixStream> {
-        let Address::Unix(path) = self;
-        std::os::unix::net::UnixStream::connect(path)
-    }
-
-    #[cfg(windows)]
-    pub fn open(&self) -> io::Result<TcpStream> {
+    pub fn open(&self) -> io::Result<Connection> {
+        #[cfg(unix)]
+        let Address::Unix(at) = self;
+        #[cfg(windows)]
         let Address::Tcp(at) = self;
-        TcpStream::connect(at)
+        Connection::connect(at)
     }
 }
 
