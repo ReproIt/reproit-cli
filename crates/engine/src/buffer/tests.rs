@@ -94,6 +94,12 @@ fn failure_capture_has_startup_prefix_and_redaction() {
     let bytes = wait_for_file(&dir.path().join(format!("captures/{failure}.json")));
     let capture = opened(&bytes);
     assert_eq!(capture.label, Label::Failure);
+    // Both SDKs record through here, so each capture names its system (decision 339).
+    assert!(
+        capture
+            .os
+            .is_some_and(|os| Some(os) == reproit_record::Os::HOST)
+    );
     assert_eq!(capture.prefix.len(), 3);
     assert_eq!(capture.startup.id.as_str(), "startup");
     assert!(
@@ -297,6 +303,7 @@ fn journaled(dir: &std::path::Path, store: Store) -> Recorder {
         pid: 1,
         started_at_ms: 1,
         memory_limit_bytes: None,
+        os: None,
     };
     let key = JournalKey::random().unwrap();
     let journal = Journal::create(&dir.join("journal"), &meta, 32 << 20, &key, None).unwrap();

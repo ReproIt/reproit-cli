@@ -126,4 +126,109 @@ mod tests {
         assert_eq!(windows_kind(0xC000_0017), CrashKind::OutOfMemory);
         assert_eq!(windows_kind(1), CrashKind::ExitCode { code: 1 });
     }
+
+    /// Decision 339: a crash recorded on any system replays to the same kind
+    /// on each other system. `ends` is how a replay ends on each host: a Unix
+    /// signal on Linux and macOS, the Windows status read by `windows_kind`.
+    #[test]
+    fn each_crash_kind_replays_the_same_on_each_system() {
+        use reproit_engine::compare::{ReplayEnd, compare};
+        use reproit_record::{CrashSource, Os, Verdict};
+        #[cfg(unix)]
+        assert_eq!(signal_name(libc::SIGKILL), "SIGKILL");
+        let ends = |crash: &str| -> [(Os, CrashKind); 3] {
+            let (unix, windows) = match crash {
+                "oom" => ("SIGKILL", 0xC000_0017),
+                "segfault" => ("SIGSEGV", 0xC000_0005),
+                _ => ("SIGABRT", 0xC000_0409),
+            };
+            [(Os::Linux, signal(unix)), (Os::Macos, signal(unix))]
+                .into_iter()
+                .chain([(Os::Windows, windows_kind(windows))])
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap()
+        };
+        // What each system records: a crash seen at the next start is
+        // `unknown`, also an OOM kill, and memory pressure is out of memory.
+        let recorded = [
+            (
+                "oom",
+                CrashSource::Crashed,
+                CrashKind::Unknown,
+                Some(512 << 20),
+            ),
+            (
+                "oom",
+                CrashSource::MemoryPressure,
+                CrashKind::OutOfMemory,
+                Some(512 << 20),
+            ),
+            ("oom", CrashSource::Crashed, CrashKind::OutOfMemory, None),
+            ("segfault", CrashSource::Crashed, CrashKind::Unknown, None),
+            ("segfault", CrashSource::Crashed, signal("SIGSEGV"), None),
+            ("abort", CrashSource::Crashed, CrashKind::Unknown, None),
+            ("abort", CrashSource::Crashed, signal("SIGABRT"), None),
+        ];
+        let outcome = serde_json::json!({"status": 500, "headers": [], "error": null,
+            "body": {"encoding": "empty"}, "body_digest": reproit_record::Body::Empty.digest()});
+        let operation = |id: &str, kind: &str| {
+            let http = serde_json::json!({"method": "GET", "path": "/x", "headers": [],
+                "body": {"encoding": "empty"}});
+            let input = if kind == "http" {
+                http
+            } else {
+                serde_json::json!({})
+            };
+            serde_json::json!({"id": id, "name": "GET /x", "parent": null, "kind": kind,
+                "input": input, "effects": [], "outcome": outcome})
+        };
+        let mut capture: reproit_record::Capture = serde_json::from_value(serde_json::json!({
+            "format": 2, "id": "f-1", "label": "failure", "revision": "abcdef0",
+            "runtime": "test", "sdk_version": "0", "request_id": null, "captured_at_ms": 0,
+            "replayability": {"state": "complete"}, "startup": operation("startup", "startup"),
+            "prefix": [], "target": operation("h1", "http"), "expected": outcome, "children": [],
+            "ported": null}))
+        .unwrap();
+        for (crash, source, kind, memory_limit_bytes) in recorded {
+            for (from, _) in ends(crash) {
+                capture.os = Some(from);
+                let (kind, source) = (kind.clone(), source);
+                let peak_memory_bytes = None;
+                let recorded = Crash {
+                    source,
+                    kind,
+                    memory_limit_bytes,
+                    peak_memory_bytes,
+                };
+                capture.crash = Some(recorded);
+                for (host, end) in ends(crash) {
+                    let detail = String::new();
+                    let end = ReplayEnd::Exited { kind: end, detail };
+                    let verdict = compare(&capture, &end, &[]).verdict;
+                    assert_eq!(verdict, Verdict::StillFails, "{crash} {from} on {host}");
+                }
+                // Another crash kind is another failure, unless no one saw the kind.
+                let other = if crash == "segfault" {
+                    "abort"
+                } else {
+                    "segfault"
+                };
+                let unknown = capture.crash.as_ref().unwrap().kind == CrashKind::Unknown;
+                for (host, end) in ends(other) {
+                    let end = ReplayEnd::Exited {
+                        kind: end,
+                        detail: String::new(),
+                    };
+                    let verdict = compare(&capture, &end, &[]).verdict;
+                    let expected = if unknown {
+                        Verdict::StillFails
+                    } else {
+                        Verdict::DifferentFailure
+                    };
+                    assert_eq!(verdict, expected, "{crash} {from} as {other} on {host}");
+                }
+            }
+        }
+    }
 }

@@ -155,6 +155,7 @@ impl Recorder {
             // put the last alive time on the span clock (decision 328).
             started_at_ms: now_ms().saturating_sub(elapsed_us() / 1000),
             memory_limit_bytes: Cgroup::of_self().and_then(|cgroup| cgroup.limit_bytes()),
+            os: reproit_record::Os::HOST,
         };
         let bytes = journal::size_for(meta.memory_limit_bytes, capture_rules().journal_mib);
         recorder.journal_spec = key.ok().map(|key| (dir, meta, bytes, key));
@@ -644,6 +645,7 @@ pub(crate) fn assemble_capture(
         label,
         revision: settings.revision.clone(),
         runtime: settings.runtime.clone(),
+        os: reproit_record::Os::HOST,
         sdk_version: settings.sdk_version.clone(),
         request_id: request_id(&target.input),
         captured_at_ms: now_ms(),

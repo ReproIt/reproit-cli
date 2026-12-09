@@ -56,6 +56,7 @@ fn meta() -> Meta {
         pid: 7,
         started_at_ms: 1,
         memory_limit_bytes: Some(256 << 20),
+        os: Some(reproit_record::Os::Windows),
     }
 }
 
@@ -173,6 +174,8 @@ fn unfinished_operations_survive_and_become_crash_captures() {
     assert_eq!(captures[0].revision.as_str(), "abcdef0");
     assert_eq!(captures[0].runtime, "rust");
     assert_eq!(captures[0].sdk_version, "0");
+    // Regression (decision 339): the system that wrote the journal, not the reader's.
+    assert_eq!(captures[0].os, Some(reproit_record::Os::Windows));
     assert!(incomplete(&captures[0]).is_none());
     journal.mark_clean();
     assert!(

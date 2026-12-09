@@ -93,6 +93,7 @@ pub(crate) mod test_support {
             label: Label::Success,
             revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
             runtime: "test".into(),
+            os: None,
             sdk_version: "0".into(),
             request_id: None,
             captured_at_ms: 0,

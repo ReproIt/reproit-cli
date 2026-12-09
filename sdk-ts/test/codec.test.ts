@@ -47,6 +47,22 @@ void test("the app frame skips dependencies and runtime frames", () => {
   assert.equal(appPlace(stack).frame, `${handler.replaceAll("\\", "/")}:42`);
 });
 
+// Decision 339: a capture from any system names an app file by one path,
+// relative to the project root, so a replay on another system compares it.
+void test("the app frame is the same project path on Linux, macOS, and Windows", () => {
+  const at = (file: string): string => ["Error: x", `    at handler (${file}:3:5)`].join("\n");
+  const forms: [string, string][] = [
+    ["/srv/proj", "/srv/proj/src/a.ts"],
+    ["/private/var/proj", "/private/var/proj/src/a.ts"],
+    ["C:\\proj", "C:\\proj\\src\\a.ts"],
+    // A Windows working directory can name the drive in another case than the stack.
+    ["c:\\proj", "C:\\proj\\src\\a.ts"],
+  ];
+  for (const [root, file] of forms) assert.equal(appPlace(at(file), root).frame, "src/a.ts:3", root);
+  // A file outside the project keeps its whole path, with `/`.
+  assert.equal(appPlace(at("D:\\lib\\b.js"), "C:\\proj").frame, "D:/lib/b.js:3");
+});
+
 // Trial 10: one bug split into `server.js:93` and `:94` after an unrelated
 // edit above it. The engine keys a group by the file and the function, not
 // the line (decision 178), so the SDK must give the same function.
