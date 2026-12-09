@@ -643,8 +643,10 @@ fn a_killed_run_is_cleaned_up_by_the_next_run() {
     };
     normal("while the child runs");
     assert_eq!(left(), (2, 1), "a live run lost its containers or folder");
+    // SIGKILL gives the child no turn to clean up, so what it left is the
+    // (2, 1) above. No check here: a parallel test that starts seeded servers
+    // sweeps leftovers of ended runs too, and may remove them first.
     drop(child);
-    assert_eq!(left(), (2, 1), "the killed run left nothing to clean");
     normal("after the child was killed");
     assert_eq!(left(), (0, 0), "the next run did not clean up");
     let kept = run(Command::new("docker")
