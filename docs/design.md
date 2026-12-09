@@ -1703,23 +1703,38 @@ temporary database that holds the recorded state.
   gets its default, or a typed zero when it is `NOT NULL`, or a stand-in when
   a unique key also holds it ("Stand-ins"). A computed column is not seeded.
   `RETURNING` rows are not seeded.
-- **Stand-ins** (decision 319): where the seed must write a value that the
-  capture does not hold, it writes a stand-in. A stand-in is valid for the
-  column type, differs for each row or original, and is the same for one
-  original, so unique keys, primary keys, and joins hold. An unread
+- **Stand-ins** (decisions 319 and 325): where the seed must write a value
+  that the capture does not hold, it writes a stand-in. A stand-in is valid
+  for the column type, differs for each row or original, and is the same for
+  one original, so unique keys, primary keys, and joins hold. An unread
   `NOT NULL` column with no default that a unique key holds gets a counted
   value of its type for each row (`reproit-stand-in-1`, `1`, a UUID, a
   date, an address), never a value that a seeded row holds. A type with no
   such value (a boolean, an enum, JSON, an array) keeps its typed zero. A
-  mask is its own stand-in: redaction makes it from a keyed HMAC of the
-  value, so equal masks are equal values, and the app's query parameters
-  carry the same mask. A Postgres column whose type cannot hold the text of
-  a mask that the seed or a replayed insert writes (a `uuid`, a number, a
-  time, an address) becomes `text`, with each column that a foreign key
-  joins to it. The seed drops each such foreign key and makes it again
-  after the change. A MongoDB document that lacks a field of a unique index
-  (not sparse, not partial) gets `reproit-stand-in-` and its `_id` there,
-  because MongoDB indexes a missing field as null.
+  MongoDB document that lacks a field of a unique index (not sparse, not
+  partial) gets `reproit-stand-in-` and its `_id` there, because MongoDB
+  indexes a missing field as null.
+- **Masks in typed columns** (decision 325): a mask is text, so a column
+  whose type cannot hold it (a number, a UUID, a date, a time, an address,
+  bytes) gets a stand-in in its place. Each such mask gets one number, from
+  1 in mask order, past each number whose value a recorded row holds. The
+  stand-in is the value of that number in the form of the column: `n`, a
+  UUID, a date on 1 July of year 1970 + `n`, a time at noon on that day, an
+  address, or bytes. Equal masks are equal originals (a keyed HMAC), so one
+  original has one stand-in in every table, and a key and its joined column
+  stay equal. The schema keeps its types, its foreign keys, and its order.
+  A text column that holds the same mask takes the text of the stand-in.
+  A mask in a text column with no such mask stays, because text holds it.
+  - The SDK binds the stand-in in place of a masked text parameter of a
+    live SQL call, so the column and a cast such as `$1::uuid` take it.
+    The CLI writes the stand-ins after the seed to the file that
+    `REPROIT_SEEDED_STAND_INS` names. The call that the SDK reports keeps
+    the mask, as the capture does.
+  - The app reads the stand-in. Where replay compares a live value with
+    the recording (the outcome body and the result of a recorded read), a
+    stand-in at the place of its own mask reads as that mask. A date or a
+    time reads so on its day or a day next to it, because a client in
+    another time zone moves it.
 - **Keys:** a read row is seeded only when its primary key is known: the read
   selects it, binds it with `column = $n` (`column = ?` in MySQL) in a
   one-table `SELECT`, or finds
@@ -2227,11 +2242,17 @@ All limits are explicit and tested at the boundary.
   is strong evidence, not proof.
 - Only `column = $n` in a one-table `SELECT`, `UPDATE`, or `DELETE` binds a
   key. Casts, functions, `IN`, `ANY`, and `OR` bind nothing.
-- A MySQL column whose type cannot hold the text of a mask (an `INT`, a
-  `DATE`) stays as it is, so a masked value there stops the seed with
-  "Incorrect integer value" (decision 319). A Postgres column made `text`
-  for a mask sorts and compares as text, and a cast in the app's SQL such
-  as `$1::uuid` refuses the mask.
+- A stand-in has no relation to its original (decision 325). Masked values
+  of a typed column sort by their numbers, not by the originals, and code
+  that computes with one (an age from a birth date) gets another result.
+  Only a text parameter that is the whole mask gets the stand-in: a mask
+  inside SQL text, inside JSON, or in a column of a type with no stand-in
+  (a Postgres `time` or `interval`, a MySQL `TIME` or `YEAR`) still
+  refuses it. A mask that the capture never held in a typed column has no
+  stand-in, so a fix that first writes it to one fails as the database
+  would. A stand-in that the app sends in an outbound call matches the
+  recorded mask only as other live text does, and a number stand-in does
+  not match.
 - Seeded columns have no production length limit (decision 296). A live
   write of a value that is too long for production succeeds. A recorded
   write that failed with a value too long (SQLSTATE 22001) makes the replay
@@ -2467,13 +2488,6 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   - Record mode lowered write throughput by 39% to 40% in the Node.js
     trials (48, 52) and by 9% in the Axum trial (51).
 - Round 1 of release loop v3 (decision 321), open limits of the fixes:
-  - A masked value in a MySQL `INT` or `DATE` column still stops the
-    seed. MySQL does not change the type of a column with a foreign key,
-    so the fix needs foreign keys in the MySQL schema query (decision
-    319).
-  - A Postgres column that seeded replay changed to `text` for a mask
-    sorts as text, and a query that casts its parameter (`$1::uuid`)
-    still refuses the mask (decision 319).
   - The seed MongoDB group is 1,099 of its 1,000 lines after the release
     size pass (decision 312).
 - Round 3 of release loop v2 (decision 318), concerns with no work yet:

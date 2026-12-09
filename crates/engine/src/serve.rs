@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use reproit_record::encode::to_canonical;
@@ -39,6 +39,47 @@ pub const ENV_SEEDED_DATABASE: &str = "REPROIT_SEEDED_DATABASE";
 pub const ENV_SEEDED_REDIS: &str = "REPROIT_SEEDED_REDIS";
 /// Seeded replay of MySQL: the path of the MySQL socket, in place of the Postgres one.
 pub const ENV_SEEDED_MYSQL: &str = "REPROIT_SEEDED_MYSQL";
+/// Seeded replay: the file of the stand-in of each mask in a typed column,
+/// as one JSON object (decision 325). The CLI writes it after the seed.
+pub const ENV_SEEDED_STAND_INS: &str = "REPROIT_SEEDED_STAND_INS";
+/// The largest stand-in file that the SDK reads.
+const STAND_INS_MAX_BYTES: u64 = 16 * 1024 * 1024;
+static STAND_INS: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+/// The stand-in that the SDK binds in place of a masked SQL parameter in
+/// seeded replay, so a typed column and a cast such as `$1::uuid` take it.
+/// The file appears after the seed: a read before it finds nothing, and the
+/// first read after it keeps the file. A file that is not valid keeps no
+/// stand-in and says so once, so the query fails as it would with the mask.
+pub fn seeded_stand_in(text: &str) -> Option<String> {
+    if !crate::redact::is_masked(text) {
+        return None;
+    }
+    if STAND_INS.get().is_none() {
+        let path = std::env::var_os(ENV_SEEDED_STAND_INS)?;
+        let table = read_stand_ins(Path::new(&path)).unwrap_or_else(|error| {
+            eprintln!("reproit: {ENV_SEEDED_STAND_INS} is not valid: {error}");
+            Some(HashMap::new())
+        });
+        drop(STAND_INS.set(table?));
+    }
+    STAND_INS.get()?.get(text).cloned()
+}
+
+/// The stand-in file at `path`, or `None` when it is not there yet.
+pub fn read_stand_ins(path: &Path) -> Result<Option<HashMap<String, String>>, String> {
+    let file = match std::fs::File::open(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file.map_err(|e| e.to_string())?,
+    };
+    let mut bytes = Vec::new();
+    let read = file.take(STAND_INS_MAX_BYTES + 1).read_to_end(&mut bytes);
+    read.map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > STAND_INS_MAX_BYTES {
+        return Err(format!("it has more than {STAND_INS_MAX_BYTES} bytes"));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -658,6 +699,28 @@ mod tests {
     use super::*;
     use crate::test_support::{capture_with, http_input};
     use reproit_record::System;
+
+    /// The stand-in file of decision 325: none before the seed writes it,
+    /// and a file that is too large or not JSON is an error.
+    #[test]
+    fn a_stand_in_file_is_read_whole_and_within_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stand-ins.json");
+        assert_eq!(read_stand_ins(&path), Ok(None));
+        std::fs::write(&path, r#"{"redacted-0": "1"}"#).unwrap();
+        let read = read_stand_ins(&path).unwrap().unwrap();
+        assert_eq!(read.get("redacted-0").map(String::as_str), Some("1"));
+        std::fs::write(&path, "[").unwrap();
+        assert!(read_stand_ins(&path).is_err());
+        let limit = usize::try_from(STAND_INS_MAX_BYTES).unwrap();
+        let at_limit = format!(r#"{{"a": "{}"}}"#, "b".repeat(limit - 9));
+        std::fs::write(&path, &at_limit).unwrap();
+        assert_eq!(at_limit.len(), limit);
+        assert!(read_stand_ins(&path).is_ok());
+        std::fs::write(&path, format!("{at_limit} ")).unwrap();
+        let error = read_stand_ins(&path).unwrap_err();
+        assert!(error.contains("more than"), "{error}");
+    }
 
     #[test]
     fn frame_limit_holds_at_and_above_boundary() {

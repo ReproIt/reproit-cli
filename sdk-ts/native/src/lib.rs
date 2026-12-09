@@ -407,6 +407,13 @@ pub fn call_summary(call_json: String) -> Result<String> {
     Ok(call.summary())
 }
 
+/// The stand-in that seeded replay binds in place of a masked SQL
+/// parameter, or null (`serve::seeded_stand_in`, decision 325).
+#[napi]
+pub fn seeded_stand_in(text: String) -> Option<String> {
+    reproit_engine::serve::seeded_stand_in(&text)
+}
+
 /// True when seeded replay runs `call` live (`Call::runs_seeded`).
 #[napi]
 pub fn runs_seeded(call_json: String) -> Result<bool> {

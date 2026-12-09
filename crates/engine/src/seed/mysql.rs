@@ -507,7 +507,7 @@ fn zero(column: &Column) -> Option<String> {
 }
 
 /// The stand-in form of a MySQL type, as `COLUMN_TYPE` gives it (decision 319).
-fn form(kind: &str) -> Form {
+pub(super) fn form(kind: &str) -> Form {
     let starts = |prefixes: &[&str]| prefixes.iter().any(|p| kind.starts_with(p));
     let number = |signed: u64| {
         Form::Number(if kind.contains("unsigned") {
@@ -536,7 +536,7 @@ fn form(kind: &str) -> Form {
         _ if starts(&["bigint", "float", "double"]) => Form::Number(stand_in::SAFE_INTEGER),
         "date" => Form::Date,
         _ if starts(&["datetime", "timestamp"]) => Form::Timestamp,
-        _ if starts(&["varbinary", "blob", "tinyblob", "mediumblob", "longblob"]) => Form::Bytes,
+        _ if is_bytes(kind) && !kind.starts_with("bit(") => Form::Bytes,
         _ => Form::Fixed,
     }
 }

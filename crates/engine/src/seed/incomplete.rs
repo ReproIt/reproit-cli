@@ -31,7 +31,7 @@ impl Plan {
             }
             self.add_made(schema, c, &mut made);
             let nth = places.next(c);
-            let same = self.results.same_as_recorded(c, nth);
+            let same = self.results.same_as_recorded(c, nth, &self.stand_ins);
             let incomplete = || self.call_incomplete(schema, c, &made);
             (!same).then(incomplete).flatten()
         };

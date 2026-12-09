@@ -110,7 +110,7 @@ fn bind(
             Err(_) => query.bind(value.to_string()),
         },
         Param::Float(value) => query.bind(value),
-        Param::Text(value) => query.bind(value),
+        Param::Text(value) => query.bind(mode::seeded_text(value)),
         Param::Timestamp(value) => query.bind(value),
         Param::Uuid(value) => query.bind(value),
         Param::Json(value) => query.bind(sqlx::types::Json(value)),

@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import { captureUnsampled, finish, type Finished, finishedStartup, Lazy, opened } from "./buffer.ts";
 import { type JournalWriter, openJournal } from "./journal.ts";
-import { addonError, type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
+import { addonError, type Call, EMPTY_BODY, type ErrorIdentity, isMasked, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 
 export interface OpContext {
   id: string;
@@ -167,6 +167,21 @@ export function seededFromEnv(env: NodeJS.ProcessEnv = process.env): Seeded | nu
 /** The seeded SQL server when the CLI seeded the SQL system `system`, else null. */
 export function seededSql(system: SeededSql["sqlSystem"]): SeededSql | null {
   return seededTargets?.sql?.sqlSystem === system ? seededTargets.sql : null;
+}
+
+/** The app's SQL values as the seeded SQL server takes them: a mask in a
+ * typed column becomes its stand-in (decision 325), so a cast such as
+ * `$1::uuid` takes it. The recorded call keeps the masks. A list and an
+ * object of named values are read one level deep. Outside seeded replay
+ * the values are the same object. */
+export function seededValues<T>(values: T): T {
+  if (!seededTargets?.sql) return values;
+  const one = (value: unknown): unknown => (typeof value === "string" && isMasked(value) ? (native.seededStandIn(value) ?? value) : value);
+  if (Array.isArray(values)) return values.map((value) => (Array.isArray(value) ? value.map(one) : one(value))) as T;
+  if (values && typeof values === "object" && Object.getPrototypeOf(values) === Object.prototype) {
+    return Object.fromEntries(Object.entries(values).map(([name, value]) => [name, one(value)])) as T;
+  }
+  return one(values) as T;
 }
 
 /** True when the seeded stores serve this call. A capture seeds one SQL

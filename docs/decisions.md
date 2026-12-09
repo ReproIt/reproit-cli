@@ -9593,3 +9593,103 @@ for each.
       end of the outage failed. The test helper now takes a free port from
       20,000 to 32,000, below the ephemeral ranges of Linux, macOS, and
       Windows, so no listener on port 0 and no outgoing connection gets it.
+
+325. **A mask in a typed column is seeded as a typed stand-in.** Decision
+    319 left two limits. A masked value in a MySQL `INT` or `DATE` column
+    stopped the seed with "Incorrect integer value". In Postgres the seed
+    made such a column `text`, so a query that casts its parameter, such
+    as `WHERE token = $1::uuid`, refused the mask with "invalid input
+    syntax for type uuid", and the column sorted as text. Decision 319 kept
+    the mask as its own stand-in, because the replayed app queries with
+    the mask. That argument holds for a text column. It fails for a typed
+    column, because the type refuses the mask at each place where it
+    reaches the database: the seed, a live insert, and a cast.
+    - **The model.** The database holds a stand-in. The app and the
+      recording keep the mask. Each mask that the capture holds in a typed
+      column (a number, a UUID, a date, a time, an address, bytes) gets
+      one number, from 1 in mask order, past each number whose value a
+      recorded row holds. Its stand-in is that number in the form of the
+      column: `n`, a UUID, a date on 1 July of year 1970 + `n`, a time at
+      noon on that day, an address, or bytes. Equal masks are equal
+      originals (a keyed HMAC), so one original has one stand-in in every
+      table, and different originals have different stand-ins. So unique
+      keys, primary keys, joins, and foreign keys hold, and each column
+      keeps its type and its order. A text column that holds the same mask
+      takes the text of the stand-in, so the original has one value
+      everywhere. `StandIns` in `seed/stand_in.rs` is the one model, for
+      Postgres and MySQL.
+    - **Where the mask reaches the database.** The seed writes the
+      stand-in. The CLI writes each stand-in by its mask to the file that
+      `REPROIT_SEEDED_STAND_INS` names, after the seed. In seeded replay the
+      SDK binds the stand-in in place of a text parameter that is a mask
+      (`serve::seeded_stand_in`): the Rust `sqlx` hooks, and `pg` and
+      `mysql2` through the addon. So a typed column, a live insert, and a
+      cast take it. The call that the SDK reports keeps the mask, so it
+      still matches the recording.
+    - **Where the stand-in reaches replay.** The app reads the stand-in,
+      a valid value of the type, so its own type checks and decoding pass.
+      Where replay compares a live value with the recording, a stand-in at
+      the place of its own mask reads as that mask: the outcome body, and
+      the result of a recorded read (decision 186). A date or a time reads
+      so on its day or a day next to it, because a client in another time
+      zone moves it. A stand-in at any other place reads as itself.
+    - **Removed.** The Postgres change of a column to `text`, the drop and
+      the new copy of each foreign key around it, and the foreign keys in
+      the Postgres schema query. MySQL needs no foreign keys either,
+      because no type changes. The text widening of decisions 296 and 297
+      stays: a text or enum column holds a mask.
+    - **Rejected.** Read the MySQL foreign keys, drop them, widen each
+      joined column to text, and make them again, as Postgres did: the cast
+      and the sort order still fail, and a `DATE` compared as text gives
+      other results. A stand-in made from the bits of the mask with no
+      table: a small type such as `SMALLINT` can then give two originals
+      one stand-in. A mapping in the SDK from a stand-in in a result back
+      to the mask: a `sqlx` row is typed, so the Rust app cannot get a text
+      in a `uuid` column, and the two SDKs would differ.
+    - **Other defect found.** The Node.js SDK tags a date as
+      `{"$date_ms": n}`, and a person field rule (`birth_date`) masks the
+      number in the tag. The seed read the tag as no date and wrote the
+      object into the `date` column, so the seed failed with "invalid
+      input syntax for type date". A tagged value that holds a mask is now
+      that mask, in the seed and where replay reads a stand-in as its mask.
+    - **Privacy.** A stand-in comes from the order of the masks, never
+      from an original. No original value reaches the seed, the file, or a
+      capture. The file is in the temporary replay folder and holds only
+      masks and stand-ins.
+    - **Tests.** Engine unit tests: a masked `uuid` key and its joined
+      column get one stand-in with no change to the schema, a masked
+      `date` gets a date, a read of the key gives its recorded result, a
+      stand-in reads as its mask only at the place of that mask, a mask in
+      a text column stays, and a masked MySQL `INT` key and `DATE` get
+      typed values. A reader test checks the file limit at and past
+      16 MiB. On the DGX, against `postgres:17-alpine` and `mysql:8.4`:
+      `cargo test -p reproit-cli --bin reproit seeded::` passes 24, with 1
+      ignored. Its two new tests seed a masked `uuid` key with a foreign
+      key join, a masked `integer` key with a foreign key join, and a
+      masked `date` in Postgres, and a masked `INT` key with a foreign key
+      join, `DATE`, `DATETIME`, and `DECIMAL` in MySQL. The types and the
+      foreign keys stay, the joins hold, a `$1::uuid` and a `$1::int` cast
+      of the stand-in from the file find the row, and the decision 319
+      case (an unread unique column) still gets one stand-in for each row.
+      With the seed of stand-ins turned off, the Postgres test fails with
+      "invalid input syntax for type integer" and the MySQL test with
+      "Incorrect integer value". `cargo test -p reproit --test seeded`
+      (Postgres 17) has a new route that casts a masked path parameter
+      with `$1::uuid`: the app finds the row, and the seeded call keeps
+      the mask. `cargo test -p reproit --test sqlx_mysql` (MySQL 8.4, the
+      decision 296 and 297 cases) passes 2. On strix, `node --test
+      test/seeded.test.ts` passes 24 of 24 against `postgres:17-alpine`.
+      Its new test records a reset by a masked `uuid` token with
+      `$1::uuid` and a masked `birth_date`, and `check --seeded` gives
+      `still_fails (seeded)` before the fix and `fixed (seeded)` after it.
+      Before the tagged date fix it stopped with "invalid input syntax for
+      type date". `node --test test/mysql2.test.ts` passes 3 of 3 against
+      `mysql:8.4`.
+    - **Size.** Core grows from 25,003 to 25,157 of its 25,000 lines. The
+      seed MySQL group stays at 713 and the seed MongoDB group at 1,099. A
+      size pass brings core under.
+    - **Limits.** "Known limits" lists them: a stand-in has no relation to
+      its original, a mask inside SQL text or JSON gets no stand-in, a type
+      with no stand-in form (a Postgres `time`) still refuses a mask, and a
+      number stand-in in an outbound call does not match the recorded
+      mask.

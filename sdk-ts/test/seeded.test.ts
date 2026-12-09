@@ -706,6 +706,61 @@ void test("a prefix read by a null key does not make seeded replay incomplete", 
   });
 });
 
+// Decision 325: a masked `uuid` key and a masked `date` keep their types in
+// the seeded database, and the app's masked parameter reaches it as its
+// stand-in, so a `$1::uuid` cast takes it. Before, the seed made the key
+// `text`, and the cast refused the mask: `different_failure`.
+void test("a masked uuid key passes a parameter cast in seeded replay", { skip: SKIP, timeout: TEST_MS }, async (t) => {
+  const cli = join(target, "debug", `reproit${exe}`);
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["pg"]);
+  const app = join(dir, "test", "fixtures", "resets.ts");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", DATABASE_URL: databaseUrl };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  const folder = join(dir, ".reproit", "captures");
+  const token = "6f1c2a9e-4b7d-4c3e-9a2f-0d8e7b6a5c41";
+  let failure = "";
+  try {
+    const port = await listen.port(child);
+    for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
+      try {
+        await request(port, "/ready");
+        break;
+      } catch {
+        await pause(100);
+      }
+    }
+    // The reset comes from outside the app, as in production.
+    await pgQuery(databaseUrl, "INSERT INTO resets VALUES ($1, 'ann@example.com', '1990-05-01') ON CONFLICT DO NOTHING", [token]);
+    const headers = { "content-type": "application/json" };
+    const status = (await request(port, "/reset", { method: "POST", headers, body: JSON.stringify({ token }) })).status;
+    assert.equal(status, 500);
+    for (let attempt = 0; attempt < 200 && !failure; attempt += 1) {
+      const files = existsSync(folder) ? readdirSync(folder) : [];
+      failure = files.find((f) => f.startsWith("f-") && f.endsWith(".json"))?.slice(0, -5) ?? "";
+      if (!failure) await pause(50);
+    }
+    assert.ok(failure, "the reset made a failure capture");
+  } finally {
+    await killApp(child);
+  }
+  const text = await readCapture(join(folder, `${failure}.json`));
+  assert.ok(!text.includes(token) && !text.includes("1990-05-01"), "the capture holds the token or the date");
+  const run = (...args: string[]): string => {
+    const result = runCli(cli, dir, args);
+    return result.stdout + result.stderr;
+  };
+  await t.test("the seeded check fails as recorded, then proves the fix", { skip: CLI_SEEDED_SKIP }, () => {
+    const before = run("check", "--seeded", failure);
+    assert.match(before, /still_fails \(seeded\)/, before);
+    writeFileSync(join(dir, "fixed"), "");
+    const after = run("check", "--seeded", failure);
+    assert.match(after, /fixed \(seeded\)/, after);
+  });
+});
+
 // Adoption trial 27 (Fastify and pg, decision 293). A fix changes a read
 // after an insert from the id to the email. With a UNIQUE email the read
 // reads at most the row that the capture made, so the fix is `fixed

@@ -136,8 +136,10 @@ impl Replay<'_> {
         if wait_up_to(&mut child, EXIT_GRACE).is_none() {
             let _ = (child.kill(), child.wait());
         }
+        let mut end = end;
         if let Some(seeding) = &mut seeding {
             seeding.finish(server.seeded_calls());
+            seeding.adopt_masks(&capture.expected, &mut end);
         }
         let mut comparison = compare(capture, &end, &self.project.config.compare.ignore);
         if let new @ 1.. = server.startup_new() {

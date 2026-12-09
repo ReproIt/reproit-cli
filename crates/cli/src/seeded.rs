@@ -14,14 +14,16 @@ use std::time::{Duration, Instant};
 
 use reproit_engine::compare::{Comparison, ReplayEnd};
 use reproit_engine::matcher::first_left;
-use reproit_engine::seed::{self, Holds, Plan, Recorded, SCHEMA_QUERY, Schema, server_failure};
+use reproit_engine::seed::{
+    self, Holds, Plan, Recorded, SCHEMA_QUERY, Schema, StandIns, server_failure,
+};
 use reproit_engine::serve::{
     Divergence, ENV_SEEDED_DATABASE, ENV_SEEDED_MYSQL, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS,
-    SeededCall, SeededCalls, Unrecorded,
+    ENV_SEEDED_STAND_INS, SeededCall, SeededCalls, Unrecorded,
 };
 use reproit_engine::turns::Turns;
 use reproit_record::limits::{SEEDED_RUNS, SEEDED_TIME};
-use reproit_record::{Call, Capture, OperationId, System, Verdict, config};
+use reproit_record::{Body, Call, Capture, OperationId, Outcome, System, Verdict, config};
 use tempfile::TempDir;
 
 use crate::answer;
@@ -206,6 +208,7 @@ fn one_run(
         fault: None,
         held: hold::Held::default(),
         unheld: None,
+        stand_ins: None,
     };
     let (end, comparison, _) = replay.run(capture, Some(&mut run))?;
     let calls = run.calls;
@@ -327,6 +330,8 @@ pub struct Run<'a> {
     held: hold::Held,
     /// Why a pending call cannot be held, so the run proves nothing.
     unheld: Option<String>,
+    /// The file of the stand-ins that the SDK binds (decision 325).
+    stand_ins: Option<PathBuf>,
 }
 
 impl Run<'_> {
@@ -350,6 +355,8 @@ impl Run<'_> {
                 .push(relay::Relay::start(&server, &socket, &sql.address)?);
             env.push((variable, text(&given)));
             env.push((ENV_SEEDED_DATABASE, self.database.clone()));
+            let stand_ins = self.stand_ins.insert(dir.join("stand-ins.json"));
+            env.push((ENV_SEEDED_STAND_INS, text(stand_ins)));
         }
         if let Some(redis) = &self.servers.redis {
             let socket = dir.join("redis.sock");
@@ -390,6 +397,9 @@ impl Run<'_> {
             if query.is_some() {
                 psql(&plan.sql)?;
             }
+            if let Some(path) = &self.stand_ins {
+                write_stand_ins(path, &plan.stand_ins)?;
+            }
             if !plan.redis.is_empty() {
                 self.servers.redis(&plan.redis)?;
             }
@@ -423,6 +433,23 @@ impl Run<'_> {
                 Ok(held) => self.held = held,
                 Err(error) => self.fault = Some(error.to_string()),
             },
+        }
+    }
+
+    /// `end` with the recorded mask where the app gave the stand-in of that
+    /// mask, so the outcome compares with the recording (decision 325).
+    pub fn adopt_masks(&self, expected: &Outcome, end: &mut ReplayEnd) {
+        let Some(Ok((_, plan))) = &self.seeded else {
+            return;
+        };
+        match (end, &expected.body) {
+            (ReplayEnd::AfterPrefixDivergence { end, .. }, _) => self.adopt_masks(expected, end),
+            (ReplayEnd::Outcome { outcome, .. }, Body::Json { value: recorded }) => {
+                if let Body::Json { value } = &mut outcome.body {
+                    plan.stand_ins.adopt(recorded, value);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -596,6 +623,17 @@ impl Drop for Servers {
 
 fn argv<S: AsRef<OsStr>>(parts: &[S]) -> Vec<OsString> {
     parts.iter().map(|part| part.as_ref().to_owned()).collect()
+}
+
+/// Writes the stand-ins for the SDK: whole or not at all, because the app
+/// reads the file at its first masked parameter.
+fn write_stand_ins(path: &Path, stand_ins: &StandIns) -> Result<(), CliError> {
+    let io = |e: std::io::Error| CliError::io("stand-in file", &e);
+    let text = serde_json::to_string(&stand_ins.parameters());
+    let text = text.map_err(|e| CliError::Replay(format!("stand-in file: {e}")))?;
+    let written = path.with_extension("part");
+    std::fs::write(&written, text).map_err(io)?;
+    std::fs::rename(&written, path).map_err(io)
 }
 
 /// Runs `command` with `input` on stdin and returns its stdout.

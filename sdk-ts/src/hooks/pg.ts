@@ -24,6 +24,7 @@ import {
   rethrow,
   type SeededSql,
   seededSql,
+  seededValues,
   serverDeadline,
   sessionAfter,
   waitForPool,
@@ -327,7 +328,11 @@ function hookedQuery(realQuery: Query): Query {
     const run = effect(
       () => queryCall(config),
       // The app's own argument shape: a config object makes pg copy it.
-      () => liveQuery(this, realQuery, typeof args[0] === "string" ? [config.text, config.values] : [config]),
+      () => {
+        const values = seededValues(config.values);
+        const shape = values === config.values ? config : { ...config, values };
+        return liveQuery(this, realQuery, typeof args[0] === "string" ? [config.text, values] : [shape]);
+      },
       resultOf,
       undefined,
       readTimedOut(this, config),
