@@ -9584,3 +9584,12 @@ for each.
       code 0 and no stderr. On Linux, stdout on `/dev/full` gives code 2
       and one error line. The tests fail on the old code with the
       `stdio.rs` panic.
+    - **Other defect found.** The Linux suite on `cc1374d` failed once in
+      `outage.test.ts` with `EADDRINUSE` (177 of 178 passed, and the test
+      passed 15 of 15 alone). The test held its "down" sink port with a
+      connected socket. Linux gives the source port of one outgoing
+      connection to another connection with a different peer, so a later
+      connection of the test could take the port, and the listen at the
+      end of the outage failed. The test helper now takes a free port from
+      20,000 to 32,000, below the ephemeral ranges of Linux, macOS, and
+      Windows, so no listener on port 0 and no outgoing connection gets it.
