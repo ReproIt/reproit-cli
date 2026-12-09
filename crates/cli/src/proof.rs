@@ -72,10 +72,8 @@ pub fn after_prefix(
     }
     let before = &comparison.detail;
     if read(project, capture)?.contains(&proof(capture, Some(ran), seeded)?) {
-        let detail = format!(
-            "{before}\nthe same replay gave still_fails before the change, so the change fixed it"
-        );
-        return Ok(Comparison::new(Verdict::Fixed, detail));
+        let same = "the same replay gave still_fails before the change, so the change fixed it";
+        return Ok(Comparison::new(Verdict::Fixed, format!("{before}\n{same}")));
     }
     let detail = format!(
         "{before}\nthe target gave fixed, which that state can decide. Replay this capture on \

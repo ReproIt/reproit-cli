@@ -353,19 +353,15 @@ fn quote(arg: &str) -> String {
     let mut quoted = String::from("\"");
     let mut backslashes = 0;
     for c in arg.chars() {
-        match c {
-            '\\' => backslashes += 1,
-            '"' => {
-                quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
-                quoted.push('"');
-                backslashes = 0;
-            }
-            other => {
-                quoted.push_str(&"\\".repeat(backslashes));
-                quoted.push(other);
-                backslashes = 0;
-            }
+        if c == '\\' {
+            backslashes += 1;
+            continue;
         }
+        // A quote doubles the backslashes before it and takes one more.
+        let quote = usize::from(c == '"');
+        quoted.push_str(&"\\".repeat(backslashes * (1 + quote) + quote));
+        quoted.push(c);
+        backslashes = 0;
     }
     quoted.push_str(&"\\".repeat(backslashes * 2));
     quoted.push('"');

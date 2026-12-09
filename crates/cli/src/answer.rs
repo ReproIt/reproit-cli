@@ -46,8 +46,7 @@ impl Stop {
         let unproven = matches!(verdict, Verdict::Diverged | Verdict::Incomplete);
         let stop = end.and_then(ReplayEnd::deciding).filter(|_| unproven)?;
         let (operation, call) = (&stop.operation, &stop.call);
-        let (kind, call_key) = (call.kind(), call.key());
-        let summary = call.summary();
+        let (kind, call_key, summary) = (call.kind(), call.key(), call.summary());
         let prefix = format!("{kind} ");
         let target = summary.strip_prefix(&prefix).unwrap_or(&summary);
         let named = capture.operations().find(|op| op.id == *operation);
@@ -185,9 +184,7 @@ pub fn repeated<'a>(
     answers: &[String],
 ) -> String {
     let mut parts = vec![command(verb, id, !replay.no_sandbox)];
-    for (flag, value) in flags {
-        parts.extend([flag.to_owned(), quoted(value)]);
-    }
+    parts.extend(flags.flat_map(|(flag, value)| [flag.to_owned(), quoted(value)]));
     for pair in answers.chunks(2) {
         parts.push("--answer".into());
         parts.extend(pair.iter().map(|part| quoted(part)));
@@ -317,13 +314,12 @@ pub fn refuse_unused(answers: &[Answer], (end, comparison, _): &Decided) -> Resu
 
 /// An answer never replaces or shadows a recorded call.
 fn refuse_recorded(capture: &Capture, at: Option<&OperationId>, key: &str) -> Result<(), CliError> {
-    let Some(operation) = recorded_in(capture, at, key) else {
-        return Ok(());
-    };
-    Err(CliError::Usage(format!(
-        "--answer {key}: operation {operation} already has a recording of this call. An \
-         answer never replaces a recorded call"
-    )))
+    recorded_in(capture, at, key).map_or(Ok(()), |operation| {
+        Err(CliError::Usage(format!(
+            "--answer {key}: operation {operation} already has a recording of this call. An \
+             answer never replaces a recorded call"
+        )))
+    })
 }
 
 /// The operation whose recording an answer in `at` would replace: `at`, or for
