@@ -114,12 +114,7 @@ pub fn keep_one(
     state(&mut capture, stated);
     let is_new = !matches!(source, Source::Kept(_));
     if is_new && let Some(twin) = corpus_twin(&sink::kept(replay.project)?.0, &capture) {
-        let (id, name, status) = (&twin.id, &twin.target.name, twin.target.outcome.status);
-        let reason = format!(
-            "not kept: kept check {id} already covers {name} with status {status} and the same \
-             kinds of calls. Run reproit check {id}"
-        );
-        return Err(CliError::capture(&capture.id, reason));
+        return Err(CliError::capture(&capture.id, covered(twin)));
     }
     let decided = check::decide(replay, &capture, false)?;
     let decided = proof::proven(replay.project, &capture, !is_new, decided)?;
@@ -538,6 +533,14 @@ fn corpus_twin<'a>(kept: &'a [(PathBuf, Capture)], capture: &Capture) -> Option<
     kept.iter().map(|(_, other)| other).find(|other| {
         other.label == Label::Success && other.id != capture.id && corpus_key(other) == key
     })
+}
+
+fn covered(twin: &Capture) -> String {
+    let (id, name, status) = (&twin.id, &twin.target.name, twin.target.outcome.status);
+    format!(
+        "not kept: kept check {id} already covers {name} with status {status} and the same \
+         kinds of calls. Run reproit check {id}"
+    )
 }
 
 fn room_for_another(kept: usize) -> bool {

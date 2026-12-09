@@ -420,7 +420,8 @@ fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String
         let name = leaf_name(&item[if whole { vis.len() + 3 } else { start }..end]);
         if !replacement.is_empty() {
             let same = replacement.rsplit("::").next() == Some(name);
-            let alias = (!same).then(|| format!(" as {name}")).unwrap_or_default();
+            let alias = (!same).then(|| format!(" as {name}"));
+            let alias = alias.unwrap_or_default();
             added.push(format!("{vis}use {replacement}{alias};"));
         }
         if whole {
