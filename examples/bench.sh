@@ -19,10 +19,12 @@
 # SAMPLES (for example SAMPLES="0.1 0.01") adds one record-mode run with
 # `[record] sample` at each value to every round. Each mode also prints its
 # median throughput at CONCURRENCY.
-# Throughput at saturation is reported, not gated (decision 258): after each
-# measured load, the same warm app gets REQUESTS more in a closed loop at
-# SAT_CONCURRENCY (default 24, 0 turns it off). The CPU gate at a moderate
-# load did not show that record mode halved the peak of a Node.js app.
+# Throughput at saturation (decision 258): after each measured load, the same
+# warm app gets REQUESTS more in a closed loop at SAT_CONCURRENCY (default 24,
+# 0 turns it off). The CPU gate at a moderate load did not show that record
+# mode halved the peak of a Node.js app. With SAT_GATE_PERCENT (an app may set
+# it), record mode may lower it by at most that many percent: the median of
+# the paired losses of the rounds (decision 326).
 # Record mode seals and uploads its captures, with a key pair made for the
 # run. It also prints the median process CPU per request of each mode,
 # which is steadier than p99 (see "Overhead" in docs/design.md). The CPU
@@ -186,7 +188,19 @@ if (( SAT_CONCURRENCY > 0 )); then
   SAT_LOST="$(jq -n --argjson off "$SAT_OFF" --argjson record "$SAT_RECORD" \
     '(($off - $record) / $off * 1000 | round) / 10')"
   echo "median throughput at concurrency $SAT_CONCURRENCY: off $SAT_OFF, record $SAT_RECORD" \
-    "requests/s, $SAT_LOST% lower (reported, not gated)"
+    "requests/s, $SAT_LOST% lower"
+fi
+SAT_FAILED=""
+if [ -n "${SAT_GATE_PERCENT:-}" ]; then
+  [[ "$SAT_GATE_PERCENT" =~ ^[0-9]+$ ]] && (( SAT_CONCURRENCY > 0 )) \
+    || fail "SAT_GATE_PERCENT must be a whole number, with SAT_CONCURRENCY above 0"
+  # Paired, as the CPU gate: a machine that drifts moves both modes of a round alike.
+  SAT_LOSS="$(for round in $(seq 1 "$ROUNDS"); do
+    jq -s '(.[0].sat_rps - .[1].sat_rps) / .[0].sat_rps * 100' "$WORK/off-$round.json" "$WORK/record-$round.json"
+  done | sort -n | awk '{ v[NR] = $1 } END { printf "%.1f", v[int(NR / 2) + 1] }')"
+  echo "median throughput lost at concurrency $SAT_CONCURRENCY: ${SAT_LOSS}% (gate <= ${SAT_GATE_PERCENT}%)"
+  awk -v l="$SAT_LOSS" -v g="$SAT_GATE_PERCENT" 'BEGIN { exit !(l <= g) }' \
+    || SAT_FAILED="record mode lowers throughput at concurrency $SAT_CONCURRENCY by ${SAT_LOSS}%"
 fi
 if [ -n "${CPU_GATE_US:-}" ]; then
   # The median of the paired differences of each round: a machine that
@@ -200,4 +214,5 @@ else
   jq -n -e --argjson added "$ADDED" --argjson target "$TARGET_PERCENT" '$added <= $target' \
     >/dev/null || fail "record mode adds ${ADDED}% to p99 latency"
 fi
+[ -z "$SAT_FAILED" ] || fail "$SAT_FAILED"
 echo "bench: record-mode overhead is within the target for $APP"

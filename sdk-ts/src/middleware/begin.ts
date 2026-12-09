@@ -4,7 +4,7 @@
 // effects with no operation, so the journal gives no crash capture (trial 12,
 // Fastify).
 
-import type { IncomingMessage } from "node:http";
+import { IncomingMessage, ServerResponse } from "node:http";
 
 import { deferredBody, type RawBody, rawBody, type RawOutcome } from "../engine.ts";
 import { beginOperation, failureFor, journalInput, type OpContext } from "../mode.ts";
@@ -18,9 +18,12 @@ export interface HttpInput {
 }
 
 export function headerPairs(headers: Record<string, unknown>): [string, string][] {
-  return Object.entries(headers)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => [name.toLowerCase(), Array.isArray(value) ? value.join(", ") : String(value)]);
+  const pairs: [string, string][] = [];
+  for (const name of Object.keys(headers)) {
+    const value = headers[name] as string | number | string[] | undefined;
+    if (value !== undefined) pairs.push([name.toLowerCase(), Array.isArray(value) ? value.join(", ") : String(value)]);
+  }
+  return pairs;
 }
 
 export function httpInput(method: string, path: string, headers: Record<string, unknown>): HttpInput {
@@ -44,27 +47,76 @@ export function httpOutcome(
   return { status, headers, body, error: failureFor(context, status) };
 }
 
-const watched = new WeakMap<IncomingMessage, Buffer[]>();
+/** The body chunks of a watched request, and the work to run when the
+ * parser pushes its end. */
+interface Watch {
+  chunks: Buffer[];
+  ended?: () => void;
+}
+
+const watched = new WeakMap<IncomingMessage, Watch>();
+const sending = new WeakMap<ServerResponse, Buffer[]>();
+let hooked = false;
+
+/** Patches the prototypes once. Own methods on each request and response
+ * took the slow path of V8, because Express replaces their prototypes, and
+ * cost Express about 5 us per request (decision 326). */
+function hookPrototypes(): void {
+  if (hooked) return;
+  hooked = true;
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const { push } = IncomingMessage.prototype;
+  IncomingMessage.prototype.push = function watchedPush(this: IncomingMessage, chunk: unknown, encoding?: BufferEncoding): boolean {
+    const watch = watched.get(this);
+    if (watch && chunk === null) watch.ended?.();
+    else if (watch && chunk !== undefined) watch.chunks.push(Buffer.from(chunk as Uint8Array));
+    return push.call(this, chunk, encoding);
+  };
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const { write, end } = ServerResponse.prototype;
+  ServerResponse.prototype.write = function watchedWrite(this: ServerResponse, chunk: unknown, ...rest: unknown[]): boolean {
+    keepSent(this, chunk, rest[0]);
+    return (write as (...a: unknown[]) => boolean).call(this, chunk, ...rest);
+  };
+  ServerResponse.prototype.end = function watchedEnd(this: ServerResponse, chunk?: unknown, ...rest: unknown[]): ServerResponse {
+    if (typeof chunk !== "function") keepSent(this, chunk, rest[0]);
+    return (end as (...a: unknown[]) => ServerResponse).call(this, chunk, ...rest);
+  };
+}
+
+/** Keeps a chunk of a watched response. An event stream keeps none: it can
+ * run for hours, and its capture is `unsupported`, so its body is never
+ * compared. */
+function keepSent(response: ServerResponse, chunk: unknown, encoding: unknown): void {
+  const chunks = sending.get(response);
+  if (!chunks || /^\s*text\/event-stream\b/i.test(String(response.getHeader("content-type") ?? ""))) return;
+  if (typeof chunk === "string") chunks.push(Buffer.from(chunk, (encoding as BufferEncoding) ?? "utf8"));
+  else if (chunk instanceof Uint8Array) chunks.push(Buffer.from(chunk));
+}
+
+/** Watches the response: every chunk the app writes. */
+export function watchResponse(response: ServerResponse): Buffer[] {
+  hookPrototypes();
+  const chunks: Buffer[] = [];
+  sending.set(response, chunks);
+  return chunks;
+}
 
 /** Watches the request stream: every chunk the HTTP parser pushes. Record
  * mode starts it as each request arrives (`serve.ts`), so a body parser
  * before the middleware cannot hide the body (decision 264). */
 export function watchBody(request: IncomingMessage): Buffer[] {
   const known = watched.get(request);
-  if (known) return known;
-  const chunks: Buffer[] = [];
-  watched.set(request, chunks);
-  const push = request.push.bind(request);
-  request.push = ((chunk: unknown, encoding?: BufferEncoding) => {
-    if (chunk !== null && chunk !== undefined && watched.has(request)) chunks.push(Buffer.from(chunk as Uint8Array));
-    return push(chunk, encoding);
-  }) as typeof request.push;
-  return chunks;
+  if (known) return known.chunks;
+  hookPrototypes();
+  const watch: Watch = { chunks: [] };
+  watched.set(request, watch);
+  return watch.chunks;
 }
 
 /** Keeps no more of the body of a request that is not recorded. */
 export function unwatchBody(request: IncomingMessage): void {
-  watched.get(request)?.splice(0);
+  watched.get(request)?.chunks.splice(0);
   watched.delete(request);
 }
 
@@ -97,7 +149,9 @@ export function journalBegin(context: OpContext, input: HttpInput, request: Inco
     const body = { ...input.body, raw: Buffer.concat(received).toString("base64") };
     journalInput(context, { kind: "http", input: { ...input, headers: [], body } });
   };
-  // A body parser before the middleware has read the whole body already.
-  if (request.readableEnded) withBody();
-  else request.once("end", withBody);
+  // The parser pushed the whole body already, or pushes its end later. An
+  // `end` listener for each request cost more (decision 326).
+  const watch = watched.get(request);
+  if (request.complete || request.readableEnded || !watch) withBody();
+  else watch.ended = withBody;
 }

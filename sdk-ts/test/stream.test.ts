@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
 import { test } from "node:test";
 
-import { watchResponse } from "../src/middleware/express.ts";
+import { watchResponse } from "../src/middleware/begin.ts";
 
 async function sent(contentType: string): Promise<Buffer[]> {
   let kept: Buffer[] = [];

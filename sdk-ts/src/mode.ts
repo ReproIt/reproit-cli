@@ -669,8 +669,11 @@ export function suppressed<T>(context: OpContext | undefined, live: () => T): T 
  * replay `fromRecorded` rebuilds the app value from the recording, and
  * `whilePending` runs for a call that was pending at the crash. `deadline`
  * is the deadline of a database session, which ends such a call too.
+ * The record path is one `then`, not an async function: with the
+ * async_hooks of Node.js 22 each async function and `await` adds promises
+ * that run the hooks (decision 326). A throw becomes a rejection, as before.
  */
-export async function effect<T>(
+export function effect<T>(
   call: () => Call,
   live: () => Promise<{ recorded: unknown; value: T }>,
   fromRecorded: (recorded: unknown) => T,
@@ -679,33 +682,64 @@ export async function effect<T>(
   deadline?: () => Promise<never>,
 ): Promise<T> {
   const path = pathOf();
-  const waits = (): Promise<T> => Promise.race([whilePending?.() ?? new Promise<T>(() => undefined), deadline?.() ?? new Promise<never>(() => undefined)]);
-  if (path.kind === "replay") {
-    const built = call();
-    // An answered read with a computed column comes from the capture (decision 314).
-    const answered = seededTargets && path.context && native.servesAnswer(path.context.id, JSON.stringify(built));
-    if (seededTargets && !answered && served(built) && native.runsSeeded(JSON.stringify(built))) {
-      const held = path.context && built.kind === "database" && native.holdsStatement(path.context.id, JSON.stringify(built));
-      return seededCall(path.context, built, held ? () => waits().then((value) => ({ recorded: null, value })) : live, errorOf);
-    }
-    const found = replayLookup(path.context, built);
-    // A call pending at the crash never answers (decision 240). A hook can
-    // still end it as the driver would, for example with its own timeout,
-    // and a deadline of its session ends it as the server would (decision 303).
-    if (found.pending === true) return waits();
-    return fromRecorded(found.value);
-  }
-  if (path.kind === "live") return (await live()).value;
-  const built = call();
-  const started = recordPending(path.context, built);
+  if (path.kind === "replay") return replayEffect(path.context, call, live, fromRecorded, errorOf, whilePending, deadline);
   try {
-    const result = await suppressed(path.context, live);
-    recordEffect(path.context, built, { ok: result.recorded }, started);
-    return result.value;
+    if (path.kind === "live") return live().then((result) => result.value);
+    const { context } = path;
+    const built = call();
+    const started = recordPending(context, built);
+    let running: Promise<{ recorded: unknown; value: T }>;
+    try {
+      running = suppressed(context, live);
+    } catch (thrown) {
+      running = rejected(thrown);
+    }
+    return running.then(
+      (result) => {
+        recordEffect(context, built, { ok: result.recorded }, started);
+        return result.value;
+      },
+      (thrown: unknown) => {
+        recordEffect(context, built, { error: errorOf(thrown) }, started);
+        throw thrown;
+      },
+    );
   } catch (thrown) {
-    recordEffect(path.context, built, { error: errorOf(thrown) }, started);
-    throw thrown;
+    return rejected(thrown);
   }
+}
+
+/** A promise rejected with what was thrown, whatever its type, as an async
+ * function gives it. */
+function rejected<T>(thrown: unknown): Promise<T> {
+  return Promise.resolve().then(() => {
+    throw thrown;
+  });
+}
+
+async function replayEffect<T>(
+  context: OpContext | undefined,
+  call: () => Call,
+  live: () => Promise<{ recorded: unknown; value: T }>,
+  fromRecorded: (recorded: unknown) => T,
+  errorOf: (thrown: unknown) => unknown,
+  whilePending?: () => Promise<T>,
+  deadline?: () => Promise<never>,
+): Promise<T> {
+  const waits = (): Promise<T> => Promise.race([whilePending?.() ?? new Promise<T>(() => undefined), deadline?.() ?? new Promise<never>(() => undefined)]);
+  const built = call();
+  // An answered read with a computed column comes from the capture (decision 314).
+  const answered = seededTargets && context && native.servesAnswer(context.id, JSON.stringify(built));
+  if (seededTargets && !answered && served(built) && native.runsSeeded(JSON.stringify(built))) {
+    const held = context && built.kind === "database" && native.holdsStatement(context.id, JSON.stringify(built));
+    return seededCall(context, built, held ? () => waits().then((value) => ({ recorded: null, value })) : live, errorOf);
+  }
+  const found = replayLookup(context, built);
+  // A call pending at the crash never answers (decision 240). A hook can
+  // still end it as the driver would, for example with its own timeout,
+  // and a deadline of its session ends it as the server would (decision 303).
+  if (found.pending === true) return waits();
+  return fromRecorded(found.value);
 }
 
 /** A deadline of a database session (decision 303), as the engine gives it. */

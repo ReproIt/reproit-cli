@@ -13,6 +13,7 @@ import { Lazy } from "../buffer.ts";
 import { fits } from "../drift.ts";
 import type { Call } from "../engine.ts";
 import {
+  appError,
   bindCaller,
   currentMode,
   driverWork,
@@ -240,15 +241,28 @@ function resultJson(result: unknown, catalog: Catalog): unknown {
 
 /** Runs the app's query, then makes sure the origins of its result are known
  * before the result can be encoded: the catalog is asked only for a table
- * OID that is new to this process. */
-async function liveQuery(client: unknown, realQuery: Query, shape: unknown[]): Promise<{ recorded: Lazy; value: unknown }> {
-  const result = await (realQuery.apply(client, shape) as Promise<unknown>);
-  // A multi-statement query gives an array of results, with no fields.
-  const fields = Array.isArray(result) ? [] : ((result as PgResult).fields ?? []);
-  let catalog = KNOWN;
-  if (needsCatalog(fields)) catalog = catalogFailures < CATALOG_FAILURES ? await lookUp(client, realQuery, fields) : UNKNOWN;
-  // Encoded only if the operation is captured.
-  return { recorded: new Lazy(() => resultJson(result, catalog)), value: result };
+ * OID that is new to this process. pg gets a callback, so it makes no
+ * promise of its own (decision 326). */
+function liveQuery(client: unknown, realQuery: Query, shape: unknown[]): Promise<{ recorded: Lazy; value: unknown }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = (error: Error | null, result: unknown): void => {
+      if (settled) return;
+      settled = true;
+      if (error) return reject(error);
+      // Encoded only if the operation is captured.
+      const done = (catalog: Catalog): void => resolve({ recorded: new Lazy(() => resultJson(result, catalog)), value: result });
+      // A multi-statement query gives an array of results, with no fields.
+      const fields = Array.isArray(result) ? [] : ((result as PgResult).fields ?? []);
+      if (!needsCatalog(fields)) done(KNOWN);
+      else if (catalogFailures >= CATALOG_FAILURES) done(UNKNOWN);
+      else lookUp(client, realQuery, fields).then(done, reject);
+    };
+    // pg calls the callback and makes no promise of its own (decision 326). A
+    // pg-like client can ignore the callback and give a promise instead.
+    const returned: unknown = realQuery.apply(client, [...shape, settle]);
+    if (returned instanceof Promise) returned.then((result: unknown) => settle(null, result), (error: unknown) => settle(error as Error, undefined));
+  });
 }
 
 /** The row with its keys in column order. A capture is canonical JSON, which
@@ -332,16 +346,24 @@ function hookedQuery(realQuery: Query): Query {
       undefined,
       readTimedOut(this, config),
       serverDeadline("postgres", config.text, session, pgError),
-    )
-      .then((result) => {
-        if (replayed) SESSIONS.set(this, sessionAfter("postgres", config.text, SESSIONS.get(this)));
-        return result;
-      })
-      .catch(rethrow);
-    if (!callback) return run;
+    );
+    const done = (result: unknown): unknown => {
+      if (replayed) SESSIONS.set(this, sessionAfter("postgres", config.text, SESSIONS.get(this)));
+      return result;
+    };
+    // One `then` for each query: every promise runs the async hooks (decision 326).
+    if (!callback) return run.then(done, rethrow);
     run.then(
-      (result) => callback(null, result),
-      (error: unknown) => callback(error),
+      (result) => {
+        let value: unknown;
+        try {
+          value = done(result);
+        } catch (error) {
+          return callback(appError(error));
+        }
+        callback(null, value);
+      },
+      (error: unknown) => callback(appError(error)),
     );
     return undefined;
   };

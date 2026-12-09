@@ -86,16 +86,16 @@ function installNodeRedis(require: NodeJS.Require): void {
   proto.sendCommand = function sendCommand(this: unknown, args: unknown[], options?: unknown): Promise<unknown> {
     if (passThrough() || !Array.isArray(args)) return realSend.call(this, args, options) as Promise<unknown>;
     const [name, ...rest] = args;
-    return effect(
+    // Chained, not async, and only a replay error needs `rethrow`: every
+    // promise runs the async hooks (decision 326).
+    const run = effect(
       () => commandCall(name, rest),
-      async () => {
-        const reply = await (realSend.call(this, args, options) as Promise<unknown>);
-        return { recorded: encodeValue(reply), value: reply };
-      },
+      () => (realSend.call(this, args, options) as Promise<unknown>).then((reply) => ({ recorded: encodeValue(reply), value: reply })),
       decodeValue,
       undefined,
       timedOut((options as { timeout?: unknown } | undefined)?.timeout, () => (TimeoutError ? new TimeoutError() : new Error("Timeout"))),
-    ).catch(rethrow);
+    );
+    return currentMode() === "replay" ? run.catch(rethrow) : run;
   };
   hookFactory(proto, redisPath ?? undefined);
   if (currentMode() === "record" || redisPath) {
@@ -140,10 +140,9 @@ function installIoredis(require: NodeJS.Require): void {
     if (passThrough()) return realSend.call(this, command, stream);
     effect(
       () => commandCall(command.name, command.args),
-      async () => {
+      () => {
         realSend.call(this, command, stream);
-        const reply = await command.promise;
-        return { recorded: encodeValue(reply), value: reply };
+        return command.promise.then((reply) => ({ recorded: encodeValue(reply), value: reply }));
       },
       decodeValue,
       undefined,
