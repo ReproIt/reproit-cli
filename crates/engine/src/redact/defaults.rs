@@ -63,9 +63,8 @@ fn is_number(text: &str) -> bool {
     some_digits(whole) && some_digits(fraction)
 }
 
-/// `2026-12-07`, `10:30`, or `10:30:00.123`, or a date and a time with `T`
-/// or a space between them. A time alone can have a sign and three hour
-/// digits, as a MySQL `TIME` (`-838:59:58`).
+/// `2026-12-07`, `10:30`, or `10:30:00.123`, or a date and a time with `T` or a space between them.
+/// A time alone can have a sign and three hour digits, as a MySQL `TIME` (`-838:59:58`).
 fn is_iso_time(text: &str) -> bool {
     // Most text is no time: the shape is made only for text that can be one.
     let date_or_time = text.as_bytes().get(4) == Some(&b'-') || text.contains(':');
@@ -114,9 +113,8 @@ fn is_uuid(text: &str) -> bool {
     text.len() == 36 && text.bytes().zip(shape).all(digit)
 }
 
-/// Bytes as a database gives them in a row or a parameter: `\x` and hex.
-/// Their type sets their form (a blob, a time, an address), so a mask would
-/// not decode in replay. Binary data stays, as a binary body does.
+/// Bytes as a database gives them in a row or a parameter: `\x` and hex. Their type sets their form
+/// (a blob, a time, an address), so a mask would not decode in replay. A binary body stays too.
 pub(super) fn is_hex_bytes(text: &str) -> bool {
     text.strip_prefix("\\x")
         .is_some_and(|hex| hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -295,15 +293,20 @@ impl<'a> Pass<'a> {
     }
 
     fn http_result(&mut self, result: &mut Value) {
-        // A client checks the body against a checksum header. Neither a
-        // masked checksum nor one of the raw body holds for a masked body,
-        // so the header goes, and the client checks nothing.
+        // A client checks the body against a checksum header (S3, Google Cloud
+        // Storage, Azure). Neither a masked checksum nor one of the raw body
+        // holds for a masked body, so the header goes, and the client checks nothing.
+        let checksum = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            name.starts_with("x-amz-checksum-")
+                || ["content-md5", "x-goog-hash", "x-ms-content-crc64"].contains(&name.as_str())
+        };
         let list = result.pointer_mut("/ok/headers");
         if let Some(list) = list.and_then(Value::as_array_mut) {
             list.retain_mut(|pair| match pair.as_array_mut().map(Vec::as_mut_slice) {
                 Some([Value::String(name), Value::String(value)]) => {
                     self.header(name, value);
-                    !(is_checksum_header(name) && is_masked(value))
+                    !(checksum(name) && is_masked(value))
                 }
                 _ => true,
             });
@@ -417,9 +420,8 @@ impl<'a> Pass<'a> {
         *name = format!("{method} {}", parts.collect::<String>());
     }
 
-    /// Each part between `URL_DELIMITERS` of a URL path or a form body: the
-    /// mask of its decoded text, with each delimiter in the mask encoded. A
-    /// name before `=` stays.
+    /// Each part between `URL_DELIMITERS` of a URL path or a form body: the mask of its decoded
+    /// text, with each delimiter in the mask encoded. A name before `=` stays.
     fn parts(&mut self, text: &str) -> String {
         let each = text.split_inclusive(URL_DELIMITERS).map(|part| {
             let raw = part.trim_end_matches(URL_DELIMITERS);
@@ -436,13 +438,6 @@ impl<'a> Pass<'a> {
         });
         each.collect()
     }
-}
-
-/// A header with a checksum of the body: S3, Google Cloud Storage, Azure.
-fn is_checksum_header(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    name.starts_with("x-amz-checksum-")
-        || ["content-md5", "x-goog-hash", "x-ms-content-crc64"].contains(&name.as_str())
 }
 
 /// Text with no white space whose `&` parts each hold `=` is a form body.

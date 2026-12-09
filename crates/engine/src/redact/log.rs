@@ -1,8 +1,7 @@
-//! The lines of the app's loggers (decisions 257 and 294): pino, winston,
-//! console, and `tracing` fmt output. A line keeps its form and its message
-//! words, with secret and person names, field rules, shapes, and known secrets
-//! masked. Each other field value (JSON, or `name=value` in text) also gets
-//! default masking (decision 244), with the capture's mask of the same value.
+//! The lines of the app's loggers (decisions 257 and 294): pino, winston, console, and `tracing`
+//! fmt output. A line keeps its form and its message words, with secret and person names, field
+//! rules, shapes, and known secrets masked. Each other field value (JSON, or `name=value` in text)
+//! also gets default masking (decision 244), with the capture's mask of the same value.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -28,7 +27,6 @@ const PII_ROUNDS: usize = 16;
 const SCHEME_TOKEN_CHARS: usize = 8;
 
 impl Redactor {
-    /// `[redact] app_logs`.
     pub fn masks_app_logs(&self) -> bool {
         self.rules.app_logs == AppLogs::Mask
     }
@@ -86,7 +84,7 @@ impl Redactor {
         // check one time in ten, and pino writes one in each line. A card
         // number name still masks its number.
         self.mask_card_numbers(value);
-        each_leaf(value, &mut |leaf| match leaf {
+        each_leaf(value, false, &mut |leaf| match leaf {
             Value::String(text) if text.len() > BODY_BYTES => {
                 *text = format!("reproit: {} bytes over the mask limit", text.len());
             }
@@ -98,7 +96,6 @@ impl Redactor {
         });
     }
 
-    /// Masks each JSON number under a card number name.
     fn mask_card_numbers(&self, value: &mut Value) {
         match value {
             Value::Object(map) => map.iter_mut().for_each(|(key, child)| match child {
@@ -230,9 +227,8 @@ fn secret_words(text: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// `json` with each string value that masking changed replaced in place, so
-/// the keys keep their order. A change that is not one string for another
-/// (a card number) writes the masked value whole.
+/// `json` with each string value that masking changed replaced in place, so the keys keep their
+/// order. Another change (a card number) writes the masked value whole.
 fn write_back(json: &str, before: &Value, after: &Value) -> String {
     let mut changed = HashMap::new();
     let whole = || serde_json::to_string(after).unwrap_or_default();
@@ -281,8 +277,7 @@ fn changes<'a>(before: &'a Value, after: &'a Value, changed: &mut Changed<'a>) -
 /// `text` with its ANSI escape sequences taken out: the `tracing` fmt output
 /// puts color codes between a field name and its `=`.
 fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
     while let Some(at) = rest.find("\x1b[") {
         out.push_str(&rest[..at]);
         let code = &rest[at + 2..];

@@ -1,9 +1,8 @@
-//! Field rules, secret names, and person fields inside JSON text (decision
-//! 180): a cached row, a JSON body sent as text, a JSON parameter. The app's
-//! own writer decides key order, spacing, and escapes (decision 153), so only
-//! the bytes of each hidden value change, to the mask as a JSON string, which
-//! no writer escapes. A rule applies by its last name at any depth. The scrub
-//! skips escapes and values under `MIN_SCRUB_CHARS` (`Mug` in trial 11).
+//! Field rules, secret names, and person fields inside JSON text (decision 180): a cached row, a
+//! JSON body sent as text, a JSON parameter. The app's own writer decides key order, spacing, and
+//! escapes (decision 153), so only the bytes of each hidden value change, to the mask as a JSON
+//! string, which no writer escapes. A rule applies by its last name at any depth. The scrub skips
+//! escapes and values under `MIN_SCRUB_CHARS` (`Mug` in trial 11).
 
 use reproit_record::effect::{
     CardField, card_field, is_bare_name, is_person_field, is_secret_name, marks_person,
@@ -37,8 +36,7 @@ impl Redactor {
                 return true;
             }
         };
-        let mut out = String::with_capacity(text.len());
-        let (mut at, mut changed) = (0, false);
+        let (mut out, mut at, mut changed) = (String::with_capacity(text.len()), 0, false);
         for hidden in hidden {
             let mut masked = hidden.value.clone();
             if hidden.field {
@@ -48,9 +46,9 @@ impl Redactor {
             }
             // A value that stays (a random result) keeps its own bytes.
             if masked != hidden.value {
-                out.push_str(&text[at..hidden.start]);
+                out.push_str(&text[at..hidden.span.start]);
                 out.push_str(&masked.to_string());
-                (at, changed) = (hidden.end, true);
+                (at, changed) = (hidden.span.end, true);
             }
         }
         if changed {
@@ -61,14 +59,13 @@ impl Redactor {
     }
 }
 
-/// The span and text of each string value in JSON `text` that default
-/// masking masks (decision 244): not raw, and not under a name in `keep`.
-/// `None` when `text` is not JSON or is over a limit.
+/// The span and text of each string value in JSON `text` that default masking masks (decision 244):
+/// not raw, and not under a name in `keep`. `None` when not JSON or over a limit.
 pub(super) fn default_spans(text: &str, keep: &[String]) -> Option<Vec<(Range<usize>, String)>> {
     let Read::Hidden(hidden) = read(text, &Mode::Defaults(keep)) else {
         return None;
     };
-    let text = |hidden: Hidden| Some((hidden.start..hidden.end, hidden.value.as_str()?.to_owned()));
+    let text = |hidden: Hidden| Some((hidden.span, hidden.value.as_str()?.to_owned()));
     Some(hidden.into_iter().filter_map(text).collect())
 }
 
@@ -90,7 +87,7 @@ pub fn masked_text_matches(
     let (recorded, live) = (recorded.as_bytes(), live.as_bytes());
     let (mut from, mut at) = (0, 0);
     for hidden in &masks {
-        let same = &recorded[from..hidden.start];
+        let same = &recorded[from..hidden.span.start];
         if !live.get(at..).is_some_and(|rest| rest.starts_with(same)) {
             return false;
         }
@@ -100,7 +97,7 @@ pub fn masked_text_matches(
         if !read || !now().is_ok_and(|now| accept(&hidden.value, &now)) {
             return false;
         }
-        (from, at) = (hidden.end, scanner.at);
+        (from, at) = (hidden.span.end, scanner.at);
     }
     !masks.is_empty() && live.get(at..) == Some(&recorded[from..])
 }
@@ -117,8 +114,7 @@ struct ObjectCard {
 }
 
 struct Hidden {
-    start: usize,
-    end: usize,
+    span: Range<usize>,
     value: Value,
     /// A field rule or a person field hid it, not a secret name.
     field: bool,
@@ -144,14 +140,9 @@ enum Mode<'a> {
     Skip,
 }
 
-/// Only an object or a list can hold a key.
-fn starts_json(text: &str) -> bool {
-    let start = text.trim_start().as_bytes().first();
-    matches!(start, Some(b'{' | b'['))
-}
-
 fn read(text: &str, mode: &Mode) -> Read {
-    if !starts_json(text) {
+    // Only an object or a list can hold a key.
+    if !matches!(text.trim_start().as_bytes().first(), Some(b'{' | b'[')) {
         return Read::NotJson;
     }
     let quoted = |n: &String| text.contains(&format!("\"{n}\""));
@@ -166,7 +157,7 @@ fn read(text: &str, mode: &Mode) -> Read {
         (true, _) => {
             // A card expiry is found at the end of its object, after the
             // values that follow it.
-            scanner.hidden.sort_by_key(|hidden| hidden.start);
+            scanner.hidden.sort_by_key(|hidden| hidden.span.start);
             Read::Hidden(scanner.hidden)
         }
         // Text that looks like JSON and names a rule's key, but that is too
@@ -315,7 +306,7 @@ impl<'a> Scanner<'a> {
                 inner.value(depth, true)?;
             }
             let end = inner.at;
-            (self.hidden).retain(|hidden| hidden.start < start || hidden.start >= end);
+            (self.hidden).retain(|hidden| !(start..end).contains(&hidden.span.start));
             self.hidden.append(&mut inner.hidden);
         }
         Ok(())
@@ -357,14 +348,8 @@ impl<'a> Scanner<'a> {
     }
 
     fn hide(&mut self, start: usize, field: bool) -> Result<(), Stop> {
-        let value = self.decoded(start..self.at).ok_or(Stop)?;
-        let end = self.at;
-        self.hidden.push(Hidden {
-            start,
-            end,
-            value,
-            field,
-        });
+        let (span, value) = (start..self.at, self.decoded(start..self.at).ok_or(Stop)?);
+        self.hidden.push(Hidden { span, value, field });
         Ok(())
     }
 

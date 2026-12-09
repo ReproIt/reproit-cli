@@ -42,10 +42,9 @@ pub enum MaskRead {
     Differs,
 }
 
-/// Compare's rule for a recorded mask (decision 244). With `masker` the mask
-/// of the replayed value must be the recorded one. Without it, another mask or
-/// a value that redaction leaves raw differs. Only a value that the app made
-/// from masks, or a card number, cannot be read.
+/// Compare's rule for a recorded mask (decision 244). With `masker` the mask of the replayed value
+/// must be the recorded one. Without it, another mask or a value that redaction leaves raw differs.
+/// Only a value that the app made from masks, or a card number, cannot be read.
 pub fn read_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -> MaskRead {
     if !recorded.as_str().is_some_and(is_masked) {
         return MaskRead::Differs;
@@ -64,9 +63,8 @@ pub fn read_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -> M
     }
 }
 
-/// `live` with the recorded value at each place where `recorded` holds a
-/// mask that `matches_mask` accepts, or JSON text whose masks match
-/// (decision 180). `None` when no place matched.
+/// `live` with the recorded value at each place where `recorded` holds a mask that `matches_mask`
+/// accepts, or JSON text whose masks match (decision 180). `None` when no place matched.
 pub fn with_recorded_masks(recorded: &Value, live: &Value) -> Option<Value> {
     // A recording with no mask costs one scan and no copy.
     holds_mask(recorded, 0).then_some(())?;
@@ -75,11 +73,10 @@ pub fn with_recorded_masks(recorded: &Value, live: &Value) -> Option<Value> {
     taken.then_some(adopted)
 }
 
-/// True when `live` text, masked by the replay rules, is `recorded` with a
-/// value in place of each mask: any mask, or a text with no quote that
-/// `matches_mask` and redaction accept (decision 244). So an app constant that
-/// redaction masked matches: an email in a migration (decision 241), or a name
-/// that a read of a table of people made known (decision 297).
+/// True when `live` text, masked by the replay rules, is `recorded` with a value in place of each
+/// mask: any mask, or a text with no quote that `matches_mask` and redaction accept (decision 244).
+/// So an app constant that redaction masked matches: an email in a migration (decision 241), or a
+/// name that a read of a table of people made known (decision 297).
 pub fn masked_free_text_matches(
     recorded: &str,
     live: &str,

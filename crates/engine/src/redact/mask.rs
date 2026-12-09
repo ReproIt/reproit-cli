@@ -16,7 +16,8 @@ use sha2::Sha256;
 use super::{Redactor, pii};
 
 pub(super) const MASK_PREFIX: &str = "redacted-";
-const MASK_DOMAIN: &str = "@redacted.invalid";
+/// The domain of an email mask. `.invalid` is reserved, so no person has it.
+pub(super) const MASK_DOMAIN: &str = "@redacted.invalid";
 pub(super) const MASK_HEX_CHARS: usize = 32;
 /// The start of the salt of a hash mask, which tells it from a real hash.
 const HASH_MARK: &str = "redacted";
@@ -54,9 +55,8 @@ pub fn deployment_key() -> Result<[u8; 32], String> {
     }
 }
 
-/// The key in the file at `path`, without the line ends at its end, so a
-/// file made with `echo` gives the same key as one with no line end. At most
-/// `REDACT_KEY_FILE_MAX_BYTES`.
+/// The key in the file at `path`, at most `REDACT_KEY_FILE_MAX_BYTES`, without the line ends at its
+/// end, so a file made with `echo` gives the same key.
 fn file_key(path: &Path) -> Result<[u8; 32], String> {
     if path.as_os_str().is_empty() {
         return Err(format!("{REDACT_KEY_FILE} is empty"));
@@ -122,9 +122,8 @@ pub fn subject_form(text: &str) -> String {
 }
 
 impl Redactor {
-    /// The mask of `secret`. An email is trimmed and lowercased first, and a
-    /// phone number or SSN gets one form (`pii::normal_form`), so `remove
-    /// --subject` finds it in any case or format.
+    /// The mask of `secret`. An email is trimmed and lowercased first, and a phone number or SSN
+    /// gets one form (`pii::normal_form`), so `remove --subject` finds it in any case or format.
     pub fn mask(&self, secret: &str) -> String {
         if is_masked(secret) {
             return secret.to_owned();
@@ -158,9 +157,8 @@ impl Redactor {
     }
 }
 
-/// The hash-shaped mask of a bcrypt or argon2 string, from its HMAC `mac`.
-/// An app parses a stored hash (Rust `PasswordHash::new`), so its mask must
-/// parse too.
+/// The hash-shaped mask of a bcrypt or argon2 string, from its HMAC `mac`. An app parses a stored
+/// hash (Rust `PasswordHash::new`), so its mask must parse too.
 fn hash_mask(secret: &str, mac: &[u8]) -> Option<String> {
     if let Some(head) = bcrypt_head(secret) {
         let body = &secret[head.len()..];
@@ -180,9 +178,8 @@ fn hash_mask(secret: &str, mac: &[u8]) -> Option<String> {
     Some(format!("{head}{HASH_MARK}{salt}${hash}"))
 }
 
-/// The byte ranges of the masks in `text`, in order. The scrub must not
-/// change a mask: a secret of 4 characters, such as a CVC `9876`, is part of
-/// the hex of about one mask in 2,000.
+/// The byte ranges of the masks in `text`, in order. The scrub must not change a mask: a secret of
+/// 4 characters, such as a CVC `9876`, is part of the hex of about one mask in 2,000.
 pub(super) fn mask_spans(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
     for (at, _) in text.match_indices(HASH_MARK) {
