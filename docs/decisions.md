@@ -9991,3 +9991,9 @@ for each.
     - **Size.** Core is 24,899 of 25,000. `node scripts/size.mjs` still
       exits 1 for the seed MongoDB group, 1,099 of its 1,000 lines, as at
       `cc1374d`. It stays in the backlog (decisions 312 and 323).
+    - **Published.** Build `bfcb0d922c2f`, version
+      `0.1.0-dev.20261209071748`, to the npm (Verdaccio) and cargo (Kellnr)
+      test registries on the DGX: eight npm packages and five crates. The
+      install test passed on strix, the DGX (glibc and musl each), Windows,
+      and the Mac. setup.txt and the global CLI on the trial machine name
+      this build.
