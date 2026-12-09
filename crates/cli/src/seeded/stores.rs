@@ -138,8 +138,8 @@ pub(super) fn run_containers(
     };
     let labels = reach::labels();
     // One container: its name suffix, its socket path inside the container,
-    // its port, then the image and its arguments.
-    let start = |suffix: &str, socket: &str, port: u16, image: &[&str]| -> Result<_, CliError> {
+    // its port, its own `run` options, then the image and its arguments.
+    let start = |suffix: &str, socket: &str, port: u16, options: &[&str], image: &[&str]| {
         let (container, sockets) = (format!("{name}-{suffix}"), root.join(suffix));
         std::fs::create_dir(&sockets).map_err(|e| CliError::io("seeded socket directory", &e))?;
         let mut command = Command::new(tool);
@@ -160,9 +160,10 @@ pub(super) fn run_containers(
         } else {
             command.args(["-p", &format!("127.0.0.1::{port}")]);
         }
+        command.args(options);
         output(command.args(image), "", &format!("{tool} run {}", image[0]))?;
         if linux {
-            return Ok((container, Address::Unix(sockets.join(file))));
+            return Ok::<_, CliError>((container, Address::Unix(sockets.join(file))));
         }
         let (mut query, port) = (Command::new(tool), format!("{port}/tcp"));
         let text = output(query.args(["port", &container, &port]), "", "port")?;
@@ -173,12 +174,12 @@ pub(super) fn run_containers(
     if let Some(system) = stores.sql {
         let major = major.unwrap_or(DEFAULT_MAJOR);
         let postgres = format!("postgres:{major}-alpine {POSTGRES_FAST}");
-        let (image, socket, port) = match system {
-            System::Mysql => (mysql::image(linux), mysql::SOCKET, 3306),
-            _ => (postgres, PG_SOCKET, 5432),
+        let (image, socket, port, options) = match system {
+            System::Mysql => (mysql::image(linux), mysql::SOCKET, 3306, &mysql::RUN[..]),
+            _ => (postgres, PG_SOCKET, 5432, &[][..]),
         };
         let image: Vec<&str> = image.split(' ').collect();
-        let (container, address) = start(&system.to_string(), socket, port, &image)?;
+        let (container, address) = start(&system.to_string(), socket, port, options, &image)?;
         let command = match system {
             System::Mysql => mysql::client(tool, &container, linux),
             _ => exec(&container, "psql"),
@@ -196,7 +197,7 @@ pub(super) fn run_containers(
         image.extend(REDIS_ARGS);
         let unix = "--port 0 --unixsocket /sock/redis.sock --unixsocketperm 777";
         image.extend(unix.split(' ').filter(|_| linux));
-        let (container, address) = start("redis", "/sock/redis.sock", 6379, &image)?;
+        let (container, address) = start("redis", "/sock/redis.sock", 6379, &[], &image)?;
         let mut command = exec(&container, "redis-cli");
         if linux {
             command.extend(argv(&["-s", "/sock/redis.sock"]));
