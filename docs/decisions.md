@@ -10333,3 +10333,55 @@ for each.
       the Mac. setup.txt and the global CLI name this build.
     - **Rolled over to the backlog** (concerns, no blocker): see the
       backlog entries for trials 57 to 59.
+
+337. **The Rust p99 gate failed on the release source, and the record cost
+    of the journal and the operation ring.** Decision 336 ran the `todo-axum`
+    p99 gate on strix and moved its failure to the backlog. That was wrong:
+    the gate is a release check, and the cost was in our code.
+    - **Measured.** On the DGX, idle (load under 1 at the start), 30 rounds:
+      `98138b1` added 6.55% and 6.71% (222 and 226 us) to the median p99,
+      against 5%. Record mode added 258 us of CPU per request. On strix the
+      gate gave 11.74%, and `cc1374d` 10.04%, but strix was busy with other
+      work, so the DGX counts (the loop allows it when strix is busy).
+    - **Where the cost was** (`perf` with user call chains on strix, 20,000
+      bench requests, the user-space CPU of each mode): record mode added
+      144 us per request. Journal redaction was 45 us of it, and its full
+      parse of the record (`rewrite`) was 45% of that. A counter in each
+      journal record showed the cause: each request verified a JWT, and
+      `redacted_effect` forced a parse of every crypto record. Its claims
+      also hold `sid`, a secret name, so `substitute` gave up on the name
+      hit. Each request also freed the operation that the ring pushed out
+      inside the recorder lock (12 us, and the lock was contended).
+    - **The rule.** A forced parse is for a secret that no scan knows: an
+      environment value, or a crypto output that is a secret (`_sign` and
+      `_hash`, the same predicate `secret_output` that capture redaction
+      uses). Verified claims are app data. A secret name as an object key,
+      whose value is a JSON string with no escapes that the journal already
+      knows as a secret, is masked as a parse masks it, with no parse. A
+      name at any other place (an array item, a value, a key with an
+      escape, a number value) still parses. `Ring::push` gives back the
+      operations it pushes out, and the recorder frees them after it
+      releases its lock.
+    - **Result.** Back to back on the idle DGX: `2d209c1` added 2.56% and
+      2.80% (89 and 96 us), and `98138b1` 6.71% on the same machine
+      between them. CPU added per request: 218 to 228 us, from 258.
+      Saturation loss at concurrency 24: 12.4% to 16.9%, from 16.3% to
+      18.1%. The Node.js CPU gate on the merge (`a96a6af`): 145 us (gate
+      150, 148 before) and 27.3% (gate 30%, 28.3% before).
+    - **Tests.**
+      `a_known_secret_under_a_secret_name_key_is_substituted_as_a_parse_masks_it`
+      compares the substitution with the forced parse for the claims, a
+      partial key (`access_token_id`), and the five places that must still
+      parse. It fails on the old code, where a name hit always parsed.
+      `only_a_signed_or_hashed_crypto_output_is_secret` holds the
+      predicate. Core is 24,946 of 25,000 lines.
+    - **Release checks on `a96a6af`.** Linux (the DGX): fmt and clippy
+      clean, Rust 729 passed, 0 failed, Node.js 189 of 189. macOS: Rust 728
+      passed, 0 failed, Node.js 189 of 189. Windows: Rust 704 passed, 0
+      failed, Node.js 123 passed, 0 failed, 48 skipped. crash.sh: 6 of 6
+      for each app. p99 gate: the numbers above (the merge adds no product
+      change to `2d209c1`).
+    - **Windows skips.** 41 of the 48 need Docker (or a
+      `REPROIT_TEST_*_URL`) for a database server. 7 are Unix only by
+      design: seeded replay (decision 97), POSIX signals to a child,
+      SIGTERM, and the SIGSEGV drain (decision 232).
