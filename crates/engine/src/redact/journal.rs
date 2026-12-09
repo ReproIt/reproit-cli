@@ -326,7 +326,11 @@ impl Journaled {
                     continue;
                 }
                 _ if held(at, pattern.len()) => continue,
-                Found::Name | Found::Bare => return None,
+                // A secret name as an object key: its string value is at a
+                // known place, so a known secret there is masked as a parse
+                // masks it. Any other place of a name needs the parse.
+                Found::Name => vec![key_value(json, at, at + pattern.len())?.to_owned()],
+                Found::Bare => return None,
                 Found::Column if database => return None,
                 Found::Column => continue,
                 // A record has no space around a colon. Without a colon the
@@ -467,6 +471,19 @@ fn subject_bytes(hex_text: &[u8]) -> Option<[u8; SUBJECT_BYTES]> {
 fn string_span(json: &[u8], key: &[u8]) -> Option<(usize, usize)> {
     let quote = memchr::memmem::find(json, key)? + key.len();
     Some((quote + 1, shape::string_end(json, quote)? - 1))
+}
+
+/// The string value of the object key that holds the bytes `at..end`, when
+/// the key and the value have no escapes. A record is compact JSON, so an
+/// unescaped quote after `{` or `,` starts a key or an array item, and only
+/// a key has a colon after its closing quote.
+fn key_value(json: &[u8], at: usize, end: usize) -> Option<&str> {
+    let open = memchr::memrchr(b'"', json.get(..=at)?)?;
+    let before = *json.get(open.checked_sub(1)?)?;
+    let close = open + 1 + memchr::memchr2(b'"', b'\\', json.get(open + 1..)?)?;
+    let key_holds_hit = json[close] == b'"' && end <= close + 1;
+    let value = json.get(close + 1..)?.strip_prefix(b":")?;
+    (matches!(before, b'{' | b',') && key_holds_hit).then(|| simple_string(value))?
 }
 
 /// The text of a JSON string that starts `bytes`, when it has no escapes.

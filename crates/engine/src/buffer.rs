@@ -26,7 +26,7 @@ use serde_json::Value;
 use crate::journal::seal::JournalKey;
 use crate::journal::{self, CrashReporter, Journal, Meta, Open, Record as JournalRecord};
 use crate::memory::Cgroup;
-use crate::redact::Redactor;
+use crate::redact::{self, Redactor};
 use crate::sample::{Captured, Sampler, Sampling, path_digest};
 use crate::sink::seal::{PRIVATE_KEY, PUBLIC_KEY, Seal};
 use crate::sink::{SPOOL_RETRY, Store, Uploader};
@@ -255,11 +255,12 @@ impl Recorder {
         }
     }
 
-    /// An effect record, redacted. An environment value or a crypto output (a
-    /// signed token, a password hash) is a secret that no scan knows yet.
+    /// An effect record, redacted. An environment value or a secret crypto
+    /// output (a signed token, a password hash) is a secret that no scan knows
+    /// yet. Verified claims are app data: the scan finds their rule names.
     pub(crate) fn redacted_effect<'a>(&self, json: &'a str, call: &Call) -> Option<Cow<'a, [u8]>> {
         use EffectKind::{Clock, Random, Spawn, Timer};
-        let force = matches!(call, Call::Env { .. } | Call::Crypto { .. });
+        let force = matches!(call, Call::Env { .. }) || redact::secret_output(call);
         match call.kind() {
             // No text that a rule masks, and capture redaction never changes them.
             Clock | Random | Timer | Spawn => Some(Cow::Borrowed(json.as_bytes())),
@@ -409,7 +410,7 @@ impl Recorder {
         if let (Some(journal), true) = (self.journal(), id.as_str() == OperationId::STARTUP) {
             journal.end_startup();
         }
-        let (target, settled) = {
+        let (target, settled, _out) = {
             let mut state = self.state.lock().ok()?;
             let open = state.open.remove(id)?;
             let (operation, incomplete) = open.operation(id.clone(), outcome, Some(ended_us))?;
@@ -441,12 +442,14 @@ impl Recorder {
             });
             // A cancelled operation stopped where no replay can stop it as
             // a prefix (decision 303).
-            if !cancelled {
-                state.ring.push(operation);
-            }
+            let out = if cancelled {
+                Vec::new()
+            } else {
+                state.ring.push(operation)
+            };
             let later = target.take_if(|p| !p.waiting.is_empty());
             state.pending.extend(later);
-            (target, settled)
+            (target, settled, out)
         };
         for capture in settled.into_iter().flatten() {
             self.assemble_pending(capture);
@@ -791,15 +794,21 @@ fn project_config() -> Option<Config> {
 }
 
 impl Ring {
-    pub(crate) fn push(&mut self, operation: Operation) {
+    /// Adds `operation` and gives back the operations that it pushed out.
+    /// The caller drops them after it releases the recorder lock: freeing an
+    /// operation's effects took most of the time that each request held it.
+    pub(crate) fn push(&mut self, operation: Operation) -> Vec<Operation> {
         let size = estimated_size(&operation);
         self.ops.push_back((operation, size));
         self.bytes += size;
+        let mut out = Vec::new();
         while (self.ops.len() > PREFIX_OPERATIONS || self.bytes > PREFIX_BYTES)
-            && let Some((_, removed)) = self.ops.pop_front()
+            && let Some((removed, bytes)) = self.ops.pop_front()
         {
-            self.bytes -= removed;
+            self.bytes -= bytes;
+            out.push(removed);
         }
+        out
     }
 
     pub(crate) fn operations(self) -> Vec<Operation> {
@@ -815,7 +824,7 @@ impl State {
             if let Some(op) = ended
                 && capture.waiting.remove(&op.id)
             {
-                capture.ring.push(op.clone());
+                drop(capture.ring.push(op.clone()));
             }
         }
         let due = |p: &mut Pending| p.waiting.is_empty() || now >= p.deadline;
