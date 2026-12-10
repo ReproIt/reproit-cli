@@ -10590,9 +10590,13 @@ for each.
       give each call as a pending, a settled, and an effect record, and
       compare the scan with the forced parse. Both fail on the old code
       (`qa7xk2mf in clear`, `sk-live-4f9a2c7e1b in clear`). The Node.js
-      test holds a table lock until the journal has the pending record of
-      the INSERT, so the record is always written. It fails on the old
-      engine with the reset code in the pending record.
+      test holds a table lock until Postgres shows the INSERT waiting for
+      it, and 1.5 s more (15 disk ticks), so the record is always written.
+      It fails on the old engine with the reset code in the pending record.
+      The test reads the journal after the app ends. The app holds a lock
+      on its live journal, and on Windows a read by another process then
+      fails with `EBUSY`. A first version of the test polled the live
+      journal, so on Windows it never found the record and failed.
     - **Cost.** The Node.js CPU gate on strix, 30 rounds of 4,000 requests
       at concurrency 8 for each mode, 5,000 warmup requests: 195 us added
       per request on `34ead66` and 193 us with the fix. The fix costs
