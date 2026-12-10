@@ -174,19 +174,11 @@ pub fn exec(tool: &str, container: &str) -> Vec<String> {
 /// temporary folder. Other daemons, hosts, and users never share a server, and
 /// a server never runs without the folder of its locks.
 fn key(kind: &str, daemon: &Daemon) -> String {
-    let user = ["USER", "USERNAME"]
-        .iter()
-        .find_map(|name| std::env::var(name).ok());
+    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME"));
+    let user = user.unwrap_or_default();
     let host = reach::labels().get(3).cloned().unwrap_or_default();
     let temp = std::env::temp_dir().display().to_string();
-    let all = [
-        kind,
-        &daemon.endpoint,
-        &host,
-        &user.unwrap_or_default(),
-        &temp,
-    ]
-    .join("\n");
+    let all = [kind, &daemon.endpoint, &host, &user, &temp].join("\n");
     hex::encode(&Sha256::digest(all.as_bytes())[..6])
 }
 
@@ -221,20 +213,14 @@ impl Servers {
     /// The name of a database of this run: in its slot on a shared server.
     pub(super) fn named(&self, base: &str) -> String {
         let lease = self.sql.as_ref().and_then(|sql| sql.lease.as_ref());
-        lease.map_or_else(
-            || base.to_owned(),
-            |lease| format!("s{}_{base}", lease.slot),
-        )
+        lease.map_or(base.to_owned(), |lease| format!("s{}_{base}", lease.slot))
     }
 
     /// Removes what ended runs left on the leased servers: the databases of
     /// this slot and of each slot that no run holds, and all of Redis.
     pub(super) fn clean(&self) -> Result<(), CliError> {
         if let Some(lease) = self.sql.as_ref().and_then(|sql| sql.lease.as_ref()) {
-            let mysql = self
-                .sql
-                .as_ref()
-                .is_some_and(|sql| sql.system == System::Mysql);
+            let mysql = matches!(&self.sql, Some(sql) if sql.system == System::Mysql);
             let listed = self.sql(None, if mysql { MYSQL_SLOTS } else { POSTGRES_SLOTS })?;
             let slots = listed
                 .lines()
@@ -255,14 +241,9 @@ impl Servers {
                 self.drop_slots(&ended)?;
             }
         }
-        let redis = self
-            .redis
-            .as_ref()
-            .is_some_and(|redis| redis.lease.is_some());
-        if redis {
-            self.redis(REDIS_CLEAN)
-        } else {
-            Ok(())
+        match &self.redis {
+            Some(redis) if redis.lease.is_some() => self.redis(REDIS_CLEAN),
+            _ => Ok(()),
         }
     }
 

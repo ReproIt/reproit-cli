@@ -201,9 +201,7 @@ fn one_run(
         servers.named(TEMPLATE),
     );
     // The database of the run before goes, so a slot holds at most two (decision 349).
-    let before = index
-        .checked_sub(1)
-        .map(|i| servers.named(&format!("run{i}")));
+    let before = (index > 0).then(|| servers.named(&format!("run{}", index - 1)));
     let gone = before.map(|before| format!("DROP DATABASE IF EXISTS {before};\n"));
     let create = format!("CREATE DATABASE {database} TEMPLATE {template};");
     match servers.sql.as_ref().map(|sql| sql.system) {
