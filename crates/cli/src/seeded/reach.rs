@@ -199,10 +199,41 @@ fn sweep(tool: Option<&str>) {
 }
 
 /// True only when `ps` ran and found no process with this PID.
+#[cfg(unix)]
 fn ended(pid: &str) -> bool {
     let mut ps = Command::new("ps");
     ps.args(["-p", pid]).stdout(Stdio::null());
     pid.parse::<u32>().is_ok() && ps.status().is_ok_and(|status| status.code() == Some(1))
+}
+
+/// True only when `tasklist` ran and listed no process with this PID.
+/// Windows has no `ps`, so before this a killed run's containers and
+/// folders stayed for good.
+#[cfg(windows)]
+fn ended(pid: &str) -> bool {
+    let Ok(number) = pid.parse::<u32>() else {
+        return false;
+    };
+    // From System32, never from PATH, as `key_file` runs `icacls`.
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return false;
+    };
+    let mut tasklist = Command::new(
+        std::path::Path::new(&root)
+            .join("System32")
+            .join("tasklist.exe"),
+    );
+    let filter = format!("PID eq {number}");
+    tasklist.args(["/FI", &filter, "/FO", "CSV", "/NH"]);
+    let Ok(listed) = tasklist.stderr(Stdio::null()).output() else {
+        return false;
+    };
+    // A listed process is a CSV line whose second field is the PID. With
+    // none, tasklist prints an INFO line and also exits 0.
+    let quoted = format!("\"{number}\"");
+    let text = String::from_utf8_lossy(&listed.stdout);
+    let listed_pid = |line: &str| line.split(',').nth(1) == Some(quoted.as_str());
+    listed.status.success() && !text.lines().any(listed_pid)
 }
 
 fn host() -> Option<String> {
@@ -253,6 +284,24 @@ fn tcp(address: &str) -> std::io::Result<TcpStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The leftover sweep removes only what a run that has ended left. On
+    /// Windows `ended` was always false, so nothing was ever removed.
+    #[test]
+    fn only_a_process_that_has_ended_is_ended() {
+        assert!(!ended(&std::process::id().to_string()));
+        assert!(!ended("not a PID"));
+        let exe = std::env::current_exe().unwrap();
+        let mut child = Command::new(exe)
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id().to_string();
+        assert!(!ended(&pid) || child.try_wait().unwrap().is_some());
+        child.wait().unwrap();
+        assert!(ended(&pid), "PID {pid}");
+    }
 
     #[test]
     fn each_scheme_loopback_host_and_context_is_classified() {

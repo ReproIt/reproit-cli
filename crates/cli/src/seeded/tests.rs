@@ -568,10 +568,8 @@ fn seeded_servers_until_killed() {
 }
 
 /// Kills the child process when the test ends, also on a failure.
-#[cfg(unix)]
 struct Killed(std::process::Child);
 
-#[cfg(unix)]
 impl Drop for Killed {
     fn drop(&mut self) {
         let _ = (self.0.kill(), self.0.wait());
@@ -581,10 +579,7 @@ impl Drop for Killed {
 /// Decision 295: a killed seeded run leaves its containers and its folder.
 /// Another run keeps them while the killed CLI runs, and removes them once it
 /// has ended. A normal run leaves no folder.
-// `ps` checks a PID only on Unix, and a PID that it cannot check keeps its
-// containers (decision 295).
 #[test]
-#[cfg(unix)]
 fn a_killed_run_is_cleaned_up_by_the_next_run() {
     let docker = Command::new("docker").arg("info").output();
     if !docker.is_ok_and(|out| out.status.success()) {
@@ -643,7 +638,7 @@ fn a_killed_run_is_cleaned_up_by_the_next_run() {
     };
     normal("while the child runs");
     assert_eq!(left(), (2, 1), "a live run lost its containers or folder");
-    // SIGKILL gives the child no turn to clean up, so what it left is the
+    // SIGKILL, or TerminateProcess on Windows, gives the child no turn to clean up, so what it left is the
     // (2, 1) above. No check here: a parallel test that starts seeded servers
     // sweeps leftovers of ended runs too, and may remove them first.
     drop(child);
