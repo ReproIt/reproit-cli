@@ -23,16 +23,21 @@ const URL_ENV: Record<Kind, string> = {
   redis: "REPROIT_TEST_REDIS_URL",
 };
 
+/** Where this machine reaches a port that the Docker engine publishes on its own
+ * loopback. The engine of a test VM can run on the VM host, whose loopback the VM
+ * reaches at another address (decision 350). */
+const DOCKER_ADDRESS = process.env.REPROIT_TEST_DOCKER_ADDRESS ?? "127.0.0.1";
+
 /** The container of each kind, and the admin URL of its published port. */
 const IMAGES: Record<Kind, { image: string; port: number; env: string[]; admin: (port: number) => string }> = {
   postgres: {
     image: "postgres:17-alpine", port: 5432,
     env: ["POSTGRES_USER=reproit", "POSTGRES_DB=reproit", "POSTGRES_HOST_AUTH_METHOD=trust"],
-    admin: (port) => `postgres://reproit@127.0.0.1:${port}/reproit`,
+    admin: (port) => `postgres://reproit@${DOCKER_ADDRESS}:${port}/reproit`,
   },
-  mysql: { image: "mysql:8", port: 3306, env: ["MYSQL_ALLOW_EMPTY_PASSWORD=yes"], admin: (port) => `mysql://root@127.0.0.1:${port}/` },
-  mongodb: { image: "mongo:7", port: 27017, env: [], admin: (port) => `mongodb://127.0.0.1:${port}` },
-  redis: { image: "redis:7-alpine", port: 6379, env: [], admin: (port) => `redis://127.0.0.1:${port}` },
+  mysql: { image: "mysql:8", port: 3306, env: ["MYSQL_ALLOW_EMPTY_PASSWORD=yes"], admin: (port) => `mysql://root@${DOCKER_ADDRESS}:${port}/` },
+  mongodb: { image: "mongo:7", port: 27017, env: [], admin: (port) => `mongodb://${DOCKER_ADDRESS}:${port}` },
+  redis: { image: "redis:7-alpine", port: 6379, env: [], admin: (port) => `redis://${DOCKER_ADDRESS}:${port}` },
 };
 
 // Every wait has a limit. A pull of a new image can take minutes. A new
@@ -297,7 +302,7 @@ export async function startMongoReplicaSet(databases: string[]): Promise<{ url: 
   try {
     run("run", "-d", "--rm", ...owner, "--name", name, "-p", "127.0.0.1::27017", IMAGES.mongodb.image, "--replSet", "rs0", "--bind_ip_all");
     const port = Number(run("port", name, "27017/tcp").split("\n")[0]?.split(":").pop());
-    const url = `mongodb://127.0.0.1:${port}/?directConnection=true`;
+    const url = `mongodb://${DOCKER_ADDRESS}:${port}/?directConnection=true`;
     const primary = (client: MongoClient): Promise<void> => (async () => {
       const admin = client.db("admin");
       const members = [{ _id: 0, host: "127.0.0.1:27017" }];

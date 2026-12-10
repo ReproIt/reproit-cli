@@ -375,7 +375,10 @@ impl Server {
             .next()
             .unwrap()
             .trim();
-        let url = format!("postgres://postgres:test@127.0.0.1:{port}/postgres");
+        let url = format!(
+            "postgres://postgres:test@{}:{port}/postgres",
+            common::docker::address()
+        );
         let deadline = Instant::now() + Duration::from_secs(120);
         while !block_on(async { PgConnection::connect(&url).await.is_ok() }) {
             assert!(Instant::now() < deadline, "postgres did not start");
@@ -863,7 +866,11 @@ impl Mysql {
         assert!(started, "docker run: {out}");
         let (_, out) = run(Command::new("docker").args(["port", &name, "3306"]));
         let port = out.lines().next().unwrap().rsplit(':').next().unwrap();
-        let url = format!("mysql://root@127.0.0.1:{}/{database}", port.trim());
+        let url = format!(
+            "mysql://root@{}:{}/{database}",
+            common::docker::address(),
+            port.trim()
+        );
         // The image runs its init scripts on a server with no TCP, then
         // starts it again. A connection over TCP works only after that.
         let deadline = Instant::now() + Duration::from_secs(180);

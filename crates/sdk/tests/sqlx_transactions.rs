@@ -530,8 +530,16 @@ fn transactions_record_replay_and_fix() {
     let my_probe = ["mysql", "-h127.0.0.1", "-uroot", "-e", "SELECT 1"];
     let mysql = Container::start("my", "3306/tcp", &my_env, "mysql:8", &my_probe);
     let urls = [
-        format!("postgres://reproit@127.0.0.1:{}/app", postgres.port),
-        format!("mysql://root@127.0.0.1:{}/app", mysql.port),
+        format!(
+            "postgres://reproit@{}:{}/app",
+            common::docker::address(),
+            postgres.port
+        ),
+        format!(
+            "mysql://root@{}:{}/app",
+            common::docker::address(),
+            mysql.port
+        ),
     ];
     // The failed insert and the rollback leave one note.
     let gets = [

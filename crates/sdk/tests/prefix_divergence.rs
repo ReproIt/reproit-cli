@@ -343,7 +343,10 @@ fn record(port: u16, requests: &[Request]) -> (tempfile::TempDir, Capture) {
     app.env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"));
     app.env("REPROIT_REDACT_KEY", REDACT_KEY);
-    app.env("MYSQL_URL", format!("mysql://root@127.0.0.1:{port}/app"));
+    app.env(
+        "MYSQL_URL",
+        format!("mysql://root@{}:{port}/app", common::docker::address()),
+    );
     app.env("HOOK_URL", webhook())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
