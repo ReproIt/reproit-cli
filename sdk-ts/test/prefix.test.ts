@@ -23,9 +23,9 @@ const STEPS = 70;
 async function failureCapture(dir: string): Promise<string> {
   const captures = join(dir, ".reproit", "captures");
   for (let attempt = 0; attempt < 200; attempt += 1) {
-    // The sink writes `<id>.partial`, then renames it to `<id>.json`.
+    // The sink writes `<id>.partial` and renames it, so only a `.json` file is a whole capture.
     const found = existsSync(captures) ? readdirSync(captures).find((f) => f.startsWith("f-") && f.endsWith(".json")) : undefined;
-    if (found) return found.slice(0, -5);
+    if (found) return found.replace(/\.json$/, "");
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error(`no failure capture in ${captures}`);

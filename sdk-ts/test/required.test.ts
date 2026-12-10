@@ -135,7 +135,7 @@ void test("capture required starts and captures with a valid config", async () =
     assert.equal((await get(app, "/boom"))[0], 500);
     const captures = join(app.dir, ".reproit", "captures");
     const deadline = performance.now() + WAIT_MS;
-    while (!existsSync(captures) || readdirSync(captures).length === 0) {
+    while (!existsSync(captures) || !readdirSync(captures).some((name) => name.endsWith(".json"))) {
       if (performance.now() > deadline) throw new Error(`no capture: ${app.stderr()}`);
       await pause(100);
     }

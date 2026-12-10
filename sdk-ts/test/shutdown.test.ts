@@ -121,7 +121,7 @@ void test("SIGTERM (Windows: a clean exit) with a stopped sink spools the queue,
     }
     await terminate(next.child, next.output);
     assert.equal(spooled(dir).length, 0);
-    assert.equal(readdirSync(join(dir, ".reproit", "captures")).length, 3);
+    assert.equal(readdirSync(join(dir, ".reproit", "captures")).filter((name) => name.endsWith(".json")).length, 3);
   } finally {
     await sink.close();
     rmSync(dir, { recursive: true, force: true });
@@ -144,7 +144,7 @@ void test("SIGTERM right after a failure still stores its capture", { skip: clea
     assert.deepEqual([ended.code, ended.signal], [null, "SIGTERM"]);
     const captures = join(dir, ".reproit", "captures");
     const names = existsSync(captures) ? readdirSync(captures) : [];
-    assert.ok(names.some((name) => name.startsWith("f-")), `no failure capture: ${names.join(" ")}`);
+    assert.ok(names.some((name) => name.startsWith("f-") && name.endsWith(".json")), `no failure capture: ${names.join(" ")}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
