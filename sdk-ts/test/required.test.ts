@@ -45,7 +45,7 @@ interface App {
 /** Starts the fixture app with `[sink]` lines `sink` and then `tail` in its
  * reproit.toml. The default is a valid start that asks for capture. */
 function start({ sink = sinkKey, tail = REQUIRED, env = {}, blocked = false }: Start): App {
-  const dir = projectWithApp();
+  const dir = projectWithApp([], "linked");
   if (blocked) writeFileSync(join(dir, "blocked"), "");
   const journal = blocked ? join("blocked", "journal") : "journal";
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node app.ts"\n\n[sink]\n${sink}\n${tail}`);

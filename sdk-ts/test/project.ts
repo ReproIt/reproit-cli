@@ -4,7 +4,7 @@
 // bounded stop of a fixture app.
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { after } from "node:test";
@@ -120,24 +120,42 @@ function copyNative(to: string): void {
   }
 }
 
+/** Package files that Node.js never loads: types, source maps, documents,
+ * and tool settings. Each file that Windows makes takes 1 to 2 ms, and a
+ * project held 3,800 files of packages, 10 s on the test VM (decision 350).
+ * Without these it holds about half of them. */
+const UNLOADED = /\.d\.[cm]?ts$|\.map$|\.(md|markdown|yml|yaml)$|^(licen[cs]e|changelog|history)(\..*)?$|^\./i;
+
+/** How a project holds its packages. "linked": a link to the SDK's own
+ * `node_modules`, for a test whose app never runs in the replay sandbox
+ * (only with `--no-sandbox`, or with no CLI) and that never changes a
+ * package. A change there would change the SDK's packages. */
+export type Packages = "copied" | "linked";
+
 /** A temporary project that holds the fixture app, the SDK, and the
  * packages the app imports, in the layout of `sdk-ts`. The Windows
  * AppContainer reads only the project (decision 43), so nothing may load
  * from outside it. `packages` are the packages the app imports beyond the
- * frameworks and `jsonwebtoken`. */
-export function projectWithApp(packages: string[] = []): string {
+ * frameworks and `jsonwebtoken`. A copy is 2,400 files: 8 s on the test VM
+ * and 0.1 s on Linux (decision 350), so a test that can uses `held`
+ * "linked". */
+export function projectWithApp(packages: string[] = [], held: Packages = "copied"): string {
   const dir = tempDir("reproit-sdk-project-");
   for (const part of ["package.json", "src", join("test", "fixtures")]) {
     cpSync(join(sdk, part), join(dir, part), { recursive: true });
   }
   copyNative(join(dir, "native"));
   const modules = join(sdk, "node_modules");
+  if (held === "linked") {
+    symlinkSync(modules, join(dir, "node_modules"), "junction");
+    return dir;
+  }
   for (const found of packageClosure(["express", "fastify", "jsonwebtoken", ...packages])) {
     // A nested package is copied with the top-level package that holds it.
     const [first = "", second = ""] = relative(modules, found).split(sep);
     const top = first.startsWith("@") ? join(first, second) : first;
     const copy = join(dir, "node_modules", top);
-    if (!existsSync(copy)) cpSync(join(modules, top), copy, { recursive: true });
+    if (!existsSync(copy)) cpSync(join(modules, top), copy, { recursive: true, filter: (source) => !UNLOADED.test(basename(source)) });
   }
   return dir;
 }

@@ -14,7 +14,7 @@ import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 
 void test("a body read before the middleware is a warning and an incomplete capture", async () => {
-  const dir = projectWithApp();
+  const dir = projectWithApp([], "linked");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "x"\n${localSink}`);
   // The fixture names its own port: the preload of `appPort` would name the
   // helper server that ends startup, which listens first.

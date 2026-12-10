@@ -120,7 +120,7 @@ function assertNoEmail(text: string, where: string): void {
 /** A project with `fixture`, whose captures stay in the local store. */
 function project(fixture: string, packages: string[]): string {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
-  const dir = projectWithApp(packages);
+  const dir = projectWithApp(packages, "linked");
   const app = join(dir, "test", "fixtures", fixture);
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
   return dir;

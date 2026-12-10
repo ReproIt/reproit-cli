@@ -76,7 +76,7 @@ function reproit(dir: string, ...args: string[]): { status: number | null; stdou
 
 void test("a request body above the capture limit gives an incomplete capture that names it", { timeout: 900_000 }, async () => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
-  const dir = projectWithApp();
+  const dir = projectWithApp([], "linked");
   const app = join(dir, "test", "fixtures", "large-body.ts").replaceAll("\\", "/");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
 

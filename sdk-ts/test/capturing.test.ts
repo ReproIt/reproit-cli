@@ -36,7 +36,7 @@ async function withApp(
   check: (port: number, dir: string) => Promise<void>,
   blocked = false,
 ): Promise<void> {
-  const dir = projectWithApp();
+  const dir = projectWithApp([], "linked");
   writeFileSync(join(dir, "reproit.toml"), config);
   if (blocked) writeFileSync(join(dir, "blocked"), "");
   const app = await start(dir, join(dir, blocked ? join("blocked", "journal") : "journal"), key);
@@ -177,7 +177,7 @@ async function fail(port: number, code: number): Promise<void> {
 // the spool. A failure still reaches the sink, a crash still gives a
 // capture, and capturing() is false only while the sink is down too.
 void test("a full disk stops only the spool", async () => {
-  const dir = projectWithApp();
+  const dir = projectWithApp([], "linked");
   writeFileSync(join(dir, "reproit.toml"), localConfig);
   const [sink, journal] = [join(dir, ".reproit"), join(dir, "journal")];
   const [captures, spool, away] = [join(sink, "captures"), join(journal, "spool"), join(dir, "away")];

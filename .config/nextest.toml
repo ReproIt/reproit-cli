@@ -23,3 +23,15 @@ binary_id(reproit::sqlx_transactions) | binary_id(reproit::crash_pending)
 """
 test-group = "containers"
 
+
+# Windows runs the seeded databases of its tests on a Docker engine on Linux,
+# through DOCKER_HOST, because each database start and `docker exec` in Docker
+# Desktop takes about 6.5 times as long (decision 350). These tests stay on
+# the local Docker engine of the test machine: they test its own routes, such
+# as the mounted socket and the shared servers.
+[profile.local-docker]
+default-filter = "binary_id(reproit-cli::answer) | (binary_id(reproit-cli::bin/reproit) & test(/^seeded::/))"
+
+# All other tests, for the run with a remote DOCKER_HOST.
+[profile.remote-docker]
+default-filter = "not (binary_id(reproit-cli::answer) | (binary_id(reproit-cli::bin/reproit) & test(/^seeded::/)))"
