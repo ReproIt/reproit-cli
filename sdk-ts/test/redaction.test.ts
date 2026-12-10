@@ -155,40 +155,61 @@ void test("a login with a redacted email replays as same and stores no secret", 
   }
 });
 
-/** The pending record of the signup INSERT, read from the journal of the running app. A pending
- * record is written only for a call that still waits at a tick, which a loaded machine gave
- * once. A lock on the table makes the INSERT wait, so the record is always there. */
-async function heldInsert(dir: string, signup: () => Promise<Response>): Promise<string> {
+/** Statements that wait for a table lock, from another client: a transaction sees one snapshot
+ * of pg_stat_activity. */
+async function lockWaiters(table: string): Promise<number> {
+  const sql = `SELECT count(*)::int AS n FROM pg_stat_activity
+    WHERE wait_event_type = 'Lock' AND query LIKE 'INSERT INTO ${table}%'`;
+  return Number((await pgQuery(databaseUrl, sql))[0]?.n ?? 0);
+}
+
+/** A held call stays in flight this long after it waits for the lock: many disk ticks (100 ms),
+ * so a loaded machine also writes its pending record. */
+const HELD_MS = 1_500;
+
+/** Sends the signup while a lock on the table makes its INSERT wait, so the journal gets a
+ * pending record of the INSERT (decision 347). Without the lock, a pending record is written
+ * only for a call that still waits at a tick. The journal of a live app is locked, and Windows
+ * refuses other readers, so the caller reads the record after the app ends. */
+async function heldInsert(signup: () => Promise<Response>): Promise<void> {
   const lock = new pg.Client({ connectionString: databaseUrl });
   await lock.connect();
   let answer: Promise<Response> | undefined;
-  let pending = "";
   try {
     await lock.query("BEGIN");
     await lock.query("LOCK TABLE accounts IN SHARE MODE");
     answer = signup();
-    for (let attempt = 0; attempt < 600 && !pending; attempt += 1) {
+    // When an assertion below fails, the app is ended and this fetch fails. Without a handler,
+    // that failure is an unhandled rejection that hides the assertion. A signup that ends is
+    // checked by the await at the end.
+    answer.catch(() => undefined);
+    let waiters = 0;
+    for (let attempt = 0; attempt < 600 && waiters === 0; attempt += 1) {
       await pause(50);
-      const journals = files(join(dir, ".reproit", "journal")).filter((name) => name.endsWith(".journal"));
-      // A journal that the app has not finished making yet is read again at the next try.
-      const records = journals.flatMap((name) => { try { return readJournal(readFileSync(name)); } catch { return []; } });
-      pending = records.find((text) => text.startsWith('{"t":"pending"') && text.includes("INSERT INTO accounts")) ?? "";
+      waiters = await lockWaiters("accounts");
     }
+    assert.ok(waiters > 0, "the signup INSERT waits for the table lock");
+    await pause(HELD_MS);
   } finally {
     await lock.query("COMMIT");
     await lock.end();
   }
-  assert.ok(pending, "the waiting INSERT has a pending record");
   assert.ok(answer, "the signup was sent");
   assert.equal((await answer).status, 201);
+}
+
+/** The pending record of the signup INSERT in the journals of an ended app. */
+function pendingInsert(journals: string[]): string {
+  const records = journals.filter((name) => name.endsWith(".journal")).flatMap((name) => readJournal(readFileSync(name)));
+  const pending = records.find((text) => text.startsWith('{"t":"pending"') && text.includes("INSERT INTO accounts"));
+  assert.ok(pending, `the held INSERT has a pending record: ${journals.join(" ")}`);
   return pending;
 }
 
 /** Runs the signup app in record mode, signs up and logs in, then ends the
  * app with code 0. Only the default rules and `$.reset_code` are set. With
- * `hold`, the signup INSERT waits for a table lock until the journal holds
- * its pending record, which this returns. */
-async function recordSignup(dir: string, sink: string, hold = false): Promise<string> {
+ * `hold`, the signup INSERT waits for a table lock (`heldInsert`). */
+async function recordSignup(dir: string, sink: string, hold = false): Promise<void> {
   const app = join(dir, "test", "fixtures", "signup.ts").replaceAll("\\", "/");
   const rules = '[redact]\nfields = ["$.email", "$.password", "$.token", "$.reset_code"]\n';
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${sink}${rules}`);
@@ -211,13 +232,12 @@ async function recordSignup(dir: string, sink: string, hold = false): Promise<st
     }
     const post = (path: string): Promise<Response> => fetch(`${base}${path}`, { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "carol@corp.io", password: "hunter22-pw" }) });
-    const pending = hold ? await heldInsert(dir, () => post("/signup")) : "";
-    if (!hold) assert.equal((await post("/signup")).status, 201);
+    if (hold) await heldInsert(() => post("/signup"));
+    else assert.equal((await post("/signup")).status, 201);
     assert.deepEqual(await (await post("/login")).json(), { valid: true });
     for (let attempt = 0; attempt < 200 && sink === localSink && (await captures(dir)).size < 2; attempt += 1) await pause(50);
     await fetch(`${base}/quit`);
     assert.equal(await exited, 0);
-    return pending;
   } finally {
     await killApp(child);
   }
@@ -251,9 +271,10 @@ void test("a bcrypt hash and a positional reset code are masked, and replay give
   const spooled = projectWithApp(["pg", "bcrypt"]);
   // Regression (a loaded Windows machine): the pending record of the INSERT kept the reset code
   // in clear, because the engine read a rule column only in an effect record (decision 347).
-  const pending = await recordSignup(spooled, SPOOL_SINK, true);
+  await recordSignup(spooled, SPOOL_SINK, true);
   const left = files(join(spooled, ".reproit", "journal"));
   assert.ok(left.some((name) => name.endsWith(".capture")), `the captures are spooled: ${left.join(" ")}`);
+  const pending = pendingInsert(left);
   const all = await storedSecrets();
   for (const secret of all) assert.ok(!pending.includes(secret), `${secret} in the pending record ${pending}`);
   for (const name of left) {
