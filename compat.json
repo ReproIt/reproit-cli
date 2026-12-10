@@ -28,13 +28,13 @@
       "bcrypt": { "oldest": "5.1.0", "newest": "6.0.0", "test": "test/compat/bcrypt.test.ts", "io": false },
       "express": { "oldest": "5.0.0", "newest": "5.3.0", "test": "test/roundtrip.test.ts", "io": true },
       "fastify": { "oldest": "4.0.0", "newest": "5.12.8", "test": "test/roundtrip.test.ts", "io": true },
-      "ioredis": { "oldest": "5.2.5", "newest": "6.1.0", "test": "test/seeded.part*.test.ts", "io": true },
+      "ioredis": { "oldest": "5.2.5", "newest": "6.1.0", "test": "test/seeded.ts", "io": true },
       "jsonwebtoken": { "oldest": "8.0.0", "newest": "9.0.3", "test": "test/roundtrip.test.ts", "io": false },
-      "mongodb": { "oldest": "6.19.0", "newest": "7.10.0", "test": "test/mongodb.part*.test.ts", "io": true },
+      "mongodb": { "oldest": "6.19.0", "newest": "7.10.0", "test": "test/mongodb.ts", "io": true },
       "mysql2": { "oldest": "3.0.0", "newest": "3.26.1", "test": "test/mysql2.test.ts", "io": true },
-      "pg": { "oldest": "8.0.3", "newest": "8.23.1", "test": "test/seeded.part*.test.ts", "io": true },
+      "pg": { "oldest": "8.0.3", "newest": "8.23.1", "test": "test/seeded.ts", "io": true },
       "pino": { "oldest": "9.0.0", "newest": "10.4.0", "test": "test/log.test.ts", "io": false },
-      "redis": { "oldest": "5.0.0", "newest": "6.4.0", "test": "test/seeded.part*.test.ts", "io": true },
+      "redis": { "oldest": "5.0.0", "newest": "6.4.0", "test": "test/seeded.ts", "io": true },
       "winston": { "oldest": "3.10.0", "newest": "3.19.0", "test": "test/log.test.ts", "io": false }
     },
     "unhooked_io": [
