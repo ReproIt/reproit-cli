@@ -4,9 +4,9 @@
 // bounded stop of a fixture app.
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -96,6 +96,30 @@ function packageClosure(names: string[]): Set<string> {
   return found;
 }
 
+/** The addon in native/, and the CLI next to it. */
+const ADDON = /^reproit\..+\.node$/;
+const CLI = /^reproit-[^.]+(\.exe)?$/;
+
+/** native/ of the SDK in `to`, without the CLI: the tests run the CLI from
+ * the Cargo target directory, and the app loads only the addon. The addon
+ * is a hard link, because no test writes it. A copy of a debug binary is
+ * about 150 MiB, and on Windows the virus scanner reads each new copy again
+ * before the app may load it. Where no link can be made, as across two
+ * volumes, it is a copy. */
+function copyNative(to: string): void {
+  const from = join(sdk, "native");
+  const skipped = (source: string): boolean => CLI.test(basename(source)) || ADDON.test(basename(source));
+  cpSync(from, to, { recursive: true, filter: (source) => !skipped(source) });
+  for (const name of readdirSync(from).filter((entry) => ADDON.test(entry))) {
+    try {
+      linkSync(join(from, name), join(to, name));
+    } catch (error) {
+      if (!["EXDEV", "EPERM", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      copyFileSync(join(from, name), join(to, name));
+    }
+  }
+}
+
 /** A temporary project that holds the fixture app, the SDK, and the
  * packages the app imports, in the layout of `sdk-ts`. The Windows
  * AppContainer reads only the project (decision 43), so nothing may load
@@ -103,9 +127,10 @@ function packageClosure(names: string[]): Set<string> {
  * frameworks and `jsonwebtoken`. */
 export function projectWithApp(packages: string[] = []): string {
   const dir = tempDir("reproit-sdk-project-");
-  for (const part of ["package.json", "src", "native", join("test", "fixtures")]) {
+  for (const part of ["package.json", "src", join("test", "fixtures")]) {
     cpSync(join(sdk, part), join(dir, part), { recursive: true });
   }
+  copyNative(join(dir, "native"));
   const modules = join(sdk, "node_modules");
   for (const found of packageClosure(["express", "fastify", "jsonwebtoken", ...packages])) {
     // A nested package is copied with the top-level package that holds it.

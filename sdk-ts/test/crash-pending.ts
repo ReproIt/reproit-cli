@@ -27,7 +27,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { createServer as createHttpServer } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { Redis } from "ioredis";
@@ -35,9 +35,14 @@ import mysql from "mysql2/promise.js";
 import pg from "pg";
 
 import { journalRecords, localSink, readCapture, readJournal } from "./keys.ts";
+import { testsInParts } from "./part.ts";
 import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
+
+// The parts run at the same time (part.ts). Each pattern holds about as much time as
+// the other parts on the Windows VM.
+const test = testsInParts([/^trial 38:/, /^trial 31:/, /^a mysql2 query pending|^a MongoDB insert/]);
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
