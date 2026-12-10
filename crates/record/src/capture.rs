@@ -233,17 +233,18 @@ impl Capture {
         head.chain(once(&mut self.target)).chain(&mut self.children)
     }
 
-    /// The longest time that a call of the target, or a crash target for its
-    /// missing body (decision 328), had waited when the process crashed or the
-    /// caller cancelled the target. Replay ends as the crash or the cancel
-    /// after it (decisions 240 and 303).
+    /// The time from the start of the target to the crash or the cancel, when
+    /// a call of the target, or a crash target for its missing body (decision
+    /// 328), still waited then. Replay ends as the crash or the cancel after
+    /// it (decisions 240 and 303). Replay counts from the start of the target,
+    /// and a call can start long after it (a retry past the cut of decision
+    /// 306), so its own wait is only a floor (decision 348).
     pub fn pending_wait_ms(&self) -> Option<u64> {
-        let calls = self.target.effects.iter().filter_map(Effect::waited_ms);
         let ms = |s: Span| s.end_us.saturating_sub(s.start_us) / 1000;
         let span = self.target.span.map_or(0, ms);
-        let missing = self.body_missing();
-        let body = self.crash.as_ref().filter(|_| missing).map(|_| span);
-        calls.chain(body).max()
+        let body = (self.crash.is_some() && self.body_missing()).then_some(span);
+        let waits = self.target.effects.iter().filter_map(Effect::waited_ms);
+        waits.max().map(|waited| waited.max(span)).or(body)
     }
 
     /// The process ended before the request body of the target came (`Input::body_missing`).
@@ -374,5 +375,33 @@ mod tests {
             assert!(!capture.body_missing(), "{bytes:?}");
             assert_eq!(capture.pending_wait_ms(), None);
         }
+    }
+
+    /// A Node.js test failed on a loaded Mac: an update retried for 60 s,
+    /// past the cut of decision 306, and the retry at the kill had waited
+    /// 300 ms. Replay of the fix, which waits 2 s, stopped after 1.3 s as the
+    /// crash (decision 348). The crash comes 60 s after the target starts.
+    #[test]
+    fn a_call_with_no_end_waits_from_the_start_of_the_target() {
+        let mut capture = crate::encode::tests::sample_capture();
+        let mut late = capture.target.effects[0].clone();
+        late.end = crate::End::Missing { waited_ms: 300 };
+        capture.target.effects.push(late);
+        capture.target.span = Some(crate::Span {
+            start_us: 250_000,
+            end_us: 60_250_000,
+        });
+        assert_eq!(capture.pending_wait_ms(), Some(60_000));
+        // An older capture with no span keeps the wait of the call.
+        capture.target.span = None;
+        assert_eq!(capture.pending_wait_ms(), Some(300));
+        // A span that ends before the wait does not cut it short.
+        capture.target.span = Some(crate::Span {
+            start_us: 0,
+            end_us: 100_000,
+        });
+        assert_eq!(capture.pending_wait_ms(), Some(300));
+        capture.target.effects.pop();
+        assert_eq!(capture.pending_wait_ms(), None, "no call waits");
     }
 }

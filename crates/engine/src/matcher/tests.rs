@@ -649,3 +649,38 @@ fn a_crash_target_ends_where_its_recording_ends() {
     );
     assert!(!ended(&matcher));
 }
+
+/// Decision 348: the update of the Node.js test retried past the cut of
+/// decision 306, and the retry at the kill had waited 300 ms. The crash came
+/// 60 s after the target started, so the 2 s timer of a fix fires first.
+#[test]
+fn a_late_call_with_no_end_leaves_the_time_from_the_start_of_the_target() {
+    let ended = (0..3).map(|seq| Effect::new(seq, query(1), json!({"ok": {"rows": []}})));
+    let mut late = Effect::new(3, query(1), Value::Null);
+    late.end = End::Missing { waited_ms: 300 };
+    let input = http_input("POST", "/customers/1/rename", Value::Null);
+    let mut capture = capture_with(input, ended.chain([late]).collect(), Value::Null);
+    let target = capture.target.id.clone();
+    capture.replayability = reproit_record::Replayability::Incomplete {
+        reason: "more than 1024 effects".into(),
+        cut: vec![target.clone()],
+    };
+    capture.crash = Some(reproit_record::Crash {
+        source: reproit_record::CrashSource::Crashed,
+        kind: reproit_record::CrashKind::Unknown,
+        memory_limit_bytes: None,
+        peak_memory_bytes: None,
+    });
+    capture.target.span = Some(reproit_record::Span {
+        start_us: 250_000,
+        end_us: 60_250_000,
+    });
+    let mut matcher = Matcher::new(&capture);
+    assert!(matcher.answer(&target, &query(1)).is_ok());
+    let fired = (u32::MAX, json!({"ok": {"fired": true, "elapsed": true}}));
+    let timer = Call::Timer { delay_ms: 2_000 };
+    assert_eq!(matcher.answer(&target, &timer).unwrap(), fired);
+    let never = (u32::MAX, json!({"ok": {"fired": false}}));
+    let late = Call::Timer { delay_ms: 59_000 };
+    assert_eq!(matcher.answer(&target, &late).unwrap(), never);
+}
