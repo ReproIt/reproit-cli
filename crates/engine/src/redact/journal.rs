@@ -280,19 +280,17 @@ impl Journaled {
     /// give it, or `None` when only a parse can tell: a rule finds a value that
     /// is not a known secret, or a clock or random effect, which never changes.
     fn substitute<'a>(&self, json: &'a [u8], hits: &[Hit<'_>]) -> Option<Cow<'a, [u8]>> {
-        // Outside a string these bytes can only be the record kind. An
-        // effect inside a row would only make more text masked.
         let has = |kind: &[u8]| memchr::memmem::find(json, kind).is_some();
-        let effect = has(br#""t":"effect""#);
-        if effect && (has(br#""kind":"clock""#) || has(br#""kind":"random""#)) {
+        let call = holds_call(json);
+        if call && (has(br#""kind":"clock""#) || has(br#""kind":"random""#)) {
             return None;
         }
         // Capture redaction never masks SQL text (an environment value can
         // also be a table name), so the journal does not either.
-        let database = effect && has(br#""kind":"database""#);
+        let database = call && has(br#""kind":"database""#);
         let sql = database.then(|| string_span(json, br#""sql":"#)).flatten();
         let in_sql = |at| sql.is_some_and(|(start, end)| (start..end).contains(&at));
-        let usable = |known: &Known| effect || !known.env_only;
+        let usable = |known: &Known| call || !known.env_only;
         let known = |text: &String| {
             let long = text.chars().count() >= MIN_SCRUB_CHARS;
             is_masked(text) || (long && self.secrets.get(text).is_some_and(usable))
@@ -308,7 +306,7 @@ impl Journaled {
             let rest = &json[at + pattern.len()..];
             let secrets = match found {
                 Found::Secret(_) if in_sql(at) => continue,
-                // An environment value outside an effect stays, here and in
+                // An environment value outside a call stays, here and in
                 // a parse. The app's own port in each Host header made every
                 // request parse, because the port is all digits.
                 Found::Secret(text) if self.secrets.get(text).is_some_and(|k| !usable(k)) => {
@@ -415,6 +413,20 @@ fn person_words() -> impl Iterator<Item = String> {
     let words = PERSON_FIELDS.iter().map(|w| (*w).to_owned()).chain(names);
     let forms = words.flat_map(|w| ["_", "-", ".", ""].map(|by| w.replace('_', by)));
     forms.chain(PERSON_ENDS.iter().map(|word| (*word).to_owned()))
+}
+
+/// True when `json` is an effect, pending, or settled record. The parse redacts the call of each
+/// as an effect (`rewrite`), so `substitute` must too. It read only an effect so, and a pending
+/// INSERT kept the parameter of a rule column in clear (decision 347). Outside a string these
+/// bytes can only be the record kind. A kind inside a row only makes more text masked.
+fn holds_call(json: &[u8]) -> bool {
+    let tags = [
+        &br#""t":"effect""#[..],
+        br#""t":"pending""#,
+        br#""t":"settled""#,
+    ];
+    tags.iter()
+        .any(|tag| memchr::memmem::find(json, tag).is_some())
 }
 
 /// True when the SQL text in `bytes` names a table of people as the parse reads it, in either SQL

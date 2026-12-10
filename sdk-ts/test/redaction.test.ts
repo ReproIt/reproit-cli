@@ -16,6 +16,8 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import pg from "pg";
+
 import { localSink, readCapture, readJournal, readSpooled, sinkKey } from "./keys.ts";
 import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
@@ -153,9 +155,40 @@ void test("a login with a redacted email replays as same and stores no secret", 
   }
 });
 
+/** The pending record of the signup INSERT, read from the journal of the running app. A pending
+ * record is written only for a call that still waits at a tick, which a loaded machine gave
+ * once. A lock on the table makes the INSERT wait, so the record is always there. */
+async function heldInsert(dir: string, signup: () => Promise<Response>): Promise<string> {
+  const lock = new pg.Client({ connectionString: databaseUrl });
+  await lock.connect();
+  let answer: Promise<Response> | undefined;
+  let pending = "";
+  try {
+    await lock.query("BEGIN");
+    await lock.query("LOCK TABLE accounts IN SHARE MODE");
+    answer = signup();
+    for (let attempt = 0; attempt < 600 && !pending; attempt += 1) {
+      await pause(50);
+      const journals = files(join(dir, ".reproit", "journal")).filter((name) => name.endsWith(".journal"));
+      // A journal that the app has not finished making yet is read again at the next try.
+      const records = journals.flatMap((name) => { try { return readJournal(readFileSync(name)); } catch { return []; } });
+      pending = records.find((text) => text.startsWith('{"t":"pending"') && text.includes("INSERT INTO accounts")) ?? "";
+    }
+  } finally {
+    await lock.query("COMMIT");
+    await lock.end();
+  }
+  assert.ok(pending, "the waiting INSERT has a pending record");
+  assert.ok(answer, "the signup was sent");
+  assert.equal((await answer).status, 201);
+  return pending;
+}
+
 /** Runs the signup app in record mode, signs up and logs in, then ends the
- * app with code 0. Only the default rules and `$.reset_code` are set. */
-async function recordSignup(dir: string, sink: string): Promise<void> {
+ * app with code 0. Only the default rules and `$.reset_code` are set. With
+ * `hold`, the signup INSERT waits for a table lock until the journal holds
+ * its pending record, which this returns. */
+async function recordSignup(dir: string, sink: string, hold = false): Promise<string> {
   const app = join(dir, "test", "fixtures", "signup.ts").replaceAll("\\", "/");
   const rules = '[redact]\nfields = ["$.email", "$.password", "$.token", "$.reset_code"]\n';
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${sink}${rules}`);
@@ -178,11 +211,13 @@ async function recordSignup(dir: string, sink: string): Promise<void> {
     }
     const post = (path: string): Promise<Response> => fetch(`${base}${path}`, { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "carol@corp.io", password: "hunter22-pw" }) });
-    assert.equal((await post("/signup")).status, 201);
+    const pending = hold ? await heldInsert(dir, () => post("/signup")) : "";
+    if (!hold) assert.equal((await post("/signup")).status, 201);
     assert.deepEqual(await (await post("/login")).json(), { valid: true });
     for (let attempt = 0; attempt < 200 && sink === localSink && (await captures(dir)).size < 2; attempt += 1) await pause(50);
     await fetch(`${base}/quit`);
     assert.equal(await exited, 0);
+    return pending;
   } finally {
     await killApp(child);
   }
@@ -214,10 +249,13 @@ void test("a bcrypt hash and a positional reset code are masked, and replay give
   for (const verdict of verdicts) assert.equal(verdict.verdict, "same", `${verdict.route}: ${verdict.detail}`);
 
   const spooled = projectWithApp(["pg", "bcrypt"]);
-  await recordSignup(spooled, SPOOL_SINK);
+  // Regression (a loaded Windows machine): the pending record of the INSERT kept the reset code
+  // in clear, because the engine read a rule column only in an effect record (decision 347).
+  const pending = await recordSignup(spooled, SPOOL_SINK, true);
   const left = files(join(spooled, ".reproit", "journal"));
   assert.ok(left.some((name) => name.endsWith(".capture")), `the captures are spooled: ${left.join(" ")}`);
   const all = await storedSecrets();
+  for (const secret of all) assert.ok(!pending.includes(secret), `${secret} in the pending record ${pending}`);
   for (const name of left) {
     const bytes = readFileSync(name);
     const opened = name.endsWith(".capture") ? await readSpooled(bytes) : "";

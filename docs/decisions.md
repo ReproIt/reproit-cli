@@ -10560,3 +10560,43 @@ for each.
       docs/design.md (endpoints, auth, limits, errors, retention, and
       deletion with `remove --subject`). The service itself is a separate
       goal in the Cloud repository.
+347. **The journal fast path redacts a pending or settled call as an
+    effect.** A Node.js redaction test failed once on a loaded Windows VM:
+    the pending record of the signup INSERT held the reset code in clear.
+    The email and the password hash in it were masked, and the effect
+    record of the same INSERT masked the reset code.
+    - **Cause.** `substitute` (decision 337) took a record as a call only
+      when its tag was `effect`. The parse (`rewrite`) redacts the call of
+      a pending or settled record as an effect. So in a pending or settled
+      database record a rule column in SQL text did not parse the record,
+      and the positional parameter that the column rule masks stayed in
+      clear. The same record also kept an environment secret, which the
+      parse masks in each call (decision 10). A pending record is written
+      only for a call that still waits at the tick, so only a slow machine
+      showed it. With no known secret, the column hit alone also gave the
+      record unchanged.
+    - **Other paths.** An effect record already parsed on a column hit. A
+      begin, input, end, fatal, incomplete, or pressure record holds no
+      call: its parse reads no column rule and masks no environment
+      secret, so the fast path gives the same bytes. A secret header goes
+      through `header_secrets` on every path.
+    - **The rule.** A record skips the parse only when the parse can mask
+      nothing more than the known secrets. `holds_call` takes an effect,
+      pending, or settled tag as a call, for the clock and random check,
+      the column check, SQL text, and environment secrets. A tag inside a
+      row only makes more text masked.
+    - **Tests.** `a_pending_call_masks_a_rule_column_as_its_parse_does`
+      and `a_pending_call_masks_an_environment_secret_as_its_parse_does`
+      give each call as a pending, a settled, and an effect record, and
+      compare the scan with the forced parse. Both fail on the old code
+      (`qa7xk2mf in clear`, `sk-live-4f9a2c7e1b in clear`). The Node.js
+      test holds a table lock until the journal has the pending record of
+      the INSERT, so the record is always written. It fails on the old
+      engine with the reset code in the pending record.
+    - **Cost.** The Node.js CPU gate on strix, 30 rounds of 4,000 requests
+      at concurrency 8 for each mode, 5,000 warmup requests: 195 us added
+      per request on `34ead66` and 193 us with the fix. The fix costs
+      nothing measurable. Both runs fail the 150 us gate and the 30%
+      saturation gate (35.4% and 33.1%) on strix, which had other users
+      (load 4 to 7). The gate counts on the DGX (decision 337). Core is
+      25,449 of 26,000 lines.
