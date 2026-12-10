@@ -61,7 +61,7 @@ function hookFactory(proto: Record<string, unknown>, seeded: boolean): void {
   };
 }
 
-function installNodeRedis(require: NodeJS.Require): void {
+export function installNodeRedis(require: NodeJS.Require): void {
   let createClient: unknown;
   let TimeoutError: (new () => Error) | undefined;
   try {
@@ -124,7 +124,7 @@ interface IoredisCommand {
   reject(error: unknown): void;
 }
 
-function installIoredis(require: NodeJS.Require): void {
+export function installIoredis(require: NodeJS.Require): void {
   let Redis: { prototype?: Record<string, unknown> };
   try {
     const loaded = require("ioredis") as { default?: typeof Redis } & typeof Redis;
@@ -171,9 +171,4 @@ function installIoredis(require: NodeJS.Require): void {
     proto.disconnect = function disconnect(): void {};
     proto.quit = () => Promise.resolve("OK");
   }
-}
-
-export function install(require: NodeJS.Require): void {
-  installNodeRedis(require);
-  installIoredis(require);
 }
