@@ -758,7 +758,12 @@ fn a_call_with_no_result_at_the_crash_is_pending() {
     );
     let waited = effects[2].waited_ms().unwrap();
     assert!((2_000..2_500).contains(&waited), "{waited}");
-    assert_eq!(captures[0].pending_wait_ms(), Some(waited));
+    // Replay waits from the start of the target to the last alive time,
+    // which holds the wait of the call (decision 348).
+    let span = captures[0].target.span.unwrap();
+    let to_crash_ms = (span.end_us - span.start_us) / 1000;
+    assert!(to_crash_ms >= waited, "{to_crash_ms} {waited}");
+    assert_eq!(captures[0].pending_wait_ms(), Some(to_crash_ms));
     assert!(incomplete(&captures[0]).is_none());
 }
 

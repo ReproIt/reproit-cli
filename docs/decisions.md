@@ -10600,3 +10600,45 @@ for each.
       saturation gate (35.4% and 33.1%) on strix, which had other users
       (load 4 to 7). The gate counts on the DGX (decision 337). Core is
       25,449 of 26,000 lines.
+348. **Replay waits for a call with no end from the start of the target to
+    the crash.** The Node.js test of trial 33 (`mongo-lock.test.ts`) gave
+    `keep <id> --expect 503`: `still_fails` on a loaded Mac, and `fixed`
+    when it ran alone. The fix waits 2 s and answers 503.
+    - **Cause.** `Capture::pending_wait_ms` gave the longest `waited_ms` of
+      a call with no end: the time from the start of that call to the
+      crash. The CLI waits that time plus 1 s from the start of the target
+      (decision 240), and the matcher gives new timers the same time. The
+      two times are the same only when the call starts with the target.
+      Here the update retried for 60 s, and the retry at the kill started
+      59 s after the target. When the journal had its pending record, its
+      `waited_ms` was under 1 s, so replay of the fix ended after about
+      1.8 s as the crash. The backoff of `withTransaction` sleeps on
+      `timers/promises`, which is real time, so the fix needs about 2 s.
+      Under load a call lasts longer, so it is more often still in flight
+      at a tick (100 ms) before the kill. With no pending record there is
+      no call with no end, and replay ends only at the cut (decision 306).
+      That is why load changed the verdict.
+    - **Evidence.** On the DGX, the test with the database paused 1 s
+      before the kill gave a capture with a pending update past the cut.
+      The fixed app gave `still_fails: after 1.798s the app still waited
+      for a call with no end`, and the minimizer of `keep` saw the verdict
+      change between replays. With this change the same run gives `fixed
+      (expected failure: status 503` for a pending update that waited
+      871 ms, in a target that spans 60 s.
+    - **The rule.** The time to the crash is the span of the target, from
+      its start to the crash or the cancel, and at least the longest
+      `waited_ms`. A capture with no span keeps `waited_ms`. The CLI wait,
+      the budget of new timers, and the seeded hold all use this time, as
+      the wait for a missing body already did (decision 328). Before the
+      cut, replay of a cut target is true, so a fix that ends before the
+      recorded time to the crash is proven, wherever the cut is.
+    - **Cost.** An unchanged app that waits at a call with no end now waits
+      up to the span of the target, at most the operation limit of 60 s,
+      not only the wait of the call.
+    - **Tests.** Record:
+      `a_call_with_no_end_waits_from_the_start_of_the_target`. Engine:
+      `a_late_call_with_no_end_leaves_the_time_from_the_start_of_the_target`,
+      a cut crash target where a 2 s timer of the fix fires. Both fail on
+      the old code (`Some(300)`, not `Some(60000)`, and the timer does not
+      fire). The journal test `a_call_with_no_result_at_the_crash_is_pending`
+      now expects the span. Core is 25,455 of 26,000 lines.

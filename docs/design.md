@@ -1504,9 +1504,12 @@ it (decision 339).
 - A crash target that runs past the operation timeout names why: the
   recorded limit that replay applied, which the app did not reach, or that
   no limit was recorded.
-- A call with a `missing` end (decision 240) never answers. The CLI waits
-  the longest `waited_ms` of the target plus 1 s from the start of the
-  target. An app that still waits then reached the crash, so it gives
+- A call with a `missing` end (decision 240) never answers. The time to
+  the crash is the recorded time from the start of the target to the crash
+  or the cancel (its span), and at least the longest `waited_ms`, because a
+  call can start long after the target (decision 348). The CLI waits that
+  time plus 1 s from the start of the target, and seeded replay holds the
+  call as long. An app that still waits then reached the crash, so it gives
   `still_fails`. `reproit <id>` then names the next step: a fix bounds the wait (a
   timeout on the call or on the database server), and its `hint` is
   `reproit keep <id> --expect <status>` with the flags of the run
