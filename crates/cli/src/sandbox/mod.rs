@@ -7,6 +7,8 @@ use std::process::{Command, ExitCode};
 
 use crate::error::CliError;
 
+#[cfg(any(windows, test))]
+mod packages;
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]

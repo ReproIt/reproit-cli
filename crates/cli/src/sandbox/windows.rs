@@ -1,9 +1,9 @@
 //! Windows: an `AppContainer` without `internetClient` or
 //! `privateNetworkClientServer` has no network. Loopback reaches only a
 //! listener in the same container, such as a seeded bridge of the app. The
-//! app reaches only files whose ACL grants its SID: the replay directory (the
-//! socket), the project, and the program's directory. A job object kills the
-//! app when the helper ends, and the helper exits with the app's exit code.
+//! app reaches only files whose ACL grants its SID: the replay directory (the socket), the
+//! project, its package folders, and the program's directory. A job object kills the app when
+//! the helper ends, and the helper exits with the app's exit code.
 
 // Win32 calls have no safe wrapper in the standard library. Each `unsafe`
 // block below states the invariant it relies on.
@@ -67,7 +67,12 @@ fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, S
     let sid_text = sid.to_text()?;
     grant(&sid_text, replay_dir, "(OI)(CI)F")?;
     grant_tree(&sid_text, project_root)?;
-    if let Some(dir) = program_dir(&argv[0]) {
+    let roots = super::packages::package_roots(project_root);
+    let roots = roots.map_err(|e| format!("cannot list the package folders: {e}"))?;
+    let inside = project_root.canonicalize();
+    let inside = inside.map_err(|e| format!("cannot read the project root: {e}"))?;
+    let outside = roots.into_iter().filter(|dir| !dir.starts_with(&inside));
+    for dir in outside.chain(program_dir(&argv[0])) {
         grant_tree(&sid_text, &dir)?;
     }
     grant_session(&sid)?;
@@ -421,5 +426,45 @@ mod tests {
             "{}",
             acl(&new)
         );
+    }
+
+    /// The app reads its packages through a linked `node_modules` (pnpm, a
+    /// linked folder) and from a hoisted `node_modules` in a parent folder (a
+    /// workspace), both outside the project root.
+    #[test]
+    fn the_app_reads_linked_and_hoisted_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let package = repo.join("node_modules").join("pkg");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("index.js"), "module.exports = 7;").unwrap();
+        let (linked, hoisted) = (dir.path().join("linked"), repo.join("app"));
+        for project in [&linked, &hoisted] {
+            std::fs::create_dir_all(project).unwrap();
+        }
+        let mut junction = Command::new("cmd");
+        junction
+            .args(["/C", "mklink", "/J"])
+            .arg(linked.join("node_modules"));
+        assert!(
+            junction
+                .arg(repo.join("node_modules"))
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        for project in [&linked, &hoisted] {
+            let app = project.join("app.js");
+            std::fs::write(&app, "process.exit(require('pkg') === 7 ? 0 : 3);").unwrap();
+            let replay = tempfile::tempdir().unwrap();
+            let argv = ["node".to_owned(), app.display().to_string()];
+            assert_eq!(
+                run(replay.path(), project, &argv),
+                Ok(0),
+                "{}",
+                project.display()
+            );
+        }
     }
 }

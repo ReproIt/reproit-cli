@@ -10733,3 +10733,26 @@ for each.
       that the Rust tests started. The test servers of decision 238 did not
       change (16 and 28). Core is 25,908 of 26,000 lines, and the `seed
       mongodb` part is 1,000 of 1,000.
+
+350. **The Windows suite runs near the Linux time.** The owner's goal (decision
+    349): the full suite on Windows takes at most 1.5 times the Linux wall
+    time, and never more than 2 times. The suite is `cargo nextest run
+    --workspace` and `npm test` in `sdk-ts`. No test is removed, weakened, or
+    skipped for speed.
+    - **The sandbox reads linked and hoisted packages.** The Windows sandbox
+      (an AppContainer) reads only the folders that it grants. Node.js loads
+      packages from each `node_modules` from the project up to the
+      filesystem root (a workspace app uses the one at the repository root),
+      and through links (pnpm, npm workspaces, a junction). The sandbox now
+      grants read access to each such folder and to the real folder of each
+      link, also in `@scope` folders. A dangling link is skipped, because
+      nothing can be read through it. Any other error stops the run. The
+      rule is the same on all systems (`sandbox/packages.rs`), and only
+      Windows uses it, because only its sandbox limits reads. A test runs a
+      real AppContainer in two layouts: a linked `node_modules`, and a
+      hoisted one with the app in a subfolder. Before the fix, the app could
+      not load its packages in both.
+    - **The core limit is 26,050 lines.** The owner raised it from 26,000.
+      The sandbox fix needed 4 lines over 26,000 before the shared seeded
+      code was written in fewer lines with the same behavior. The new limit
+      is not room for growth: the next change still keeps its own lines low.
