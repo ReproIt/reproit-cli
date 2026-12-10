@@ -36,13 +36,16 @@ mod mongodb;
 mod mysql;
 mod reach;
 mod relay;
+mod shared;
 mod stores;
 use stores::{RedisServer, SqlServer, Stores, listed, product};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MAJOR: u64 = 17;
 /// A temporary database needs no durability, and replay runs faster without.
-const POSTGRES_FAST: &str = "-c fsync=off -c synchronous_commit=off -c full_page_writes=off";
+/// The log keeps no error, whose detail can hold a seeded value (decision 349).
+const POSTGRES_FAST: &str =
+    "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c log_min_messages=log";
 const PG_SOCKET: &str = "/var/run/postgresql/.s.PGSQL.5432";
 /// The database that `[seeded] migrate` fills once and each run copies.
 const TEMPLATE: &str = "seed_template";
@@ -87,8 +90,9 @@ pub fn check(
 /// Makes the template database and runs `[seeded] migrate` once. Migrate
 /// fills a SQL database or MongoDB, so it runs only when one of them runs.
 fn migrate(replay: &Replay, servers: &mut Servers) -> Result<(), CliError> {
+    let template = servers.named(TEMPLATE);
     if servers.sql.is_some() {
-        servers.sql(None, &format!("CREATE DATABASE {TEMPLATE};"))?;
+        servers.sql(None, &format!("CREATE DATABASE {template};"))?;
     }
     let command = replay.project.config.seeded.migrate.as_ref();
     let Some(command) = command.filter(|_| servers.sql.is_some() || servers.mongodb.is_some())
@@ -100,7 +104,7 @@ fn migrate(replay: &Replay, servers: &mut Servers) -> Result<(), CliError> {
     let (fault, mut kept) = (Fault::default(), Vec::new());
     if let Some(sql) = &servers.sql {
         let at = relay::local(&sql.address, product(sql.system), &fault, &mut kept)?;
-        migrate.env("DATABASE_URL", sql.url(&at, TEMPLATE));
+        migrate.env("DATABASE_URL", sql.url(&at, &template));
     }
     if let Some(mongo) = &servers.mongodb {
         let at = relay::local(mongo.address(), "MongoDB", &fault, &mut kept)?;
@@ -192,11 +196,19 @@ fn one_run(
     (servers, recorded, turns): (&Servers, &Recorded, &mut Turns),
     index: usize,
 ) -> Result<(ReplayEnd, Comparison), CliError> {
-    let database = format!("run{index}");
-    let create = format!("CREATE DATABASE {database} TEMPLATE {TEMPLATE};");
+    let (database, template) = (
+        servers.named(&format!("run{index}")),
+        servers.named(TEMPLATE),
+    );
+    // The database of the run before goes, so a slot holds at most two (decision 349).
+    let before = index
+        .checked_sub(1)
+        .map(|i| servers.named(&format!("run{i}")));
+    let gone = before.map(|before| format!("DROP DATABASE IF EXISTS {before};\n"));
+    let create = format!("CREATE DATABASE {database} TEMPLATE {template};");
     match servers.sql.as_ref().map(|sql| sql.system) {
-        Some(System::Mysql) => mysql::create(servers, &database, TEMPLATE)?,
-        Some(_) => drop(servers.sql(None, &create)?),
+        Some(System::Mysql) => mysql::create(servers, &database, &template, gone.as_deref())?,
+        Some(_) => drop(servers.sql(None, &(gone.unwrap_or_default() + &create))?),
         None => {}
     }
     if servers.redis.is_some() {
@@ -475,6 +487,8 @@ struct Servers {
     processes: Vec<Child>,
     /// The temporary folder of the sockets and the local data.
     dir: TempDir,
+    /// Lease shared containers (decision 349), not start the run's own.
+    share: bool,
 }
 
 impl Servers {
@@ -488,6 +502,7 @@ impl Servers {
         images: bool,
     ) -> Result<Servers, CliError> {
         let mut servers = Servers::new()?;
+        servers.share = true;
         if stores.sql.is_none() && !stores.redis {
             return Ok(servers);
         }
@@ -504,6 +519,7 @@ impl Servers {
             stop_commands: Vec::new(),
             processes: Vec::new(),
             dir: reach::temp_dir()?,
+            share: false,
         })
     }
 
@@ -528,7 +544,7 @@ impl Servers {
         if let Some(redis) = &self.redis {
             reach::reach("Redis", &redis.address, endpoint)?;
         }
-        Ok(())
+        self.clean()
     }
 
     /// The SQL server. A call that needs it when the capture used no SQL store is a fault.
@@ -621,6 +637,7 @@ impl Servers {
 
     /// Stops the servers and gives how each local process ended.
     fn stop(&mut self) -> Vec<std::process::ExitStatus> {
+        self.release();
         for command in &mut self.stop_commands {
             let _ = output(command, "", "stop");
         }

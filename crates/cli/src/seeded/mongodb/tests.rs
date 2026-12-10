@@ -141,7 +141,7 @@ fn a_container_server_answers_through_a_relay() {
         return;
     };
     daemon.route = Route::Exec;
-    let mongo = first_ready(&daemon).unwrap();
+    let mongo = first_ready(&daemon, false).unwrap();
     let Address::Exec(exec) = mongo.address() else {
         panic!("a relay, not {:?}", mongo.address());
     };
