@@ -983,7 +983,11 @@ systemd or Docker.
   secret words, in any case, and is parsed only on a hit or with personal
   data. Personal data that is all known secrets, outside SQL text, is
   replaced in the bytes with no parse (decision 246). Only environment and
-  crypto records are always parsed (decision 209).
+  crypto records are always parsed (decision 209). A record skips the parse
+  only when the parse can mask nothing more than the known secrets. The
+  parse redacts the call of a pending or settled record as an effect, so the
+  substitution does too: a rule column in SQL text parses the record, and an
+  environment secret is replaced (decision 347).
 - An HTTP operation begins when the head of its request arrives, before the
   SDK reads the body. Each SDK journals the begin record with the headers,
   then a record with the body when it has the body. The body record has no
