@@ -27,7 +27,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test",
-    "test": "node --test --test-concurrency=8 test/*.test.ts",
+    "test": "node --test --test-concurrency=4 test/*.test.ts",
     "build:native:release": "cargo build --release -p reproit-node -p reproit-cli && REPROIT_NATIVE_PROFILE=release node scripts/copy-native.mjs",
     "prebuilds": "scripts/prebuild.sh",
     "prepack": "npm run build",
