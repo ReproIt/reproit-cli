@@ -75,7 +75,7 @@ fn container_servers_seed_and_forward_through_a_relay() {
     };
     mysql.run(&none.0, stores, &none.1, Some(&daemon)).unwrap();
     mysql.sql(None, "CREATE DATABASE t;").unwrap();
-    mysql::create(&mysql, "u", "t").unwrap();
+    mysql::create(&mysql, "u", "t", None).unwrap();
     let at = mysql.sql.as_ref().unwrap().address.clone();
     let mut app = App::new(vec![(Store::Mysql, "MySQL", at)]);
     assert_eq!(

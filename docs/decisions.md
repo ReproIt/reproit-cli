@@ -10646,3 +10646,90 @@ for each.
       the old code (`Some(300)`, not `Some(60000)`, and the timer does not
       fire). The journal test `a_call_with_no_result_at_the_crash_is_pending`
       now expects the span. Core is 25,455 of 26,000 lines.
+349. **Seeded replay leases shared servers.** This changes the per-run
+    servers of decisions 295 and 340. The owner's goal: the Windows suite
+    takes at most 1.5 times the Linux wall time. Each seeded run started its
+    own containers, and one Linux Node.js run started about 247. A start is
+    slow on Docker Desktop (MySQL about 22 s on Windows), and a user pays it
+    for each `reproit <id>` too.
+    - **The model.** One shared server for each kind: the store, the image
+      and its options, the route, the endpoint, the host, the user, and the
+      temporary folder, which holds the locks. A
+      server of another kind, such as another Postgres major, is never
+      reused. A run leases a slot, which is a lock file
+      (`File::try_lock`) in `reproit-seeded-s-<key>-<n>` in the temporary
+      folder. The system frees the lock of a killed run. One more lock lets
+      one run start the server, and the next run waits and then uses it.
+    - **Postgres and MySQL.** One server holds at most 32 runs. A run's
+      databases are `s<slot>_seed_template` and `s<slot>_run<n>`, and the
+      app gets the run name in `REPROIT_SEEDED_DATABASE`, as it got `run<n>`
+      before. The bridge and the SDKs already connect to that name, whatever
+      the app's URL says, so the app sees no other change. Each run copies
+      the template and drops the copy before it, so a slot holds at most two
+      databases. The hold checks were server-wide: the Postgres check counted
+      the advisory lock 253 of every database, and the MySQL lock
+      `reproit_pending` had one name for the server. Now the check reads only
+      the run's database, and the MySQL lock name ends with the database.
+    - **Redis and MongoDB.** Their holds (`CLIENT PAUSE`, the global write
+      lock) and their names (the app picks the MongoDB databases and the
+      Redis index) are server-wide. A rename of the app's MongoDB databases
+      would need a rewrite of the wire protocol. So each serves one run at a
+      time, and up to 8 run for each kind. The lease empties the server.
+      Redis starts fast, but the lease also saves the start on Windows.
+    - **Full.** A run that finds each slot in use starts its own containers,
+      as before. So the bounds are 32 SQL runs on one server, 8 Redis and 8
+      MongoDB servers, and 2 GiB of memory for the data of each container.
+    - **Leftovers.** A run that starts drops the databases of its own slot
+      and of each slot whose lock is free, after it ends their sessions (a
+      hold of a killed CLI keeps its session). It holds the lock of such a
+      slot while it drops, so no other run takes that slot at that time.
+      At its end a run drops its databases, or empties its Redis or MongoDB.
+      The sweep of decision 295 keeps a shared server while it runs, because
+      it has no PID label, and removes one that stopped.
+    - **Idle stop.** The container runs a shell that starts a watcher and
+      then the image's entrypoint with the same arguments. Each command of
+      the CLI in the container writes `/tmp/reproit-used`. The watcher
+      removes it every minute and stops the server after 15 minutes with no
+      marker. The container goes with `--rm`. MongoDB has no `--rm`, so the
+      log of a server that ended stays readable, and the next sweep or lease
+      removes it.
+    - **Endpoints.** Each route of decision 340 uses the same model. `Mount`
+      keeps the socket folders in the slot folder, new at each start.
+      `Publish` (Docker Desktop, rootless Docker, and Podman) reads the port
+      of the shared container. `Exec` runs the relay in it. The `[seeded]`
+      binaries do not change: they are child processes of the CLI, start in
+      about a second, and a shared one would need a process that outlives
+      the CLI. Strict replay starts no server.
+    - **Privacy.** Captures are masked, and the seed writes only what the
+      capture holds. The data of each container is in memory (`--tmpfs`),
+      also Postgres and MongoDB now, so no seeded value reaches the disk. A
+      run drops its databases when it ends, as its container went before.
+      What stays is an empty server in memory for at most 15 minutes after
+      the last run, and empty lock and socket folders on disk. A server
+      keeps its log until it stops, so Postgres logs no error
+      (`log_min_messages=log`), whose detail can hold a key value, and
+      MongoDB logs no slow query (`--slowms`), which holds its filter. The
+      privacy rule is not weaker.
+    - **Not chosen.** One project in the key: each test and each temporary
+      project would start its own servers, and a run's databases already
+      keep it apart. A Redis database index for each run: `CLIENT PAUSE`
+      holds every index, and an app that selects an index would leave its
+      own. A pool of SQL servers with one run each: on the 8 GB Windows VM,
+      8 MySQL servers do not fit.
+    - **Tests** (the DGX). `two_runs_start_one_server_and_another_kind_gets_its_own`,
+      `an_idle_server_stops_itself`, `parallel_runs_on_one_server_are_isolated`
+      (Postgres and MySQL: each run reads only its own rows, and the hold
+      of one is not the hold of the other, which fails on the old hold
+      checks), and `a_killed_runs_databases_are_removed_by_the_next_run`.
+      The tests that stop servers or count containers use the run's own
+      containers.
+    - **Results** (the DGX, with the suite of another agent on the same
+      host). Rust: 764 passed and 0 failed (760 before, and the 4 new
+      tests). `npm test`: 190 of 190. Wall time of `cargo test --workspace`:
+      389 s before and 232 s after. `npm test`: 300 s before and 255 s
+      after. Seeded containers that one run started: 86 in the Rust tests
+      and 140 in `npm test` before, and 18 and 2 after. Of the 18, 11 are
+      the tests that need their own containers. `npm test` used the servers
+      that the Rust tests started. The test servers of decision 238 did not
+      change (16 and 28). Core is 25,908 of 26,000 lines, and the `seed
+      mongodb` part is 1,000 of 1,000.

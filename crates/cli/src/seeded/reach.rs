@@ -6,6 +6,7 @@
 
 use std::io::ErrorKind;
 use std::net::{IpAddr, TcpStream, ToSocketAddrs as _};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -57,6 +58,18 @@ impl Daemon {
             Route::Exec => drop(run.args(["--network", "none"])),
             Route::Mount => {}
         }
+    }
+
+    /// The `run` arguments that let the CLI reach the `store` server: on the
+    /// `Mount` route the socket folder `sockets` at `mount`, with no network.
+    pub fn reachable(&self, run: &mut Command, store: Store, sockets: &Path, mount: &str) {
+        if self.route != Route::Mount {
+            return self.expose(run, store);
+        }
+        // `z` relabels the directory for SELinux hosts, so the container may
+        // create its socket there. Other hosts ignore it.
+        let volume = format!("{}:{mount}:z", sockets.display());
+        run.args(["--network", "none", "-v", volume.as_str()]);
     }
 
     /// Where the CLI reaches the `store` server of a started container on a
@@ -164,6 +177,18 @@ pub(super) fn labels() -> Vec<String> {
     labels.flat_map(|l| ["--label".to_owned(), l]).collect()
 }
 
+/// Lets each user write in `folder`: a server that runs as its own user makes
+/// its socket there.
+pub(super) fn open(folder: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o777))
+    }
+    #[cfg(not(unix))]
+    std::fs::metadata(folder).map(drop)
+}
+
 /// A temporary folder whose name holds the PID of this CLI.
 pub(super) fn temp_dir() -> Result<tempfile::TempDir, CliError> {
     let prefix = format!("{FOLDER}{}-", std::process::id());
@@ -174,7 +199,8 @@ pub(super) fn temp_dir() -> Result<tempfile::TempDir, CliError> {
 /// Removes what killed runs left: the temporary folders, and the containers of
 /// this host with their volumes, whose CLI has ended. One whose CLI runs, or
 /// cannot be checked, stays. The host label keeps the containers of other
-/// machines on a shared daemon.
+/// machines on a shared daemon. A shared server has no PID (decision 349):
+/// it goes only once it stopped, as after its idle time.
 fn sweep(tool: Option<&str>) {
     let temp = std::env::temp_dir();
     for folder in std::fs::read_dir(temp).into_iter().flatten().flatten() {
@@ -188,11 +214,18 @@ fn sweep(tool: Option<&str>) {
         return;
     };
     let filter = format!("label={HOST}={host}");
-    let format = format!("{{{{.ID}}}} {{{{.Label \"{PID}\"}}}}");
+    let format = format!("{{{{.ID}}}} {{{{.State}}}} {{{{.Label \"{PID}\"}}}}");
     let mut list = Command::new(tool);
     list.args(["ps", "-a", "--filter", &filter, "--format", &format]);
     for line in output(&mut list, "", tool).unwrap_or_default().lines() {
-        if let Some((id, _)) = line.split_once(' ').filter(|(_, pid)| ended(pid)) {
+        let mut fields = line.split(' ');
+        let (id, state, pid) = (
+            fields.next(),
+            fields.next(),
+            fields.next().unwrap_or_default(),
+        );
+        let stopped = matches!(pid, "" | "<no value>") && matches!(state, Some("exited" | "dead"));
+        if let Some(id) = id.filter(|_| stopped || ended(pid)) {
             let _ = output(Command::new(tool).args(["rm", "-f", "-v", id]), "", tool);
         }
     }

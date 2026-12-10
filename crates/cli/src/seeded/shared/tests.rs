@@ -1,0 +1,275 @@
+//! Decision 349 with a real daemon: one server for two runs, never one of
+//! another kind, separate databases and holds, the slot of a killed run, and
+//! the idle stop.
+
+use std::io::Write as _;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use reproit_engine::seed::{MYSQL_HELD, POSTGRES_HELD, Recorded};
+use reproit_record::{System, config};
+
+use super::super::reach::{self, Daemon};
+use super::super::stores::Stores;
+use super::super::{Servers, output};
+use super::*;
+
+const REDIS: &str = "docker.io/library/redis:7-alpine";
+const MARK: &str = "DATABASE=";
+
+fn daemon() -> Option<Daemon> {
+    let daemon = reach::container_tool(true);
+    if daemon.is_none() {
+        eprintln!("skipped: no Docker or Podman");
+    }
+    daemon
+}
+
+fn sql_only(system: System) -> Stores {
+    Stores {
+        sql: Some(system),
+        ..Stores::default()
+    }
+}
+
+fn shared(system: System) -> Servers {
+    let none = (config::Seeded::default(), Recorded::default());
+    Servers::start(&none.0, sql_only(system), &none.1, true).unwrap()
+}
+
+/// Starts a Redis whose watcher stops it after `idle`, as a lease does.
+fn redis(daemon: &Daemon, idle: Duration) -> impl FnMut(&str, &Lease) -> Result<(), CliError> {
+    let tool = daemon.tool;
+    move |name, lease| {
+        let mut run = Command::new(tool);
+        run.args(["run", "-d", "--rm", "--name", name])
+            .args(labels(lease));
+        run.args(watched(&[REDIS, "redis-server"], idle));
+        output(&mut run, "", "run").map(drop)
+    }
+}
+
+fn running(tool: &str, name: &str) -> bool {
+    super::running(tool, name)
+}
+
+/// Two runs at once start one server, each with its own slot. A kind with
+/// another image never reuses it. Before, each run started its own container.
+#[test]
+fn two_runs_start_one_server_and_another_kind_gets_its_own() {
+    let Some(daemon) = daemon() else { return };
+    let kind = format!("test {} {REDIS}", std::process::id());
+    let started = AtomicUsize::new(0);
+    let leases: Vec<Lease> = std::thread::scope(|scope| {
+        let one = || {
+            let mut start = redis(&daemon, IDLE);
+            let mut counted = |name: &str, lease: &Lease| {
+                started.fetch_add(1, Ordering::SeqCst);
+                start(name, lease)
+            };
+            lease(&daemon, &kind, (1, 2), &mut counted)
+                .unwrap()
+                .unwrap()
+        };
+        let runs = [scope.spawn(one), scope.spawn(one)];
+        runs.map(|run| run.join().unwrap()).into()
+    });
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        1,
+        "two runs started two servers"
+    );
+    assert_eq!(leases[0].name, leases[1].name);
+    assert_ne!(leases[0].slot, leases[1].slot);
+    assert!(running(daemon.tool, &leases[0].name));
+    // Both slots are in use, so a third run gets no lease and starts its own.
+    let mut full = |_: &str, _: &Lease| panic!("a full server started again");
+    assert!(lease(&daemon, &kind, (1, 2), &mut full).unwrap().is_none());
+    let other = format!("{kind}:other");
+    let mut start = redis(&daemon, IDLE);
+    let fresh = lease(&daemon, &other, (1, 2), &mut start).unwrap().unwrap();
+    assert_ne!(
+        fresh.name, leases[0].name,
+        "a server of another kind was reused"
+    );
+    for name in [&leases[0].name, &fresh.name] {
+        let _ = output(
+            Command::new(daemon.tool).args(["rm", "-f", "-v", name]),
+            "",
+            "rm",
+        );
+    }
+}
+
+/// A server with no command of a CLI for its idle time stops, and the next
+/// lease starts a new one. A command in the container resets the count.
+#[test]
+fn an_idle_server_stops_itself() {
+    let Some(daemon) = daemon() else { return };
+    let kind = format!("idle {} {REDIS}", std::process::id());
+    let idle = Duration::from_secs(4);
+    let mut start = redis(&daemon, idle);
+    let lease = lease(&daemon, &kind, (1, 1), &mut start).unwrap().unwrap();
+    let name = lease.name.clone();
+    drop(lease);
+    let ping = || {
+        let mut line = exec(daemon.tool, &name);
+        line.extend(["redis-cli".to_owned(), "PING".to_owned()]);
+        output(Command::new(&line[0]).args(&line[1..]), "", "redis-cli")
+    };
+    // Each command marks the server as used, so it outlives its idle time.
+    let started = Instant::now();
+    while started.elapsed() < idle + Duration::from_secs(2) {
+        assert_eq!(ping().unwrap().trim(), "PONG", "a used server stopped");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let deadline = Instant::now() + idle * 4;
+    while running(daemon.tool, &name) {
+        assert!(Instant::now() < deadline, "the idle server still runs");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Two runs on one shared SQL server: each reads only its own databases,
+/// and the hold of one is not the hold of the other. Before, the hold check
+/// counted the advisory or user locks of the whole server.
+#[test]
+fn parallel_runs_on_one_server_are_isolated() {
+    if daemon().is_none() {
+        return;
+    }
+    for system in [System::Postgres, System::Mysql] {
+        let (a, b) = std::thread::scope(|scope| {
+            let (a, b) = (
+                scope.spawn(|| shared(system)),
+                scope.spawn(|| shared(system)),
+            );
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let name = |s: &Servers| {
+            s.sql
+                .as_ref()
+                .and_then(|sql| sql.lease.as_ref())
+                .unwrap()
+                .name
+                .clone()
+        };
+        assert_eq!(name(&a), name(&b), "{system}");
+        let (db_a, db_b) = (a.named("run0"), b.named("run0"));
+        assert_ne!(db_a, db_b);
+        for (servers, db, value) in [(&a, &db_a, "a"), (&b, &db_b, "b")] {
+            servers
+                .sql(None, &format!("CREATE DATABASE {db};"))
+                .unwrap();
+            let table = format!("CREATE TABLE t (v text); INSERT INTO t VALUES ('{value}');");
+            servers.sql(Some(db), &table).unwrap();
+        }
+        assert_eq!(a.sql(Some(&db_a), "SELECT v FROM t;").unwrap().trim(), "a");
+        assert_eq!(b.sql(Some(&db_b), "SELECT v FROM t;").unwrap().trim(), "b");
+        let (held, lock) = match system {
+            System::Mysql => (
+                MYSQL_HELD,
+                "SELECT GET_LOCK(CONCAT('reproit_pending_', DATABASE()), 0);\n",
+            ),
+            _ => (POSTGRES_HELD, "BEGIN;\nSELECT pg_advisory_lock(253);\n"),
+        };
+        let mut session = hold(&b, &db_b, lock);
+        let granted = |s: &Servers, db: &str| s.sql(Some(db), held).unwrap().trim().to_owned();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !["1", "t"].contains(&granted(&b, &db_b).as_str()) {
+            assert!(
+                Instant::now() < deadline,
+                "{system}: the hold was not granted"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let other = granted(&a, &db_a);
+        assert!(
+            ["0", "f"].contains(&other.as_str()),
+            "{system}: run a saw the hold of b"
+        );
+        let _ = (session.kill(), session.wait());
+        drop(a);
+        // The ended run left no database, and the other run kept its own.
+        let list = match system {
+            System::Mysql => "SHOW DATABASES;",
+            _ => "SELECT datname FROM pg_database;",
+        };
+        let left = b.sql(None, list).unwrap();
+        assert!(
+            !left.contains(&db_a) && left.contains(&db_b),
+            "{system}: {left}"
+        );
+    }
+}
+
+/// A session in `database` that keeps `script` and its locks until it is killed.
+fn hold(servers: &Servers, database: &str, script: &str) -> Child {
+    let (mut command, _) = servers.client(Some(database)).unwrap();
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    child
+}
+
+/// The child of `a_killed_runs_databases_are_removed_by_the_next_run`: a
+/// seeded run with its template database, until it is killed.
+#[test]
+#[ignore = "a child process of another test"]
+fn a_shared_run_until_killed() {
+    let servers = shared(System::Postgres);
+    let database = servers.named("seed_template");
+    servers
+        .sql(None, &format!("CREATE DATABASE {database};"))
+        .unwrap();
+    println!("{MARK}{database}");
+    std::thread::sleep(Duration::from_secs(300));
+}
+
+/// A killed run never drops its databases. A run while it lives keeps them,
+/// and the first run after it removes them, whatever slot that run gets.
+#[test]
+#[cfg(unix)]
+fn a_killed_runs_databases_are_removed_by_the_next_run() {
+    use std::io::{BufRead as _, BufReader};
+    if daemon().is_none() {
+        return;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args(["--ignored", "--exact", "--nocapture"]);
+    child.arg("seeded::shared::tests::a_shared_run_until_killed");
+    let mut child = child
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let database = lines
+        .map_while(Result::ok)
+        .find_map(|line| line.strip_prefix(MARK).map(str::to_owned));
+    let database = database.expect("the child made no database");
+    let exists = |servers: &Servers| {
+        let list = servers
+            .sql(None, "SELECT datname FROM pg_database;")
+            .unwrap();
+        list.lines().any(|line| line.trim() == database)
+    };
+    let live = shared(System::Postgres);
+    assert!(exists(&live), "a run removed the database of a live run");
+    drop(live);
+    let _ = (child.kill(), child.wait());
+    let next = shared(System::Postgres);
+    assert!(
+        !exists(&next),
+        "the next run left the database of a killed run"
+    );
+}

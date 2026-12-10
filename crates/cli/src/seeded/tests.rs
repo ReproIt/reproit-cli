@@ -38,6 +38,16 @@ pub(super) const PG_REDIS: Stores = Stores {
     mongodb: false,
 };
 
+/// The run's own containers of `stores`, as when each shared server is busy
+/// (decision 349): a test that stops them or counts them needs its own.
+pub(super) fn own(stores: Stores) -> Result<Servers, CliError> {
+    let mut servers = Servers::new()?;
+    let daemon = reach::container_tool(true);
+    let none = (config::Seeded::default(), Recorded::default());
+    servers.run(&none.0, stores, &none.1, daemon.as_ref())?;
+    Ok(servers)
+}
+
 pub(super) fn redis_address(servers: &Servers) -> &Address {
     &servers.redis.as_ref().unwrap().address
 }
@@ -459,12 +469,7 @@ pub(super) fn a_stopped_server_is_an_outage(servers: &mut Servers) {
 
 #[test]
 fn container_servers_seed_and_forward() {
-    match Servers::start(
-        &config::Seeded::default(),
-        PG_REDIS,
-        &Recorded::default(),
-        true,
-    ) {
+    match own(PG_REDIS) {
         Ok(mut servers) => {
             seeds_and_forwards(&servers);
             a_stopped_server_is_an_outage(&mut servers);
@@ -558,12 +563,7 @@ fn machine_paths_take_the_place_of_the_file_and_are_checked() {
 #[test]
 #[ignore = "a child process of another test"]
 fn seeded_servers_until_killed() {
-    let _servers = Servers::start(
-        &config::Seeded::default(),
-        PG_REDIS,
-        &Recorded::default(),
-        true,
-    );
+    let _servers = own(PG_REDIS);
     std::thread::sleep(Duration::from_secs(300));
 }
 
@@ -732,12 +732,7 @@ fn containers_start_only_the_stores_used() {
         (only(None, true), "-redis"),
     ];
     for (stores, suffix) in sets {
-        let servers = Servers::start(
-            &config::Seeded::default(),
-            stores,
-            &Recorded::default(),
-            true,
-        );
+        let servers = own(stores);
         let servers = servers.unwrap_or_else(|e| panic!("{suffix}: {e}"));
         assert_eq!(servers.sql.as_ref().map(|s| s.system), stores.sql);
         assert_eq!(servers.redis.is_some(), stores.redis);
@@ -825,7 +820,9 @@ fn postgres_seeds_typed_stand_ins_that_keep_joins_and_casts() {
         eprintln!("skipped: no Docker or Podman");
         return;
     };
-    servers.sql(None, "CREATE DATABASE t;").unwrap();
+    // The database of this run's slot on the shared server (decision 349).
+    let t = servers.named("t");
+    servers.sql(None, &format!("CREATE DATABASE {t};")).unwrap();
     let schema_sql = "CREATE TABLE customers (id uuid PRIMARY KEY, email text NOT NULL UNIQUE, \
           born date); \
         CREATE TABLE orders (id int PRIMARY KEY, \
@@ -834,8 +831,8 @@ fn postgres_seeds_typed_stand_ins_that_keep_joins_and_casts() {
         CREATE TABLE payments (id int PRIMARY KEY, \
           account_id int NOT NULL REFERENCES accounts (id)); \
         CREATE TABLE people (id int PRIMARY KEY, email text NOT NULL UNIQUE);";
-    servers.sql(Some("t"), schema_sql).unwrap();
-    let schema = Schema::parse(&servers.sql(Some("t"), SCHEMA_QUERY).unwrap()).unwrap();
+    servers.sql(Some(t.as_str()), schema_sql).unwrap();
+    let schema = Schema::parse(&servers.sql(Some(t.as_str()), SCHEMA_QUERY).unwrap()).unwrap();
     let capture = reads_capture(
         System::Postgres,
         &[
@@ -877,8 +874,14 @@ fn postgres_seeds_typed_stand_ins_that_keep_joins_and_casts() {
     );
     let plan = Recorded::of(&capture).plan(&schema);
     assert_eq!(plan.incomplete, None);
-    servers.sql(Some("t"), &plan.sql).unwrap();
-    let ask = |sql: &str| servers.sql(Some("t"), sql).unwrap().trim().to_owned();
+    servers.sql(Some(t.as_str()), &plan.sql).unwrap();
+    let ask = |sql: &str| {
+        servers
+            .sql(Some(t.as_str()), sql)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
     let types = "SELECT string_agg(format_type(atttypid, atttypmod), ',' \
         ORDER BY attname, attrelid::regclass::text) \
         FROM pg_attribute WHERE attrelid IN ('customers'::regclass, 'orders'::regclass) \
@@ -927,14 +930,18 @@ fn mysql_seeds_typed_stand_ins_that_keep_joins() {
         eprintln!("skipped: no Docker or Podman");
         return;
     };
-    servers.sql(None, "CREATE DATABASE t;").unwrap();
+    // The database of this run's slot on the shared server (decision 349).
+    let t = servers.named("t");
+    servers.sql(None, &format!("CREATE DATABASE {t};")).unwrap();
     let schema_sql = "CREATE TABLE accounts (id INT PRIMARY KEY, opened DATE NOT NULL, \
           seen DATETIME, balance DECIMAL(10,2)); \
         CREATE TABLE payments (id INT PRIMARY KEY AUTO_INCREMENT, account_id INT NOT NULL, \
           FOREIGN KEY (account_id) REFERENCES accounts (id)); \
         CREATE TABLE people (id INT PRIMARY KEY, email VARCHAR(80) NOT NULL UNIQUE);";
-    servers.sql(Some("t"), schema_sql).unwrap();
-    let schema_text = servers.sql(Some("t"), seed::MYSQL_SCHEMA_QUERY).unwrap();
+    servers.sql(Some(t.as_str()), schema_sql).unwrap();
+    let schema_text = servers
+        .sql(Some(t.as_str()), seed::MYSQL_SCHEMA_QUERY)
+        .unwrap();
     let schema = Schema::parse(&schema_text).unwrap();
     let capture = reads_capture(
         System::Mysql,
@@ -964,8 +971,14 @@ fn mysql_seeds_typed_stand_ins_that_keep_joins() {
     );
     let plan = Recorded::of(&capture).plan(&schema);
     assert_eq!(plan.incomplete, None);
-    servers.sql(Some("t"), &plan.sql).unwrap();
-    let ask = |sql: &str| servers.sql(Some("t"), sql).unwrap().trim().to_owned();
+    servers.sql(Some(t.as_str()), &plan.sql).unwrap();
+    let ask = |sql: &str| {
+        servers
+            .sql(Some(t.as_str()), sql)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
     let types = "SELECT GROUP_CONCAT(DATA_TYPE ORDER BY COLUMN_NAME) FROM \
         information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'accounts';";
     assert_eq!(ask(types), "decimal,int,date,datetime");

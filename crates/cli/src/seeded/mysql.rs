@@ -22,7 +22,7 @@ const FAST: &str = "--skip-log-bin --mysqlx=OFF --innodb-flush-log-at-trx-commit
 /// Docker Desktop VM that took half of a 40 s start (Windows). A temporary
 /// database needs no disk. `mode=1777` lets the server write it as the CLI's
 /// user on the `Mount` route.
-pub(super) const RUN: [&str; 2] = ["--tmpfs", "/var/lib/mysql:mode=1777"];
+pub(super) const RUN: [&str; 2] = ["--tmpfs", "/var/lib/mysql:mode=1777,size=2g"];
 /// The image and its arguments, split at spaces.
 pub(super) fn image(mounted: bool) -> String {
     let socket = if mounted {
@@ -33,11 +33,10 @@ pub(super) fn image(mounted: bool) -> String {
     format!("{IMAGE} {FAST}{socket}")
 }
 
-/// The `mysql` command line of the container.
-pub(super) fn client(tool: &str, container: &str, mounted: bool) -> Vec<OsString> {
-    let prefix = argv(&[tool, "exec", "-i", container]);
+/// The `mysql` command line of the container, after `prefix`, which runs a program there.
+pub(super) fn client(prefix: &[OsString], mounted: bool) -> Vec<OsString> {
     let socket = mounted.then(|| OsString::from(format!("--socket={SOCKET}")));
-    let [client, ..] = lines(&prefix, &|program| program.into(), socket.as_ref());
+    let [client, ..] = lines(prefix, &|program| program.into(), socket.as_ref());
     client
 }
 
@@ -64,8 +63,13 @@ fn lines(
 }
 
 /// A database for a run, as a copy of `template`: its tables and the rows
-/// that `[seeded] migrate` wrote.
-pub(super) fn create(servers: &Servers, database: &str, template: &str) -> Result<(), CliError> {
+/// that `[seeded] migrate` wrote. `gone` drops the database of the run before.
+pub(super) fn create(
+    servers: &Servers,
+    database: &str,
+    template: &str,
+    gone: Option<&str>,
+) -> Result<(), CliError> {
     // `mysqldump` sits next to `mysql` and takes the same connection options.
     let mut line = servers.sql_server()?.command.clone();
     let at = line.iter().position(|a| a == "--no-defaults").unwrap_or(1);
@@ -79,7 +83,8 @@ pub(super) fn create(servers: &Servers, database: &str, template: &str) -> Resul
     dump.args(&line[1..])
         .args(["--no-tablespaces", "--routines", "--triggers", template]);
     let script = output(&mut dump, "", "mysqldump")?;
-    servers.sql(None, &format!("CREATE DATABASE `{database}`;"))?;
+    let create = format!("{}CREATE DATABASE `{database}`;", gone.unwrap_or_default());
+    servers.sql(None, &create)?;
     servers.sql(Some(database), &script).map(drop)
 }
 
@@ -142,6 +147,7 @@ pub(super) fn local_commands(bin: &Path, path: &Path) -> Result<LocalSql, CliErr
         address: super::Address::Unix(socket),
         command,
         logs: None,
+        lease: None,
     };
     Ok(((server, sql), stop))
 }

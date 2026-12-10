@@ -9,6 +9,7 @@ use reproit_engine::bridge::Store;
 use reproit_record::{Call, Capture, Effect, System, config};
 
 use super::reach::{Daemon, Route};
+use super::shared::{self, Lease, POOL, SQL_SLOTS};
 use super::{
     Address, DEFAULT_MAJOR, Local, PG_SOCKET, POSTGRES_FAST, Servers, argv, mysql, output,
 };
@@ -16,6 +17,8 @@ use super::{ENV_MYSQL_BIN, ENV_POSTGRES_BIN, ENV_REDIS_SERVER, reach};
 use crate::error::CliError;
 
 const REDIS_ARGS: [&str; 4] = ["--save", "", "--appendonly", "no"];
+/// The Postgres data folder (`PGDATA`) in memory, at most 2 GiB.
+const PG_RUN: [&str; 2] = ["--tmpfs", "/tmp:mode=1777,size=2g"];
 /// The full name of an official image. Podman resolves a short name only
 /// where its registries list allows it.
 pub(super) const LIBRARY: &str = "docker.io/library/";
@@ -78,6 +81,8 @@ pub(super) struct SqlServer {
     pub address: Address,
     pub command: Vec<OsString>,
     pub logs: Option<Vec<OsString>>,
+    /// The slot of a shared server (decision 349), or `None` for the run's own.
+    pub lease: Option<Lease>,
 }
 
 impl SqlServer {
@@ -114,9 +119,11 @@ impl SqlServer {
 pub(super) struct RedisServer {
     pub address: Address,
     pub command: Vec<OsString>,
+    pub lease: Option<Lease>,
 }
 
-/// The SQL server and Redis of `stores` in containers. On the `Mount` route
+/// The SQL server and Redis of `stores` in containers: leased shared servers
+/// when `servers.share` (decision 349), else their own. On the `Mount` route
 /// they listen on Unix sockets in a mounted directory, with no network.
 /// Otherwise they listen on their port, which the CLI reaches as `daemon` says.
 pub(super) fn run_containers(
@@ -125,74 +132,31 @@ pub(super) fn run_containers(
     stores: Stores,
     major: Option<u64>,
 ) -> Result<(), CliError> {
+    let launch = Launch::new(daemon, servers)?;
     let tool = daemon.tool;
-    let name = format!("reproit-seeded-{}", crate::app::random_token());
-    let sql = stores.sql.map(|s| s.to_string());
-    let suffixes = sql.into_iter().chain(stores.redis.then(|| "redis".into()));
-    let names: Vec<_> = suffixes.map(|suffix| format!("{name}-{suffix}")).collect();
-    let mut stop = Command::new(tool);
-    // `-v`: the images declare volumes, and a removed container leaves them.
-    // Added first, so an error below still removes the containers.
-    stop.args(["rm", "-f", "-v"]).args(&names);
-    servers.stop_commands.push(stop);
-    let (mounted, root) = (daemon.route == Route::Mount, servers.dir.path().to_owned());
-    // On the `Mount` route the servers run as the CLI's user, so the CLI can
-    // remove the files that they make in its socket folders (decision 295).
-    #[cfg(unix)]
-    let user = {
-        use std::os::unix::fs::MetadataExt as _;
-        let meta = std::fs::metadata(&root).map_err(|e| CliError::io("seeded folder", &e))?;
-        format!("{}:{}", meta.uid(), meta.gid())
+    let exec = |container: &str, program: &str| {
+        let mut line = shared::exec(tool, container);
+        line.push(program.to_owned());
+        argv(&line)
     };
-    let labels = reach::labels();
-    // One container: its name suffix, its socket path inside the container,
-    // its store, its own `run` options, then the image and its arguments.
-    let start = |suffix: &str, socket: &str, store: Store, options: &[&str], image: &[&str]| {
-        let (container, sockets) = (format!("{name}-{suffix}"), root.join(suffix));
-        std::fs::create_dir(&sockets).map_err(|e| CliError::io("seeded socket directory", &e))?;
-        let mut command = Command::new(tool);
-        command.args(["run", "-d", "--rm", "--name", container.as_str()]);
-        command.args(&labels);
-        command.args("-e POSTGRES_USER=reproit -e POSTGRES_HOST_AUTH_METHOD=trust".split(' '));
-        // The image's own data folder belongs to `postgres`, so `initdb` as the
-        // CLI's user makes a new one.
-        command.args("-e PGDATA=/tmp/pgdata -e MYSQL_ALLOW_EMPTY_PASSWORD=yes".split(' '));
-        let (mount, file) = socket.rsplit_once('/').unwrap_or_default();
-        if mounted {
-            #[cfg(unix)]
-            command.args(["--user", user.as_str()]);
-            // `z` relabels the directory for SELinux hosts, so the container may
-            // create its socket there. Other hosts ignore it.
-            let volume = format!("{}:{mount}:z", sockets.display());
-            command.args(["--network", "none", "-v", volume.as_str()]);
-        } else {
-            daemon.expose(&mut command, store);
-        }
-        command.args(options);
-        output(command.args(image), "", &format!("{tool} run {}", image[0]))?;
-        if mounted {
-            return Ok::<_, CliError>((container, Address::Unix(sockets.join(file))));
-        }
-        let address = daemon.address(&container, store)?;
-        Ok((container, address))
-    };
-    let exec = |container: &str, program: &str| argv(&[tool, "exec", "-i", container, program]);
     if let Some(system) = stores.sql {
         let major = major.unwrap_or(DEFAULT_MAJOR);
         let postgres = format!("{LIBRARY}postgres:{major}-alpine {POSTGRES_FAST}");
         let (image, socket, store, options) = match system {
             System::Mysql => (
-                mysql::image(mounted),
+                mysql::image(launch.mounted),
                 mysql::SOCKET,
                 Store::Mysql,
                 &mysql::RUN[..],
             ),
-            _ => (postgres, PG_SOCKET, Store::Postgres, &[][..]),
+            // The data folder is in memory: no seeded row reaches the disk.
+            _ => (postgres, PG_SOCKET, Store::Postgres, &PG_RUN[..]),
         };
         let image: Vec<&str> = image.split(' ').collect();
-        let (container, address) = start(&system.to_string(), socket, store, options, &image)?;
+        let one = (system.to_string(), socket, store, options);
+        let (container, address, lease) = launch.start(servers, one, &image, (1, SQL_SLOTS))?;
         let command = match system {
-            System::Mysql => mysql::client(tool, &container, mounted),
+            System::Mysql => mysql::client(&argv(&shared::exec(tool, &container)), launch.mounted),
             _ => exec(&container, "psql"),
         };
         let logs = Some(argv(&[tool, "logs", container.as_str()]));
@@ -201,6 +165,7 @@ pub(super) fn run_containers(
             address,
             command,
             logs,
+            lease,
         });
     }
     if stores.redis {
@@ -208,15 +173,132 @@ pub(super) fn run_containers(
         let mut image = vec![redis.as_str(), "redis-server"];
         image.extend(REDIS_ARGS);
         let unix = "--port 0 --unixsocket /sock/redis.sock --unixsocketperm 777";
-        image.extend(unix.split(' ').filter(|_| mounted));
-        let (container, address) = start("redis", "/sock/redis.sock", Store::Redis, &[], &image)?;
+        image.extend(unix.split(' ').filter(|_| launch.mounted));
+        let one = (
+            "redis".to_owned(),
+            "/sock/redis.sock",
+            Store::Redis,
+            &[][..],
+        );
+        let (container, address, lease) = launch.start(servers, one, &image, (POOL, 1))?;
         let mut command = exec(&container, "redis-cli");
-        if mounted {
+        if launch.mounted {
             command.extend(argv(&["-s", "/sock/redis.sock"]));
         }
-        servers.redis = Some(RedisServer { address, command });
+        servers.redis = Some(RedisServer {
+            address,
+            command,
+            lease,
+        });
     }
     Ok(())
+}
+
+/// One container: its name suffix, its socket path inside the container,
+/// its store, and its own `run` options.
+type One<'a> = (String, &'a str, Store, &'a [&'a str]);
+
+/// How this run starts its containers on `daemon`.
+pub(super) struct Launch<'a> {
+    daemon: &'a Daemon,
+    pub mounted: bool,
+    /// On the `Mount` route the servers run as the CLI's user, so the CLI can
+    /// remove the files that they make in its socket folders (decision 295).
+    user: String,
+    own: String,
+}
+
+impl<'a> Launch<'a> {
+    // Only Unix reads the owner of the folder, which can fail.
+    #[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
+    pub fn new(daemon: &'a Daemon, servers: &Servers) -> Result<Launch<'a>, CliError> {
+        let mounted = daemon.route == Route::Mount;
+        #[cfg(unix)]
+        let user = {
+            use std::os::unix::fs::MetadataExt as _;
+            let meta = std::fs::metadata(servers.dir.path());
+            let meta = meta.map_err(|e| CliError::io("seeded folder", &e))?;
+            format!("{}:{}", meta.uid(), meta.gid())
+        };
+        #[cfg(not(unix))]
+        let user = {
+            let _ = servers;
+            String::new()
+        };
+        let own = format!("reproit-seeded-{}", crate::app::random_token());
+        let user = if mounted { user } else { String::new() };
+        Ok(Launch {
+            daemon,
+            mounted,
+            user,
+            own,
+        })
+    }
+
+    /// Leases a shared server of `one` from `pool` (servers, runs on each), or
+    /// starts the run's own. Gives the container, the CLI's address, and the lease.
+    pub fn start(
+        &self,
+        servers: &mut Servers,
+        (suffix, socket, store, options): One,
+        image: &[&str],
+        pool: (usize, usize),
+    ) -> Result<(String, Address, Option<Lease>), CliError> {
+        let (mount, file) = socket.rsplit_once('/').unwrap_or_default();
+        let (route, user) = (self.daemon.route, &self.user);
+        let kind = format!("{route:?} {user} {options:?} {image:?}");
+        let launch = |name: &str, sockets: &Path, labels: Vec<String>, image: &[String]| {
+            self.launch(name, (sockets, mount), labels, (store, options), image)
+        };
+        let share = (servers.share, kind.as_str(), pool);
+        let own = (
+            format!("{}-{suffix}", self.own),
+            servers.dir.path(),
+            suffix.as_str(),
+        );
+        let (name, sockets, lease) = shared::place(self.daemon, share, own, image, &launch)?;
+        if lease.is_none() {
+            // Added first, so an error below still removes the container.
+            // `-v`: the images declare volumes, and a removed container leaves them.
+            let mut stop = Command::new(self.daemon.tool);
+            stop.args(["rm", "-f", "-v", name.as_str()]);
+            servers.stop_commands.push(stop);
+            launch(&name, &sockets, reach::labels(), &shared::strings(image))?;
+        }
+        let address = if self.mounted {
+            Address::Unix(sockets.join(file))
+        } else {
+            self.daemon.address(&name, store)?
+        };
+        Ok((name, address, lease))
+    }
+
+    fn launch(
+        &self,
+        name: &str,
+        (sockets, mount): (&Path, &str),
+        labels: Vec<String>,
+        (store, options): (Store, &[&str]),
+        image: &[String],
+    ) -> Result<(), CliError> {
+        let io = |e: std::io::Error| CliError::io("seeded socket directory", &e);
+        std::fs::create_dir_all(sockets).map_err(io)?;
+        let tool = self.daemon.tool;
+        let mut command = Command::new(tool);
+        command
+            .args(["run", "-d", "--rm", "--name", name])
+            .args(labels);
+        command.args("-e POSTGRES_USER=reproit -e POSTGRES_HOST_AUTH_METHOD=trust".split(' '));
+        // The image's own data folder belongs to `postgres`, so `initdb` as the
+        // CLI's user makes a new one.
+        command.args("-e PGDATA=/tmp/pgdata -e MYSQL_ALLOW_EMPTY_PASSWORD=yes".split(' '));
+        if self.mounted {
+            command.args(["--user", self.user.as_str()]);
+        }
+        self.daemon.reachable(&mut command, store, sockets, mount);
+        command.args(options);
+        output(command.args(image), "", &format!("{tool} run {}", image[0])).map(drop)
+    }
 }
 
 /// The SQL server and Redis of `stores` from the `[seeded]` binaries, on
@@ -270,7 +352,11 @@ pub(super) fn local(
         let cli = server.with_file_name("redis-cli");
         let command = argv(&[cli.as_os_str(), "-s".as_ref(), socket.as_os_str()]);
         let address = Address::Unix(socket);
-        servers.redis = Some(RedisServer { address, command });
+        servers.redis = Some(RedisServer {
+            address,
+            command,
+            lease: None,
+        });
     }
     Ok(())
 }
@@ -309,6 +395,7 @@ fn local_postgres(bin: &Path, dir: &Path) -> Result<LocalSql, CliError> {
         address,
         command,
         logs: None,
+        lease: None,
     };
     Ok(((postgres, server), stop))
 }
