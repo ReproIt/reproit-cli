@@ -248,17 +248,19 @@ fn recorded_posts(posts: &[(&str, &str)], config: &str) -> (tempfile::TempDir, V
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let mut app = Command::new(&exe)
-        .args(["--ignored", "--exact", "app", "--nocapture"])
-        .current_dir(dir)
-        .env("REPROIT_MODE", "record")
-        .env("REPROIT_CONFIG", dir.join("reproit.toml"))
-        .env("REPROIT_REDACT_KEY", REDACT_KEY)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let port = common::app_port(dir, &mut app);
+    let mut app = common::App(
+        Command::new(&exe)
+            .args(["--ignored", "--exact", "app", "--nocapture"])
+            .current_dir(dir)
+            .env("REPROIT_MODE", "record")
+            .env("REPROIT_CONFIG", dir.join("reproit.toml"))
+            .env("REPROIT_REDACT_KEY", REDACT_KEY)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let port = common::app_port(dir, &mut app.0);
     for (path, body) in posts {
         send_post(port, path, body);
     }
@@ -278,8 +280,7 @@ fn recorded_posts(posts: &[(&str, &str)], config: &str) -> (tempfile::TempDir, V
         assert!(Instant::now() < deadline, "no failure capture");
         std::thread::sleep(Duration::from_millis(50));
     };
-    let _ = app.kill();
-    let _ = app.wait();
+    drop(app);
     (project, ids)
 }
 
