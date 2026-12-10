@@ -104,6 +104,9 @@ pub(super) fn url(address: &Local, database: &str) -> String {
 
 /// MySQL from the `[seeded] mysql` binaries in `path`, on a Unix socket only.
 pub(super) fn local_commands(bin: &Path, path: &Path) -> Result<LocalSql, CliError> {
+    if let Some(warning) = case_warning(cfg!(windows)) {
+        eprintln!("{warning}");
+    }
     let programs = ["mysqld", "mysql", "mysqldump", "mysqladmin"];
     if let Some(program) = programs.into_iter().find(|p| !bin.join(p).is_file()) {
         let reason = format!("[seeded] mysql has no {program} in {}", bin.display());
@@ -150,4 +153,28 @@ pub(super) fn local_commands(bin: &Path, path: &Path) -> Result<LocalSql, CliErr
         lease: None,
     };
     Ok(((server, sql), stop))
+}
+
+/// MySQL on Windows keeps table names in lowercase and compares them with no
+/// case (`lower_case_table_names=1`), and on Linux it keeps their case. A query
+/// with `Orders` for a table `orders` passes here and fails on a Linux server.
+fn case_warning(windows: bool) -> Option<&'static str> {
+    windows.then_some(
+        "warning: [seeded] mysql runs the local binaries on Windows, where table names \
+         have no case. A table name with the wrong case passes here and fails on a \
+         Linux server. Use Docker or Podman to replay with the case rules of Linux.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::case_warning;
+
+    #[test]
+    fn local_mysql_on_windows_warns_that_table_names_have_no_case() {
+        let warning = case_warning(true).unwrap();
+        assert!(warning.contains("table names have no case"), "{warning}");
+        assert!(warning.contains("Linux server"), "{warning}");
+        assert_eq!(case_warning(false), None);
+    }
 }
