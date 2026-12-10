@@ -44,5 +44,9 @@ rand_core = { version = "0.6.4", features = ["getrandom"] }
 rsa = "0.9.10"
 tempfile = "3.27.0"
 
+# The allocation size of a file in the memory tests.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
 [lints]
 workspace = true

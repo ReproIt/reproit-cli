@@ -91,16 +91,23 @@ fn an_mcp_client_that_closes_stdout_ends_the_session() {
     assert!(stderr.is_empty(), "{stderr}");
 }
 
-/// `/dev/full` refuses every write with "no space left on device".
-#[cfg(target_os = "linux")]
+/// Linux: `/dev/full` refuses every write with "no space left on device".
+/// Elsewhere a file opened only to read refuses every write.
 #[test]
 fn another_stdout_error_gives_exit_code_2() {
     let dir = project();
-    let full = std::fs::OpenOptions::new()
+    #[cfg(target_os = "linux")]
+    let refused = std::fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")
         .unwrap();
-    let output = reproit(dir.path(), &["bugs"], full.into());
+    #[cfg(not(target_os = "linux"))]
+    let refused = {
+        let path = dir.path().join("read-only");
+        std::fs::write(&path, "").unwrap();
+        std::fs::File::open(path).unwrap()
+    };
+    let output = reproit(dir.path(), &["bugs"], refused.into());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert_eq!(

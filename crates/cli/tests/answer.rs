@@ -913,26 +913,34 @@ fn a_check_that_cannot_run_does_not_stop_the_others() {
 /// Before, seeded replay stopped at once (decision 278, trial 28). A `docker`
 /// stub records each call and refuses `run`. Strict replay needs no Docker, so
 /// its check still gets its verdict.
-#[cfg(unix)]
 #[test]
 fn a_remote_docker_daemon_runs_seeded_containers_with_no_mount_or_port() {
-    use std::os::unix::fs::PermissionsExt as _;
     let (project, ids) = recorded_failures(&["/orders", "/ship"], "");
     let dir = project.path();
     std::fs::write(dir.join("fixed"), "").unwrap();
     let tools = tempfile::tempdir().unwrap();
-    let (docker, calls) = (tools.path().join("docker"), tools.path().join("calls"));
-    let script = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in version) echo 29.0;; ps) ;; \
-         *) echo refused >&2; exit 1;; esac\n",
-        calls.display()
-    );
-    std::fs::write(&docker, script).unwrap();
-    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let exe = std::env::consts::EXE_SUFFIX;
+    let docker = tools.path().join(format!("docker{exe}"));
+    let calls = tools.path().join("calls");
+    // The `docker_stub` example, an executable because Windows runs no
+    // script as `docker`. Cargo builds it with all tests, in the `examples`
+    // folder next to the CLI.
+    let cli = Path::new(env!("CARGO_BIN_EXE_reproit"));
+    let stub = cli
+        .with_file_name("examples")
+        .join(format!("docker_stub{exe}"));
+    let copied = std::fs::copy(&stub, &docker);
+    copied.unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}. Build it with --example docker_stub",
+            stub.display()
+        )
+    });
     let check = |id: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_reproit"));
         command.args(["check", id, "--no-sandbox"]).current_dir(dir);
         command.env("REPROIT_PRIVATE_KEY", &SEAL.1);
+        command.env("REPROIT_TEST_DOCKER_CALLS", &calls);
         // `ps` and `hostname` for the leftover sweep, and the stub.
         let path = std::env::var_os("PATH").unwrap_or_default();
         let paths = std::iter::once(tools.path().to_owned()).chain(std::env::split_paths(&path));
