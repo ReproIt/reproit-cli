@@ -1,0 +1,25 @@
+# cargo nextest runs each test in its own process, and the tests of all
+# binaries at once. cargo test runs one binary after another, so its slowest
+# end-to-end binaries ran alone (decision 349).
+
+[profile.default]
+fail-fast = false
+# A test that runs over 2 minutes is reported. One that runs 30 minutes ends,
+# so a hung app or server never stops the suite.
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+# The tests that start database containers or seeded servers. On Windows each
+# container starts in the WSL2 VM, and too many at once make each start slow.
+[test-groups]
+containers = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = """
+binary_id(reproit::sqlx_transactions) | binary_id(reproit::crash_pending)
+| binary_id(reproit::sqlx_mysql) | binary_id(reproit::seeded)
+| binary_id(reproit::prefix_divergence) | binary_id(reproit-cli::answer)
+| (binary_id(reproit-cli::bin/reproit) & test(/^seeded::/))
+| (binary_id(reproit) & test(/sqlx_postgres::types::tests/))
+"""
+test-group = "containers"
+

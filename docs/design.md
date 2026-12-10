@@ -2642,6 +2642,14 @@ Rules:
 
 A release is ready when all of these pass on the final source:
 
+- The full test suite passes on macOS, Linux, and Windows:
+  `cargo nextest run --workspace`, then in `sdk-ts` `npm run build:native`
+  and `npm test`. Nextest runs the tests of all binaries at once, each in its
+  own process. `.config/nextest.toml` lets at most 4 tests that start
+  database containers or seeded servers run at the same time (decision 350).
+  `cargo test --workspace` runs the same tests, one binary after another, so
+  it takes about twice as long. CI runs only the library matrix of
+  `compat.yml`, so a person runs the full suite on each system.
 - The reference app (Axum and Express, Postgres, Redis, JWT login, argon2
   passwords, a job queue, S3 attachments) replays with no network, database,
   or secrets, on macOS, Linux, and Windows.
