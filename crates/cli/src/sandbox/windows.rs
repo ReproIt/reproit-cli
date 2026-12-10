@@ -66,9 +66,9 @@ fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, S
     let sid = ContainerSid::open()?;
     let sid_text = sid.to_text()?;
     grant(&sid_text, replay_dir, "(OI)(CI)F")?;
-    grant(&sid_text, project_root, "(OI)(CI)RX")?;
+    grant_tree(&sid_text, project_root)?;
     if let Some(dir) = program_dir(&argv[0]) {
-        grant(&sid_text, &dir, "(OI)(CI)RX")?;
+        grant_tree(&sid_text, &dir)?;
     }
     grant_session(&sid)?;
     let job = kill_on_close_job()?;
@@ -216,6 +216,19 @@ fn grant(sid: &str, path: &Path, rights: &str) -> Result<(), String> {
     let status = status.map_err(|e| format!("cannot run icacls: {e}"))?;
     let failed = || format!("icacls cannot grant access to {}", path.display());
     status.success().then_some(()).ok_or_else(failed)
+}
+
+/// Read access to `dir` and below. `icacls /grant` writes each file (1.5 s for
+/// `node_modules`), so a granted folder stays: new files inherit the entry.
+fn grant_tree(sid: &str, dir: &Path) -> Result<(), String> {
+    let listed = Command::new("icacls").arg(dir).output();
+    let listed = listed.map_err(|e| format!("cannot run icacls: {e}"))?;
+    let entry = format!("{sid}:(OI)(CI)(RX)");
+    let text = String::from_utf8_lossy(&listed.stdout);
+    if text.lines().any(|line| line.trim_end().ends_with(&entry)) {
+        return Ok(());
+    }
+    grant(sid, dir, "(OI)(CI)RX")
 }
 
 /// Node.js resolves the real path of the entry script with `lstat` on every
@@ -366,4 +379,47 @@ fn quote(arg: &str) -> String {
     quoted.push_str(&"\\".repeat(backslashes * 2));
     quoted.push('"');
     quoted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn acl(path: &Path) -> String {
+        let listed = Command::new("icacls").arg(path).output().unwrap();
+        String::from_utf8_lossy(&listed.stdout).into_owned()
+    }
+
+    /// The second grant leaves the folder as it is, and a file made after
+    /// the first grant inherits the entry, so the app can read it.
+    #[test]
+    fn a_granted_folder_is_not_granted_again_and_new_files_inherit() {
+        let sid = ContainerSid::open().unwrap().to_text().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        std::fs::write(&old, "").unwrap();
+        grant_tree(&sid, dir.path()).unwrap();
+        assert!(
+            acl(&old).contains(&format!("{sid}:(I)(RX)")),
+            "{}",
+            acl(&old)
+        );
+        // A file whose own ACL no longer has the entry stays so after the
+        // second call: icacls did not run on the tree again.
+        // Two calls: in one call icacls removes the entry before it copies
+        // the inherited entries, so the copy brings the entry back.
+        let icacls = |args: &[&str]| Command::new("icacls").arg(&old).args(args).status();
+        assert!(icacls(&["/inheritance:d", "/Q"]).unwrap().success());
+        let entry = format!("*{sid}");
+        assert!(icacls(&["/remove:g", &entry, "/Q"]).unwrap().success());
+        grant_tree(&sid, dir.path()).unwrap();
+        assert!(!acl(&old).contains(&sid), "{}", acl(&old));
+        let new = dir.path().join("new");
+        std::fs::write(&new, "").unwrap();
+        assert!(
+            acl(&new).contains(&format!("{sid}:(I)(RX)")),
+            "{}",
+            acl(&new)
+        );
+    }
 }

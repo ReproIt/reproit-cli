@@ -1,6 +1,6 @@
 # cargo nextest runs each test in its own process, and the tests of all
 # binaries at once. cargo test runs one binary after another, so its slowest
-# end-to-end binaries ran alone (decision 349).
+# end-to-end binaries ran alone (decision 350).
 
 [profile.default]
 fail-fast = false

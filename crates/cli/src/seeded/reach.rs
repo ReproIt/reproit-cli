@@ -431,7 +431,6 @@ mod tests {
     /// A server that reports ready where the CLI cannot connect gives an
     /// error that names it, its address, and the endpoint, within the timeout.
     #[test]
-    #[cfg(unix)]
     fn an_unreachable_server_is_named_within_the_timeout() {
         // TEST-NET-1 (RFC 5737): no host answers, so a connection either
         // fails at once or waits for the timeout. A freed loopback port could

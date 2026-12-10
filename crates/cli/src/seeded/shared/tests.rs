@@ -238,7 +238,6 @@ fn a_shared_run_until_killed() {
 /// A killed run never drops its databases. A run while it lives keeps them,
 /// and the first run after it removes them, whatever slot that run gets.
 #[test]
-#[cfg(unix)]
 fn a_killed_runs_databases_are_removed_by_the_next_run() {
     use std::io::{BufRead as _, BufReader};
     if daemon().is_none() {
