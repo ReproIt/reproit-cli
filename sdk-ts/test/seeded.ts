@@ -141,12 +141,18 @@ async function captures(dir: string, count: number): Promise<Capture[]> {
  * picks, for the replay server, which reads no sealed file. */
 async function opened(storeDir: string, dir: string, wanted: (capture: Capture) => boolean): Promise<string> {
   const folder = join(storeDir, ".reproit", "captures");
-  for (const name of readdirSync(folder)) {
-    const text = await readCapture(join(folder, name));
-    if (!wanted(JSON.parse(text) as Capture)) continue;
-    const path = join(dir, "opened-capture.json");
-    writeFileSync(path, text);
-    return path;
+  // The app stores each capture after its response, so the wanted one can
+  // come after the captures that a caller waited for.
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const names = existsSync(folder) ? readdirSync(folder) : [];
+    for (const name of names.filter((f) => f.endsWith(".json"))) {
+      const text = await readCapture(join(folder, name));
+      if (!wanted(JSON.parse(text) as Capture)) continue;
+      const path = join(dir, "opened-capture.json");
+      writeFileSync(path, text);
+      return path;
+    }
+    await pause(50);
   }
   throw new Error(`no wanted capture in ${folder}`);
 }
@@ -407,13 +413,15 @@ void test("seeded turns do not use up the libuv pool", { skip: SKIP, timeout: TE
   const env = { REDIS_URL: redisUrl };
   const { child, port } = await recordApp(dir, "turns.ts", env, "/nothing");
   const names = ["a", "b", "c", "d", "e", "f"];
+  let path: string;
   try {
     for (const name of names) assert.equal((await request(port, `/${name}`)).status, 200);
-    await captures(dir, names.length);
+    // The app stores each capture after its response, so the wait for the
+    // last one ends before the app does.
+    path = await opened(dir, dir, (capture) => capture.target.name === "GET /f");
   } finally {
     await killApp(child);
   }
-  const path = await opened(dir, dir, (capture) => capture.target.name === "GET /f");
   const capture = JSON.parse(readFileSync(path, "utf8")) as Capture;
   const routes = [...capture.prefix, capture.target].filter((op) => op.name.startsWith("GET /") && op.name !== "GET /nothing");
   assert.deepEqual(routes.map((op) => op.name), names.map((name) => `GET /${name}`));
