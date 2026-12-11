@@ -913,7 +913,9 @@ void test("seeded reads of rows that the capture never read are proven or answer
     if (count) {
       const counted = runCli(cli, dir, [legacy ?? ""], count.env);
       assert.match(counted.stdout + counted.stderr, /fixed \(seeded\)/, counted.stderr);
-      const calls = count.calls();
+      // The sweep of ended runs removes their containers by ID. Other test
+      // files end runs at any time, so those calls are not the check's own.
+      const calls = count.calls().filter(([kind, , , id]) => !(kind === "rm" && /^[0-9a-f]{12,64}$/.test(id ?? "")));
       const kinds = calls.map(([kind]) => kind ?? "");
       const shown = calls.map((call) => call.slice(0, 3).join(" ")).join("\n");
       assert.ok(calls.length <= DOCKER_CALLS, `${calls.length} docker calls:\n${shown}`);
