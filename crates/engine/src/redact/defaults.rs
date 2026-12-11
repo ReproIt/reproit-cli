@@ -235,7 +235,11 @@ impl<'a> Pass<'a> {
         let prefixed = |prefix: &&str| lower.starts_with(prefix);
         let protocol = PROTOCOL_HEADERS.split_whitespace().any(|h| h == lower)
             || ["access-control-", "sec-", "if-"].iter().any(prefixed);
-        if !protocol && !self.redactor.secret_header(name) {
+        let secret = self.redactor.secret_header(name);
+        // A client follows a redirect to this URL in replay (decision 410).
+        if lower == "location" && !secret {
+            self.url(value);
+        } else if !protocol && !secret {
             self.text(value);
         }
     }

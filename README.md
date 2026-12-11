@@ -216,6 +216,7 @@ CI tests each library at these versions. `reproit init` warns outside them.
 | Node.js | `winston` | 3.10.0 | 3.19.0 |
 | Python | `asyncpg` | 0.29.0 | 0.32.0 |
 | Python | `fastapi` | 0.115.0 | 0.167.0 |
+| Python | `httpx` | 0.26.0 | 0.29.0 |
 | Python | `psycopg` | 3.2.10 | 3.3.10 |
 | Python | `redis` | 5.0.0 | 8.2.0 |
 | Python | `sqlalchemy` | 2.0.41 | 2.0.59 |

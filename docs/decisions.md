@@ -11671,3 +11671,38 @@ for each.
     now has its own thread, as in the Node.js SDK, so there is one thread
     for each operation that waits. `tests/test_redis.py` replays 40
     overlapping requests in the reverse of their start order.
+
+    Decision 409 closes it.
+
+409. **The httpx adapter records outbound HTTP for Python.** It closes
+    decision 373. `drivers/httpx.py` is an adapter of its own file
+    (decision 368), tested with httpx 0.26.0 and 0.29.0 against a real
+    go-httpbin server.
+    - **The hook point is the transport.** `Client._transport_for_url` and
+      the `AsyncClient` one give a wrapper of the real transport. So the
+      client's own work (auth, redirects, cookies, event hooks,
+      `Response.elapsed`) runs as with no SDK, in both modes. Hooking
+      `send` would have to make that work again in replay.
+    - **The record matches the Node.js fetch hook:** the request call, and
+      the status, the headers, and the decoded body of the response. The
+      headers keep `content-encoding`, and the response for the app has an
+      identity decoder, so the client does not decode the body again.
+    - **The library's own clock and environment reads are driver work**
+      (decision 251). The first test run showed that the stdlib cookie jar
+      reads the wall clock for each request and response, and the timer of
+      `elapsed` reads `perf_counter`. So a fix that added a request stopped
+      at a clock read, and `keep --answer` could not answer it. Making a
+      client, the cookie jar, and that timer now run as driver work.
+    - **A pending request** ends at its read timeout with `ReadTimeout`, on
+      the real clock of the loop (decision 240). With no timeout it never
+      ends, as in production.
+    - httpx 0.24 and 0.25 do not import on Python 3.14, so the oldest
+      tested version is 0.26.0.
+
+410. **A `location` header gets the masks of a URL.** The first test run of
+    the httpx adapter showed that a redirect diverged in replay. The whole
+    header value was one mask, so the client followed it to
+    `/redirect/redacted-...`, which is not the masked URL of the next
+    recorded call. The header is now masked part by part, as a call URL
+    is, so the two are equal. Its scheme, host, and plain parts stay. It
+    adds 4 lines to the core.

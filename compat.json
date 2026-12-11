@@ -49,6 +49,7 @@
         "test": ["tests/test_asyncpg.py", "tests/test_asyncpg_seeded.py"], "io": true
       },
       "fastapi": { "oldest": "0.115.0", "newest": "0.167.0", "test": "tests/test_roundtrip.py", "io": true },
+      "httpx": { "oldest": "0.26.0", "newest": "0.29.0", "test": "tests/test_httpx.py", "io": true },
       "psycopg": {
         "oldest": "3.2.10",
         "newest": "3.3.10",
@@ -61,7 +62,7 @@
       "redis": { "oldest": "5.0.0", "newest": "8.2.0", "test": "tests/test_redis.py", "io": true }
     },
     "unhooked_io": [
-      "aiohttp", "httpx", "pymongo", "requests"
+      "aiohttp", "pymongo", "requests"
     ]
   }
 }

@@ -22,6 +22,7 @@ dev = [
     "sqlalchemy>=2.0.41",
     "greenlet>=3",
     "redis>=5.0",
+    "httpx>=0.26",
 ]
 
 [tool.maturin]
