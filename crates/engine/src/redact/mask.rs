@@ -24,6 +24,8 @@ const USER_AND_PASSWORD: &str = "redacted:redacted@";
 const USER: &str = "redacted@";
 const PORT: &str = ":1";
 const PATH: &str = "/redacted";
+/// The path of a URL whose path is a number: Redis takes only a database number there.
+const DATABASE_NUMBER: &str = "/0";
 /// The start of the salt of a hash mask, which tells it from a real hash.
 const HASH_MARK: &str = "redacted";
 
@@ -38,7 +40,10 @@ pub fn mask_hex(text: &str) -> Option<&str> {
             let rest = (rest.strip_prefix(USER_AND_PASSWORD))
                 .or_else(|| rest.strip_prefix(USER))
                 .unwrap_or(rest);
-            let rest = rest.strip_suffix(PATH).unwrap_or(rest);
+            let path = rest
+                .strip_suffix(PATH)
+                .or_else(|| rest.strip_suffix(DATABASE_NUMBER));
+            let rest = path.unwrap_or(rest);
             let rest = rest.strip_suffix(PORT).unwrap_or(rest);
             rest.strip_suffix(".invalid").unwrap_or("")
         }
@@ -181,8 +186,14 @@ fn url_mask(scheme: &str, secret: &str, name: &str) -> Option<String> {
         None => "",
     };
     let port = if url.port().is_some() { PORT } else { "" };
-    let path = url.path().trim_start_matches('/').is_empty() && url.query().is_none();
-    let path = if path { "" } else { PATH };
+    let path = url.path().trim_start_matches('/');
+    let path = if path.is_empty() && url.query().is_none() {
+        ""
+    } else if !path.is_empty() && path.bytes().all(|b| b.is_ascii_digit()) {
+        DATABASE_NUMBER
+    } else {
+        PATH
+    };
     Some(format!("{scheme}://{user}{name}.invalid{port}{path}"))
 }
 

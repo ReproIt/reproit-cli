@@ -47,6 +47,10 @@ const DOCKER_MS = 600_000;
 const CONTAINER_READY_MS = 180_000;
 const SHARED_READY_MS = 30_000;
 const CALL_MS = 30_000;
+// A test app killed in a transaction leaves it open on a shared replica set,
+// and a drop of its database waits until the server ends it, after
+// transactionLifetimeLimitSeconds (60 s by default).
+const DROP_MS = 90_000;
 const REDIS_DATABASES = 16;
 const REDIS_CLAIM = "reproit-test:claim";
 
@@ -291,7 +295,7 @@ export async function startMongoReplicaSet(databases: string[]): Promise<{ url: 
     const drop = (client: MongoClient): Promise<void> => (async () => {
       for (const database of databases) await client.db(database).dropDatabase();
     })();
-    return { url: given, close: () => within(withMongo(given, drop), CALL_MS, "dropping the test databases") };
+    return { url: given, close: () => within(withMongo(given, drop), DROP_MS, "dropping the test databases") };
   }
   const name = `reproit-test-mongors-${unique()}`;
   sweepEnded();

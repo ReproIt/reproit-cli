@@ -800,6 +800,10 @@ fn a_secret_url_keeps_its_shape_with_fake_parts() {
             "redis://redacted:redacted@{}.invalid:1",
         ),
         (
+            "redis://:hunter22@db.internal:5432/3",
+            "redis://redacted:redacted@{}.invalid:1/0",
+        ),
+        (
             "mongodb://shop@db.internal/?authSource=orders",
             "mongodb://redacted@{}.invalid/redacted",
         ),
