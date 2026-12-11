@@ -47,10 +47,6 @@ const DOCKER_MS = 600_000;
 const CONTAINER_READY_MS = 180_000;
 const SHARED_READY_MS = 30_000;
 const CALL_MS = 30_000;
-// A test app killed in a transaction leaves it open on a shared replica set,
-// and a drop of its database waits until the server ends it, after
-// transactionLifetimeLimitSeconds (60 s by default).
-const DROP_MS = 90_000;
 const REDIS_DATABASES = 16;
 const REDIS_CLAIM = "reproit-test:claim";
 
@@ -292,10 +288,21 @@ export async function startMongoReplicaSet(databases: string[]): Promise<{ url: 
     await within(withMongo(given, async (client) => {
       if (!(await client.db("admin").command({ hello: 1 })).isWritablePrimary) throw new Error(`${MONGO_RS_URL_ENV} is not the primary of a replica set`);
     }), CALL_MS, "the shared MongoDB replica set");
+    // The clients of this caller carry its own appName. A test app killed in
+    // a transaction leaves it open, and a drop waits until MongoDB ends it
+    // after 60 s, so `close` first ends the sessions of this appName only.
+    const appName = `reproit-test-${unique()}`;
+    const url = new URL(given);
+    url.searchParams.set("appName", appName);
     const drop = (client: MongoClient): Promise<void> => (async () => {
+      const admin = client.db("admin");
+      const open = await admin.aggregate<{ lsid: unknown }>([
+        { $currentOp: { idleSessions: true, allUsers: true } }, { $match: { appName, lsid: { $exists: true } } },
+      ]).toArray();
+      if (open.length > 0) await admin.command({ killSessions: open.map((op) => op.lsid) });
       for (const database of databases) await client.db(database).dropDatabase();
     })();
-    return { url: given, close: () => within(withMongo(given, drop), DROP_MS, "dropping the test databases") };
+    return { url: url.toString(), close: () => within(withMongo(given, drop), CALL_MS, "dropping the test databases") };
   }
   const name = `reproit-test-mongors-${unique()}`;
   sweepEnded();
