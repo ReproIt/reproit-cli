@@ -47,12 +47,14 @@ pub struct Holds {
 impl Holds {
     /// The holds of `pending` for `hold_ms`. `system` is the SQL system that the run
     /// seeds: a statement of the other one comes from the recording, which never answers
-    /// it. An error says why a call cannot be held, so the run proves nothing.
+    /// it. A MongoDB hold can start up to `grant_ms` before the CLI sees it granted and
+    /// starts the wait, so it lasts that much longer (decision 360). An error says why a
+    /// call cannot be held, so the run proves nothing.
     pub fn of(
         schema: &Schema,
         system: System,
         pending: &[&Call],
-        hold_ms: u64,
+        (hold_ms, grant_ms): (u64, u64),
     ) -> Result<Holds, String> {
         let statements = pending.iter().filter_map(|call| sql_of(call, system));
         let sql: Vec<String> = statements.map(|(sql, _)| sql.into_owned()).collect();
@@ -65,7 +67,7 @@ impl Holds {
         Ok(Holds {
             sql: sql_hold(schema, system, &sql)?,
             redis: redis_hold(&of(System::Redis), hold_ms),
-            mongodb: mongodb_hold(&mongodb, hold_ms),
+            mongodb: mongodb_hold(&mongodb, hold_ms.saturating_add(grant_ms)),
         })
     }
 }
@@ -210,7 +212,7 @@ mod tests {
             &schema(),
             system,
             &pending.iter().collect::<Vec<_>>(),
-            5_000,
+            (5_000, 0),
         )
     }
 
@@ -285,6 +287,32 @@ mod tests {
                 Some(format!("{global}\n").as_str())
             );
         }
+        // The wait starts when the CLI sees the lock granted, up to the grant time after
+        // the lock starts, so the lock lasts that much longer (decision 360).
+        let pending = [mongo("insert", "items")];
+        let held = Holds::of(
+            &schema(),
+            System::Postgres,
+            &pending.iter().collect::<Vec<_>>(),
+            (5_000, 60_000),
+        );
+        assert!(
+            held.unwrap()
+                .mongodb
+                .unwrap()
+                .contains(r#""millis": 65000"#)
+        );
+        let pending = [cache("SET", &[])];
+        let held = Holds::of(
+            &schema(),
+            System::Postgres,
+            &pending.iter().collect::<Vec<_>>(),
+            (5_000, 60_000),
+        );
+        assert_eq!(
+            held.unwrap().redis.as_deref(),
+            Some("CLIENT PAUSE 5000 WRITE\n")
+        );
         // No lock holds an abort: the SDK holds it, and the run has no
         // MongoDB hold for it (decision 328).
         let abort = mongo("abortTransaction", "items");
