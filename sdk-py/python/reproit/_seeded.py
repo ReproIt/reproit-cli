@@ -8,8 +8,10 @@ process (decision 338).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import threading
 from dataclasses import dataclass
 
 from . import _mode
@@ -107,7 +109,7 @@ async def run(operation, call: dict, text: str, live, error_of, while_pending):
         return (await live())[1]
     seq = operation.next_seq()
     if engine.is_ordered(text):
-        await asyncio.to_thread(engine.seeded_turn, operation.id)
+        await waited("reproit-seeded-turn", engine.seeded_turn, operation.id)
     if holds(operation, text):
         return await while_pending()
     token = _mode.set_quiet(True)
@@ -140,6 +142,36 @@ def run_sync(operation, call: dict, text: str, live, error_of):
         _mode.reset_quiet(token)
     report(operation, seq, text, {"ok": recorded})
     return value
+
+
+async def waited(name: str, blocking, *args):
+    """The result of a blocking engine wait, which runs on its own thread.
+    The default executor of asyncio has at most 32 threads, and the wait for
+    the next operation holds one for the whole replay. Turns that wait there
+    for a later operation could use up the pool and stall replay. As with the
+    Node.js SDK, there is one thread for each operation that waits."""
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def settle(value, error) -> None:
+        if future.done():
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(value)
+
+    def wait() -> None:
+        try:
+            value, error = blocking(*args), None
+        except Exception as raised:  # noqa: BLE001 - the waiting task raises it
+            value, error = None, raised
+        # The loop is closed when the app ends first: nothing waits then.
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(settle, value, error)
+
+    threading.Thread(target=wait, name=name, daemon=True).start()
+    return await future
 
 
 def report(operation, seq: int, text: str, result: dict) -> None:

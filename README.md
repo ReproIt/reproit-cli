@@ -215,6 +215,7 @@ CI tests each library at these versions. `reproit init` warns outside them.
 | Node.js | `redis` | 5.0.0 | 6.4.0 |
 | Node.js | `winston` | 3.10.0 | 3.19.0 |
 | Python | `fastapi` | 0.115.0 | 0.167.0 |
+| Python | `redis` | 5.0.0 | 8.2.0 |
 | Python | `starlette` | 0.40.0 | 1.10.0 |
 | Python | `uvicorn` | 0.30.0 | 0.56.0 |
 | Rust | `argon2` | 0.5.3 | 0.5.3 |

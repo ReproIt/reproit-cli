@@ -116,11 +116,11 @@ class Project:
 
         return wait_until(f"a capture of {route}", found)
 
-    def fix(self) -> None:
+    def fix(self, old: str = FIX[0], new: str = FIX[1]) -> None:
         path = self.dir / "main.py"
         text = path.read_text(encoding="utf-8")
-        assert FIX[0] in text
-        path.write_text(text.replace(*FIX), encoding="utf-8")
+        assert old in text
+        path.write_text(text.replace(old, new), encoding="utf-8")
 
 
 def _serves(app: App) -> bool:
@@ -142,22 +142,33 @@ def wait_until(what: str, done):
     raise AssertionError(f"timed out: {what}")
 
 
-@pytest.fixture
-def project(tmp_path: Path):
+def make_project(tmp_path: Path, fixture: str, extra_env: dict | None = None) -> Project:
+    """A project with the fixture app `fixture`, after `reproit init`."""
     assert CLI.is_file(), f"build the CLI first: {CLI}"
     root = tmp_path / "shop"
     root.mkdir()
-    shutil.copy(HERE / "fixtures" / "shop" / "main.py", root / "main.py")
+    shutil.copy(HERE / "fixtures" / fixture / "main.py", root / "main.py")
     (root / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
     config = tmp_path / "config"
     env = {key: value for key, value in os.environ.items() if not key.startswith("REPROIT_")}
     # The CLI keeps the private keys in the user config folder.
     env.update(HOME=str(config), XDG_CONFIG_HOME=str(config), APPDATA=str(config))
     env.update(REPROIT_REDACT_KEY=os.urandom(32).hex(), REPROIT_JOURNAL_KEY=os.urandom(32).hex())
+    env.update(extra_env or {})
     made = Project(root, env)
     made.cli("init", "--yes", "--dir", str(root))
-    yield made
+    return made
+
+
+def stop_apps(made: Project) -> None:
     for app in made.apps:
         if app.process.poll() is None:
             app.process.kill()
             app.process.wait(timeout=WAIT_S)
+
+
+@pytest.fixture
+def project(tmp_path: Path):
+    made = make_project(tmp_path, "shop")
+    yield made
+    stop_apps(made)

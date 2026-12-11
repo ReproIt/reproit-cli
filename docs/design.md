@@ -605,6 +605,21 @@ process with code 70.
 **Seeded replay.** `reproit._seeded` reads the held and served statements
 (decision 253) and runs a seeded call live, against the seeded server of
 the CLI, through the same `hook.effect`. The phase 2 drivers use it.
+Each wait for a seeded turn, and the wait for the next operation, runs on
+its own thread, as in the Node.js SDK. The default executor of asyncio has
+at most 32 threads, so more overlapping operations than that stalled.
+
+**redis-py** (`drivers/redis.py`, decisions 406 to 408) hooks the sync and
+the asyncio client of redis-py 5.0 and later. It records each reply that
+the client reads, as `Call::Cache`, the same call and masks as the Node.js
+adapter. In strict replay the real client runs on the recorded replies, so
+the library builds its own types, its pipeline results, and its own error
+classes. A `MULTI` and `EXEC` transaction records each command, as the
+Node.js adapter does. A hash keeps the field order of the reply in `$keys`.
+In seeded replay each pool connects to the seeded Redis through its bridge,
+with database 0 and no credentials. Pub/sub, `MONITOR`, the cluster client,
+Sentinel, and client-side caching are not recorded: a capture that reads
+there is `incomplete`.
 
 **Size.** `scripts/size.mjs` counts the Python SDK as the Rust crate in
 `sdk-py/src` and the Python package without `drivers/`, against the SDK
