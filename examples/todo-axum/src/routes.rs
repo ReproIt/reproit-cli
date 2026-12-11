@@ -182,6 +182,28 @@ pub async fn apply_coupon(
     Ok(Json(json!({ "code": coupon.code, "price": price })))
 }
 
+/// The OS bug of the cross-OS matrix (examples/matrix.mjs): the path separator
+/// of a client system. Only a client of the server's own system takes the native
+/// branch, which has the bug, so a capture fails only on the system that served it.
+pub async fn separator(Path(system): Path<String>) -> Result<impl IntoResponse, AppError> {
+    let separator = if system == std::env::consts::OS {
+        // OS BUG: the native separator is the first character, not the second.
+        std::path::MAIN_SEPARATOR_STR
+            .chars()
+            .nth(1)
+            .expect("a native separator")
+    } else {
+        match system.as_str() {
+            "linux" | "macos" => '/',
+            "windows" => '\\',
+            _ => return Err(AppError::NotFound),
+        }
+    };
+    Ok(Json(
+        json!({ "system": system, "separator": separator.to_string() }),
+    ))
+}
+
 /// Imports the valid titles. A bad title is logged and skipped, and the
 /// request still succeeds.
 pub async fn import_todos(
