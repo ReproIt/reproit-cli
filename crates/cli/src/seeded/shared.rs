@@ -97,7 +97,7 @@ pub fn lease(
             let _start = locked(&lease.dir.join("start"), true)?;
             let started = lease.dir.join("started");
             // A folder that a cleaner removed lost the sockets of the server.
-            if !(started.exists() && running(daemon.tool, &lease.name)) {
+            if !(started.exists() && daemon.running(&lease.name)) {
                 let _ = std::fs::remove_file(&started);
                 let rm = ["rm", "-f", "-v", lease.name.as_str()];
                 let _ = output(Command::new(daemon.tool).args(rm), "", "rm");
@@ -252,9 +252,16 @@ fn locked(path: &Path, wait: bool) -> Result<Option<File>, CliError> {
     }
 }
 
-fn running(tool: &str, name: &str) -> bool {
-    let inspect = ["inspect", "--format", "{{.State.Running}}", name];
-    output(Command::new(tool).args(inspect), "", "inspect").is_ok_and(|s| s.trim() == "true")
+/// What the ready check of a leased server read, so that `clean` needs no
+/// command of its own: the slots that hold databases, and that Redis is
+/// empty. Each `docker exec` costs about 290 ms on Docker Desktop for Windows
+/// (decision 355).
+#[derive(Debug, Default)]
+pub struct Probed {
+    slots: Option<String>,
+    redis_clean: bool,
+    /// The unique indexes of MongoDB that the check after a run read.
+    pub unique: String,
 }
 
 /// Empties a shared Redis: what an ended run paused, loaded, and wrote.
@@ -267,12 +274,39 @@ impl Servers {
         lease.map_or(base.to_owned(), |lease| format!("s{}_{base}", lease.slot))
     }
 
+    /// The ready check of the SQL server: on a leased server, the list of the
+    /// slots that hold databases, which only a ready server gives.
+    pub(super) fn probe_sql(&self) -> Result<(), CliError> {
+        if self.sql.as_ref().is_none_or(|sql| sql.lease.is_none()) {
+            return self.sql(None, "SELECT 1;").map(drop);
+        }
+        let listed = self.sql(None, self.slots_query())?;
+        self.probed.borrow_mut().slots = Some(listed);
+        Ok(())
+    }
+
+    /// The ready check of Redis: on a leased server, the clean of what ended runs left.
+    pub(super) fn probe_redis(&self) -> Result<(), CliError> {
+        let leased = self
+            .redis
+            .as_ref()
+            .is_some_and(|redis| redis.lease.is_some());
+        self.redis(if leased { REDIS_CLEAN } else { "PING\n" })?;
+        self.probed.borrow_mut().redis_clean = leased;
+        Ok(())
+    }
+
+    fn slots_query(&self) -> &'static str {
+        let mysql = matches!(&self.sql, Some(sql) if sql.system == System::Mysql);
+        if mysql { MYSQL_SLOTS } else { POSTGRES_SLOTS }
+    }
+
     /// Removes what ended runs left on the leased servers: the databases of
     /// this slot and of each slot that no run holds, and all of Redis.
     pub(super) fn clean(&self) -> Result<(), CliError> {
         if let Some(lease) = self.sql.as_ref().and_then(|sql| sql.lease.as_ref()) {
-            let mysql = matches!(&self.sql, Some(sql) if sql.system == System::Mysql);
-            let listed = self.sql(None, if mysql { MYSQL_SLOTS } else { POSTGRES_SLOTS })?;
+            let probed = self.probed.borrow_mut().slots.take();
+            let listed = probed.map_or_else(|| self.sql(None, self.slots_query()), Ok)?;
             let slots = listed
                 .lines()
                 .filter_map(|line| line.trim().strip_prefix('s'));
@@ -293,7 +327,9 @@ impl Servers {
             }
         }
         match &self.redis {
-            Some(redis) if redis.lease.is_some() => self.redis(REDIS_CLEAN),
+            Some(redis) if redis.lease.is_some() && !self.probed.borrow().redis_clean => {
+                self.redis(REDIS_CLEAN)
+            }
             _ => Ok(()),
         }
     }

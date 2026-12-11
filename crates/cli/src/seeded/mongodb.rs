@@ -56,8 +56,9 @@ for (const { name: database } of db.adminCommand({ listDatabases: 1, nameOnly: t
 }
 print(EJSON.stringify(schema, { relaxed: false }));
 "#;
-/// Prints unique index fields by namespace. A partial or sparse index skips documents: no key.
-const UNIQUE: &str = r#"const plain = (i) => i.unique && !i.sparse && !i.partialFilterExpression
+/// Pings and prints unique index fields by namespace (decision 355). Partial or sparse: no key.
+const UNIQUE: &str = r#"print(db.adminCommand({ ping: 1 }).ok);
+const plain = (i) => i.unique && !i.sparse && !i.partialFilterExpression
   && Object.values(i.key).every((v) => typeof v === "number");
 const dbs = db.adminCommand({ listDatabases: 1, nameOnly: true }).databases.map((d) => d.name);
 print(JSON.stringify(dbs.flatMap((d) => db.getSiblingDB(d).getCollectionInfos({ type: "collection" })
@@ -82,13 +83,12 @@ pub struct Mongo {
 }
 
 impl Mongo {
-    /// Containers when `containers` allows them and Docker or Podman runs,
-    /// else the `[seeded] mongodb` binaries.
-    pub fn start(
+    /// Containers on `daemon` when Docker or Podman runs, else the `[seeded] mongodb` binaries.
+    pub fn start_on(
         capture: &Capture,
         file: &config::Seeded,
         machine: Option<OsString>,
-        containers: bool,
+        daemon: &Result<Daemon, String>,
     ) -> Result<Mongo, CliError> {
         let bin = machine.map(PathBuf::from);
         if let Some(path) = bin.as_ref().filter(|p| !p.is_absolute() || !p.is_dir()) {
@@ -97,8 +97,7 @@ impl Mongo {
             return Err(CliError::Usage(format!("{reason}, not \"{shown}\"")));
         }
         let bin = bin.or_else(|| file.mongodb.clone());
-        let daemon = reach::container_tool(containers);
-        let mut mongo = match (&daemon, bin) {
+        let mut mongo = match (daemon, bin) {
             (Ok(daemon), _) => first_ready(daemon, true)?,
             (Err(_), Some(bin)) => local(&bin, reach::temp_dir()?)?,
             (Err(silent), None) => {
@@ -135,17 +134,17 @@ impl Mongo {
         script.map_or(Ok(()), |script| self.script(&script).map(drop))
     }
 
-    pub fn alive(&self) -> Result<(), CliError> {
-        let reply = self.script("print(db.adminCommand({ ping: 1 }).ok);")?;
-        match reply.trim() {
-            "1" => Ok(()),
-            other => Err(CliError::Replay(format!("MongoDB: ping gave {other}"))),
+    pub fn alive(&self) -> Result<String, CliError> {
+        let reply = self.script(UNIQUE)?.trim().to_owned();
+        match reply.split_once('\n') {
+            Some(("1", unique)) => Ok(unique.trim().to_owned()),
+            _ => Err(CliError::Replay(format!("MongoDB: ping gave {reply}"))),
         }
     }
 
     /// With the unique indexes of the server after the run (decision 293).
-    pub fn incomplete(&self, live: &[SeededCall], rows: usize) -> Result<Found, CliError> {
-        let unique = serde_json::from_str(self.script(UNIQUE)?.trim());
+    pub fn incomplete(&self, live: &[SeededCall], at: (usize, &str)) -> Result<Found, CliError> {
+        let (rows, unique) = (at.0, serde_json::from_str(at.1));
         let unique = unique.map_err(|e| CliError::Replay(format!("MongoDB indexes: {e}")))?;
         let documents = self.documents.clone().indexed(unique);
         Ok(documents.incomplete(live, rows))

@@ -11125,3 +11125,34 @@ for each.
     - **Checks.** fmt, and clippy of the workspace with warnings as errors.
       20 loaded runs of the CLI test binary on the DGX: 0 failed. The relay
       tests pass on macOS and on the Windows VM. Size: core 26,345 (+25).
+
+355. **A seeded check makes fewer Docker calls.** Each `docker` call costs
+    about 290 ms on Docker Desktop for Windows, against 44 ms on Linux, so
+    repeated calls made seeded replay slow for Windows users.
+    - **One look at the daemon per check.** One `ps` of the containers of
+      this host finds the tool, feeds the sweep of ended runs, says which
+      shared server runs, and gives its published port. It replaces
+      `version`, a second `ps`, `inspect`, and `port`. A `ps` older than
+      5 s is not used to say that a server runs, because a server stops
+      at its idle time. Then `inspect` asks again. MongoDB uses the same
+      daemon, not a look of its own.
+    - **The context from files.** The endpoint of the current context comes
+      from `config.json` and the context meta file, as `docker context
+      inspect` reads them. A file that is not as expected leaves it to
+      `docker`.
+    - **One `info` for the route.** Podman gives rootless in `.Host`,
+      Docker in `.SecurityOptions`. The CLI asks only the one of its tool.
+    - **Merged steps.** On a leased SQL server the ready check is the list
+      of the slots that `clean` drops. On a leased Redis it is the clean
+      itself. The first run of a check does not empty Redis again. The
+      ping of MongoDB after a run also reads its unique indexes.
+    - **Kept.** The sweep removes the same containers. The drop of this
+      run's databases at the end stays: without it, a shared server would
+      keep the seeded data of an ended run until the next lease or the
+      idle stop.
+    - **Counts** (median per seeded check on the DGX, the 9 seeded Node
+      files): Postgres 13 to 8, MongoDB 11 to 8, MySQL 14 to 9, Postgres
+      and Redis 19 to 11. All calls of the run: 1,229 to 782. The bound in
+      `sdk-ts/test/seeded.ts` is 9 calls and 8 execs, from 13 and 9.
+    - **Tests.** `seeded::reach::tests::a_listed_container_gives_its_state_and_published_port`
+      and `the_context_endpoint_is_read_from_the_docker_config`.

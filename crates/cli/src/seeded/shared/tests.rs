@@ -63,7 +63,8 @@ fn redis(daemon: &Daemon, idle: Duration) -> impl FnMut(&str, &Lease) -> Result<
 }
 
 fn running(tool: &str, name: &str) -> bool {
-    super::running(tool, name)
+    let inspect = ["inspect", "--format", "{{.State.Running}}", name];
+    output(Command::new(tool).args(inspect), "", "inspect").is_ok_and(|s| s.trim() == "true")
 }
 
 /// Two runs at once start one server, each with its own slot. A kind with

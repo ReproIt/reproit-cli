@@ -39,11 +39,11 @@ const REPLAY_MS = 120_000;
 const CLI_MS = 300_000;
 const TEST_MS = 900_000;
 // The docker calls of one seeded Postgres check on a running shared server:
-// the tool and the sweep (version, ps), the endpoint and route (context and
-// info on Linux, port on Docker Desktop), the server (inspect), 7 psql steps,
-// and on a remote engine 2 relays. It was 14 to 15 before decision 350.
-const DOCKER_CALLS = 13;
-const DOCKER_EXECS = 9;
+// one ps for the tool, the sweep, the server, and its port, one info on local
+// Linux, 6 psql steps, and on a remote engine 2 relays. It was 13 before
+// decision 355, and 14 to 15 before decision 350.
+const DOCKER_CALLS = 9;
+const DOCKER_EXECS = 8;
 // A copied app on Windows can take 30 s to answer. The tests try 600
 // times, 100 ms apart, and TEST_MS limits each test.
 const START_ATTEMPTS = 600;
