@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Starts Postgres 17, MySQL 8.4, MongoDB 8, a one-node MongoDB 8 replica
-# set, and Redis 7 in containers for the TypeScript tests (decisions 238 and
-# 341), and prints the five REPROIT_TEST_*_URL lines. Run it again to print
+# Starts Postgres 17, MySQL 8.4, MongoDB 8 (7 where 8 cannot start), a
+# one-node MongoDB replica set of the same version, and Redis 7 in containers
+# for the TypeScript tests (decisions 238 and 341), and prints the five
+# REPROIT_TEST_*_URL lines. Run it again to print
 # the lines of the servers that run.
 #
 #   examples/test-databases.sh
@@ -39,14 +40,38 @@ pg=$(start postgres 5432 -e POSTGRES_USER=reproit -e "POSTGRES_PASSWORD=$pw" doc
 # RSA key, so root uses mysql_native_password.
 my=$(start mysql 3306 -e "MYSQL_ROOT_PASSWORD=$pw" docker.io/library/mysql:8.4 --mysql-native-password=ON \
   --authentication-policy=mysql_native_password)
+# mongo:8 ends at start on Linux kernels 6.19.0 through 7.0.13 (SERVER-121912),
+# as on Docker Desktop for macOS. Then the MongoDB containers use mongo:7, as
+# seeded replay does (crates/cli/src/seeded/mongodb.rs). A container that
+# exists keeps its image.
+mongo_image() {
+  local probe=reproit-test-mongo-probe line
+  if "$engine" container inspect reproit-test-mongodb >/dev/null 2>&1; then
+    "$engine" container inspect -f '{{.Config.Image}}' reproit-test-mongodb
+    return
+  fi
+  "$engine" rm -f -v "$probe" >/dev/null 2>&1 || true
+  "$engine" run -d --name "$probe" docker.io/library/mongo:8 >/dev/null
+  local image=docker.io/library/mongo:8
+  for _ in $(seq 60); do
+    line=$("$engine" logs "$probe" 2>&1 | grep -m 1 -o 'Waiting for connections\|known incompatibility' || true)
+    [ "$line" = "known incompatibility" ] && image=docker.io/library/mongo:7
+    [ -n "$line" ] && break
+    sleep 1
+  done
+  "$engine" rm -f -v "$probe" >/dev/null
+  [ -n "$line" ] || { echo "mongo:8 neither started nor ended within 60 s" >&2; exit 1; }
+  echo "$image"
+}
+mongo_image=$(mongo_image)
 mongo=$(start mongodb 27017 -e MONGO_INITDB_ROOT_USERNAME=reproit \
-  -e "MONGO_INITDB_ROOT_PASSWORD=$pw" docker.io/library/mongo:8)
+  -e "MONGO_INITDB_ROOT_PASSWORD=$pw" "$mongo_image")
 redis=$(start redis 6379 docker.io/library/redis:7-alpine redis-server --requirepass "$pw")
 # A replica set with users needs a key file that only mongod can read. `z`
 # lets the container read the file on a host with SELinux.
 [ -s "$work/mongo-rs.key" ] || od -An -tx1 -N48 /dev/urandom | tr -d ' \n' >"$work/mongo-rs.key"
 rs=$(start mongors 27017 -e MONGO_INITDB_ROOT_USERNAME=reproit -e "MONGO_INITDB_ROOT_PASSWORD=$pw" \
-  -v "$work/mongo-rs.key:/run/rs.key:ro,z" --entrypoint bash docker.io/library/mongo:8 -c \
+  -v "$work/mongo-rs.key:/run/rs.key:ro,z" --entrypoint bash "$mongo_image" -c \
   'install -m 400 -o mongodb /run/rs.key /tmp/rs.key && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/rs.key --bind_ip_all')
 # The member is the container's own address, so a client that connects
 # directly to the published port reaches the primary.
