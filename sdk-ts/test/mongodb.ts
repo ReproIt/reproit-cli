@@ -13,6 +13,7 @@
 // Needs `cargo build -p reproit-cli` and `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer as createHttpServer } from "node:http";
@@ -483,7 +484,8 @@ void test("mongodb: an answer must keep the BSON types that the capture holds", 
 // exists, and a memory pressure report cuts it there.
 void test("mongodb: a memory pressure capture cut after a transaction replays to its cut", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async () => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
-  const db = `held_${Date.now()}`;
+  // Random, so two runs on one shared replica set do not share it.
+  const db = `held_${randomBytes(4).toString("hex")}`;
   const replicaSet = await startMongoReplicaSet([db]);
   const dir = projectWithApp(["mongodb"]);
   const app = join(dir, "test", "fixtures", "held-mongo.ts").replaceAll("\\", "/");

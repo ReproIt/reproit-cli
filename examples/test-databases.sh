@@ -42,10 +42,11 @@ my=$(start mysql 3306 -e "MYSQL_ROOT_PASSWORD=$pw" docker.io/library/mysql:8.4 -
 mongo=$(start mongodb 27017 -e MONGO_INITDB_ROOT_USERNAME=reproit \
   -e "MONGO_INITDB_ROOT_PASSWORD=$pw" docker.io/library/mongo:8)
 redis=$(start redis 6379 docker.io/library/redis:7-alpine redis-server --requirepass "$pw")
-# A replica set with users needs a key file that only mongod can read.
+# A replica set with users needs a key file that only mongod can read. `z`
+# lets the container read the file on a host with SELinux.
 [ -s "$work/mongo-rs.key" ] || od -An -tx1 -N48 /dev/urandom | tr -d ' \n' >"$work/mongo-rs.key"
 rs=$(start mongors 27017 -e MONGO_INITDB_ROOT_USERNAME=reproit -e "MONGO_INITDB_ROOT_PASSWORD=$pw" \
-  -v "$work/mongo-rs.key:/run/rs.key:ro" --entrypoint bash docker.io/library/mongo:8 -c \
+  -v "$work/mongo-rs.key:/run/rs.key:ro,z" --entrypoint bash docker.io/library/mongo:8 -c \
   'install -m 400 -o mongodb /run/rs.key /tmp/rs.key && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/rs.key --bind_ip_all')
 # The member is the container's own address, so a client that connects
 # directly to the published port reaches the primary.
