@@ -19,7 +19,7 @@ const REDIS: &str = "docker.io/library/redis:7-alpine";
 const MARK: &str = "DATABASE=";
 
 fn daemon() -> Option<Daemon> {
-    let daemon = reach::container_tool(true);
+    let daemon = reach::container_tool(true).ok();
     if daemon.is_none() {
         eprintln!("skipped: no Docker or Podman");
     }

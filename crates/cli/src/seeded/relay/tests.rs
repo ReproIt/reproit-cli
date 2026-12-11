@@ -33,7 +33,7 @@ fn first_bytes(stream: &mut (impl std::io::Read + std::io::Write), store: Store)
 /// connection closes the stream, and a stopped one is a fault.
 #[test]
 fn container_servers_seed_and_forward_through_a_relay() {
-    let Some(mut daemon) = reach::container_tool(true) else {
+    let Ok(mut daemon) = reach::container_tool(true) else {
         eprintln!("skipped: no Docker or Podman");
         return;
     };
@@ -41,7 +41,7 @@ fn container_servers_seed_and_forward_through_a_relay() {
     let none = (config::Seeded::default(), Recorded::default());
     let mut servers = Servers::new().unwrap();
     servers
-        .run(&none.0, PG_REDIS, &none.1, Some(&daemon))
+        .run(&none.0, PG_REDIS, &none.1, Ok(&daemon))
         .unwrap();
     assert!(matches!(redis_address(&servers), Address::Exec(_)));
     seeds_and_forwards(&servers);
@@ -73,7 +73,7 @@ fn container_servers_seed_and_forward_through_a_relay() {
         redis: false,
         mongodb: false,
     };
-    mysql.run(&none.0, stores, &none.1, Some(&daemon)).unwrap();
+    mysql.run(&none.0, stores, &none.1, Ok(&daemon)).unwrap();
     // The copy of the template and the load of its dump run in one `mysql` call.
     let template = "CREATE DATABASE t; CREATE TABLE t.x (n INT); INSERT INTO t.x VALUES (7);";
     mysql.sql(None, template).unwrap();

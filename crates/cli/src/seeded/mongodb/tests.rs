@@ -102,7 +102,9 @@ fn a_container_server_starts_on_this_machine() {
     mongo.seed().unwrap();
     mongo.alive().unwrap();
     // Docker Desktop and a rootless daemon: the port of the image that started.
-    let route = super::super::reach::container_tool(true).map(|daemon| daemon.route);
+    let route = super::super::reach::container_tool(true)
+        .ok()
+        .map(|daemon| daemon.route);
     if route == Some(Route::Publish) {
         let address = mongo.address();
         assert!(
@@ -136,7 +138,7 @@ fn hello(stream: &mut (impl std::io::Read + std::io::Write)) -> bool {
 /// port of `[seeded] migrate`. A local daemon on that route proves it.
 #[test]
 fn a_container_server_answers_through_a_relay() {
-    let Some(mut daemon) = super::super::reach::container_tool(true) else {
+    let Ok(mut daemon) = super::super::reach::container_tool(true) else {
         eprintln!("skipped: no Docker or Podman");
         return;
     };

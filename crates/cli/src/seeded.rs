@@ -506,7 +506,7 @@ impl Servers {
             return Ok(servers);
         }
         let daemon = reach::container_tool(images);
-        servers.run(seeded, stores, of, daemon.as_ref())?;
+        servers.run(seeded, stores, of, daemon.as_ref().map_err(String::as_str))?;
         Ok(servers)
     }
 
@@ -530,11 +530,11 @@ impl Servers {
         seeded: &config::Seeded,
         stores: Stores,
         of: &Recorded,
-        daemon: Option<&reach::Daemon>,
+        daemon: Result<&reach::Daemon, &str>,
     ) -> Result<(), CliError> {
         match daemon {
-            Some(daemon) => stores::run_containers(self, daemon, stores, of.major)?,
-            None => stores::local(self, seeded, stores)?,
+            Ok(daemon) => stores::run_containers(self, daemon, stores, of.major)?,
+            Err(silent) => stores::local(self, seeded, stores, silent)?,
         }
         self.wait_ready()?;
         if let Some(lease) = self.sql.as_ref().and_then(|sql| sql.lease.as_ref()) {

@@ -44,7 +44,12 @@ pub(super) fn own(stores: Stores) -> Result<Servers, CliError> {
     let mut servers = Servers::new()?;
     let daemon = reach::container_tool(true);
     let none = (config::Seeded::default(), Recorded::default());
-    servers.run(&none.0, stores, &none.1, daemon.as_ref())?;
+    servers.run(
+        &none.0,
+        stores,
+        &none.1,
+        daemon.as_ref().map_err(String::as_str),
+    )?;
     Ok(servers)
 }
 

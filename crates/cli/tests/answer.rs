@@ -869,19 +869,20 @@ fn a_check_that_cannot_run_does_not_stop_the_others() {
     std::fs::write(dir.join("fixed"), "").unwrap();
     // A PATH with no `docker` and no `podman`, and no machine paths.
     let no_tools = tempfile::tempdir().unwrap();
-    let check = |json: bool| {
+    let check_on = |json: bool, path: &Path| {
         let mut args = vec!["check", &ids[0], &ids[1], "--no-sandbox"];
         args.extend(json.then_some("--json"));
         Command::new(env!("CARGO_BIN_EXE_reproit"))
             .args(args)
             .current_dir(dir)
             .env("REPROIT_PRIVATE_KEY", &SEAL.1)
-            .env("PATH", no_tools.path())
+            .env("PATH", path)
             .env_remove("REPROIT_SEEDED_POSTGRES_BIN")
             .env_remove("REPROIT_SEEDED_REDIS_SERVER")
             .output()
             .unwrap()
     };
+    let check = |json: bool| check_on(json, no_tools.path());
     let shown = check(false);
     let shown_text = text(&shown);
     assert_eq!(shown.status.code(), Some(2), "{shown_text}");
@@ -906,6 +907,23 @@ fn a_check_that_cannot_run_does_not_stop_the_others() {
     assert!(results[1].get("verdict").is_none(), "{results}");
     let message = results[1]["error"].as_str().unwrap_or_default();
     assert!(message.contains(needs), "{results}");
+
+    // A `docker` that is installed but does not answer, as a stopped Docker
+    // Desktop: the error says so, with the first line of what it said.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let broken = tempfile::tempdir().unwrap();
+        let docker = broken.path().join("docker");
+        let script = "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\necho docker-second-line >&2\nexit 1\n";
+        std::fs::write(&docker, script).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let shown = text(&check_on(false, broken.path()));
+        let silent = "docker was found but did not answer: Cannot connect to the Docker daemon";
+        assert!(shown.contains(needs), "{shown}");
+        assert!(shown.contains(silent), "{shown}");
+        assert!(!shown.contains("docker-second-line"), "{shown}");
+    }
 }
 
 /// Decision 340: with `DOCKER_HOST` on another machine, seeded replay starts

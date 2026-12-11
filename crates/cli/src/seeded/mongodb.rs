@@ -100,13 +100,13 @@ impl Mongo {
         let bin = bin.or_else(|| file.mongodb.clone());
         let daemon = super::reach::container_tool(containers);
         let mut mongo = match (&daemon, bin) {
-            (Some(daemon), _) => first_ready(daemon, true)?,
-            (None, Some(bin)) => local(&bin, super::reach::temp_dir()?)?,
-            (None, None) => {
+            (Ok(daemon), _) => first_ready(daemon, true)?,
+            (Err(_), Some(bin)) => local(&bin, super::reach::temp_dir()?)?,
+            (Err(silent), None) => {
                 return Err(CliError::Replay(format!(
                     "seeded replay of MongoDB needs Docker or Podman, or a local mongod and \
                  mongosh: set {ENV_MONGODB_BIN} on this machine, or [seeded] mongodb in \
-                 reproit.toml, to the directory that holds both"
+                 reproit.toml, to the directory that holds both{silent}"
                 )));
             }
         };

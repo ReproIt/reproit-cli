@@ -101,17 +101,31 @@ pub(super) fn port(store: Store) -> u16 {
 }
 
 /// Docker or Podman, when `images` allows containers and one runs, with its
-/// endpoint and route.
-pub(super) fn container_tool(images: bool) -> Option<Daemon> {
+/// endpoint and route. Else the end of the error: what the first tool that
+/// is installed but does not answer said, as a stopped Docker Desktop.
+pub(super) fn container_tool(images: bool) -> Result<Daemon, String> {
     if !images {
         sweep(None);
-        return None;
+        return Err(String::new());
     }
     // `version` asks the server, so a tool whose endpoint does not answer
     // gives way to the next. Podman has no `.ServerVersion` in `info`.
     let version = ["version", "--format", "{{.Server.Version}}"];
-    let runs = |tool: &&str| output(Command::new(tool).args(version), "", tool).is_ok();
-    let tool = ["docker", "podman"].into_iter().find(runs);
+    let mut silent = String::new();
+    let mut runs = |tool: &&str| match Command::new(tool).args(version).output() {
+        Ok(out) if out.status.success() => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        ran => {
+            let out = ran.map(|out| String::from_utf8_lossy(&out.stderr).into_owned());
+            let said = out.unwrap_or_else(|error| error.to_string());
+            let line = said.lines().next().unwrap_or_default();
+            if silent.is_empty() {
+                silent = format!(". {tool} was found but did not answer: {line:.200}");
+            }
+            false
+        }
+    };
+    let tool = ["docker", "podman"].into_iter().find(&mut runs);
     sweep(tool);
     tool.map(|tool| {
         let endpoint = endpoint(tool);
@@ -129,6 +143,7 @@ pub(super) fn container_tool(images: bool) -> Option<Daemon> {
             route,
         }
     })
+    .ok_or(silent)
 }
 
 /// The endpoint of `tool` as it reads it: `DOCKER_HOST`, else the current

@@ -308,6 +308,7 @@ pub(super) fn local(
     servers: &mut Servers,
     seeded: &config::Seeded,
     stores: Stores,
+    silent: &str,
 ) -> Result<(), CliError> {
     let sql = stores.sql.map(|system| match system {
         System::Mysql => (&seeded.mysql, ENV_MYSQL_BIN, system),
@@ -324,7 +325,7 @@ pub(super) fn local(
         let (names, variables, keys) = (listed(&names), listed(&variables), listed(&keys));
         return Err(CliError::Replay(format!(
             "seeded replay needs Docker or Podman, or local {names} binaries: set \
-             {variables} on this machine, or [seeded] {keys} in reproit.toml"
+             {variables} on this machine, or [seeded] {keys} in reproit.toml{silent}"
         )));
     }
     let dir = servers.dir.path().to_owned();
