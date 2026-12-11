@@ -34,7 +34,8 @@ export interface LogHooks {
 }
 
 const CONSOLE = ["log", "info", "warn", "error", "debug"] as const;
-const LIBRARY_EFFECT = "Its error logs are not noted, and its lines are not masked";
+const LIBRARY_EFFECT =
+  "Its error logs are not noted, and its lines are not masked";
 
 /** The masked line, or null when it needs no change. A fault in the engine
  * or in `line` writes the line as it is: an SDK fault never changes the app. */
@@ -61,7 +62,12 @@ export function noteLog(message: () => string): void {
     if (!context || context.logged) return;
     const place = appPlace(new Error().stack);
     if (place.frame === "") return;
-    context.logged = { error_type: "error_log", ...place, route: context.name, message: message().slice(0, MESSAGE_CHARS) };
+    context.logged = {
+      error_type: "error_log",
+      ...place,
+      route: context.name,
+      message: message().slice(0, MESSAGE_CHARS),
+    };
   } catch {
     // The log is not noted. The app is not affected.
   } finally {
@@ -103,22 +109,39 @@ const CHAIN_LIMIT = 64;
  * prototype. Each level method ends in its write function with the numeric
  * level, and the write function makes the JSON line with `asJson`. Every
  * path that finds a pino logger ends here. */
-function hookPino(prototype: Prototype, writeSym: symbol, asJsonSym: symbol, hooks: LogHooks): void {
+function hookPino(
+  prototype: Prototype,
+  writeSym: symbol,
+  asJsonSym: symbol,
+  hooks: LogHooks,
+): void {
   const realWrite = prototype[writeSym];
   const realAsJson = prototype[asJsonSym];
-  if (hookedPino.has(prototype) || typeof realWrite !== "function" || typeof realAsJson !== "function") return;
+  if (
+    hookedPino.has(prototype) ||
+    typeof realWrite !== "function" ||
+    typeof realAsJson !== "function"
+  )
+    return;
   hookedPino.add(prototype);
   if (hooks.notes) {
-    prototype[writeSym] = function write(this: unknown, ...args: unknown[]): unknown {
+    prototype[writeSym] = function write(
+      this: unknown,
+      ...args: unknown[]
+    ): unknown {
       guarded(() => {
         const [object, message, level] = args;
-        if (typeof level === "number" && level >= PINO_ERROR) noteLog(() => pinoMessage(object, message));
+        if (typeof level === "number" && level >= PINO_ERROR)
+          noteLog(() => pinoMessage(object, message));
       });
       return Reflect.apply(realWrite as Method, this, args);
     };
   }
   if (hooks.masks) {
-    prototype[asJsonSym] = function asJson(this: unknown, ...args: unknown[]): unknown {
+    prototype[asJsonSym] = function asJson(
+      this: unknown,
+      ...args: unknown[]
+    ): unknown {
       const line = Reflect.apply(realAsJson as Method, this, args);
       return typeof line === "string" ? (masked(() => line) ?? line) : line;
     };
@@ -135,28 +158,57 @@ let active: LogHooks | null = null;
 export function hookLogger(logger: unknown): void {
   const hooks = active;
   let object: unknown = logger;
-  for (let depth = 0; hooks && typeof object === "object" && object !== null && depth < CHAIN_LIMIT; depth += 1) {
+  for (
+    let depth = 0;
+    hooks &&
+    typeof object === "object" &&
+    object !== null &&
+    depth < CHAIN_LIMIT;
+    depth += 1
+  ) {
     const symbols = Object.getOwnPropertySymbols(object);
-    const writeSym = symbols.find((symbol) => symbol.description === "pino.write");
-    const asJsonSym = symbols.find((symbol) => symbol.description === "pino.asJson");
-    if (writeSym && asJsonSym) return hookPino(object as Prototype, writeSym, asJsonSym, hooks);
+    const writeSym = symbols.find(
+      (symbol) => symbol.description === "pino.write",
+    );
+    const asJsonSym = symbols.find(
+      (symbol) => symbol.description === "pino.asJson",
+    );
+    if (writeSym && asJsonSym)
+      return hookPino(object as Prototype, writeSym, asJsonSym, hooks);
     object = Object.getPrototypeOf(object);
   }
 }
 
 /** Hooks the copy of pino at `entry`, its `pino.js`. */
-function installPino(require: NodeJS.Require, entry: string, hooks: LogHooks): void {
-  const pino = require(entry) as { symbols?: { writeSym?: symbol; asJsonSym?: symbol } };
+function installPino(
+  require: NodeJS.Require,
+  entry: string,
+  hooks: LogHooks,
+): void {
+  const pino = require(entry) as {
+    symbols?: { writeSym?: symbol; asJsonSym?: symbol };
+  };
   const { writeSym, asJsonSym } = pino.symbols ?? {};
   // pino.js loads the same file, so this is the prototype of its loggers.
   const prototype = probe(() => {
-    const makeProto = require(join(dirname(entry), "lib", "proto.js")) as () => object;
+    const makeProto = require(
+      join(dirname(entry), "lib", "proto.js"),
+    ) as () => object;
     return Object.getPrototypeOf(makeProto()) as Prototype;
   });
   const realWrite = writeSym && prototype?.[writeSym];
   const realAsJson = asJsonSym && prototype?.[asJsonSym];
-  const shape = { "prototype[symbols.writeSym]": realWrite, "prototype[symbols.asJsonSym]": realAsJson };
-  if (!fits(require, "pino", shape, LIBRARY_EFFECT) || !writeSym || !asJsonSym || !prototype) return;
+  const shape = {
+    "prototype[symbols.writeSym]": realWrite,
+    "prototype[symbols.asJsonSym]": realAsJson,
+  };
+  if (
+    !fits(require, "pino", shape, LIBRARY_EFFECT) ||
+    !writeSym ||
+    !asJsonSym ||
+    !prototype
+  )
+    return;
   hookPino(prototype, writeSym, asJsonSym, hooks);
 }
 
@@ -170,7 +222,10 @@ interface WinstonInfo {
 
 /** `error`, or a level more severe than `error` in the logger's own levels
  * (syslog's `crit` and `emerg`). */
-function winstonError(levels: Record<string, unknown> | undefined, info: WinstonInfo): boolean {
+function winstonError(
+  levels: Record<string, unknown> | undefined,
+  info: WinstonInfo,
+): boolean {
   const level = info[WINSTON_LEVEL] ?? info.level;
   if (level === "error") return true;
   if (typeof level !== "string" || !levels) return false;
@@ -183,28 +238,59 @@ function winstonError(levels: Record<string, unknown> | undefined, info: Winston
  * arguments, before the formats of the logger make the line. A field that
  * masking does not change keeps its value. */
 function maskInfo(info: WinstonInfo): void {
-  const line = masked(() => JSON.stringify({ fields: info, splat: info[WINSTON_SPLAT] }));
+  const line = masked(() =>
+    JSON.stringify({ fields: info, splat: info[WINSTON_SPLAT] }),
+  );
   if (line === null) return;
-  const { fields, splat } = JSON.parse(line) as { fields: Record<string, unknown>; splat?: unknown };
-  const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+  const { fields, splat } = JSON.parse(line) as {
+    fields: Record<string, unknown>;
+    splat?: unknown;
+  };
+  const same = (a: unknown, b: unknown): boolean =>
+    JSON.stringify(a) === JSON.stringify(b);
   for (const [key, value] of Object.entries(fields)) {
     if (!same(info[key], value)) info[key] = value;
   }
-  if (splat !== undefined && !same(info[WINSTON_SPLAT], splat)) info[WINSTON_SPLAT] = splat;
+  if (splat !== undefined && !same(info[WINSTON_SPLAT], splat))
+    info[WINSTON_SPLAT] = splat;
 }
 
 /** Every winston level method, `log`, and child logger ends in the Logger's
  * stream write with one info object. Hooks the copy of winston at `entry`. */
-function installWinston(require: NodeJS.Require, entry: string, hooks: LogHooks): void {
-  const winston = require(entry) as { Logger?: { prototype: Record<string, unknown> } };
+function installWinston(
+  require: NodeJS.Require,
+  entry: string,
+  hooks: LogHooks,
+): void {
+  const winston = require(entry) as {
+    Logger?: { prototype: Record<string, unknown> };
+  };
   const prototype = winston.Logger?.prototype;
   const realWrite = prototype?.write;
-  if (!fits(require, "winston", { "Logger.prototype.write": realWrite }, LIBRARY_EFFECT) || !prototype) return;
-  prototype.write = function write(this: { levels?: Record<string, unknown> }, ...args: unknown[]): unknown {
+  if (
+    !fits(
+      require,
+      "winston",
+      { "Logger.prototype.write": realWrite },
+      LIBRARY_EFFECT,
+    ) ||
+    !prototype
+  )
+    return;
+  prototype.write = function write(
+    this: { levels?: Record<string, unknown> },
+    ...args: unknown[]
+  ): unknown {
     const info = args[0] as WinstonInfo | null;
     if (info && typeof info === "object") {
       if (hooks.notes && winstonError(this.levels, info)) {
-        guarded(() => noteLog(() => (typeof info.message === "string" ? info.message : format(info.message ?? ""))));
+        guarded(() =>
+          noteLog(() =>
+            typeof info.message === "string"
+              ? info.message
+              : format(info.message ?? ""),
+          ),
+        );
       }
       if (hooks.masks) guarded(() => maskInfo(info));
     }
@@ -225,6 +311,22 @@ function installCopy(name: Logger, entry: string, hooks: LogHooks): void {
   guarded(() => LOGGERS[name](createRequire(entry), entry, hooks));
 }
 
+/** True while the SDK finds where a library is, to hook it when it loads.
+ * From Node.js 26, `require.resolve` also runs the resolve hooks, and that
+ * resolve is not a load by the app: it must not load the logger
+ * (decision 359). */
+let sdkResolving = false;
+
+/** Runs `find`, a resolve of the SDK's own, with no logger hooked by it. */
+export function sdkResolve<T>(find: () => T): T {
+  sdkResolving = true;
+  try {
+    return find();
+  } finally {
+    sdkResolving = false;
+  }
+}
+
 /** npm puts a second version of a logger in the folder of the package that
  * needs it, such as node_modules/fastify/node_modules/pino. The app's
  * `require` does not see that copy, so the SDK hooks each copy as `require`
@@ -233,8 +335,14 @@ function watchCopies(hooks: LogHooks): void {
   registerHooks({
     resolve(specifier, context, next) {
       const resolved = next(specifier, context);
-      if (isLogger(specifier) && resolved.url.startsWith("file:")) {
-        guarded(() => installCopy(specifier, fileURLToPath(resolved.url), hooks));
+      if (
+        !sdkResolving &&
+        isLogger(specifier) &&
+        resolved.url.startsWith("file:")
+      ) {
+        guarded(() =>
+          installCopy(specifier, fileURLToPath(resolved.url), hooks),
+        );
       }
       return resolved;
     },
@@ -250,9 +358,10 @@ export function install(hooks: LogHooks): void {
 
 /** The copy of each logger that the app's `require` finds, hooked when the
  * app loads it, as the drivers are (decision 357). */
-export const LIBRARIES: [specifiers: string[], install: (require: NodeJS.Require) => void][] = (
-  Object.keys(LOGGERS) as Logger[]
-).map((name) => [
+export const LIBRARIES: [
+  specifiers: string[],
+  install: (require: NodeJS.Require) => void,
+][] = (Object.keys(LOGGERS) as Logger[]).map((name) => [
   [name],
   (require) => {
     const entry = probe(() => require.resolve(name));

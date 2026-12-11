@@ -11245,3 +11245,17 @@ for each.
       for it. The app is now a `Killed` guard, which kills and waits for it
       on each exit. The 4 copies of that guard in other test files are now
       one, in `tests/common`.
+
+359. **A resolve of the SDK's own loads no logger.** At start the SDK finds
+    where each hooked library is, with `require.resolve`, to hook it when the
+    app loads it (decision 357). From Node.js 26, `require.resolve` also runs
+    the resolve hooks of `registerHooks`. The hook that finds a second copy of
+    pino or winston (decision 292) took that resolve for a load by the app and
+    loaded both loggers at start.
+    - **Found by** `test/late-driver.test.ts` on macOS with Node.js 26: `GET
+      /loaded` gave `pino` and `winston` before any request. Linux (Node.js
+      24) and the Windows VM did not show it.
+    - **The fix:** `log.sdkResolve` marks the SDK's own resolve, and the copy
+      hook skips it. A resolve by the app still hooks its copy.
+    - The late-driver test is the regression test. It covers the defect only
+      on Node.js 26 or later, so the macOS suite must run on Node.js 26.
