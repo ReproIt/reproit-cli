@@ -2702,7 +2702,13 @@ A release is ready when all of these pass on the final source:
   `cargo nextest run --workspace`, then in `sdk-ts` `npm run build:native`
   and `npm test`. Nextest runs the tests of all binaries at once, each in its
   own process. `.config/nextest.toml` lets at most 4 tests that start
-  database containers or seeded servers run at the same time (decision 350).
+  database containers or seeded servers run at the same time on a local
+  engine, and 8 on a remote one (decision 350). On Windows, the
+  `remote-docker` profile runs the database tests on a Docker engine on
+  Linux (`DOCKER_HOST`), and the `local-docker` profile runs the tests of
+  the local engine's own routes on Docker Desktop. The
+  `REPROIT_TEST_*_URL` servers of `examples/test-databases.sh` can serve
+  several runs at once, because each run makes its own databases.
   `cargo test --workspace` runs the same tests, one binary after another, so
   it takes about twice as long. CI runs only the library matrix of
   `compat.yml`, so a person runs the full suite on each system.

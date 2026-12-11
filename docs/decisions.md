@@ -10756,3 +10756,71 @@ for each.
       The sandbox fix needed 4 lines over 26,000 before the shared seeded
       code was written in fewer lines with the same behavior. The new limit
       is not room for growth: the next change still keeps its own lines low.
+    - **Nextest, and the seeded databases of Windows on Linux.** `cargo
+      nextest run` runs the tests of all binaries at once, each in its own
+      process. At most 4 tests that start containers or seeded servers run
+      at once on a local engine. Each container start and `docker exec` in
+      Docker Desktop took about 6.5 times as long as on Linux, so on Windows
+      the `remote-docker` profile runs the database tests on a Docker
+      engine on Linux (`DOCKER_HOST`, with `REPROIT_TEST_DOCKER_ADDRESS` for
+      the published ports), 8 at once: 143 s at 4, 117 s at 8, and 113 s at
+      12 on the 8-vCPU test VM. The `local-docker` profile keeps the tests of
+      the local engine's own routes (the mounted socket, the shared servers)
+      on Docker Desktop.
+    - **Test projects copy less.** A test project copied 3,800 package
+      files, 10 s on the Windows VM and 0.1 s on Linux. The copy skips the
+      files that Node.js never loads, and a test whose app never runs in the
+      sandbox and never changes a package links the SDK's `node_modules`.
+    - **Drivers are hooked when the app loads them**, not at start, so an
+      app pays nothing for drivers that it has but does not use.
+    - **The sandbox grants a folder tree once.** `icacls /grant` wrote the
+      ACL of every file below the project at each replay, about 6 s with
+      `node_modules`. A folder that has the inheritable entry keeps it. The
+      grants now use the Win32 ACL API in one small adapter
+      (`sandbox/windows/acl.rs`), not 3 `icacls` processes of about 35 ms
+      each. It grants the same rights, checks each return code, and a test
+      reads the entries back.
+    - **Fewer docker calls in each seeded check.** No template database
+      without `[seeded] migrate`, one MySQL call for the run database and
+      the template, a MongoDB probe before the container inspect, and a
+      ready mark for a shared SQL server so that later checks do not read
+      its log. Postgres goes from 14 or 15 calls to 12 or 13, MySQL from 17
+      or 18 to 13 or 14, and MongoDB from 14 to 12. A Node test counts the
+      calls of one check through a docker shim and bounds them. A cache of
+      the daemon facts for one CLI process was not kept: the sweep of ended
+      runs must run at each check. No two of the 7 `mongosh` steps can join,
+      because each needs the result of the one before or its own error.
+    - **Shared test database servers.** `examples/test-databases.sh` runs on
+      the DGX and on strix (for the VM), and both runs set the 5
+      `REPROIT_TEST_*_URL` lines. Each run makes its own databases, MongoDB
+      name prefixes, and Redis database, so two runs on one server do not
+      collide. The default, a container for each test file, stays tested.
+      The shared servers found 3 defects:
+      - The URL mask hid the user of a secret URL, so pg read `PGUSER` in
+        replay that it did not read in record, and an app that made its
+        client in a request diverged. The test container had no password, so
+        its URL was not secret. A URL mask now keeps the shape with fixed
+        fake parts: `redacted:redacted@` where the URL had a user and a
+        password, the mask name as the host, `:1` for a port, `/0` for a
+        database number (Redis takes only a number there), and `/redacted`
+        for another path or a query. No real part stays, as with the seeded
+        stand-ins of decision 319. A value that does not parse as a URL keeps
+        the whole mask. The test Postgres servers have passwords now.
+      - The replica set of the script could not read its key file on a host
+        with SELinux. The mount has the `z` label.
+      - A test app killed in a transaction leaves it open on a shared replica
+        set until MongoDB ends it after 60 s, and the drop of the test
+        database waited for it. The clients of a test file now carry their
+        own `appName`, and the cleanup ends the open sessions of that
+        `appName` only (`killSessions`), then drops. A drop that still waits
+        fails after 30 s.
+    - **Not done: the tests on the compiled SDK.** Fixtures that load `dist`
+      in place of the TypeScript source saved 4 to 5% of the time of the two
+      test files that were measured (roundtrip 7.9%, MySQL 2.8%), under the
+      5% bar for a change of 64 files.
+    - **Measured, not changed.** One replay on Windows takes 909 ms against
+      259 ms on Linux: Node.js starts in 69 ms against 22 ms, and the SDK
+      loads in 290 ms against 122 ms, 157 ms of it in type stripping. The
+      native addon costs little, and a compile cache gave no suite gain.
+    - **The test VM.** The paging file is 16 to 32 GiB, because the build
+      failed with os error 1455.
