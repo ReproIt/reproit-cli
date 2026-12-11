@@ -10969,3 +10969,63 @@ for each.
       of 0, which gives EFBIG). `examples/test-databases.sh` starts mongo:7
       where mongo:8 ends at start (Linux 6.19.0 to 7.0.13, as on Docker
       Desktop for macOS), as seeded replay does.
+
+351. **An env name of the same fact on the recorded system serves the read
+    on another system.** The cross-system matrix (decision 339) replays a
+    capture of each system on each system. `bench-fastify` (Fastify, `pg`,
+    and `ioredis`) diverged in each cell between Unix and Windows. A Linux
+    or macOS capture on Windows gave `diverged: startup: env USERNAME`, and
+    a Windows capture on macOS (strict and seeded) and on Linux (seeded)
+    gave `diverged: startup: env USER`. `todo-axum` and each cell between
+    Linux and macOS passed.
+    - **Cause.** `pg` 8.23.1, `lib/defaults.js` line 5, reads the user name
+      when the module loads: `process.platform === 'win32' ?
+      process.env.USERNAME : process.env.USER`. So the startup of one system
+      records `USER` and the startup of the other reads `USERNAME`. The rule
+      of decision 251 looks only for the same name, so the read diverged.
+      The value is one fact of the process, the name of its user, under the
+      name of each system.
+    - **The rule.** A small table of names that hold one fact under another
+      name on Unix and on Windows: `USER` and `USERNAME`, `HOME` and
+      `USERPROFILE`, `TMPDIR` and `TEMP`, and `TMPDIR` and `TMP`. When the
+      capture's `os` and the replay system are of different families (Unix
+      or Windows), an env read that no operation recorded takes the value
+      that the capture recorded under the name of the recorded system, by
+      the rule of decision 251: all recorded reads of that name must agree.
+      The value is the recorded one, masked or not. The name itself goes
+      first, then the table in order, so `TEMP` before `TMP`. A name that is
+      not in the table, a replay on the recorded family, and a capture with
+      no `os` diverge as before. So the rule hides no real divergence: the
+      read that it serves holds the same fact in the same process.
+    - **Why this model.** Decision 251 already says that the environment
+      belongs to the process. This decision adds only that a fact has one
+      name on each system, which is the same kind of rule as the one path
+      form and the one set of crash kinds of decision 339. The design had
+      no rule for env names.
+    - **Not chosen.** Hooking `process.platform` to give the recorded
+      system: much other code then takes the wrong paths for this system
+      (path separators, the sandbox, native modules). An answer for
+      `USERNAME`: each capture of one system needs one on the other, and a
+      kept check guards nothing until someone gives it. A wider table, such
+      as `APPDATA` against `HOME`: those are not the same fact (`pgpass`
+      reads `APPDATA` for a folder in it, and `HOME` for a file in it), so
+      they stay apart and diverge.
+    - **Limit.** A served value keeps the form of the recorded system, such
+      as a Unix path in `USERPROFILE`. A Windows capture on Linux in strict
+      replay passed before this decision. The matrix log does not show why,
+      and this decision does not depend on it.
+    - **Where.** `SAME_FACT` and `same_fact` in
+      `crates/engine/src/matcher.rs`, and the env branch of
+      `Matcher::find`. Design "Answers" and "Any system" say so.
+    - **Tests.** `matcher::tests::an_env_read_takes_the_name_of_the_same_fact_on_the_recorded_system`:
+      a Linux capture on Windows (`USER` read as `USERNAME`), a macOS
+      capture on Windows (`HOME` as `USERPROFILE`), a Windows capture on
+      macOS (`USERNAME` as `USER`), and a Windows capture on Linux (`TMP`
+      as `TMPDIR`), each with a masked value. In each, a read of an
+      unrelated name diverges, and the same read on the recorded system or
+      with no recorded system diverges. A Windows capture with `TEMP` and
+      `TMP` gives `TEMP` to `TMPDIR`, and a recorded `HOME` wins over
+      `USERPROFILE`. Before the change the first read diverged.
+    - **Checks** (Linux, the DGX): fmt, clippy of the workspace with
+      warnings as errors, and `cargo test --workspace`: 776 passed, 0
+      failed, 21 ignored. Size: core 26,320 of 26,050 (+35 from 26,285).

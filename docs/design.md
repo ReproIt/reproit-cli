@@ -1374,7 +1374,8 @@ result.
   none, the read diverges and takes an answer. When the recorded reads of
   the name give different values, the read diverges and takes no answer:
   an answer for a name that any operation recorded is refused (decision
-  272).
+  272). On another system, the same rule also finds the name of the same
+  fact on the recorded system (see "Any system").
 - Every verdict lists the answered calls.
 - An answer never hides the recorded failure. A `fixed` with answers needs
   the proof of "Proof of a fix" too (decision 259).
@@ -1463,6 +1464,13 @@ it (decision 339).
   relative to the project root. Replay compares paths in this form.
 - **One line-ending rule:** replay compares text with `\r\n` and `\n`
   as the same line end. The capture keeps the bytes that the app gave.
+- **One name for each env fact:** some variables hold one fact under
+  another name on Unix and on Windows: `USER` and `USERNAME`, `HOME` and
+  `USERPROFILE`, and `TMPDIR` and `TEMP` or `TMP`. When Windows replays a
+  Unix capture, or Unix replays a Windows capture, an env read that the
+  capture has no recording of takes the value of the other name, masked or
+  not as recorded. The name itself goes first, and `TEMP` before `TMP`. A
+  name that is not in this list diverges as before (decision 351).
 - **One set of crash kinds:** the end of a process on each system maps to
   the portable kinds of decision 70: a Unix signal name, out of memory, or
   an exit code. A Linux out-of-memory kill, the macOS memory limit, and

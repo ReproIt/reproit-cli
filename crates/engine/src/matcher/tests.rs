@@ -319,6 +319,59 @@ fn a_new_env_read_takes_the_value_recorded_elsewhere_in_the_process() {
     assert_eq!(error, "env ENRICH_URL", "two values: no answer");
 }
 
+/// Regression (the cross-system matrix): `pg` reads `USER` on Unix and
+/// `USERNAME` on Windows when it loads, so a capture of one system diverged at
+/// startup on the other. The read takes the value of the recorded name, masked
+/// as recorded, in both directions. Another name still diverges (decision 351).
+#[test]
+fn an_env_read_takes_the_name_of_the_same_fact_on_the_recorded_system() {
+    let env = |name: &str| Call::Env { name: name.into() };
+    let mask = json!({ "ok": { "value": "env:USER:1a2b3c4d" } });
+    let temp = json!({ "ok": { "value": "C:/Temp" } });
+    let cases = [
+        (Os::Linux, Os::Windows, "USER", "USERNAME", "USERPROFILE"),
+        (Os::Macos, Os::Windows, "HOME", "USERPROFILE", "USERNAME"),
+        (Os::Windows, Os::Macos, "USERNAME", "USER", "HOME"),
+        (Os::Windows, Os::Linux, "TMP", "TMPDIR", "TEMPDIR"),
+    ];
+    for (recorded, replay, name, read, unrelated) in cases {
+        let mut capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        capture.os = Some(recorded);
+        capture.startup.effects = vec![Effect::new(0, env(name), mask.clone())];
+        let startup = capture.startup.id.clone();
+        let mut matcher = Matcher::new(&capture);
+        matcher.systems.1 = Some(replay);
+        assert_eq!(
+            matcher.answer(&startup, &env(read)).unwrap().1,
+            mask,
+            "{name} as {read}"
+        );
+        let other = matcher.answer(&startup, &env(unrelated)).unwrap_err();
+        assert_eq!(other, format!("startup (GET /x): env {unrelated}"));
+        // On the recorded system, or with no recorded system, names stay apart.
+        for systems in [(Some(recorded), Some(recorded)), (None, Some(replay))] {
+            matcher.systems = systems;
+            let same = matcher.answer(&startup, &env(read)).unwrap_err();
+            assert_eq!(same, format!("startup (GET /x): env {read}"));
+        }
+    }
+    // The own name wins, and a Windows capture with both temp names uses TEMP first.
+    let mut capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+    capture.os = Some(Os::Windows);
+    let effect = |seq, name, value: &Value| Effect::new(seq, env(name), value.clone());
+    capture.startup.effects = vec![
+        effect(0, "TMP", &mask),
+        effect(1, "TEMP", &temp),
+        effect(2, "HOME", &mask),
+        effect(3, "USERPROFILE", &temp),
+    ];
+    let startup = capture.startup.id.clone();
+    let mut matcher = Matcher::new(&capture);
+    matcher.systems.1 = Some(Os::Linux);
+    assert_eq!(matcher.answer(&startup, &env("TMPDIR")).unwrap().1, temp);
+    assert_eq!(matcher.answer(&startup, &env("HOME")).unwrap().1, mask);
+}
+
 /// Regression (trial 23): in replay the driver drew a 16-byte session ID
 /// that the recorded request had not drawn, and took the recorded 8
 /// bytes of an `ObjectId`. The SDK threw an app error, which gave
