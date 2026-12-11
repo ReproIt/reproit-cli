@@ -4,11 +4,14 @@
 // bounded stop of a fixture app.
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { after } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { RUN_ROOTS } from "./packages-setup.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -149,13 +152,51 @@ function sharedRoot(packages: string[]): string {
   const key = [...packages].sort().join(" ");
   let root = sharedRoots.get(key);
   if (root === undefined) {
+    const run = process.env[RUN_ROOTS];
     // Removed when the test file ends, after the projects in it. The names
     // are short because a project sits inside this folder, and macOS limits
     // a Unix socket path to 104 bytes (a fixture listens on one in it).
-    root = tempDir("rsp-", "file");
-    copyPackages(join(root, "node_modules"), packages);
+    root = run ? runRoot(run, key, packages) : tempDir("rsp-", "file");
+    if (!run) copyPackages(join(root, "node_modules"), packages);
     sharedRoots.set(key, root);
   }
+  return root;
+}
+
+/** The file that a finished package folder holds: its package set. */
+const SET_FILE = "set.txt";
+/** How long a test process waits for another one to copy a package set. A
+ * copy took 24 s on the test VM with 8 at once. */
+const COPY_WAIT_MS = 180_000;
+
+/** The folder in `run` for package set `key`, for all test processes of the
+ * run. Each test process made its own copy, 6.5 s on the test VM and more
+ * with 8 at once. The first process copies under a lock folder, and the
+ * others wait for the set file. The name is 4 characters for the socket limit. */
+function runRoot(run: string, key: string, packages: string[]): string {
+  const root = join(run, createHash("sha256").update(key).digest("hex").slice(0, 4));
+  const lock = `${root}.lock`;
+  const waited = Date.now();
+  while (!existsSync(join(root, SET_FILE))) {
+    try {
+      mkdirSync(lock);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (Date.now() - waited > COPY_WAIT_MS) throw new Error(`no copy of the packages "${key}" in ${root} after ${COPY_WAIT_MS} ms`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      continue;
+    }
+    try {
+      // A copy that a killed process left may be partial.
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+      copyPackages(join(root, "node_modules"), packages);
+      writeFileSync(join(root, SET_FILE), key);
+    } finally {
+      rmSync(lock, { recursive: true, force: true });
+    }
+  }
+  const held = readFileSync(join(root, SET_FILE), "utf8");
+  if (held !== key) throw new Error(`the package sets "${held}" and "${key}" have one folder ${root}`);
   return root;
 }
 
@@ -187,6 +228,19 @@ function copyPackages(to: string, packages: string[]): void {
     const copy = join(to, top);
     if (!existsSync(copy)) cpSync(join(modules, top), copy, { recursive: true, filter: (source) => !UNLOADED.test(basename(source)) });
   }
+}
+
+/** Every file under `dir`, none when it is missing, and not under a folder
+ * named in `skip`. The entry types come with the listing: a sink or journal
+ * renames a `.partial` file when it is complete, so a later stat of a listed
+ * name can fail. */
+export function filesUnder(dir: string, skip: string[] = []): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (skip.includes(entry.name)) return [];
+    const path = join(dir, entry.name);
+    return entry.isDirectory() ? filesUnder(path, skip) : [path];
+  });
 }
 
 /** How long a test waits for a fixture app to exit. */

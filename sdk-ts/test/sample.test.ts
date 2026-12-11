@@ -4,28 +4,20 @@
 // `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { identity, openSealed, sinkKey } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { killApp, projectWithApp } from "./project.ts";
+import { filesUnder, killApp, projectWithApp } from "./project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
 const cli = join(target, "debug", process.platform === "win32" ? "reproit.exe" : "reproit");
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-function files(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    return statSync(path).isDirectory() ? files(path) : [path];
-  });
-}
 
 async function stop(child: ChildProcess): Promise<void> {
   const exited = new Promise((resolve) => child.once("exit", resolve));
@@ -77,13 +69,13 @@ for (const framework of ["express", "fastify"]) {
     try {
       assert.deepEqual(run.statuses, [200, 500, 200, 500, 200]);
       for (let attempt = 0; attempt < 200 && stored.length < 3; attempt += 1) {
-        stored = files(join(dir, "store")).filter((path) => path.endsWith(".json"));
+        stored = filesUnder(join(dir, "store")).filter((path) => path.endsWith(".json"));
         await pause(50);
       }
       // Wait a little longer: a capture of a request that was not sampled
       // must not appear.
       await pause(500);
-      stored = files(join(dir, "store")).filter((path) => path.endsWith(".json"));
+      stored = filesUnder(join(dir, "store")).filter((path) => path.endsWith(".json"));
     } finally {
       await stop(run.child);
     }
@@ -112,5 +104,5 @@ void test("a sample outside 0.0 to 1.0 turns record mode off with a reason", asy
   await stop(run.child);
   assert.deepEqual(run.statuses, [200, 500], "the app still serves");
   assert.match(run.stderr, /record mode is off: .*\[record\] sample must be 0\.0 to 1\.0, not 1\.5/s);
-  assert.deepEqual(files(join(dir, ".reproit")), [], "nothing is captured");
+  assert.deepEqual(filesUnder(join(dir, ".reproit")), [], "nothing is captured");
 });

@@ -6,14 +6,14 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localConfig, readCapture, readJournal } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { killApp, tempDir } from "./project.ts";
+import { filesUnder, killApp, tempDir } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -24,15 +24,6 @@ async function until<T>(what: string, found: () => Promise<T | undefined>): Prom
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`timed out: ${what}`);
-}
-
-/** Every file under `dir`, but not the linked SDK packages. */
-function filesUnder(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    if (name === "node_modules") return [];
-    return statSync(path).isDirectory() ? filesUnder(path) : [path];
-  });
 }
 
 void test("a segfault in the turn of a request's begin record gives a crash capture, and no file holds its secrets", { skip: process.platform === "win32" && "Unix only: Windows has no SIGSEGV handler, so the addon drains the staging buffer once per turn (decision 232)" }, async () => {
@@ -88,7 +79,7 @@ void test("a segfault in the turn of a request's begin record gives a crash capt
     for (const secret of [token, envSecret]) {
       assert.ok(!records.join("\n").includes(secret), `a journal record holds ${secret}`);
       assert.ok(!capture.includes(secret), `the capture holds ${secret}`);
-      for (const file of filesUnder(dir)) {
+      for (const file of filesUnder(dir, ["node_modules"])) {
         assert.ok(!readFileSync(file).includes(secret), `${file} holds ${secret}`);
       }
     }

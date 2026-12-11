@@ -11865,3 +11865,38 @@ for each.
     Windows is a known limit (see "Known limits", Python), and the Windows
     cells of todo-fastapi have not run yet. Add it to the default when they
     pass.
+
+388. **The Windows suite pays no engine wake, one package copy per set, and
+    no remote-route test on Docker Desktop.** At 7afe0f9 the full suite on
+    the Windows VM took 2.06 times the Linux time. The limit is 2 and the
+    goal is 1.5 (decision 350). Each docker call was logged with its time
+    and test, on both systems.
+    - **Docker Desktop Resource Saver is off on the test VM.** It stopped
+      the WSL2 VM after 5 idle minutes, and the first `docker ps` of the
+      next suite waited 42 s for the engine. This is a setting of the test
+      machine, not of Repro It.
+    - **One package copy for each package set in a run.** Each test process
+      copied the packages of its set into its own folder: 6.5 s on the VM,
+      more with 8 at once. `npm test` now has a global setup
+      (`test/packages-setup.ts`) that makes one folder for the run. The
+      first process that needs a set copies it under a lock folder, and the
+      others wait for its set file, at most 180 s. A test file that runs
+      alone still makes its own copy. The Node suite on the VM went from
+      382.8 s and 389.0 s to 355.5 s and 353.0 s.
+    - **The relay tests and the test of seeded checks at once run on the
+      remote engine.** The relay tests set the `Exec` route, which is the
+      route of a remote engine. The test of seeded checks at once guards a
+      fault of a remote engine (decision 350). On Docker Desktop they took
+      105 s, 100 s, and 33 s, and on the remote engine 16 s, 10 s, and 5 s.
+      The tests of the local engine's own routes and shared servers stay
+      on Docker Desktop.
+    - **A test lists files with their types.** Four Node test files listed
+      a folder and then read the type of each name. The sink renames a
+      `.partial` file when it is complete, so one run on the VM failed with
+      ENOENT. One helper, `filesUnder` in `test/project.ts`, now takes the
+      types from the listing.
+    - **The full-disk test restores its sink without a race.** It removed
+      the file that held the sink path, then renamed the sink folder back.
+      Between the two steps the upload worker made the folder again with a
+      capture of the spool, which is correct, and the rename failed on the
+      VM. The test now moves the files into that folder when it exists.
