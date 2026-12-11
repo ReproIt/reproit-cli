@@ -91,8 +91,18 @@ if declare -F start_services >/dev/null; then
 else
   "$EXAMPLES/services/dev" >/dev/null
   eval "$("$EXAMPLES/services/dev" env)"
-  curl -s -o /dev/null --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
-    --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT "$S3_ENDPOINT/captures"
+  # A proxy that has just started routes no host yet, so wait for it. 409
+  # means the bucket is already there. Without the bucket every upload fails,
+  # and the gate finds out only after the last round.
+  code=000
+  for _ in $(seq 1 30); do
+    code="$(curl -s -o /dev/null -w "%{http_code}" --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
+      --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT "$S3_ENDPOINT/captures")" || true
+    [[ "$code" == 200 || "$code" == 409 ]] && break
+    sleep 1
+  done
+  [[ "$code" == 200 || "$code" == 409 ]] \
+    || fail "cannot make the captures bucket at $S3_ENDPOINT: HTTP $code"
 fi
 (cd "$ROOT" && cargo build -q -p reproit-cli)
 seal_config "$DIR/reproit.toml"
