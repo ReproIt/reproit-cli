@@ -11311,3 +11311,26 @@ for each.
       replay timing is approximate.
     - Pull request replay of real captures comes later, after the hosted
       sink.
+\n
+
+363. **Why Repro It exists: shorter and fewer outages.** The owner set it.
+    Design only, no code now. Long outages destroy trust and cost the
+    economy heavily. Repro It, with agents, makes them shorter and prevents
+    them.
+    - **Prevent:** before a deploy, replay real traffic and real inputs
+      against every change. Code, config, feature flags, and content or
+      data files all count. The CrowdStrike outage of 2024 came from a
+      content file that crashed its parser. A capsule of the new file would
+      have shown the crash.
+    - **Reproduce:** during an incident, the first failing captures
+      reproduce at once with `reproit <id>`.
+    - **Prove:** a fix is proven against the real failing and the real
+      successful inputs before the redeploy.
+    - **Incident mode (Cloud):** a sudden rise in one failure group starts
+      an automatic replay and an agent fix attempt, then pages the on-call
+      engineer with the capsule, the proposed fix, and the proof.
+    - **Stated limit:** outages from the interaction between machines (DNS,
+      network partitions, capacity, retry storms, cascading failures) need
+      distributed capture across services. That is a later direction.
+    - In docs/design.md: "Why Repro It exists" under "Product", and
+      "Incident mode" under "Cloud and business model".
