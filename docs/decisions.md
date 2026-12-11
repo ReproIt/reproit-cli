@@ -11259,3 +11259,55 @@ for each.
       hook skips it. A resolve by the app still hooks its copy.
     - The late-driver test is the regression test. It covers the defect only
       on Node.js 26 or later, so the macOS suite must run on Node.js 26.
+
+361. **The mission and the general capsule model.** The owner set the
+    mission: make every software bug reproducible, and give proof for every
+    fix and every reported issue. Web servers are the first target, not the
+    scope. Design only, no code now. The six commands do not change.
+    - **The model:** a capsule is code, plus the ordered stream of every
+      input at its boundary, plus the expected outcome. Entry events can be
+      of any kind (HTTP requests, queue messages, scheduled ticks, argv and
+      stdin, terminal keys, GUI and touch events, sensor readings), each
+      with its time. Outside answers below them are recorded and served
+      back, as today.
+    - **Old captures:** a web request is a stream of one event. A format 2
+      capture reads as that stream with no change. More than one entry
+      event needs format 3, and a format 3 build reads format 2 as a stream
+      of one event. That is the one exception to "a build reads no other
+      format" (decision 223), and it needs a test when format 3 is built.
+    - **Proof:** crashes, errors, error logs, the expected value or status,
+      effects, and for a UI the UI state (the accessibility tree or the
+      view state), never pixels.
+    - **Files:** the capsule holds the masked input files that the program
+      read. Replay puts them in a temporary folder inside the sandbox.
+    - **Known hard parts:** thread races give `diverged`, rendering and GPU
+      output are compared as state, and each platform needs its own hooks.
+    - "Out of scope" in docs/design.md now says "Not built yet" for
+      browser frontends, desktop apps, and mobile apps. The other items
+      stay out of scope.
+
+362. **Proof for review comments (direction).** The owner set the
+    direction. Design only, no code now. It comes after the Python SDK.
+    - Each finding of a review tool (Claude review, Greptile, CodeRabbit)
+      comes with a capsule that proves it, run on the base build and on the
+      pull request build, with the difference shown.
+    - **Authored capsules first,** because they need no hosted storage. An
+      agent writes the request, the starting store state, the answers for
+      outside calls, the env values, the clock and random seeds, and an
+      expectation. Seeded replay runs it. Each call with no answer stops
+      with `diverged` and prints its `--answer` command. An authored
+      capsule is labeled authored and is never shown as a production
+      failure. It is made and run through `reproit mcp`, not a seventh
+      command.
+    - **Expectations:** a bug gives an expected status or value. A security
+      finding gives assertions on the response and on the effects. A
+      performance finding gives counts first (queries, outbound calls,
+      response bytes, peak memory), then the median CPU time of repeated
+      replays with its spread.
+    - **Result:** base and head side by side, with the difference. A
+      capsule that confirms a finding can be kept as a check. One that does
+      not, disproves it.
+    - **Stated limits:** one request cannot show concurrency problems, and
+      replay timing is approximate.
+    - Pull request replay of real captures comes later, after the hosted
+      sink.
