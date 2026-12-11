@@ -13,7 +13,7 @@ use reproit_engine::sink::seal::{PRIVATE_KEY, PUBLIC_KEY, generate};
 use reproit_record::config::{FILE_NAME, JsonPath, Sink, shown_url, toml_error};
 use serde_json::{Value, json};
 
-use crate::commands::{coverage, print, retention, rust_edits};
+use crate::commands::{coverage, print, python, retention, rust_edits};
 use crate::error::CliError;
 use crate::key_file;
 
@@ -185,8 +185,13 @@ fn init(args: &Args, json: bool, prompt: Prompt, keys: &Path) -> Result<ExitCode
         init_rust(dir, &read(&manifest)?, &fields)?
     } else if dir.join("package.json").is_file() {
         init_node(dir, &read(&dir.join("package.json"))?, &fields)?
+    } else if dir.join("pyproject.toml").is_file() {
+        init_python(dir, &fields)?
     } else {
-        let reason = format!("{} has no Cargo.toml or package.json", dir.display());
+        let reason = format!(
+            "{} has no Cargo.toml, package.json, or pyproject.toml",
+            dir.display()
+        );
         return Err(CliError::Usage(reason));
     };
     written.extend(ignore_local_store(dir)?);
@@ -502,6 +507,18 @@ fn init_node(dir: &Path, package: &str, fields: &[String]) -> Result<Init, CliEr
     if updated != source {
         write(&dir.join(&entry), &updated)?;
         written.push(entry);
+    }
+    Ok((start, written, notes))
+}
+
+/// A Python app starts through the SDK runner, so no source changes.
+fn init_python(dir: &Path, fields: &[String]) -> Result<Init, CliError> {
+    let start = python::start(dir);
+    let config = config_text(None, start.as_deref(), fields);
+    let written = Vec::from_iter(write_new(&dir.join(FILE_NAME), &config)?);
+    let mut notes = python::NOTES.to_vec();
+    if !read(&dir.join("pyproject.toml"))?.contains("reproit-sdk") {
+        notes.push(python::ADD_SDK);
     }
     Ok((start, written, notes))
 }

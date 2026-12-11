@@ -1,0 +1,163 @@
+"""A temporary project with the fixture app, the real CLI, and the app in its
+own process. Needs `cargo build -p reproit-cli`, or REPROIT_CLI."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).parent
+REPO = HERE.parent.parent
+EXE = "reproit.exe" if sys.platform == "win32" else "reproit"
+CLI = Path(
+    os.environ.get("REPROIT_CLI")
+    or Path(os.environ.get("CARGO_TARGET_DIR") or REPO / "target") / "debug" / EXE
+)
+WAIT_S = 30
+PYPROJECT = '[project]\nname = "shop"\nversion = "0.1.0"\ndependencies = ["reproit-sdk"]\n'
+FIX = ("    total = base * 100 // discount  # BUG", "    total = base * (100 - discount) // 100")
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@dataclass
+class App:
+    process: subprocess.Popen
+    port: int
+    log: Path
+
+    def stderr(self) -> str:
+        return self.log.read_text(encoding="utf-8", errors="replace")
+
+    def request(self, path: str, body: dict | None = None, timeout: float = 10) -> tuple[int, str]:
+        data = None if body is None else json.dumps(body).encode()
+        headers = {"content-type": "application/json"} if body is not None else {}
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data, headers)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.status, response.read().decode()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode()
+
+    def stop(self, sig: int = signal.SIGTERM) -> None:
+        if self.process.poll() is None:
+            self.process.send_signal(sig)
+        self.process.wait(timeout=WAIT_S)
+
+
+@dataclass
+class Project:
+    dir: Path
+    env: dict = field(default_factory=dict)
+    apps: list[App] = field(default_factory=list)
+
+    def cli(self, *args: str, ok: bool = True) -> subprocess.CompletedProcess:
+        done = subprocess.run(
+            [str(CLI), *args],
+            cwd=self.dir,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        if ok:
+            assert done.returncode == 0, f"reproit {' '.join(args)}: {done.stdout}{done.stderr}"
+        return done
+
+    def json(self, *args: str) -> object:
+        return json.loads(self.cli(*args, "--json").stdout)
+
+    def start(self, extra: dict | None = None, ready: bool = True) -> App:
+        port = free_port()
+        log = self.dir / f"app-{len(self.apps)}.log"
+        env = {**self.env, "REPROIT_MODE": "record", "REPROIT_REVISION": "abcdef0", **(extra or {})}
+        command = [sys.executable, "-m", "reproit.serve", "main:app", "--port", str(port)]
+        with log.open("wb") as out:
+            process = subprocess.Popen(command, cwd=self.dir, env=env, stdout=out, stderr=out)
+        app = App(process, port, log)
+        self.apps.append(app)
+        if ready:
+            wait_until("the app serves", lambda: _serves(app))
+        return app
+
+    def captures(self, count: int, label: str | None = None) -> list[dict]:
+        """The stored captures, once there are `count` of them."""
+
+        def found():
+            rows = self.json("bugs", "--captures")
+            rows = [row for row in rows if label is None or row["label"] == label]
+            return rows if len(rows) >= count else None
+
+        return wait_until(f"{count} captures", found)
+
+    def capture_of(self, route: str) -> dict:
+        """The first stored capture of `route`, once there is one."""
+
+        def found():
+            rows = self.json("bugs", "--captures")
+            return next((row for row in rows if row["route"] == route), None)
+
+        return wait_until(f"a capture of {route}", found)
+
+    def fix(self) -> None:
+        path = self.dir / "main.py"
+        text = path.read_text(encoding="utf-8")
+        assert FIX[0] in text
+        path.write_text(text.replace(*FIX), encoding="utf-8")
+
+
+def _serves(app: App) -> bool:
+    if app.process.poll() is not None:
+        raise AssertionError(f"the app exited with {app.process.returncode}: {app.stderr()}")
+    try:
+        return app.request("/health", timeout=1)[0] == 200
+    except OSError:
+        return False
+
+
+def wait_until(what: str, done):
+    deadline = time.monotonic() + WAIT_S
+    while time.monotonic() < deadline:
+        found = done()
+        if found:
+            return found
+        time.sleep(0.1)
+    raise AssertionError(f"timed out: {what}")
+
+
+@pytest.fixture
+def project(tmp_path: Path):
+    assert CLI.is_file(), f"build the CLI first: {CLI}"
+    root = tmp_path / "shop"
+    root.mkdir()
+    shutil.copy(HERE / "fixtures" / "shop" / "main.py", root / "main.py")
+    (root / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
+    config = tmp_path / "config"
+    env = {key: value for key, value in os.environ.items() if not key.startswith("REPROIT_")}
+    # The CLI keeps the private keys in the user config folder.
+    env.update(HOME=str(config), XDG_CONFIG_HOME=str(config), APPDATA=str(config))
+    env.update(REPROIT_REDACT_KEY=os.urandom(32).hex(), REPROIT_JOURNAL_KEY=os.urandom(32).hex())
+    made = Project(root, env)
+    made.cli("init", "--yes", "--dir", str(root))
+    yield made
+    for app in made.apps:
+        if app.process.poll() is None:
+            app.process.kill()
+            app.process.wait(timeout=WAIT_S)

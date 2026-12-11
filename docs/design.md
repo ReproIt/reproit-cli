@@ -87,6 +87,7 @@ received at its boundary, plus the expected outcome.
 |---|---|---|
 | Rust | Axum and other `tower` servers | `sqlx` Postgres, `redis`, `reqwest` |
 | TypeScript (Node.js 22.18 and later) | Express 5, Fastify | `pg` (also under Prisma driver adapters, Drizzle, Knex), `redis`, `ioredis`, `undici` and `fetch`, `http`, `https` |
+| Python (3.10 and later) | FastAPI, Starlette, other ASGI apps on uvicorn | none yet: drivers come in phase 2 (see "Python SDK") |
 
 `compat.json` is the one list of supported libraries and their tested
 versions. The README table is made from it.
@@ -103,6 +104,7 @@ Out of scope:
 
 - WebSockets and server-sent events. Their captures are `unsupported`.
 - Native addons and worker threads in Node.js.
+- The order of calls across threads in Python (see "Python SDK").
 - Thread races in Rust. A mismatch is reported as `diverged`.
 - Serverless functions (AWS Lambda, Vercel functions). They freeze or stop
   the process after the response, so uploads and the journal are not
@@ -190,6 +192,7 @@ build cannot load the memory of an old build.
 | Engine | `reproit-engine` | Capture buffer, journal, redaction, sealing, sinks, matching, replay serving, timers, compare, seeding rules, minimize |
 | Rust SDK | `reproit` | Hooks and the `tower` layer |
 | TypeScript SDK | `@reproit/sdk` | Patches and middleware. Uses the engine through N-API |
+| Python SDK | `reproit-sdk` (import `reproit`) | Hooks, ASGI middleware, and the runner. Uses the engine through PyO3 |
 | CLI | `reproit-cli` (binary `reproit`) | The commands, app start, sandbox, seeded servers |
 
 The engine is the one implementation of every rule. The SDKs only hook calls
@@ -437,6 +440,185 @@ Journal records (decision 232):
   has no signal path and drains once per turn.
 - When the runtime does not allow external memory, the SDK sends each
   record in its own addon call.
+
+### Python SDK
+
+The Python SDK (decisions 364 to 373) is a thin layer over the engine, as
+the Node.js SDK is. The engine keeps every rule: the journal, redaction,
+sampling, sealing, the sink, the replay channel, and seeded replay. The
+Python part has the hooks, the ASGI middleware, and the shape of each
+library result in replay.
+
+**Package.** One distribution, `reproit-sdk`, with the import name
+`reproit`. `sdk-py/` holds the PyO3 crate `reproit-python` (the module
+`reproit._engine`) and the Python package in `sdk-py/python/reproit/`.
+maturin builds it, and uv runs every build and test. The crate uses the
+stable ABI (`abi3-py310`), so one wheel for each platform serves Python 3.10
+and later. The CLI comes from npm, as for a Rust app.
+
+**Start.** `python -m reproit.serve MODULE:APP [uvicorn options]` is the
+start command in production and in `[app] start`. It imports
+`reproit.register` before the app, loads the app, and adds the middleware
+when the app has none. In record and off mode uvicorn serves it with the
+given options. In replay mode nothing listens. An app that starts its own
+server imports `reproit.register` first and adds
+`reproit.asgi.Middleware`. The runner does not support uvicorn workers or
+reload, because each worker is its own process with its own journal.
+Gunicorn waits for phase 3. `reproit init` finds the one top-level
+`APP = FastAPI(...)` or `Starlette(...)` and writes the start command. The
+CLI runs in the environment of the app (`uv run reproit <id>`), so the
+`python` of the start command finds the SDK.
+
+**Register.** `import reproit.register` chooses the mode, opens the startup
+operation, and installs the hooks: the clock and timers, randomness, logs,
+the driver adapters, and the environment, which is last because the other
+hooks read it as they install. An engine that does not load gives a warning
+and capture off, or exit 78 under `[capture] required` (decision 267).
+Replay fails closed with exit 70. Importing `reproit` alone starts nothing.
+
+**ASGI hook.** `reproit.asgi.Middleware` turns each HTTP request into an
+`http` operation.
+
+- The route is the template of the Starlette route that takes the request,
+  found with `route.matches(scope)` before the app runs: `GET
+  /todos/{todo_id}`. A request that no route takes keeps its path.
+- The begin record comes before the body, so a kill while the body arrives
+  still finds the request (decision 327). The body is read up to 256 KiB,
+  then given to the app.
+- uvicorn's own `receive` and `send` are server work, not app calls.
+- The end of the lifespan startup ends the startup operation. A server that
+  runs no lifespan ends it at the first request. The lifespan shutdown
+  drains the uploads for at most 5 s.
+- An exception from the app is the error of the operation, at the
+  innermost frame of the app. A 5xx with no exception is `http_5xx`. A
+  dropped request is cancelled (decision 283).
+- `text/event-stream` responses and WebSockets pass through. Their captures
+  are `unsupported`, as in the other SDKs.
+
+**asyncio and completion order.** One event loop runs the app, and replay
+gives each awaited call its result in the recorded order.
+
+- Each effect has a position in its operation. In replay
+  `reproit.serve` runs the loop `ReplayLoop`, a `SelectorEventLoop`. A
+  replayed result waits in a heap by its position. The loop releases the
+  next one only when no other callback is ready. So a `gather` of three
+  timers or three queries completes in the order of the recording, also
+  when replay answers all of them at once.
+- The loop itself keeps the real clock: `asyncio.base_events.time` is
+  bound to the real `time.monotonic`. The app's clock is the hooked one.
+- **Not supported:** the order of threads. A sync handler that FastAPI runs
+  in its thread pool, `asyncio.to_thread`, and `run_in_executor` keep their
+  results, but replay does not order calls across threads. A mismatch is
+  `diverged`. `asyncio.wait_for` and other real-time timeouts are not
+  virtual. Trio and the anyio Trio backend are not supported.
+
+**Time and randomness.**
+
+- Clock: `time.time`, `time_ns`, `monotonic`, `monotonic_ns`,
+  `perf_counter`, `perf_counter_ns`, and `datetime.now`, `utcnow`, and
+  `date.today`. The types `datetime.datetime` and `datetime.date` stay the
+  same. The engine gives the C method entries of `now` and `utcnow` a
+  function that calls the Python hook (`sdk-py/src/clock.rs`), and
+  `date.today` reads the hooked `time.time`.
+- Timers: `asyncio.sleep` is a `timer` effect, released by its position in
+  replay. `time.sleep` is a timer too.
+- Randomness: `os.urandom`, which `uuid.uuid4` and `secrets` use, and the
+  functions of `random`. The hooked `random.Random` takes its bits from the
+  real generator in record mode, so `random.seed` still works. A
+  `random.Random` that the app makes is not hooked (see "Known limits").
+
+**Environment.** `os.environ` reads in an operation are `env` effects. A
+read from the standard library or uvicorn is runtime work and is not
+recorded.
+
+**Driver hook point.** Each library is one module in
+`sdk-py/python/reproit/drivers/`, found by its file, so a new adapter edits
+no shared file. A module defines `LIBRARIES` (the import names) and
+`install(module)`. The SDK runs `install` when the app first imports the
+library, or at once when it is loaded, as driver work, and loads no library
+that the app has not loaded (decision 357). A hook that does not install
+gives one warning and marks every capture `incomplete`. The adapter wraps
+each library call in `reproit.hook.effect` (async) or `effect_sync`:
+
+```python
+from reproit import hook
+
+LIBRARIES = ("asyncpg",)
+
+def install(asyncpg):
+    real = asyncpg.Connection.fetch
+
+    async def fetch(self, query, *args, timeout=None):
+        return await hook.effect(
+            lambda: {"kind": "database", "call": {"sql": query, "params": list(args)}},
+            lambda: _live(real(self, query, *args, timeout=timeout)),
+            _records_from,
+            error_of=_error_json,
+            error_from=_error_from,
+        )
+
+    asyncpg.Connection.fetch = fetch
+```
+
+`live` gives the pair (the recorded value, the value for the app).
+`from_recorded` and `error_from` make the library's own result and
+exception in replay. The hook does the rest: the pending ticket of a call
+that waits (decision 240), quiet driver work, the replay lookup, the
+completion order, `diverged`, and seeded replay through `reproit._seeded`.
+`hook.driver_work()` marks a pool's own work (decision 251). Seeded replay
+uses `hook.seeded_address(system)` for the bridge address.
+
+**Outbound HTTP.** httpx is the first client, in phase 2, as a driver
+adapter. Until then an outbound call is not recorded, and a capture that
+needs one diverges in replay.
+
+**Masking.** The engine masks each capture with the default rules and
+`[redact]`, as for every SDK. The `logging` hook masks each record before a
+handler formats it: the message with its arguments, and the exception text
+(decision 257). An error-level record from the app's own code in an
+operation is a failure (`error_log`). `[capture] error_logs = false` turns
+this off.
+
+**Journal and crash capture.** The engine writes the journal, so a kill
+(`SIGKILL`, the OOM killer) leaves every unfinished operation, and the next
+start makes its crash capture. An exception that ends the process goes
+through `sys.excepthook` or `threading.excepthook`, which write its error
+identity as a fatal record of its operation before the exit. A thread
+belongs to the operation that started it, because its hook runs outside
+the context of its work. The Python SDK has no signal handler of its own,
+so a fatal signal (`SIGSEGV`) is a kill for the journal. A crash in the
+startup operation gives no capture, as in the other SDKs: the journal has
+no finished startup to replay. A clean exit deletes a journal with nothing
+unfinished.
+
+**Fail open.** Every engine call in record mode goes through one guard: a
+fault or a panic of the engine (`REPROIT_FAULT=begin`, `effect`, `end`,
+`sink`) never changes a response, and the call goes on live.
+
+**Replay channel.** The CLI starts `[app] start` with `REPROIT_MODE=replay`
+and the socket of the one replay channel (decision 355). `reproit.serve`
+runs the lifespan startup, connects the control channel, and runs each
+operation that the CLI sends as its own task, in a copy of the startup
+context. The middleware reports the outcome. A fault of the runner ends the
+process with code 70.
+
+**Seeded replay.** `reproit._seeded` reads the held and served statements
+(decision 253) and runs a seeded call live, against the seeded server of
+the CLI, through the same `hook.effect`. The phase 2 drivers use it.
+
+**Size.** `scripts/size.mjs` counts the Python SDK as the Rust crate in
+`sdk-py/src` and the Python package without `drivers/`, against the SDK
+budget of 4,000 lines. Each file in `drivers/` is an adapter, with 1,000
+lines.
+
+**Flask and Django** come later. They are WSGI and run each request in a
+thread. Replay cannot order calls across threads, so their captures replay
+only the calls of one request in order. Overlapping requests that share
+state can diverge. The design states this limit before their adapters.
+
+**Platform wheels.** One abi3 wheel for each of Linux x86_64 and arm64
+(manylinux), macOS arm64, and Windows x86_64, built with `uvx maturin
+build --release`. Trials install them from a local registry.
 
 ### Driver adapters
 
@@ -2644,29 +2826,36 @@ All limits are explicit and tested at the boundary.
   `host.docker.internal`.
 - A signal sent to a PID 1 process that has no handler is ignored.
 
+### Python
+
+- Calls across threads are not ordered in replay (decision 366).
+- `asyncio.wait_for` and other real-time timeouts are not virtual.
+- A `random.Random` that the app makes is not hooked. Its values change in
+  replay.
+- `time.sleep` in replay with no recorded timer is `diverged`.
+- No driver is hooked yet, and outbound HTTP is not recorded (decision
+  373).
+- uvicorn workers, reload, and Gunicorn are not supported.
+- Replay of a Python app is not tested on Windows yet. The AppContainer
+  grants the project folder, and a uv virtual environment runs a base
+  interpreter outside it. Phase 3 grants the interpreter and tests it.
+
 ## Market order
 
-The order of languages and frameworks (decision 345):
+The order of languages and frameworks (decisions 345 and 371):
 
-1. **TypeScript first.** Its gaps close before any new language, in this
-   order: Express 4, the default Prisma client (not only
-   `@prisma/adapter-pg`), NestJS on Express and on Fastify (tests and a doc
-   page), Mongoose, axios, and Hono. Each one gets `compat.json` entries,
-   real round-trip and seeded tests, and stays inside the adapter budget.
-2. **Python next, FastAPI first,** after the first TypeScript users. Only
-   the design note below exists now.
+1. **Python with FastAPI now.** Phase 1 is the SDK core, FastAPI and
+   Starlette, and the six commands (see "Python SDK"). Phase 2 adds
+   asyncpg, psycopg with SQLAlchemy, redis-py, httpx, and PyMongo. Phase 3
+   adds Flask and Django, with the thread-order limit, and the platform
+   wheels in a registry. Each library gets `compat.json` entries, real
+   round-trip and seeded tests, and stays inside the adapter budget.
+2. **The TypeScript gaps after Python,** in this order: Express 4, the
+   default Prisma client (not only `@prisma/adapter-pg`), NestJS on Express
+   and on Fastify (tests and a doc page), Mongoose, axios, and Hono.
 3. **Rust stays at Axum and `tower`.** It keeps working, and it gets no new
    frameworks.
 4. **.NET and Spring are later** (see "Backlog").
-
-### Python SDK (design note)
-
-The Python SDK is a thin layer over the Rust engine through PyO3, as the
-Node.js SDK uses the engine through N-API. The engine keeps the journal,
-redaction, sampling, sealing, the sink, and the replay channel. The Python
-part has only the hooks of the framework and the drivers, and the shape of
-each library result in replay. FastAPI (ASGI) is the first server. No code
-exists yet.
 
 ## Cloud and business model
 
@@ -2802,7 +2991,14 @@ sdk-ts/
   src/           register, engine (N-API), mode, buffer, journal, serve,
                  drift, platform, launch, middleware/, hooks/
   native/        the N-API crate
-examples/        todo-axum, todo-express (acceptance tests), quickstart
+sdk-py/
+  src/           the PyO3 crate (reproit._engine): lib, record, replay
+  python/reproit/ register, serve (the runner), asgi, hook (the driver
+                 hook point), _mode, _order (completion order), _seeded,
+                 hooks/ (clock, rand, env, log), drivers/ (one file each)
+  tests/         pytest with the FastAPI fixture app and the real CLI
+examples/        todo-axum, todo-express (acceptance tests), todo-fastapi,
+                 quickstart
 ```
 
 Rules:
@@ -2836,7 +3032,8 @@ Rules:
   pass runs at release, and it keeps behavior and does not narrow masking.
   Default masking is core privacy
   and is not cut to fit the ceiling. Each SDK stays at or under 4,000 lines without its
-  driver adapters.
+  driver adapters. The Python SDK counts `sdk-py/src` and the package
+  without `drivers/`, and each file in `drivers/` is an adapter.
 - A driver adapter turns the wire values or the calls of one driver into
   `Call::Database` or `Call::Cache` records, and their seed parts. It is
   its own module or crate, at most 1,000 lines. A wire module holds the

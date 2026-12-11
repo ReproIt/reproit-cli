@@ -139,6 +139,18 @@ Prisma must use the `pg` driver adapter (`@prisma/adapter-pg`). When a hooked
 library changes so that the SDK cannot patch it, the app runs unchanged, the
 SDK logs one warning, and the captures are marked `incomplete`.
 
+**Python (FastAPI, Starlette).** Add the SDK with `uv add reproit-sdk`, and
+start the app through the SDK runner. It takes the uvicorn options:
+
+```sh
+python -m reproit.serve main:app --host 0.0.0.0 --port 8000
+```
+
+`init` finds the app and writes this command as `[app] start`. Run the CLI
+in the environment of the app (`uv run reproit <id>`), so that replay finds
+the SDK. Phase 1 hooks no database driver or HTTP client yet. See
+`examples/todo-fastapi`.
+
 **Rust.** Every call that leaves the process goes through a `reproit`
 wrapper with the same name as the raw crate. `init` adds the dependency,
 `build.rs`, `clippy.toml`, and `reproit::init!()`, and changes each call that
@@ -202,6 +214,9 @@ CI tests each library at these versions. `reproit init` warns outside them.
 | Node.js | `pino` | 9.0.0 | 10.4.0 |
 | Node.js | `redis` | 5.0.0 | 6.4.0 |
 | Node.js | `winston` | 3.10.0 | 3.19.0 |
+| Python | `fastapi` | 0.115.0 | 0.167.0 |
+| Python | `starlette` | 0.40.0 | 1.10.0 |
+| Python | `uvicorn` | 0.30.0 | 0.56.0 |
 | Rust | `argon2` | 0.5.3 | 0.5.3 |
 | Rust | `axum` | 0.8.9 | 0.8.9 |
 | Rust | `chrono` | 0.4.45 | 0.4.45 |

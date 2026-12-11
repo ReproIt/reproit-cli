@@ -1,5 +1,5 @@
 //! One file per command. `keep` uses `minimize`, `port`, `fresh`, and
-//! `review`. `init` uses `coverage`, `file_reads`, and `rust_edits`.
+//! `review`. `init` uses `coverage`, `file_reads`, `python`, and `rust_edits`.
 
 use crate::stdout::outln;
 use std::process::ExitCode;
@@ -14,6 +14,7 @@ pub mod keep;
 pub mod mcp;
 pub mod minimize;
 pub mod port;
+pub mod python;
 pub mod remove;
 pub mod replay;
 pub mod retention;
