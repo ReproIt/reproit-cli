@@ -11259,3 +11259,142 @@ for each.
       hook skips it. A resolve by the app still hooks its copy.
     - The late-driver test is the regression test. It covers the defect only
       on Node.js 26 or later, so the macOS suite must run on Node.js 26.
+
+364. **The Python SDK is a thin layer over the engine through PyO3.** The
+    owner asked for Python on the model of the Node.js SDK over N-API.
+    - **Package.** One distribution, `reproit-sdk`, with the import name
+      `reproit`. The crate `reproit-python` in `sdk-py/` builds the module
+      `reproit._engine`. maturin builds the wheel, and uv runs every build
+      and test. The PyPI name is not reserved yet: the owner must claim it
+      before a public release.
+    - **One wheel for each platform.** The crate uses the stable ABI
+      (`abi3-py310`), so one wheel serves Python 3.10 and later. Linux
+      x86_64 and arm64, macOS arm64, and Windows x86_64.
+    - **No engine change.** The module calls the same `Recorder`,
+      `ReplayClient`, and `ControlClient` as the addon. The engine is the one
+      implementation of every rule.
+    - Every record call goes through one guard that catches a panic, so a
+      fault of the engine never reaches the app (fail open).
+
+365. **A Python app starts through the SDK runner.** `python -m
+    reproit.serve MODULE:APP [uvicorn options]` is the start command in
+    production and in `[app] start`.
+    - **Why.** The SDK must install its hooks before the app imports its
+      libraries, and replay must run each operation in the app's process
+      with nothing listening. A runner does both with no edit of the app's
+      source. `reproit init` only finds the one top-level `FastAPI(...)` or
+      `Starlette(...)` and writes the command (`crates/cli/src/commands/
+      python.rs`, 97 lines). The Python support adds 161 lines to the core
+      (26,745 to 26,906 of 27,000).
+    - **Manual setup** is still possible: `import reproit.register` first,
+      and `reproit.asgi.Middleware` on the app.
+    - **The CLI runs in the app's environment** (`uv run reproit <id>`), so
+      the `python` of the start command finds the SDK. Replay keeps `PATH`.
+    - uvicorn workers and reload are not supported: each worker is its own
+      process with its own journal.
+    - `init --check` reads `uv.lock` and the `[project] dependencies` of
+      `pyproject.toml`, with names in their normal form (PEP 503).
+
+366. **Replay orders asyncio completions by their recorded position.** In
+    record mode the event loop decides which awaited call ends first. In
+    replay every result is ready at once, so a `gather` would finish in
+    another order.
+    - **The rule.** `reproit.serve` runs the replay on `ReplayLoop`, a
+      `SelectorEventLoop`. Each replayed result waits in a heap by its
+      position, and the loop releases the next one only when no other
+      callback is ready. Then the app sees the recorded order.
+    - **The loop keeps the real clock.** `asyncio.base_events.time` is bound
+      to the real `time.monotonic`, so the hooked clock of the app never
+      schedules the loop.
+    - **Not supported:** the order of calls across threads (the thread pool
+      of sync FastAPI handlers, `to_thread`, `run_in_executor`). A mismatch
+      is `diverged`. Real-time timeouts such as `asyncio.wait_for` are not
+      virtual. Trio is not supported.
+    - **Test.** `GET /race` of the fixture app gathers three timers. It
+      answers `["fast", "mid", "slow"]` in record mode and gives `same` in
+      replay.
+
+367. **The clock and randomness hooks keep the types of the standard
+    library.**
+    - **The datetime types stay the same.** `datetime.now` and `utcnow`
+      read the system clock in C, and the type is immutable. The first
+      design replaced `datetime.datetime` and `datetime.date` with
+      subclasses that have a metaclass for `isinstance`. The first test run
+      showed that this breaks a library that subclasses `date` with its own
+      metaclass: pydantic v1 (`pydantic.v1.types.ConstrainedDate`), which
+      FastAPI imports, failed with "metaclass conflict". A subclass with no
+      metaclass breaks `isinstance` for real values instead.
+    - **So the engine swaps two C method entries.** `sdk-py/src/clock.rs`
+      gives the `PyMethodDef` of `now` and `utcnow` a function that calls
+      the Python hook, as the `time-machine` library does. It checks the
+      object type, the name, and the flags of each entry first. A runtime
+      with another layout keeps the live methods, with one warning, and
+      its captures are `incomplete`. `date.today` and `datetime.today`
+      read `time.time`, which the Python hook replaces.
+    - The hooked `random.Random` takes its bits through a `random` effect.
+      In record mode they come from the real generator, so `random.seed`
+      still gives the same sequence.
+    - A read of `os.environ` from the standard library or uvicorn is runtime
+      work, not an `env` effect. The hook looks at the first frame outside
+      the SDK.
+
+368. **A Python driver adapter is one file in `reproit/drivers/`.**
+    - **The interface.** A module defines `LIBRARIES` and `install(module)`.
+      The SDK finds it by its file and runs `install` when the app first
+      imports the library, as driver work (decisions 251 and 357). So phase
+      2 adds a driver with no edit of a shared file, and parallel work does
+      not conflict.
+    - **The hook point** is `reproit.hook.effect` (async) and `effect_sync`:
+      the call, the live call, and the conversion from the recorded value.
+      The hook does pending tickets, quiet driver work, the replay lookup,
+      the completion order, `diverged`, and seeded replay.
+    - **The size check** counts each file in `drivers/` as an adapter with
+      1,000 lines. The rest of the Python SDK counts against the SDK budget
+      of 4,000 lines.
+
+369. **An exception that ends a Python process is the error of its crash
+    capture.** `sys.excepthook` and `threading.excepthook` write the error
+    identity as a fatal record of its operation before the exit. A kill
+    gives the crash capture from the journal, as in the other SDKs.
+    - **A thread keeps the operation that started it.** The first test run
+      showed that `threading.excepthook` runs outside the context of the
+      thread's work, so the operation was lost and the capture had only
+      `crashed:unknown`. `Thread.start` now stores the operation of the
+      caller on the thread.
+    - **A crash at startup gives no capture.** The journal recovery needs a
+      finished startup operation, for every SDK. uvicorn catches each
+      exception of a request, so in an ASGI app an exception ends the
+      process from a thread or from startup.
+    - **Tests.** `test_crash.py`: a worker thread of `POST /reindex` raises,
+      and the app's own thread hook ends the process. The next start makes
+      a capture whose error holds `RuntimeError`. A request that waits in
+      `asyncio.sleep` when the process gets `SIGKILL` gives a crash capture
+      that replays as `still_fails`.
+
+370. **The Python app log is masked in the `logging` hook.** The hook masks
+    each record before a handler formats it: the message with its
+    arguments, and the exception text (decision 257). An error-level record
+    from the app's own code is an `error_log` failure. A library that logs
+    an error it handles does not count. The masks and the settings are the
+    engine's, so no product rule changes.
+
+371. **Python comes before the TypeScript gaps.** The owner changed the
+    market order of decision 345. Python with FastAPI is now the next work,
+    and the TypeScript gaps (Express 4, the default Prisma client, NestJS,
+    Mongoose, axios, Hono) come after it.
+    - **Phases.** Phase 1: the SDK core, FastAPI and Starlette, the six
+      commands, and the tests. Phase 2: asyncpg, psycopg with SQLAlchemy,
+      redis-py, httpx, and PyMongo, each with `compat.json` entries, round
+      trip and seeded tests. Phase 3: Flask and Django, and the platform
+      wheels in a registry.
+
+372. **Flask and Django wait for a stated thread-order limit.** They are
+    WSGI apps that run each request in a thread. Replay orders calls inside
+    one operation, but not across threads. So overlapping requests that
+    share state can diverge in replay. Their phase states this limit in
+    "Known limits" before their adapters.
+
+373. **Outbound HTTP waits for the httpx adapter.** httpx is a driver
+    adapter of phase 2, not part of the core. In phase 1 an outbound call
+    is not recorded, and a capture that needs one diverges in replay.
+    `compat.json` lists httpx under `unhooked_io` until then.
