@@ -134,7 +134,8 @@ The replay command is the capture ID itself (decision 344). There is no
 `fix` command and no alias. A capture ID is `f-` or `s-`, then the capture
 time in milliseconds and more digits and hex characters. Every ID starts
 with one letter, a dash, and a digit, and no command name holds a dash, so
-an ID never equals a command name. A first word that is a command name
+an ID never equals a command name. A system capsule ID (`y-`, see "System
+capsules") has the same form, so it needs no seventh command. A first word that is a command name
 runs that command. Any other first word must be an ID, a unique ID prefix,
 or an error identity, else the CLI stops with exit code 2 and lists the
 commands, as for `reproit fxi`. A replay flag before a command name, as in
@@ -1457,6 +1458,205 @@ platform gives an identity.
 - Layout: `captures/<id>`, `subjects/<subject>/<id>`, and `check/` for the
   `init` test object.
 
+## System capsules
+
+This is a design (decisions 380 to 386). Only the summary ring is written,
+and it is not merged (see "Summary ring"). A system capsule is the first
+step toward distributed capture across services (decision 363, "Why Repro
+It exists"). It does not capture DNS, network partitions, or the network
+between services. It shows their effects on the services that it
+captures, and nothing in the product claims more.
+
+Heuristic, version 1: when a service makes a failure capture, the related
+services also collect the past `window_s` seconds, and the CLI bundles them
+into one system capsule.
+
+### Trigger
+
+- The failing service writes one trigger object to the team's sink after
+  it queues the failure capture. The trigger holds:
+  - the trace ID of the failing operation (W3C `traceparent`),
+  - the failure group (the digest of the error identity key),
+  - the window: its end is the end of the failing operation, its length is
+    `window_s`,
+  - the services in the trace that this service knows,
+  - the capture ID of the failure, and the service name and revision.
+- The trigger is not sealed, because each related service must read it, and
+  an app has no private key. So it holds only IDs, digests, times, and
+  service names. It holds no message, route, or value from a request.
+- **Dedupe.** At most one system capsule per failure group per 10 minutes.
+  The key is `system/triggers/<group>/<start of the 10-minute period>`. The
+  service writes it only when no object has the key (S3 `If-None-Match: *`,
+  GCS `ifGenerationMatch=0`, Azure `If-None-Match: *`, `create_new` for
+  `dir`). The first writer wins, and the others write nothing. It also reads
+  the key of the period before. When that trigger is less than 10 minutes
+  old, it writes nothing. The system ID is the time of the trigger, as
+  `y-<ms>-<hex>`.
+- Hosted Cloud can push triggers later, in place of the poll.
+
+### Related services
+
+A service is named by `[system] service` in `reproit.toml`. The default is
+the package name (`package.json` `name`, or the crate name).
+
+1. **The trace tree.** Each SDK reads the W3C `traceparent` header of each
+   inbound request and keeps the trace ID and the parent span ID in the
+   operation. Today no SDK reads it: the Rust and Node.js SDKs read only
+   `x-request-id`. Version 1 only reads the header. It never adds one to an
+   outbound call, because the headers of a call are part of its recorded
+   shape.
+2. **The service map.** Each service learns the edges of the traces that it
+   sees: the caller service from the inbound `traceparent`, and the called
+   host of each outbound call that carries one. It keeps at most 256 edges,
+   and writes them to `system/map/<service>` at most once an hour.
+3. **The list.** `[system] services` in `reproit.toml` names more services.
+
+The trigger names the services of 1. A service also collects when 2 or 3
+links it to a service of the trigger.
+
+### Window
+
+- `[system] window_s`, default 120, from 10 to 900. The journal limits it:
+  the operations in the window are only those that the journal still holds
+  (about 4 minutes at the default size and 100 operations per second). The
+  part of the window that the journal does not hold has summaries only, and
+  the manifest says so.
+- The summary ring (below) holds 15 minutes, so the shape of an influx
+  stays when the journal rolls over.
+
+### Summary ring
+
+The engine keeps one summary for each second of the last 15 minutes
+(decision 381). Both SDKs and the later Python SDK feed the same engine
+code.
+
+- **Each second holds:**
+  - the requests and failures (a 5xx or a failure) and the largest latency
+    of each route, for at most 16 routes in a second. More go to `other`.
+    The ring keeps at most 1,024 route names, cut at 128 bytes. A new name
+    after that goes to `other`.
+  - a latency histogram of 104 buckets: exact below 4 us, then 4 buckets
+    for each power of two, up to about 67 s. A percentile is the top of its
+    bucket, at most 25% above the true value. Seconds merge by sum.
+  - the summed latency. Over one second it is the mean number of requests
+    in flight (Little's law). This is the queue depth of the service.
+  - the peak pool use (in use, size, waiting), when a driver hook knows it.
+  - the CPU time of the process in the second, and its resident memory.
+- **Feed API** (`reproit_engine::summary::Summaries`, from
+  `Recorder::summaries()`):
+  - `request(route, failed, latency_us)`: each SDK calls it at the end of
+    each inbound request, sampled or not. The route is the operation name.
+  - `pool(Pool { in_use, max, waiting })`: a driver hook calls it when it
+    sees its pool.
+  - `sample()`: the disk thread calls it once a second. It reads the CPU
+    time and the resident memory of the process (`getrusage` and
+    `/proc/self/statm` on Linux, `proc_pidinfo` on macOS,
+    `GetProcessTimes` and `GetProcessMemoryInfo` on Windows).
+  - `seconds()`: the seconds of the last 15 minutes, oldest first, for the
+    flush and for tests.
+  - The Node.js SDK reaches `request` and `pool` through two N-API
+    functions. The Python SDK reaches them through PyO3 in the same way.
+- **Memory bound:** 0.85 MiB per process: 900 slots of 784 bytes with full
+  route lists (705,600 bytes), and 1,024 names of 128 bytes with their table
+  entries (182,272 bytes). A test fills every slot and every name and
+  checks it.
+- **No persistence.** The ring stays in memory, and a crash loses it
+  (decision 382). The services that collect for a trigger are alive. Only
+  the ring of a service that crashed is lost, and its crash capture still
+  comes from the journal.
+- **Overhead:** one mutex and one hash lookup in the engine per request.
+  The Node.js SDK adds one N-API call per request. It must stay inside the
+  Node.js CPU gate.
+
+### Collection
+
+- Each process polls `system/triggers/` every 10 s with one LIST call that
+  starts after the last key it saw. A process reads a trigger when the
+  trigger names its service, or when its map or `[system] services` links
+  it to a service of the trigger.
+- On a trigger, the process seals and uploads one part, in this order:
+  1. every operation in the journal that holds the trace ID,
+  2. a sample of the other operations in the window, evenly spread in
+     time,
+  3. all summaries of the ring,
+  4. its service name, revision, SDK version, and the SHA-256 of its
+     `reproit.toml` text (the config hash).
+- **Size.** A part is at most 16 MiB. Linked operations go first. When
+  they fill the part, the sample is left out and the manifest says so.
+- **Never more load on a failing system.** The flush runs on its own
+  thread at the lowest OS priority. It uses at most 50 ms of CPU in each
+  second and uploads at most 1 MiB per second. It waits while memory
+  pressure is on, while the upload queue holds failure captures, or while
+  the sink fails. A part that is not done 10 minutes after its trigger is
+  dropped and counted.
+- The part goes to `system/<system id>/<service>/<pid>`, sealed to
+  `[sink] public_key`, as every capture.
+
+### Bundle
+
+- `reproit <system id>` builds the manifest from the trigger and the parts.
+  The manifest holds the services, their revisions and config hashes, the
+  window, the trace tree, and one timeline for each process.
+- **Clock skew.** Each part gives its times on its own wall clock. A trace
+  edge gives a limit: a child cannot start before its parent call starts,
+  and it cannot end after the parent call ends. The CLI takes, for each
+  process, the offset in the middle of the interval that all its edges
+  allow, and records half of that interval as the error bound. A process
+  with no edge keeps its own clock, and the manifest says that its bound is
+  unknown. Edges that allow no offset are named in the output.
+- **Format.** A system capsule has its own `format`, from 1, with the read
+  rule of a capture (decision 223). Each operation in it keeps the capture
+  format (format 2 today). The general model reads it as one stream of
+  entry events for each process (decision 361).
+
+### The `reproit <system id>` command
+
+There is no seventh command (decision 385). A system ID is `y-`, then
+digits and hex characters, so it has the ID form of "Commands" and never
+equals a command name.
+
+- `reproit <system id>` prints the cross-service timeline and the causal
+  chain of the trace tree.
+- It walks back from the failure along the chain. It compares each link
+  (one service and route) with its baseline: the same route in the seconds
+  of the ring before the window. It names the first link in time that left
+  normal behavior: its p99 latency, its failure rate, or its pool waits.
+- Each operation in the bundle has a capture ID and replays with
+  `reproit <id>`. The output prints that command for each link.
+- `reproit bugs --systems` lists system capsules. `reproit remove <system
+  id>` deletes the trigger, the parts, and their subject index entries.
+  `keep` takes only a capture ID. `reproit mcp` serves the same actions.
+
+### Privacy
+
+Every part has the masking and sealing of every capture (see "Privacy").
+The route names in the summaries are masked as request paths. The trigger
+holds only the fields above. Each part indexes its subjects, so `remove
+--subject` deletes it.
+
+### Open questions
+
+These are not decisions.
+
+1. Should an SDK add `traceparent` to outbound calls when the app has no
+   tracing? It would change the recorded shape of each call.
+2. Should the trigger dedupe across two periods with one rule that has no
+   race between two writers at the period border?
+3. Must each replica poll, or can one process per host or per service hold
+   a lease? Each LIST costs, and 10 s is 8,640 calls per process per day.
+4. What is "normal behavior" for a link: which latency and failure rate
+   thresholds, and how many seconds of baseline?
+5. Should the ring keep per-route latency histograms? Today it keeps only
+   the largest latency per route and one histogram for the process.
+6. Express names a route only at the end of a request, so an unsampled
+   Express request may carry its raw path. Should the ring turn digit
+   segments into `*`, as the success path does?
+7. Should a crashed process keep its ring, through a sealed record in the
+   journal or a small file of its own?
+8. Should queue depth also count a message broker queue, for job workers?
+9. Who writes the service map in hosted Cloud, and how long is it kept?
+10. Can the core size limit hold the ring (decision 386)?
+
 ## Storage and retention
 
 - Raw captures stay in the sink, or in `.reproit/captures/` (ignored by git)
@@ -1508,6 +1708,7 @@ Other keys:
 | `[compare]` | `ignore` |
 | `[check]` | `block` |
 | `[seeded]` | `migrate`, `postgres`, `redis`, `mongodb` |
+| `[system]` | `service`, `services`, `window_s` (design only, see "System capsules") |
 
 For Node.js, `init` reads the start command from `package.json`
 (`scripts.start`, then `main`). It never guesses a path.
@@ -2554,6 +2755,7 @@ All limits are explicit and tested at the boundary.
 | Route boost after a failure that was not sampled | 10 minutes, 64 routes |
 | Journal per process | 256 MiB default, 16 MiB to 16 GiB, at most 1/8 of the cgroup limit, at least 16 MiB |
 | Journals read at start | 64 |
+| Summary ring (design, see "System capsules") | 900 seconds, 16 routes per second, 1,024 route names, 0.85 MiB |
 | Captures uploaded from one journal | 16 |
 | Known secrets per journal (`JOURNAL_SECRETS`) | 4,096 |
 | Disk spool per directory | 64 MiB |
@@ -2917,7 +3119,10 @@ sink.
   against every change: code, config, feature flags, and content or data
   files.
 - **Limit.** Outages that come from the interaction between machines need
-  distributed capture across services. That is a later direction.
+  distributed capture across services. That is a later direction. Its
+  first step is the system capsule (see "System capsules"): when a service
+  makes a failure capture, the related services collect the past window,
+  and the CLI bundles them. Hosted Cloud can push its triggers later.
 
 ### Proof for review comments
 
