@@ -10876,6 +10876,17 @@ for each.
       4, 174 s at 8, and 164 s at the default. On the test VM, with strix at
       a load of 10 to 14 from other work, it took 1,259 s at 4, 1,035 s at
       8, and 939 s at the default. `npm test` runs 8 at once everywhere.
+    - **Result at this decision's last commit.** All tests pass on each
+      system. Linux (the DGX, load 2 to 5): 245.7 s, Rust 76.8 s and Node
+      168.9 s. macOS (20 cores, Docker Desktop with 8 GB, load 19 to 43 from
+      other work): 291.0 s, Rust 98.0 s and Node 193.0 s, 1.18 times Linux.
+      Windows (the 16-vCPU test VM, with strix at a load of 7 to 13 from
+      other work): 831.5 s, Rust 259.1 s (130.3 s local, 128.8 s remote)
+      and Node 572.4 s, 3.38 times Linux. Before this decision, under the
+      same kind of load, Windows took 1,732 s. The Windows goal of 1.5
+      times is not met: a replay costs about 3.5 times its Linux time on
+      the VM (Node.js start and the SDK load, above), and the VM shares its
+      host with other work.
     - **Docker that does not answer is not missing Docker.** When `docker`
       is installed but `docker version` fails, as with a stopped Docker
       Desktop, the error says that it was found but did not answer, with
