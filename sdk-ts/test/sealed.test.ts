@@ -3,7 +3,7 @@
 // key record mode writes and uploads nothing. Needs `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import { generateHybridIdentity } from "age-encryption";
 
 import { AGE_HEADER, identity, openSealed, readJournal, sinkKey } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { endApp, killApp, projectWithApp, tempDir } from "./project.ts";
+import { endApp, filesUnder, killApp, projectWithApp, tempDir } from "./project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
@@ -21,14 +21,6 @@ const SECRET = "sealed-fixture-secret";
 const WARNING = "reproit: [sink] public_key is not set: captures are not uploaded or written";
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-function files(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    return statSync(path).isDirectory() ? files(path) : [path];
-  });
-}
 
 interface Run {
   child: ChildProcess;
@@ -87,7 +79,7 @@ void test("a dir sink keeps sealed captures that only the private key opens", as
   let stored: string[] = [];
   try {
     for (let attempt = 0; attempt < 200 && stored.length < 3; attempt += 1) {
-      stored = files(join(dir, "sealed-store", "captures")).filter((path) => path.endsWith(".json"));
+      stored = filesUnder(join(dir, "sealed-store", "captures")).filter((path) => path.endsWith(".json"));
       await pause(50);
     }
     assert.equal(stored.length, 3, `${stored.join(" ")}: ${run.stderr()}`);
@@ -98,7 +90,7 @@ void test("a dir sink keeps sealed captures that only the private key opens", as
   // With REPROIT_REDACT_KEY the masks are stable, so the sink also gets the
   // subject index for `reproit remove --subject`: empty objects, no data.
   // The fixture has a subject only when a random value looks like one.
-  for (const path of files(join(dir, "sealed-store", "subjects"))) {
+  for (const path of filesUnder(join(dir, "sealed-store", "subjects"))) {
     assert.equal(statSync(path).size, 0, `${path} is not empty`);
   }
   const opened: string[] = [];
@@ -144,11 +136,11 @@ void test("without a public key, record mode journals but writes and uploads not
   try {
     // A capture is written or spooled within milliseconds when a key is set.
     await pause(1_000);
-    const left = [...files(join(dir, ".reproit")), ...files(join(dir, "journal", "spool"))];
+    const left = [...filesUnder(join(dir, ".reproit")), ...filesUnder(join(dir, "journal", "spool"))];
     assert.deepEqual(left, [], "nothing is written or spooled");
     // The journal of a live app is locked: it is read after the app ends.
     await endApp(run.child);
-    const journal = files(join(dir, "journal")).filter((path) => path.endsWith(".journal"))
+    const journal = filesUnder(join(dir, "journal")).filter((path) => path.endsWith(".journal"))
       .map((path) => readJournal(readFileSync(path)).join("\n")).join("");
     assert.ok(journal.includes("GET /boom") && journal.includes("GET /check"), "the requests are journaled");
   } finally {
