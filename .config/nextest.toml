@@ -18,9 +18,10 @@ containers = { max-threads = 4 }
 remote-containers = { max-threads = 8 }
 # The same tests on Docker Desktop of the test VM (`local-docker`), which has
 # 8.3 GB. Alone, 4 at once took 83 s, 6 took 69 s, and 8 took 66 s, each 3 of
-# 3 runs with no out-of-memory kill (decision 356). The default stays 4,
-# because macOS ran out of memory at high counts.
-local-containers = { max-threads = 8 }
+# 3 runs with no out-of-memory kill (decision 356). Next to the remote set, 8
+# once kept a first MySQL start over its 60 s limit, so it is 6 (decision
+# 357). The default stays 4, because macOS ran out of memory at high counts.
+local-containers = { max-threads = 6 }
 
 [[profile.default.overrides]]
 filter = """

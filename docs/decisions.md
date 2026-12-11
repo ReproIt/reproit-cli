@@ -11217,6 +11217,10 @@ for each.
       undici too.
     - **Measured** (register import, `dist`): Windows 201 ms to 93 ms (the whole start 412 ms to 315 ms),
       Linux 95 ms to 76 ms.
+    - **6 local containers on Windows.** Next to the remote set, 8 at once
+      kept a first MySQL start of `parallel_runs_on_one_server_are_isolated`
+      over its 60 s limit in 1 full suite. With 6, both sets passed together
+      2 of 2 times.
     - **Tests.** `late-driver.test.ts`: the fixture reports `jsonwebtoken`,
       `pino`, `winston`, and undici as loaded or not. None loads at start.
       The log tests hook the loaded loggers as the load hook does.
