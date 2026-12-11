@@ -62,30 +62,24 @@ fn lines(
     ]
 }
 
-/// A database for a run, as a copy of `template`: its tables and the rows
-/// that `[seeded] migrate` wrote. `gone` drops the database of the run before.
-pub(super) fn create(
-    servers: &Servers,
-    database: &str,
-    template: &str,
-    gone: Option<&str>,
-) -> Result<(), CliError> {
+/// A database for a run, as a copy of the template that `[seeded] migrate`
+/// filled, in one `mysql` call. `gone` drops the database of the run before.
+pub(super) fn create(servers: &Servers, database: &str, gone: &str) -> Result<(), CliError> {
+    let create = format!("{gone}CREATE DATABASE `{database}`;\nUSE `{database}`;\n");
+    let Some(template) = &servers.template else {
+        return servers.sql(None, &create).map(drop);
+    };
     // `mysqldump` sits next to `mysql` and takes the same connection options.
     let mut line = servers.sql_server()?.command.clone();
     let at = line.iter().position(|a| a == "--no-defaults").unwrap_or(1);
     line[at - 1] = Path::new(&line[at - 1]).with_file_name("mysqldump").into();
-    line.truncate(
-        line.iter()
-            .position(|a| a == "--batch")
-            .unwrap_or(line.len()),
-    );
+    let batch = line.iter().position(|a| a == "--batch");
+    line.truncate(batch.unwrap_or(line.len()));
     let mut dump = Command::new(&line[0]);
     dump.args(&line[1..])
         .args(["--no-tablespaces", "--routines", "--triggers", template]);
     let script = output(&mut dump, "", "mysqldump")?;
-    let create = format!("{}CREATE DATABASE `{database}`;", gone.unwrap_or_default());
-    servers.sql(None, &create)?;
-    servers.sql(Some(database), &script).map(drop)
+    servers.sql(None, &(create + &script)).map(drop)
 }
 
 /// A `DATABASE_URL` for `[seeded] migrate`, in the form that Prisma and

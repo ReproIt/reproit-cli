@@ -159,7 +159,8 @@ pub(super) fn run_containers(
             System::Mysql => mysql::client(&argv(&shared::exec(tool, &container)), launch.mounted),
             _ => exec(&container, "psql"),
         };
-        let logs = Some(argv(&[tool, "logs", container.as_str()]));
+        let ready = matches!(&lease, Some(l) if l.sockets().join(shared::READY).exists());
+        let logs = (!ready).then(|| argv(&[tool, "logs", container.as_str()]));
         servers.sql = Some(SqlServer {
             system,
             address,

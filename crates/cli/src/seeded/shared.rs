@@ -30,6 +30,9 @@ const USED: &str = "/tmp/reproit-used";
 /// The label of a shared container: the key of its kind.
 pub const LABEL: &str = "reproit.seeded.shared";
 const FOLDER: &str = "reproit-seeded-s-";
+/// A check that found the shared SQL server ready writes this file in its socket folder, so
+/// later checks do not read the whole log again. A new start removes the folder.
+pub const READY: &str = "ready";
 
 /// The lease of one slot of a shared server. Dropping it frees the slot.
 #[derive(Debug)]

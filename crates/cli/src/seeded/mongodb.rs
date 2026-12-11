@@ -116,13 +116,13 @@ impl Mongo {
         Ok(mongo)
     }
 
-    /// Keeps the collections and indexes that `[seeded] migrate` made.
+    /// Keeps the collections and indexes that `[seeded] migrate` made, and resets to them.
     pub fn keep_schema(&mut self) -> Result<(), CliError> {
         self.script(SCHEMA)?.trim().clone_into(&mut self.schema);
-        Ok(())
+        self.reset()
     }
 
-    /// Before each run: empty databases with the kept schema.
+    /// Empty databases with the kept schema: at the start, after migrate, before later runs.
     pub fn reset(&self) -> Result<(), CliError> {
         let schema = Some(self.schema.as_str()).filter(|kept| !kept.is_empty());
         let literal = serde_json::json!(schema.unwrap_or("[]")).to_string();
@@ -171,13 +171,13 @@ impl Mongo {
         );
         let started = Instant::now();
         while started.elapsed() <= READY_TIMEOUT {
-            if let Some(cause) = self.ended() {
-                let reason = format!("mongod ended before it was ready: {cause}");
-                return Err(CliError::Replay(reason));
-            }
             let out = self.script(&ready);
             if out.is_ok_and(|out| out.trim().ends_with("ready")) {
                 return Ok(());
+            }
+            if let Some(cause) = self.ended() {
+                let reason = format!("mongod ended before it was ready: {cause}");
+                return Err(CliError::Replay(reason));
             }
             std::thread::sleep(Duration::from_millis(200));
         }

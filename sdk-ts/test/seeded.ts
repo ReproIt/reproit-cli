@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { after, before, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { dockerCount } from "./docker-count.ts";
 import { localConfig, localSink, readCapture, readJournal } from "./keys.ts";
 import { testsInParts } from "./part.ts";
 import { appPort } from "./port.ts";
@@ -37,6 +38,12 @@ const SERVER_READY_MS = 10_000;
 const REPLAY_MS = 120_000;
 const CLI_MS = 300_000;
 const TEST_MS = 900_000;
+// The docker calls of one seeded Postgres check on a running shared server:
+// the tool and the sweep (version, ps), the endpoint and route (context and
+// info on Linux, port on Docker Desktop), the server (inspect), 7 psql steps,
+// and on a remote engine 2 relays. It was 14 to 15 before decision 350.
+const DOCKER_CALLS = 13;
+const DOCKER_EXECS = 9;
 // A copied app on Windows can take 30 s to answer. The tests try 600
 // times, 100 ms apart, and TEST_MS limits each test.
 const START_ATTEMPTS = 600;
@@ -80,8 +87,8 @@ async function within<T>(promise: Promise<T>, ms: number, what: string): Promise
 }
 
 /** Runs the CLI in `dir`, and fails after CLI_MS. */
-function runCli(cli: string, dir: string, args: string[]): SpawnSyncReturns<string> {
-  const result = spawnSync(cli, args, { cwd: dir, encoding: "utf8", timeout: CLI_MS });
+function runCli(cli: string, dir: string, args: string[], env = process.env): SpawnSyncReturns<string> {
+  const result = spawnSync(cli, args, { cwd: dir, encoding: "utf8", timeout: CLI_MS, env });
   if (result.error) throw new Error(`reproit ${args.join(" ")} (limit ${CLI_MS} ms): ${result.error.message}`);
   return result;
 }
@@ -890,6 +897,19 @@ void test("seeded reads of rows that the capture never read are proven or answer
     const proven = run(legacy ?? "");
     assert.match(proven.out, /fixed \(seeded\)/, proven.out);
     assert.ok(!proven.out.includes("answered"), proven.out);
+    // One seeded check on a running shared server makes a bounded number of
+    // docker calls, on each route (decision 350). Each call costs about 150 ms
+    // on a remote engine.
+    const count = dockerCount(dir);
+    if (count) {
+      const counted = runCli(cli, dir, [legacy ?? ""], count.env);
+      assert.match(counted.stdout + counted.stderr, /fixed \(seeded\)/, counted.stderr);
+      const calls = count.calls();
+      const kinds = calls.map(([kind]) => kind ?? "");
+      const shown = calls.map((call) => call.slice(0, 3).join(" ")).join("\n");
+      assert.ok(calls.length <= DOCKER_CALLS, `${calls.length} docker calls:\n${shown}`);
+      assert.ok(kinds.filter((kind) => kind === "exec").length <= DOCKER_EXECS, shown);
+    }
     assert.equal(run("keep", legacy ?? "").status, 0);
     // A fix proves nothing until replay of the code with the bug fails.
     for (const id of [dee, eve]) assert.match(run(id ?? "").out, /still_fails/);

@@ -74,8 +74,20 @@ fn container_servers_seed_and_forward_through_a_relay() {
         mongodb: false,
     };
     mysql.run(&none.0, stores, &none.1, Some(&daemon)).unwrap();
-    mysql.sql(None, "CREATE DATABASE t;").unwrap();
-    mysql::create(&mysql, "u", "t", None).unwrap();
+    // The copy of the template and the load of its dump run in one `mysql` call.
+    let template = "CREATE DATABASE t; CREATE TABLE t.x (n INT); INSERT INTO t.x VALUES (7);";
+    mysql.sql(None, template).unwrap();
+    mysql.template = Some("t".into());
+    mysql::create(&mysql, "u", "").unwrap();
+    assert_eq!(mysql.sql(None, "SELECT n FROM u.x;").unwrap().trim(), "7");
+    // With no `[seeded] migrate` there is no template, and the run starts empty.
+    mysql.template = None;
+    mysql::create(&mysql, "v", "DROP DATABASE IF EXISTS u;\n").unwrap();
+    let left = "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA IN ('u', 'v');";
+    assert_eq!(mysql.sql(None, left).unwrap().trim(), "0");
+    // A batch still names the statement that failed.
+    let error = mysql::create(&mysql, "w", "SELECT 1;\nSELEC 2;\n").unwrap_err();
+    assert!(error.to_string().contains("at line 2"), "{error}");
     let at = mysql.sql.as_ref().unwrap().address.clone();
     let mut app = App::new(vec![(Store::Mysql, "MySQL", at)]);
     assert_eq!(

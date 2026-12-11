@@ -87,18 +87,19 @@ pub fn check(
     }
 }
 
-/// Makes the template database and runs `[seeded] migrate` once. Migrate
-/// fills a SQL database or MongoDB, so it runs only when one of them runs.
+/// Runs `[seeded] migrate` once, when a SQL database or MongoDB runs, into the template that
+/// each run copies. With no migrate, a run starts empty and needs no template.
 fn migrate(replay: &Replay, servers: &mut Servers) -> Result<(), CliError> {
-    let template = servers.named(TEMPLATE);
-    if servers.sql.is_some() {
-        servers.sql(None, &format!("CREATE DATABASE {template};"))?;
-    }
     let command = replay.project.config.seeded.migrate.as_ref();
     let Some(command) = command.filter(|_| servers.sql.is_some() || servers.mongodb.is_some())
     else {
         return Ok(());
     };
+    let template = servers.named(TEMPLATE);
+    if servers.sql.is_some() {
+        servers.sql(None, &format!("CREATE DATABASE {template};"))?;
+        servers.template = Some(template.clone());
+    }
     let mut migrate = app::shell(replay.project, command);
     // A relay gets a loopback port for the time of migrate (decision 340).
     let (fault, mut kept) = (Fault::default(), Vec::new());
@@ -196,23 +197,21 @@ fn one_run(
     (servers, recorded, turns): (&Servers, &Recorded, &mut Turns),
     index: usize,
 ) -> Result<(ReplayEnd, Comparison), CliError> {
-    let (database, template) = (
-        servers.named(&format!("run{index}")),
-        servers.named(TEMPLATE),
-    );
+    let database = servers.named(&format!("run{index}"));
     // The database of the run before goes, so a slot holds at most two (decision 349).
     let before = (index > 0).then(|| servers.named(&format!("run{}", index - 1)));
-    let gone = before.map(|before| format!("DROP DATABASE IF EXISTS {before};\n"));
-    let create = format!("CREATE DATABASE {database} TEMPLATE {template};");
+    let gone = before.map_or(String::new(), |b| format!("DROP DATABASE IF EXISTS {b};\n"));
+    let copy = servers.template.as_ref().map(|t| format!(" TEMPLATE {t}"));
+    let create = format!("CREATE DATABASE {database}{};", copy.unwrap_or_default());
     match servers.sql.as_ref().map(|sql| sql.system) {
-        Some(System::Mysql) => mysql::create(servers, &database, &template, gone.as_deref())?,
-        Some(_) => drop(servers.sql(None, &(gone.unwrap_or_default() + &create))?),
+        Some(System::Mysql) => mysql::create(servers, &database, &gone)?,
+        Some(_) => drop(servers.sql(None, &(gone + &create))?),
         None => {}
     }
     if servers.redis.is_some() {
         servers.redis("FLUSHALL\n")?;
     }
-    if let Some(mongo) = &servers.mongodb {
+    if let Some(mongo) = servers.mongodb.as_ref().filter(|_| index > 0) {
         mongo.reset()?;
     }
     let mut run = Run {
@@ -487,6 +486,8 @@ struct Servers {
     dir: TempDir,
     /// Lease shared containers (decision 349), not start the run's own.
     share: bool,
+    /// The SQL database that `[seeded] migrate` filled, which each run copies.
+    template: Option<String>,
 }
 
 impl Servers {
@@ -518,6 +519,7 @@ impl Servers {
             processes: Vec::new(),
             dir: reach::temp_dir()?,
             share: false,
+            template: None,
         })
     }
 
@@ -535,6 +537,10 @@ impl Servers {
             None => stores::local(self, seeded, stores)?,
         }
         self.wait_ready()?;
+        if let Some(lease) = self.sql.as_ref().and_then(|sql| sql.lease.as_ref()) {
+            // No mark only costs the next check a read of the log.
+            let _ = std::fs::File::create(lease.sockets().join(shared::READY));
+        }
         let endpoint = daemon.map_or("local binaries", |daemon| &daemon.endpoint);
         if let Some(sql) = &self.sql {
             reach::reach(product(sql.system), &sql.address, endpoint)?;
