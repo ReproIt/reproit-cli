@@ -13,7 +13,7 @@ use reproit_engine::serve::SeededCall;
 use reproit_record::{Capture, config};
 use tempfile::TempDir;
 
-use super::reach::{Daemon, Route};
+use super::reach::{self, Daemon, Route};
 use super::shared::{self, Lease, POOL};
 use super::{Address, Local, READY_TIMEOUT, argv, output};
 use crate::app;
@@ -21,12 +21,8 @@ use crate::error::CliError;
 
 /// The `[seeded] mongodb` directory of this machine (decision 186).
 pub const ENV_MONGODB_BIN: &str = "REPROIT_SEEDED_MONGODB_BIN";
-/// MongoDB 8 refuses to start on Linux 6.19 to 7.0.13 (SERVER-121912), such
-/// as the Docker Desktop VM of macOS, where MongoDB 7 runs.
+/// MongoDB 8 refuses Linux 6.19 to 7.0.13 (SERVER-121912), as on Docker Desktop for macOS.
 const IMAGES: [&str; 2] = ["docker.io/library/mongo:8", "docker.io/library/mongo:7"];
-/// The endpoints where the first image refused to start for its kernel: the
-/// rest of the process starts the next image there at once (decision 350).
-static REFUSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// No diagnostics, little cache, `sleep` (decision 253), no slow query log (decision 349).
 const FAST: &str = "--setParameter diagnosticDataCollectionEnabled=false --wiredTigerCacheSizeGB \
                     0.25 --setParameter enableTestCommands=1 --slowms 2147483647";
@@ -101,10 +97,10 @@ impl Mongo {
             return Err(CliError::Usage(format!("{reason}, not \"{shown}\"")));
         }
         let bin = bin.or_else(|| file.mongodb.clone());
-        let daemon = super::reach::container_tool(containers);
+        let daemon = reach::container_tool(containers);
         let mut mongo = match (&daemon, bin) {
             (Ok(daemon), _) => first_ready(daemon, true)?,
-            (Err(_), Some(bin)) => local(&bin, super::reach::temp_dir()?)?,
+            (Err(_), Some(bin)) => local(&bin, reach::temp_dir()?)?,
             (Err(silent), None) => {
                 return Err(CliError::Replay(format!(
                     "seeded replay of MongoDB needs Docker or Podman, or a local mongod and \
@@ -115,7 +111,7 @@ impl Mongo {
         };
         mongo.documents = Documents::of(capture);
         let endpoint = daemon.as_ref().map_or("local binaries", |d| &d.endpoint);
-        super::reach::reach("MongoDB", &mongo.address, endpoint)?;
+        reach::reach("MongoDB", &mongo.address, endpoint)?;
         Ok(mongo)
     }
 
@@ -194,17 +190,8 @@ impl Mongo {
             return Some(status.to_string());
         }
         let (tool, name) = self.container.as_ref()?;
-        let state = ["inspect", "--format", "{{.State.Running}}", name.as_str()];
-        let running = output(Command::new(tool).args(state), "", "inspect").ok();
-        running.filter(|running| running.trim() == "false")?;
-        let logs = Command::new(tool).args(["logs", name]).output().ok()?;
-        let text = String::from_utf8_lossy(&logs.stdout) + String::from_utf8_lossy(&logs.stderr);
-        let killed = || super::reach::killed(tool, name);
-        Some(
-            fatal(&text)
-                .or_else(killed)
-                .unwrap_or_else(|| "the container stopped".to_owned()),
-        )
+        let [stopped, log] = reach::stopped(tool, name)?;
+        Some(fatal(&log).unwrap_or(stopped))
     }
 }
 
@@ -219,11 +206,8 @@ fn fatal(log: &str) -> Option<String> {
 /// is ready gives way to the next image: at most one start per image.
 fn first_ready(daemon: &Daemon, share: bool) -> Result<Mongo, CliError> {
     let mut ended = Vec::new();
-    let refused = REFUSED
-        .lock()
-        .is_ok_and(|all| all.contains(&daemon.endpoint));
-    for image in IMAGES.into_iter().skip(usize::from(refused)) {
-        let mut mongo = container(daemon, image, super::reach::temp_dir()?, share)?;
+    for image in reach::accepted(&daemon.endpoint, &IMAGES) {
+        let mut mongo = container(daemon, image, reach::temp_dir()?, share)?;
         // A shared server holds no database of an ended run.
         match mongo.wait_ready(27017).and_then(|()| mongo.reset()) {
             Ok(()) if daemon.route == Route::Mount => return Ok(mongo),
@@ -237,11 +221,8 @@ fn first_ready(daemon: &Daemon, share: bool) -> Result<Mongo, CliError> {
                 return Ok(mongo);
             }
             Err(error) if mongo.ended().is_some() => {
-                if image == IMAGES[0] && error.to_string().contains("known incompatibility") {
-                    REFUSED
-                        .lock()
-                        .map(|mut all| all.push(daemon.endpoint.clone()))
-                        .ok();
+                if error.to_string().contains("known incompatibility") {
+                    reach::refuse(&daemon.endpoint, image);
                 }
                 ended.push(format!("{image}: {error}"));
             }
@@ -282,7 +263,7 @@ fn container(daemon: &Daemon, image: &str, dir: TempDir, share: bool) -> Result<
         format!("{image} mongod --replSet rs --port 27017 {FAST} {bind} --filePermissions 0777");
     let args: Vec<&str> = args.split(' ').collect();
     let launch = |name: &str, sockets: &Path, labels: Vec<String>, args: &[String]| {
-        let open = std::fs::create_dir_all(sockets).and_then(|()| super::reach::open(sockets));
+        let open = std::fs::create_dir_all(sockets).and_then(|()| reach::open(sockets));
         open.map_err(|e| CliError::io("seeded socket directory", &e))?;
         let mut run = Command::new(tool);
         // No `--rm`, so the log of a server that ended stays readable. Drop removes it.
@@ -312,7 +293,7 @@ fn container(daemon: &Daemon, image: &str, dir: TempDir, share: bool) -> Result<
         _dir: dir,
     };
     if mongo.lease.is_none() {
-        let (labels, args) = (super::reach::labels(), shared::strings(&args));
+        let (labels, args) = (reach::labels(), shared::strings(&args));
         launch(&name, &sockets, labels, &args)?;
     }
     Ok(mongo)

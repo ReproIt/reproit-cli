@@ -9,6 +9,7 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, TcpStream, ToSocketAddrs as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use reproit_engine::bridge::Store;
@@ -193,21 +194,41 @@ pub(super) fn labels() -> Vec<String> {
     labels.flat_map(|l| ["--label".to_owned(), l]).collect()
 }
 
-const KILLED: &str = "(exit code 137), most often because it ran out of memory: give it \
-                      more memory, or run fewer seeded checks at once";
+const KILLED: &str = "the engine killed the container (exit code 137), most often because it \
+                      ran out of memory: give the engine more memory, or run fewer seeded \
+                      checks at once";
 
-/// Why the engine stopped the container `name`, when it killed it: an exit by
-/// SIGKILL is most often the out-of-memory killer of a small engine.
-pub(super) fn killed(tool: impl AsRef<OsStr>, name: impl AsRef<OsStr>) -> Option<String> {
-    let state = [
-        "inspect",
-        "--format",
-        "{{.State.Running}} {{.State.ExitCode}}",
-    ]
-    .map(OsStr::new);
-    let state = output(Command::new(tool).args(state).arg(&name), "", "inspect").ok()?;
-    let name = name.as_ref().to_string_lossy();
-    (state.trim() == "false 137").then(|| format!("the engine killed {name} {KILLED}"))
+/// Why the container `name` stopped, and its log, or `None` while it runs.
+/// An exit by SIGKILL is most often the out-of-memory killer of a small engine.
+pub(super) fn stopped(tool: impl AsRef<OsStr>, name: impl AsRef<OsStr>) -> Option<[String; 2]> {
+    let format = "{{.State.Running}} {{.State.ExitCode}}";
+    let state = ["inspect", "--format", format];
+    let state = output(Command::new(&tool).args(state).arg(&name), "", "inspect").ok()?;
+    let reason = match state.trim() {
+        "false 137" => KILLED,
+        state if state.starts_with("false") => "the container stopped",
+        _ => return None,
+    };
+    let logs = Command::new(tool).arg("logs").arg(name).output().ok()?;
+    let log = String::from_utf8_lossy(&logs.stdout) + String::from_utf8_lossy(&logs.stderr);
+    Some([reason.to_owned(), log.into_owned()])
+}
+
+/// Images that refused the kernel of an engine, by endpoint, as mongo:8 on
+/// Linux 6.19 to 7.0.13 (SERVER-121912): a process starts each there once.
+static REFUSED: Mutex<Vec<[String; 2]>> = Mutex::new(Vec::new());
+
+/// The `images` that did not refuse the kernel of the engine at `endpoint` in this process.
+pub(super) fn accepted<'a>(endpoint: &str, images: &[&'a str]) -> Vec<&'a str> {
+    let all = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+    let refused = |image: &str| all.iter().any(|[at, no]| at == endpoint && no == image);
+    images.iter().copied().filter(|i| !refused(i)).collect()
+}
+
+/// Remembers that `image` refused the kernel of the engine at `endpoint`.
+pub(super) fn refuse(endpoint: &str, image: &str) {
+    let mut all = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+    all.push([endpoint.to_owned(), image.to_owned()]);
 }
 
 /// Lets each user write in `folder`: a server that runs as its own user makes
@@ -262,13 +283,9 @@ fn sweep(tool: Option<&str>) {
         );
         let stopped = matches!(pid, "" | "<no value>") && matches!(state, Some("exited" | "dead"));
         // A stopped shared server, only while no run leases or starts it.
-        let shared = fields
-            .next()
-            .filter(|key| !matches!(*key, "" | "<no value>"));
-        let idle = shared.map(super::shared::idle);
-        if let Some(id) =
-            id.filter(|_| (stopped && idle.as_ref().is_none_or(Option::is_some)) || ended(pid))
-        {
+        let shared = fields.next().filter(|_| stopped);
+        let idle = shared.and_then(super::shared::idle);
+        if let Some(id) = id.filter(|_| idle.is_some() || ended(pid)) {
             let _ = output(Command::new(tool).args(["rm", "-f", "-v", id]), "", tool);
         }
     }

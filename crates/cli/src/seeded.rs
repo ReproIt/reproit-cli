@@ -634,8 +634,9 @@ impl Servers {
                 let (names, limit) = (listed(&waiting), READY_TIMEOUT);
                 let mut reason = format!("the seeded {names} did not start within {limit:?}");
                 let logs = self.sql.as_ref().and_then(|sql| sql.logs.as_ref());
-                if let Some(killed) = logs.and_then(|logs| reach::killed(&logs[0], &logs[2])) {
-                    reason = format!("{reason}: {killed}");
+                if let Some([stopped, _]) = logs.and_then(|logs| reach::stopped(&logs[0], &logs[2]))
+                {
+                    reason = format!("{reason}: {stopped}");
                 }
                 return Err(CliError::Replay(reason));
             }
@@ -686,11 +687,8 @@ fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliE
     let io = |e: std::io::Error| CliError::io(what, &e);
     let mut stdin = child.stdin.take();
     if let Some(stdin) = stdin.as_mut() {
-        let head = head.as_deref().unwrap_or_default();
-        let written = stdin.write_all(head.as_bytes());
-        written
-            .and_then(|()| stdin.write_all(input.as_bytes()))
-            .map_err(io)?;
+        let input = head.clone().unwrap_or_default() + input;
+        stdin.write_all(input.as_bytes()).map_err(io)?;
     }
     stdin = stdin.filter(|_| head.is_some());
     let output = child.wait_with_output().map_err(io);

@@ -68,61 +68,50 @@ impl Lease {
 pub fn lease(
     daemon: &Daemon,
     kind: &str,
-    pool: (usize, usize),
+    (servers, slots): (usize, usize),
     wait: Duration,
     start: &mut dyn FnMut(&str, &Lease) -> Result<(), CliError>,
 ) -> Result<Option<Lease>, CliError> {
-    let waited = std::time::Instant::now();
+    let (key, waited) = (key(kind, daemon), std::time::Instant::now());
     loop {
-        let lease = free(daemon, kind, pool, start)?;
-        if lease.is_some() || waited.elapsed() >= wait {
-            return Ok(lease);
+        for index in 0..servers {
+            let dir = std::env::temp_dir().join(format!("{FOLDER}{key}-{index}"));
+            let made = std::fs::create_dir_all(&dir);
+            made.map_err(|e| CliError::io("shared seeded folder", &e))?;
+            let mut free = None;
+            for slot in 0..slots {
+                free = locked(&dir.join(format!("slot-{slot}")), false)?.map(|lock| (slot, lock));
+                if free.is_some() {
+                    break;
+                }
+            }
+            let Some((slot, lock)) = free else { continue };
+            let name = format!("reproit-seeded-{key}-{index}");
+            let lease = Lease {
+                name,
+                dir,
+                slot,
+                _lock: lock,
+            };
+            // One run starts the server. The next one waits here, then finds it.
+            let _start = locked(&lease.dir.join("start"), true)?;
+            let started = lease.dir.join("started");
+            // A folder that a cleaner removed lost the sockets of the server.
+            if !(started.exists() && running(daemon.tool, &lease.name)) {
+                let _ = std::fs::remove_file(&started);
+                let rm = ["rm", "-f", "-v", lease.name.as_str()];
+                let _ = output(Command::new(daemon.tool).args(rm), "", "rm");
+                let _ = std::fs::remove_dir_all(lease.sockets());
+                start(&lease.name, &lease)?;
+                File::create(&started).map_err(|e| CliError::io("shared seeded folder", &e))?;
+            }
+            return Ok(Some(lease));
+        }
+        if waited.elapsed() >= wait {
+            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-}
-
-/// A free slot of a server of `kind`, which `start` starts when none runs.
-fn free(
-    daemon: &Daemon,
-    kind: &str,
-    (servers, slots): (usize, usize),
-    start: &mut dyn FnMut(&str, &Lease) -> Result<(), CliError>,
-) -> Result<Option<Lease>, CliError> {
-    let key = key(kind, daemon);
-    for index in 0..servers {
-        let dir = std::env::temp_dir().join(format!("{FOLDER}{key}-{index}"));
-        std::fs::create_dir_all(&dir).map_err(|e| CliError::io("shared seeded folder", &e))?;
-        let mut free = None;
-        for slot in 0..slots {
-            free = locked(&dir.join(format!("slot-{slot}")), false)?.map(|lock| (slot, lock));
-            if free.is_some() {
-                break;
-            }
-        }
-        let Some((slot, lock)) = free else { continue };
-        let name = format!("reproit-seeded-{key}-{index}");
-        let lease = Lease {
-            name,
-            dir,
-            slot,
-            _lock: lock,
-        };
-        // One run starts the server. The next one waits here, then finds it.
-        let _start = locked(&lease.dir.join("start"), true)?;
-        let started = lease.dir.join("started");
-        // A folder that a cleaner removed lost the sockets of the server.
-        if !(started.exists() && running(daemon.tool, &lease.name)) {
-            let _ = std::fs::remove_file(&started);
-            let rm = ["rm", "-f", "-v", lease.name.as_str()];
-            let _ = output(Command::new(daemon.tool).args(rm), "", "rm");
-            let _ = std::fs::remove_dir_all(lease.sockets());
-            start(&lease.name, &lease)?;
-            File::create(&started).map_err(|e| CliError::io("shared seeded folder", &e))?;
-        }
-        return Ok(Some(lease));
-    }
-    Ok(None)
 }
 
 /// Starts a container: its name, its socket folder, its labels, and the image.
@@ -208,20 +197,19 @@ pub fn exec(tool: &str, container: &str) -> Vec<String> {
 }
 
 /// The start lock of the stopped shared server with the label `key`, when no
-/// run holds a slot of it or starts it. The sweep of ended runs removes a
-/// stopped shared server only while it holds this lock: a sweep that removed
-/// one that a lease was starting again took its name from under it (decision 350).
+/// run holds a slot of it or starts it. The sweep removes one only under this
+/// lock: a sweep that removed one that a lease started again took its name.
 pub fn idle(key: &str) -> Option<File> {
     let dir = std::env::temp_dir().join(format!("{FOLDER}{key}"));
+    std::fs::create_dir_all(&dir).ok()?;
     let start = locked(&dir.join("start"), false).ok().flatten()?;
-    let slots = std::fs::read_dir(&dir)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path());
-    let mut slots = slots.filter(|path| path.to_string_lossy().contains("slot-"));
-    slots
-        .all(|slot| locked(&slot, false).is_ok_and(|lock| lock.is_some()))
-        .then_some(start)
+    // A slot that another run holds cannot be locked here.
+    let held = |slot: std::fs::DirEntry| {
+        slot.file_name().to_string_lossy().starts_with("slot-")
+            && !locked(&slot.path(), false).is_ok_and(|lock| lock.is_some())
+    };
+    let mut slots = std::fs::read_dir(&dir).ok()?.flatten();
+    (!slots.any(held)).then_some(start)
 }
 
 /// The first input line of a command made by `exec`: the byte count of a
