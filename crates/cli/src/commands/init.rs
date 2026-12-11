@@ -438,11 +438,13 @@ fn init_rust(dir: &Path, manifest: &str, fields: &[String]) -> Result<Init, CliE
     let clippy = clippy_toml(manifest, rust_edits::uses_mysql_pool(dir));
     written.extend(write_new(&dir.join("clippy.toml"), &clippy)?);
     written.extend(write_new(&dir.join("build.rs"), BUILD_RS)?);
+    // aws-lc aborts a process now and then where its CPU Jitter self-test fails, as on a
+    // Windows VM. With this, it takes its entropy from the system (decision 350).
+    let mut cargo_config = "[env]\nAWS_LC_SYS_NO_JITTER_ENTROPY = \"1\"\n".to_owned();
     if has_dependency(manifest, "sqlx") {
-        let cargo_config = "[env]\n# Build sqlx query macros without a database.\n\
-                            SQLX_OFFLINE = \"true\"\n";
-        written.extend(write_new(&dir.join(".cargo/config.toml"), cargo_config)?);
+        cargo_config += "# Build sqlx query macros without a database.\nSQLX_OFFLINE = \"true\"\n";
     }
+    written.extend(write_new(&dir.join(".cargo/config.toml"), &cargo_config)?);
     Ok((start, written, Vec::new()))
 }
 

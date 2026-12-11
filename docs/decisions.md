@@ -10646,3 +10646,326 @@ for each.
       the old code (`Some(300)`, not `Some(60000)`, and the timer does not
       fire). The journal test `a_call_with_no_result_at_the_crash_is_pending`
       now expects the span. Core is 25,455 of 26,000 lines.
+349. **Seeded replay leases shared servers.** This changes the per-run
+    servers of decisions 295 and 340. The owner's goal: the Windows suite
+    takes at most 1.5 times the Linux wall time. Each seeded run started its
+    own containers, and one Linux Node.js run started about 247. A start is
+    slow on Docker Desktop (MySQL about 22 s on Windows), and a user pays it
+    for each `reproit <id>` too.
+    - **The model.** One shared server for each kind: the store, the image
+      and its options, the route, the endpoint, the host, the user, and the
+      temporary folder, which holds the locks. A
+      server of another kind, such as another Postgres major, is never
+      reused. A run leases a slot, which is a lock file
+      (`File::try_lock`) in `reproit-seeded-s-<key>-<n>` in the temporary
+      folder. The system frees the lock of a killed run. One more lock lets
+      one run start the server, and the next run waits and then uses it.
+    - **Postgres and MySQL.** One server holds at most 32 runs. A run's
+      databases are `s<slot>_seed_template` and `s<slot>_run<n>`, and the
+      app gets the run name in `REPROIT_SEEDED_DATABASE`, as it got `run<n>`
+      before. The bridge and the SDKs already connect to that name, whatever
+      the app's URL says, so the app sees no other change. Each run copies
+      the template and drops the copy before it, so a slot holds at most two
+      databases. The hold checks were server-wide: the Postgres check counted
+      the advisory lock 253 of every database, and the MySQL lock
+      `reproit_pending` had one name for the server. Now the check reads only
+      the run's database, and the MySQL lock name ends with the database.
+    - **Redis and MongoDB.** Their holds (`CLIENT PAUSE`, the global write
+      lock) and their names (the app picks the MongoDB databases and the
+      Redis index) are server-wide. A rename of the app's MongoDB databases
+      would need a rewrite of the wire protocol. So each serves one run at a
+      time, and up to 8 run for each kind. The lease empties the server.
+      Redis starts fast, but the lease also saves the start on Windows.
+    - **Full.** A run that finds each slot in use starts its own containers,
+      as before. So the bounds are 32 SQL runs on one server, 8 Redis and 8
+      MongoDB servers, and 2 GiB of memory for the data of each container.
+    - **Leftovers.** A run that starts drops the databases of its own slot
+      and of each slot whose lock is free, after it ends their sessions (a
+      hold of a killed CLI keeps its session). It holds the lock of such a
+      slot while it drops, so no other run takes that slot at that time.
+      At its end a run drops its databases, or empties its Redis or MongoDB.
+      The sweep of decision 295 keeps a shared server while it runs, because
+      it has no PID label, and removes one that stopped.
+    - **Idle stop.** The container runs a shell that starts a watcher and
+      then the image's entrypoint with the same arguments. Each command of
+      the CLI in the container writes `/tmp/reproit-used`. The watcher
+      removes it every minute and stops the server after 15 minutes with no
+      marker. The container goes with `--rm`. MongoDB has no `--rm`, so the
+      log of a server that ended stays readable, and the next sweep or lease
+      removes it.
+    - **Endpoints.** Each route of decision 340 uses the same model. `Mount`
+      keeps the socket folders in the slot folder, new at each start.
+      `Publish` (Docker Desktop, rootless Docker, and Podman) reads the port
+      of the shared container. `Exec` runs the relay in it. The `[seeded]`
+      binaries do not change: they are child processes of the CLI, start in
+      about a second, and a shared one would need a process that outlives
+      the CLI. Strict replay starts no server.
+    - **Privacy.** Captures are masked, and the seed writes only what the
+      capture holds. The data of each container is in memory (`--tmpfs`),
+      also Postgres and MongoDB now, so no seeded value reaches the disk. A
+      run drops its databases when it ends, as its container went before.
+      What stays is an empty server in memory for at most 15 minutes after
+      the last run, and empty lock and socket folders on disk. A server
+      keeps its log until it stops, so Postgres logs no error
+      (`log_min_messages=log`), whose detail can hold a key value, and
+      MongoDB logs no slow query (`--slowms`), which holds its filter. The
+      privacy rule is not weaker.
+    - **Not chosen.** One project in the key: each test and each temporary
+      project would start its own servers, and a run's databases already
+      keep it apart. A Redis database index for each run: `CLIENT PAUSE`
+      holds every index, and an app that selects an index would leave its
+      own. A pool of SQL servers with one run each: on the 8 GB Windows VM,
+      8 MySQL servers do not fit.
+    - **Tests** (the DGX). `two_runs_start_one_server_and_another_kind_gets_its_own`,
+      `an_idle_server_stops_itself`, `parallel_runs_on_one_server_are_isolated`
+      (Postgres and MySQL: each run reads only its own rows, and the hold
+      of one is not the hold of the other, which fails on the old hold
+      checks), and `a_killed_runs_databases_are_removed_by_the_next_run`.
+      The tests that stop servers or count containers use the run's own
+      containers.
+    - **Results** (the DGX, with the suite of another agent on the same
+      host). Rust: 764 passed and 0 failed (760 before, and the 4 new
+      tests). `npm test`: 190 of 190. Wall time of `cargo test --workspace`:
+      389 s before and 232 s after. `npm test`: 300 s before and 255 s
+      after. Seeded containers that one run started: 86 in the Rust tests
+      and 140 in `npm test` before, and 18 and 2 after. Of the 18, 11 are
+      the tests that need their own containers. `npm test` used the servers
+      that the Rust tests started. The test servers of decision 238 did not
+      change (16 and 28). Core is 25,908 of 26,000 lines, and the `seed
+      mongodb` part is 1,000 of 1,000.
+
+350. **The Windows suite runs near the Linux time.** The owner's goal (decision
+    349): the full suite on Windows takes at most 1.5 times the Linux wall
+    time, and never more than 2 times. The suite is `cargo nextest run
+    --workspace` and `npm test` in `sdk-ts`. No test is removed, weakened, or
+    skipped for speed.
+    - **The sandbox reads linked and hoisted packages.** The Windows sandbox
+      (an AppContainer) reads only the folders that it grants. Node.js loads
+      packages from each `node_modules` from the project up to the
+      filesystem root (a workspace app uses the one at the repository root),
+      and through links (pnpm, npm workspaces, a junction). The sandbox now
+      grants read access to each such folder and to the real folder of each
+      link, also in `@scope` folders. A dangling link is skipped, because
+      nothing can be read through it. Any other error stops the run. The
+      rule is the same on all systems (`sandbox/packages.rs`), and only
+      Windows uses it, because only its sandbox limits reads. A test runs a
+      real AppContainer in two layouts: a linked `node_modules`, and a
+      hoisted one with the app in a subfolder. Before the fix, the app could
+      not load its packages in both.
+    - **The core limit is 26,050 lines.** The owner raised it from 26,000.
+      The sandbox fix needed 4 lines over 26,000 before the shared seeded
+      code was written in fewer lines with the same behavior. The new limit
+      is not room for growth: the next change still keeps its own lines low.
+    - **Nextest, and the seeded databases of Windows on Linux.** `cargo
+      nextest run` runs the tests of all binaries at once, each in its own
+      process. At most 4 tests that start containers or seeded servers run
+      at once on a local engine. Each container start and `docker exec` in
+      Docker Desktop took about 6.5 times as long as on Linux, so on Windows
+      the `remote-docker` profile runs the database tests on a Docker
+      engine on Linux (`DOCKER_HOST`, with `REPROIT_TEST_DOCKER_ADDRESS` for
+      the published ports), 8 at once: 143 s at 4, 117 s at 8, 113 s at 12,
+      and 112 s with no limit on the 16-vCPU test VM. The `local-docker`
+      profile keeps the tests of the local engine's own routes (the mounted
+      socket, the shared servers) on Docker Desktop.
+    - **Test projects copy less.** A test project copied 3,800 package
+      files, 10 s on the Windows VM and 0.1 s on Linux. The copy skips the
+      files that Node.js never loads, and a test whose app never runs in the
+      sandbox and never changes a package links the SDK's `node_modules`.
+    - **Drivers are hooked when the app loads them**, not at start, so an
+      app pays nothing for drivers that it has but does not use.
+    - **The sandbox grants a folder tree once.** `icacls /grant` wrote the
+      ACL of every file below the project at each replay, about 6 s with
+      `node_modules`. A folder that has the inheritable entry keeps it. The
+      grants now use the Win32 ACL API in one small adapter
+      (`sandbox/windows/acl.rs`), not 3 `icacls` processes of about 35 ms
+      each. It grants the same rights, checks each return code, and a test
+      reads the entries back.
+    - **Fewer docker calls in each seeded check.** No template database
+      without `[seeded] migrate`, one MySQL call for the run database and
+      the template, a MongoDB probe before the container inspect, and a
+      ready mark for a shared SQL server so that later checks do not read
+      its log. Postgres goes from 14 or 15 calls to 12 or 13, MySQL from 17
+      or 18 to 13 or 14, and MongoDB from 14 to 12. A Node test counts the
+      calls of one check through a docker shim and bounds them. A cache of
+      the daemon facts for one CLI process was not kept: the sweep of ended
+      runs must run at each check. No two of the 7 `mongosh` steps can join,
+      because each needs the result of the one before or its own error.
+    - **Shared test database servers.** `examples/test-databases.sh` runs on
+      the DGX and on strix (for the VM), and both runs set the 5
+      `REPROIT_TEST_*_URL` lines. Each run makes its own databases, MongoDB
+      name prefixes, and Redis database, so two runs on one server do not
+      collide. The default, a container for each test file, stays tested.
+      The shared servers found 3 defects:
+      - The URL mask hid the user of a secret URL, so pg read `PGUSER` in
+        replay that it did not read in record, and an app that made its
+        client in a request diverged. The test container had no password, so
+        its URL was not secret. A URL mask now keeps the shape with fixed
+        fake parts: `redacted:redacted@` where the URL had a user and a
+        password, the mask name as the host, `:1` for a port, `/0` for a
+        database number (Redis takes only a number there), and `/redacted`
+        for another path or a query. No real part stays, as with the seeded
+        stand-ins of decision 319. A value that does not parse as a URL keeps
+        the whole mask. The test Postgres servers have passwords now.
+      - The replica set of the script could not read its key file on a host
+        with SELinux. The mount has the `z` label.
+      - A test app killed in a transaction leaves it open on a shared replica
+        set until MongoDB ends it after 60 s, and the drop of the test
+        database waited for it. The clients of a test file now carry their
+        own `appName`, and the cleanup ends the open sessions of that
+        `appName` only (`killSessions`), then drops. A drop that still waits
+        fails after 30 s.
+    - **Not done: the tests on the compiled SDK.** Fixtures that load `dist`
+      in place of the TypeScript source saved 4 to 5% of the time of the two
+      test files that were measured (roundtrip 7.9%, MySQL 2.8%), under the
+      5% bar for a change of 64 files.
+    - **Measured, not changed.** One replay on Windows takes 909 ms against
+      259 ms on Linux: Node.js starts in 69 ms against 22 ms, and the SDK
+      loads in 290 ms against 122 ms, 157 ms of it in type stripping. The
+      native addon costs little, and a compile cache gave no suite gain.
+    - **The test VM.** It has 16 vCPUs and 16 GB. The paging file is 16 to
+      32 GiB, because the build failed with os error 1455. Defender skips the
+      work folders and, since this decision, the processes `node.exe`,
+      `reproit.exe`, `docker.exe`, `cargo.exe`, `rustc.exe`, and
+      `cargo-nextest.exe`: `reproit check` of one capture went from 777 ms
+      to 724 ms, and Node.js start (69 ms) and the SDK load (302 ms) did not
+      change. A virtio disk with `cache=writeback` did not boot, so the disk
+      stays on IDE.
+    - **`docker exec` keeps its input open until its output ends.** With 8
+      seeded checks at once on a remote engine, `docker exec` gave empty
+      output and exit code 0 for some `mongosh` scripts, so `ping` gave
+      nothing. 8 parallel runs of the same script lost the output in 6 of
+      200 runs when the CLI closed the input at its end, and in 0 of 160
+      when it kept the input open. A command made by `shared::exec` now
+      reads a first input line: a byte count, then the script, which the
+      command reads from a file, or `-` to stream the rest, for a session
+      that holds locks. The CLI keeps the input open until the output ends,
+      and the output of a command that succeeds ends with a mark. Output
+      without the mark is an error, never a short answer. `psql`, `mysql`,
+      and `redis-cli` take the same path.
+    - **A sweep and a lease agree through the same locks.** The sweep of
+      ended runs removed each stopped shared server by ID, while a run that
+      leased it removed it by name and started it again. When both ran at
+      once, the new start found its name in use. On macOS, where mongo:8
+      always stops at start, this failed Node tests. The sweep now removes a
+      stopped shared server only while it holds the server's start lock and
+      no run holds a slot of it.
+    - **mongo:8 refused once per process.** Where mongo:8 refuses its
+      kernel (SERVER-121912), a process remembers the engine and starts
+      mongo:7 there at once, not after mongo:8 has ended again. Which
+      images an engine refused, and why a container stopped, are engine
+      facts in `reach.rs`, so the MongoDB seed adapter stays at its 1,000
+      lines.
+    - **An engine short of memory is named.** On Docker Desktop for macOS
+      with 8 GB, the out-of-memory killer ended `mysqld` in seeded and test
+      containers (the kernel log shows it), and a check said only that the
+      seeded MySQL did not start within 60 s. A seeded container that exits
+      with code 137 before it is ready now gives an error that says the
+      engine killed it, most often for memory. The test of checks at once
+      starts at most 4 servers, within the pool.
+    - **A full pool waits, and never grows.** A run that found each slot of
+      a pool of shared servers in use started its own server, so the
+      servers on one engine had no bound. A run now waits for a free slot,
+      at most 5 minutes, then fails with an error that names the slots and
+      the wait. Each store leases through the same function. A test holds
+      the one slot of a pool of 1, and a second run waits, starts no
+      server, and takes the slot when it is free.
+    - **8 Node.js test files at once on every system.** Node's default is
+      `os.availableParallelism() - 1`: 19 on the DGX and on a 20-core Mac,
+      15 on the test VM. Docker Desktop on a Mac with 8 GB could not carry
+      the servers of 19 files at once. `npm test` on the DGX took 230 s at
+      4, 174 s at 8, and 164 s at the default. On the test VM, with strix at
+      a load of 10 to 14 from other work, it took 1,259 s at 4, 1,035 s at
+      8, and 939 s at the default. `npm test` runs 8 at once everywhere.
+    - **Test projects share their packages.** Each test project still
+      copied about 2,400 package files: 6.5 s and 1 s to remove on the VM,
+      24 s and 6 s each with 8 at once, and 0.1 s on Linux. Hard links took
+      8.7 s with 8 at once. A project is now made inside a folder whose
+      `node_modules` holds the packages, copied once for each test process
+      and package set, as an app in a workspace finds hoisted packages. A
+      junction to one copy cost each sandboxed replay 0.8 s more, because
+      the sandbox runs Node.js with `--preserve-symlinks` and each module
+      read crossed the link. `npm test` on the VM went from 572 s to 361 s.
+    - **The fixture app loads one framework.** It imported Express and
+      Fastify and ran one, 697 modules in each replay. One replay of the
+      Fastify app lives about 930 ms on the VM, and 800 ms of it is module
+      loading: Node.js loads a module in about 1 ms there, against 0.25 ms
+      on Linux. The helper of the sandbox takes 40 to 50 ms of a replay:
+      the profile and the SID 20 ms, the grants 10 ms, the start 10 ms. The
+      profile is made once per machine, not at each replay.
+    - **One sandbox helper at a time uses the AppContainer profile.** With
+      8 test files at once, a replay failed now and then with "cannot start
+      node.exe: the system cannot find the file specified" for a `node.exe`
+      that was there, and another next to it with "cannot create the
+      AppContainer profile: 0x8000ffff". The PATH was not the cause: the
+      helper had found and read the program just before. 48 helpers at
+      once failed in 62 of 960 starts, in `CreateAppContainerProfile` (a
+      sharing violation, a missing path, E_UNEXPECTED) and in
+      `CreateProcessW` next to it. A named mutex of the session now covers
+      the profile call and the start, at most 30 s, and 0 of 960 failed. A
+      test starts 48 helpers as separate processes: it failed in 2 of 3
+      runs without the mutex and in 0 of 3 with it. Threads in one process
+      did not fail. The helper also finds the program once, before the
+      grants, and starts it by that path.
+    - **A seeded MongoDB server resets in its ready check.** Each `docker`
+      call from the VM to the engine on strix takes 110 to 190 ms more than
+      a call to the local engine of the DGX (`docker version` 204 ms
+      against 13 ms, `docker exec` of `mongosh` 388 ms against 274 ms). In one seeded check, 48 s of 72 s
+      were `docker` calls, and each run started `mongosh` 5 times. The
+      reset of a run's start now runs in the ready check: 4 times.
+    - **The full-disk test takes away a right, not the folder.** It removed
+      the spool folder, then wrote a file in its place, and the app made
+      the folder again between the two steps (EISDIR on Windows). The
+      folder now stays, and the test takes away the right to add files
+      (`chmod 500`, or an `icacls` deny of WD and AD), then gives it back.
+    - **The two Windows profiles run at once.** `local-docker` (4 tests at
+      once on Docker Desktop) and `remote-docker` (8 at once on the engine
+      on strix) ran one after the other: 263.9 s. They now run at the same
+      time in two `cargo nextest` processes: 190.8 s. One nextest run cannot
+      hold both, because the two sets need a different `DOCKER_HOST`.
+    - **aws-lc takes its entropy from the system.** The abort of decision 80
+      came back once in a full Windows run, in the GCS signing test. Crash
+      dumps show `abort()` in `tree_jitter_initialize_once`: the CPU Jitter
+      self-test made `jent_entropy_collector_alloc` fail, and aws-lc aborts
+      with no retry. A program with only `aws-lc-rs` aborted 20 of 10,000
+      processes on the VM at their first random bytes, also with one thread,
+      so a race of two threads was not the cause. Any process of the engine
+      could abort so: a journal seal, a JWT, or a TLS handshake. With
+      `AWS_LC_SYS_NO_JITTER_ENTROPY=1`, aws-lc takes its entropy from the
+      system, and 0 of 10,000 aborted. The workspace sets it in
+      `.cargo/config.toml`, so the CLI and the Node.js addon get it. `reproit
+      init` writes it for a Rust app, and the README names it. A test reads
+      the entropy source that aws-lc chose, and fails when it is CPU Jitter.
+      aws-lc-sys 0.47.0 is the newest release.
+    - **Result at this decision's last commit.** All tests pass on each
+      system. Linux (the DGX, load 1 to 4): 247.8 s, Rust 74.8 s and Node
+      172.9 s. macOS (20 cores, Docker Desktop with 8 GB, load 19 to 43 from
+      other work, at an earlier commit of this decision): 291.0 s, Rust 98.0
+      s and Node 193.0 s, 1.18 times Linux. Windows (the 16-vCPU test VM,
+      with strix at a load of 8 to 19, also from other work): 542.1 s, Rust
+      174.1 s (both profiles at once) and Node 368.0 s, 2.19 times Linux.
+      Rust is 2.33 times Linux and Node 2.13 times. Before this decision,
+      under the same kind of load, Windows took 1,732 s, and 831.5 s before
+      the shared packages above. The Windows goal of 1.5 times, and of at
+      most 2 times, is not met. A replay still costs about 3.5 times its
+      Linux time on the VM (module loading, above), each `docker` call to
+      the engine on strix costs 110 to 190 ms more, and the VM shares its
+      host with other work.
+    - **Docker that does not answer is not missing Docker.** When `docker`
+      is installed but `docker version` fails, as with a stopped Docker
+      Desktop, the error says that it was found but did not answer, with
+      the first line of what it said.
+    - **Test defects that more files at once showed.** The redaction test
+      listed the captures folder, then ran `stat` on an entry that the app
+      had renamed (it now takes the entry types from the listing). A seeded
+      test ended the app once 6 captures were stored, which can be before
+      the app stored the one that the test wants (it now waits for that
+      one, then ends the app). The capturing test put a file where the
+      spool folder goes while the app ran, but the app's spool probe makes
+      that folder again by design (the file is now there before the start).
+      On macOS, the docker shim of the call count was a hard link of node,
+      which Homebrew's node cannot start from (it is now a symbolic link off
+      Windows), and the stdout error test used a read-only file, whose
+      EBADF std takes as success on stdout (it now uses a file size limit
+      of 0, which gives EFBIG). `examples/test-databases.sh` starts mongo:7
+      where mongo:8 ends at start (Linux 6.19.0 to 7.0.13, as on Docker
+      Desktop for macOS), as seeded replay does.

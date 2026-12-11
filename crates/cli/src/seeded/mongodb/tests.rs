@@ -102,7 +102,9 @@ fn a_container_server_starts_on_this_machine() {
     mongo.seed().unwrap();
     mongo.alive().unwrap();
     // Docker Desktop and a rootless daemon: the port of the image that started.
-    let route = super::super::reach::container_tool(true).map(|daemon| daemon.route);
+    let route = super::super::reach::container_tool(true)
+        .ok()
+        .map(|daemon| daemon.route);
     if route == Some(Route::Publish) {
         let address = mongo.address();
         assert!(
@@ -136,12 +138,12 @@ fn hello(stream: &mut (impl std::io::Read + std::io::Write)) -> bool {
 /// port of `[seeded] migrate`. A local daemon on that route proves it.
 #[test]
 fn a_container_server_answers_through_a_relay() {
-    let Some(mut daemon) = super::super::reach::container_tool(true) else {
+    let Ok(mut daemon) = super::super::reach::container_tool(true) else {
         eprintln!("skipped: no Docker or Podman");
         return;
     };
     daemon.route = Route::Exec;
-    let mongo = first_ready(&daemon).unwrap();
+    let mongo = first_ready(&daemon, false).unwrap();
     let Address::Exec(exec) = mongo.address() else {
         panic!("a relay, not {:?}", mongo.address());
     };
@@ -160,4 +162,42 @@ fn a_container_server_answers_through_a_relay() {
         .unwrap();
     assert!(hello(&mut stream));
     assert_eq!(fault.first(), None);
+}
+
+/// Decision 350: with 8 seeded checks at once on a remote engine, `docker
+/// exec` gave empty output for some `mongosh` scripts, so `ping` gave
+/// nothing. Each check here takes its own shared server, and every script
+/// gives its whole answer.
+#[test]
+fn seeded_checks_at_once_each_get_a_server_and_whole_answers() {
+    if super::super::reach::container_tool(true).is_err() {
+        eprintln!("skipped: no Docker or Podman");
+        return;
+    }
+    // No more than the pool, so a small engine (8 GB on Docker Desktop) has room.
+    let checks = shared::POOL.min(4);
+    let names = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..checks)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mongo = Mongo::start(&capture(), &config::Seeded::default(), None, true);
+                    let mongo = mongo.unwrap();
+                    for _ in 0..10 {
+                        mongo.alive().unwrap();
+                    }
+                    mongo.container.as_ref().unwrap().1.clone()
+                })
+            })
+            .collect();
+        let names: Vec<String> = runs.into_iter().map(|run| run.join().unwrap()).collect();
+        names
+    });
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        checks,
+        "two checks at once shared a server: {names:?}"
+    );
 }

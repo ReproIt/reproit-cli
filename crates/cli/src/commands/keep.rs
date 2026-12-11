@@ -525,7 +525,9 @@ fn allowed(kind: &str, found: &str) -> bool {
     let token = found.split_whitespace().last().unwrap_or(found);
     let domain = found.rsplit_once('@').map(|(_, domain)| domain);
     let reserved = kind == "email" && domain.is_some_and(pii::is_reserved_domain);
-    is_masked(token) || found.contains("redacted-") || reserved
+    // The user and password of a URL mask are fake (decision 350).
+    let url_mask = found.ends_with("://redacted:redacted@");
+    is_masked(token) || found.contains("redacted-") || reserved || url_mask
 }
 
 /// The kept success with the same corpus key (route, status, and effect

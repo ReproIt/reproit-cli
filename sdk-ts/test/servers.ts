@@ -23,16 +23,24 @@ const URL_ENV: Record<Kind, string> = {
   redis: "REPROIT_TEST_REDIS_URL",
 };
 
+/** Where this machine reaches a port that the Docker engine publishes on its own
+ * loopback. The engine of a test VM can run on the VM host, whose loopback the VM
+ * reaches at another address (decision 350). */
+const DOCKER_ADDRESS = process.env.REPROIT_TEST_DOCKER_ADDRESS ?? "127.0.0.1";
+
 /** The container of each kind, and the admin URL of its published port. */
 const IMAGES: Record<Kind, { image: string; port: number; env: string[]; admin: (port: number) => string }> = {
   postgres: {
     image: "postgres:17-alpine", port: 5432,
+    // The URL has a password, as a real DATABASE_URL has, so the capture
+    // masks it (decision 350). Trust, so seeded replay also reaches the
+    // server with no password, as the CLI's seeded server.
     env: ["POSTGRES_USER=reproit", "POSTGRES_DB=reproit", "POSTGRES_HOST_AUTH_METHOD=trust"],
-    admin: (port) => `postgres://reproit@127.0.0.1:${port}/reproit`,
+    admin: (port) => `postgres://reproit:reproit-test@${DOCKER_ADDRESS}:${port}/reproit`,
   },
-  mysql: { image: "mysql:8", port: 3306, env: ["MYSQL_ALLOW_EMPTY_PASSWORD=yes"], admin: (port) => `mysql://root@127.0.0.1:${port}/` },
-  mongodb: { image: "mongo:7", port: 27017, env: [], admin: (port) => `mongodb://127.0.0.1:${port}` },
-  redis: { image: "redis:7-alpine", port: 6379, env: [], admin: (port) => `redis://127.0.0.1:${port}` },
+  mysql: { image: "mysql:8", port: 3306, env: ["MYSQL_ALLOW_EMPTY_PASSWORD=yes"], admin: (port) => `mysql://root@${DOCKER_ADDRESS}:${port}/` },
+  mongodb: { image: "mongo:7", port: 27017, env: [], admin: (port) => `mongodb://${DOCKER_ADDRESS}:${port}` },
+  redis: { image: "redis:7-alpine", port: 6379, env: [], admin: (port) => `redis://${DOCKER_ADDRESS}:${port}` },
 };
 
 // Every wait has a limit. A pull of a new image can take minutes. A new
@@ -46,7 +54,7 @@ const REDIS_CLAIM = "reproit-test:claim";
 
 let docker: boolean | undefined;
 
-function hasDocker(): boolean {
+export function hasDocker(): boolean {
   docker ??= spawnSync("docker", ["info"], { stdio: "ignore", timeout: 30_000 }).status === 0;
   return docker;
 }
@@ -229,9 +237,10 @@ function startContainer(kind: Kind, name: string): string {
   return IMAGES[kind].admin(published);
 }
 
-/** The server of `kind` for this test file, with a new scope on it. */
-export async function startServer(kind: Kind): Promise<TestServer> {
-  const given = process.env[URL_ENV[kind]];
+/** The server of `kind` for this test file, with a new scope on it. `own`
+ * starts a container also when the shared server of `kind` is set. */
+export async function startServer(kind: Kind, { own = false } = {}): Promise<TestServer> {
+  const given = own ? undefined : process.env[URL_ENV[kind]];
   const container = given ? undefined : `reproit-test-${kind}-${unique()}`;
   const removeContainer = (): void => {
     if (container) spawnSync("docker", ["rm", "-f", "-v", container], { stdio: "ignore", timeout: DOCKER_MS });
@@ -282,10 +291,21 @@ export async function startMongoReplicaSet(databases: string[]): Promise<{ url: 
     await within(withMongo(given, async (client) => {
       if (!(await client.db("admin").command({ hello: 1 })).isWritablePrimary) throw new Error(`${MONGO_RS_URL_ENV} is not the primary of a replica set`);
     }), CALL_MS, "the shared MongoDB replica set");
+    // The clients of this caller carry its own appName. A test app killed in
+    // a transaction leaves it open, and a drop waits until MongoDB ends it
+    // after 60 s, so `close` first ends the sessions of this appName only.
+    const appName = `reproit-test-${unique()}`;
+    const url = new URL(given);
+    url.searchParams.set("appName", appName);
     const drop = (client: MongoClient): Promise<void> => (async () => {
+      const admin = client.db("admin");
+      const open = await admin.aggregate<{ lsid: unknown }>([
+        { $currentOp: { idleSessions: true, allUsers: true } }, { $match: { appName, lsid: { $exists: true } } },
+      ]).toArray();
+      if (open.length > 0) await admin.command({ killSessions: open.map((op) => op.lsid) });
       for (const database of databases) await client.db(database).dropDatabase();
     })();
-    return { url: given, close: () => within(withMongo(given, drop), CALL_MS, "dropping the test databases") };
+    return { url: url.toString(), close: () => within(withMongo(given, drop), CALL_MS, "dropping the test databases") };
   }
   const name = `reproit-test-mongors-${unique()}`;
   sweepEnded();
@@ -297,7 +317,7 @@ export async function startMongoReplicaSet(databases: string[]): Promise<{ url: 
   try {
     run("run", "-d", "--rm", ...owner, "--name", name, "-p", "127.0.0.1::27017", IMAGES.mongodb.image, "--replSet", "rs0", "--bind_ip_all");
     const port = Number(run("port", name, "27017/tcp").split("\n")[0]?.split(":").pop());
-    const url = `mongodb://127.0.0.1:${port}/?directConnection=true`;
+    const url = `mongodb://${DOCKER_ADDRESS}:${port}/?directConnection=true`;
     const primary = (client: MongoClient): Promise<void> => (async () => {
       const admin = client.db("admin");
       const members = [{ _id: 0, host: "127.0.0.1:27017" }];

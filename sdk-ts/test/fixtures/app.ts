@@ -3,8 +3,6 @@
 // secret crypto, under Express or Fastify.
 import "../../src/register.ts";
 import * as reproit from "../../src/index.ts";
-import express from "express";
-import Fastify from "fastify";
 import jwt from "jsonwebtoken";
 
 async function work(): Promise<Record<string, unknown>> {
@@ -65,7 +63,10 @@ if (process.send) {
 
 const port = Number(process.env.PORT ?? "0") || 0;
 // The framework comes from argv: replay returns a mask for a secret env value.
+// Only that framework loads: each replay on Windows paid about 1 ms for each
+// of the 160 modules of the other one (decision 350).
 if (process.argv[2] === "fastify") {
+  const { default: Fastify } = await import("fastify");
   const app = Fastify();
   await app.register(reproit.fastify);
   app.get("/work", () => work());
@@ -84,6 +85,7 @@ if (process.argv[2] === "fastify") {
   app.post("/order", (request, reply) => reply.type("text/plain").send(order(request.body as object)));
   await app.listen({ port, host: "127.0.0.1" });
 } else {
+  const { default: express } = await import("express");
   const app = express();
   // `express-late`: the wrong order, a body parser before the middleware
   // (decision 264). Replay must still send each recorded body.

@@ -69,3 +69,11 @@ fn alive(pid: &str) -> bool {
         .status();
     !matches!(ps, Ok(status) if !status.success())
 }
+
+/// Where this machine reaches a port that the engine publishes on its own
+/// loopback: `REPROIT_TEST_DOCKER_ADDRESS`, else `127.0.0.1`. The engine of a
+/// test VM can run on the VM host, whose loopback the VM reaches at another
+/// address (decision 350).
+pub fn address() -> String {
+    std::env::var("REPROIT_TEST_DOCKER_ADDRESS").unwrap_or_else(|_| "127.0.0.1".to_owned())
+}

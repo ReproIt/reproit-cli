@@ -78,19 +78,33 @@ mod tests {
         CrashKind::Signal { name: name.into() }
     }
 
-    #[cfg(unix)]
     #[test]
     fn exit_statuses_get_portable_kinds() {
+        let (shell, flag) = if cfg!(windows) {
+            ("cmd", "/C")
+        } else {
+            ("sh", "-c")
+        };
         let status = |script: &str| {
-            std::process::Command::new("sh")
-                .args(["-c", script])
-                .status()
-                .unwrap()
+            let mut command = std::process::Command::new(shell);
+            command.args([flag, script]).status().unwrap()
         };
         let kind = |script: &str| kind_of(status(script));
-        assert_eq!(kind("kill -SEGV $$"), Some(signal("SIGSEGV")));
-        assert_eq!(kind("exit 3"), Some(CrashKind::ExitCode { code: 3 }));
+        // 0xC0000005, the access violation of Windows, is its SIGSEGV.
+        let segv = if cfg!(windows) {
+            "exit -1073741819"
+        } else {
+            "kill -SEGV $$"
+        };
+        assert_eq!(kind(segv), Some(signal("SIGSEGV")));
+        // Not 3: Windows gives 3 for `abort()`, so it is a SIGABRT there.
+        assert_eq!(kind("exit 7"), Some(CrashKind::ExitCode { code: 7 }));
         assert_eq!(kind("exit 0"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_signals_get_their_names() {
         assert_eq!(signal_name(libc::SIGABRT), "SIGABRT");
         assert_eq!(signal_name(libc::SIGBUS), "SIGBUS");
         assert_eq!(signal_name(64), "SIG64");

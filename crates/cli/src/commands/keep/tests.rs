@@ -297,6 +297,11 @@ fn secrets_are_found_and_masks_are_not() {
     let access_key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
     assert_eq!(findings_in(&access_key).len(), 1);
     assert_eq!(findings_in("postgres://todo:pw-1@db/todo").len(), 1);
+    // A URL mask (decision 350), and a real password with the fake user.
+    let url_mask =
+        "postgres://redacted:redacted@redacted-0123456789abcdef0123456789abcdef.invalid/redacted";
+    assert_eq!(findings_in(url_mask), Vec::<String>::new());
+    assert_eq!(findings_in("postgres://redacted:pw-1@db/todo").len(), 1);
     assert_eq!(
         findings_in("redacted-0123456789abcdef0123456789abcdef@redacted.invalid"),
         Vec::<String>::new()

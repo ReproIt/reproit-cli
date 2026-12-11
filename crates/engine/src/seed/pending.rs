@@ -12,11 +12,15 @@ use super::incomplete::names_table;
 use super::{Schema, sql_of, words};
 
 /// The user lock that a MySQL hold takes after its table locks, so the CLI
-/// sees when they are granted.
-pub const MYSQL_HELD: &str = "SELECT IS_USED_LOCK('reproit_pending') IS NOT NULL;";
-/// The advisory lock that a Postgres hold takes after its table locks.
+/// sees when they are granted. A user lock is server-wide, and a shared server
+/// holds other runs (decision 349), so its name holds the database.
+pub const MYSQL_HELD: &str =
+    "SELECT IS_USED_LOCK(CONCAT('reproit_pending_', DATABASE())) IS NOT NULL;";
+/// The advisory lock that a Postgres hold takes after its table locks, in this
+/// database only: a shared server holds other runs (decision 349).
 pub const POSTGRES_HELD: &str = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' \
-                                 AND granted AND objid = 253 AND pid <> pg_backend_pid();";
+    AND granted AND objid = 253 AND pid <> pg_backend_pid() AND database = (SELECT oid FROM \
+    pg_database WHERE datname = current_database());";
 /// Redis commands that `CLIENT PAUSE WRITE` holds. Any other command is held
 /// with `ALL`, so a command that is not listed still waits.
 const CACHE_WRITES: &str = "SET SETEX PSETEX SETNX GETSET GETDEL GETEX DEL UNLINK INCR INCRBY \
@@ -94,7 +98,9 @@ fn sql_hold(schema: &Schema, system: System, texts: &[String]) -> Result<Option<
         let mode = |read: bool| if read { "WRITE" } else { "READ" };
         let table = |(t, read): (&&str, &bool)| format!("`{t}` {}", mode(*read));
         let tables = reads.iter().map(table).collect::<Vec<_>>().join(", ");
-        format!("LOCK TABLES {tables};\nSELECT GET_LOCK('reproit_pending', 0);\n")
+        format!(
+            "LOCK TABLES {tables};\nSELECT GET_LOCK(CONCAT('reproit_pending_', DATABASE()), 0);\n"
+        )
     } else {
         let locks = [("ACCESS EXCLUSIVE", true), ("EXCLUSIVE", false)].map(|(mode, read)| {
             let tables = reads.iter().filter(move |(_, r)| **r == read);
@@ -214,7 +220,7 @@ mod tests {
         let write = sql(System::Mysql, "INSERT INTO orders (id) VALUES (?)");
         let held = holds(System::Mysql, &[read, write]).unwrap();
         let script = "LOCK TABLES `customers` WRITE, `orders` READ;\n\
-                      SELECT GET_LOCK('reproit_pending', 0);\n";
+                      SELECT GET_LOCK(CONCAT('reproit_pending_', DATABASE()), 0);\n";
         assert_eq!(held.sql.as_deref(), Some(script));
         assert_eq!((held.redis, held.mongodb), (None, None));
     }

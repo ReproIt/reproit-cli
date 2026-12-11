@@ -4,9 +4,12 @@
 //! machine shares neither, so each stream goes through `exec -i` of a relay
 //! in the store's container (`relay`).
 
+use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::net::{IpAddr, TcpStream, ToSocketAddrs as _};
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use reproit_engine::bridge::Store;
@@ -59,6 +62,18 @@ impl Daemon {
         }
     }
 
+    /// The `run` arguments that let the CLI reach the `store` server: on the
+    /// `Mount` route the socket folder `sockets` at `mount`, with no network.
+    pub fn reachable(&self, run: &mut Command, store: Store, sockets: &Path, mount: &str) {
+        if self.route != Route::Mount {
+            return self.expose(run, store);
+        }
+        // `z` relabels the directory for SELinux hosts, so the container may
+        // create its socket there. Other hosts ignore it.
+        let volume = format!("{}:{mount}:z", sockets.display());
+        run.args(["--network", "none", "-v", volume.as_str()]);
+    }
+
     /// Where the CLI reaches the `store` server of a started container on a
     /// route other than `Mount`: the published port, or the relay.
     pub fn address(&self, container: &str, store: Store) -> Result<Address, CliError> {
@@ -88,17 +103,31 @@ pub(super) fn port(store: Store) -> u16 {
 }
 
 /// Docker or Podman, when `images` allows containers and one runs, with its
-/// endpoint and route.
-pub(super) fn container_tool(images: bool) -> Option<Daemon> {
+/// endpoint and route. Else the end of the error: what the first tool that
+/// is installed but does not answer said, as a stopped Docker Desktop.
+pub(super) fn container_tool(images: bool) -> Result<Daemon, String> {
     if !images {
         sweep(None);
-        return None;
+        return Err(String::new());
     }
     // `version` asks the server, so a tool whose endpoint does not answer
     // gives way to the next. Podman has no `.ServerVersion` in `info`.
     let version = ["version", "--format", "{{.Server.Version}}"];
-    let runs = |tool: &&str| output(Command::new(tool).args(version), "", tool).is_ok();
-    let tool = ["docker", "podman"].into_iter().find(runs);
+    let mut silent = String::new();
+    let mut runs = |tool: &&str| match Command::new(tool).args(version).output() {
+        Ok(out) if out.status.success() => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        ran => {
+            let out = ran.map(|out| String::from_utf8_lossy(&out.stderr).into_owned());
+            let said = out.unwrap_or_else(|error| error.to_string());
+            let line = said.lines().next().unwrap_or_default();
+            if silent.is_empty() {
+                silent = format!(". {tool} was found but did not answer: {line:.200}");
+            }
+            false
+        }
+    };
+    let tool = ["docker", "podman"].into_iter().find(&mut runs);
     sweep(tool);
     tool.map(|tool| {
         let endpoint = endpoint(tool);
@@ -116,6 +145,7 @@ pub(super) fn container_tool(images: bool) -> Option<Daemon> {
             route,
         }
     })
+    .ok_or(silent)
 }
 
 /// The endpoint of `tool` as it reads it: `DOCKER_HOST`, else the current
@@ -164,6 +194,55 @@ pub(super) fn labels() -> Vec<String> {
     labels.flat_map(|l| ["--label".to_owned(), l]).collect()
 }
 
+const KILLED: &str = "the engine killed the container (exit code 137), most often because it \
+                      ran out of memory: give the engine more memory, or run fewer seeded \
+                      checks at once";
+
+/// Why the container `name` stopped, and its log, or `None` while it runs.
+/// An exit by SIGKILL is most often the out-of-memory killer of a small engine.
+pub(super) fn stopped(tool: impl AsRef<OsStr>, name: impl AsRef<OsStr>) -> Option<[String; 2]> {
+    let format = "{{.State.Running}} {{.State.ExitCode}}";
+    let state = ["inspect", "--format", format];
+    let state = output(Command::new(&tool).args(state).arg(&name), "", "inspect").ok()?;
+    let reason = match state.trim() {
+        "false 137" => KILLED,
+        state if state.starts_with("false") => "the container stopped",
+        _ => return None,
+    };
+    let logs = Command::new(tool).arg("logs").arg(name).output().ok()?;
+    let log = String::from_utf8_lossy(&logs.stdout) + String::from_utf8_lossy(&logs.stderr);
+    Some([reason.to_owned(), log.into_owned()])
+}
+
+/// Images that refused the kernel of an engine, by endpoint, as mongo:8 on
+/// Linux 6.19 to 7.0.13 (SERVER-121912): a process starts each there once.
+static REFUSED: Mutex<Vec<[String; 2]>> = Mutex::new(Vec::new());
+
+/// The `images` that did not refuse the kernel of the engine at `endpoint` in this process.
+pub(super) fn accepted<'a>(endpoint: &str, images: &[&'a str]) -> Vec<&'a str> {
+    let all = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+    let refused = |image: &str| all.iter().any(|[at, no]| at == endpoint && no == image);
+    images.iter().copied().filter(|i| !refused(i)).collect()
+}
+
+/// Remembers that `image` refused the kernel of the engine at `endpoint`.
+pub(super) fn refuse(endpoint: &str, image: &str) {
+    let mut all = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+    all.push([endpoint.to_owned(), image.to_owned()]);
+}
+
+/// Lets each user write in `folder`: a server that runs as its own user makes
+/// its socket there.
+pub(super) fn open(folder: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o777))
+    }
+    #[cfg(not(unix))]
+    std::fs::metadata(folder).map(drop)
+}
+
 /// A temporary folder whose name holds the PID of this CLI.
 pub(super) fn temp_dir() -> Result<tempfile::TempDir, CliError> {
     let prefix = format!("{FOLDER}{}-", std::process::id());
@@ -174,7 +253,8 @@ pub(super) fn temp_dir() -> Result<tempfile::TempDir, CliError> {
 /// Removes what killed runs left: the temporary folders, and the containers of
 /// this host with their volumes, whose CLI has ended. One whose CLI runs, or
 /// cannot be checked, stays. The host label keeps the containers of other
-/// machines on a shared daemon.
+/// machines on a shared daemon. A shared server has no PID (decision 349):
+/// it goes only once it stopped, as after its idle time.
 fn sweep(tool: Option<&str>) {
     let temp = std::env::temp_dir();
     for folder in std::fs::read_dir(temp).into_iter().flatten().flatten() {
@@ -188,21 +268,65 @@ fn sweep(tool: Option<&str>) {
         return;
     };
     let filter = format!("label={HOST}={host}");
-    let format = format!("{{{{.ID}}}} {{{{.Label \"{PID}\"}}}}");
+    let format = format!(
+        "{{{{.ID}}}} {{{{.State}}}} {{{{.Label \"{PID}\"}}}} {{{{.Label \"{}\"}}}}",
+        super::shared::LABEL
+    );
     let mut list = Command::new(tool);
     list.args(["ps", "-a", "--filter", &filter, "--format", &format]);
     for line in output(&mut list, "", tool).unwrap_or_default().lines() {
-        if let Some((id, _)) = line.split_once(' ').filter(|(_, pid)| ended(pid)) {
+        let mut fields = line.split(' ');
+        let (id, state, pid) = (
+            fields.next(),
+            fields.next(),
+            fields.next().unwrap_or_default(),
+        );
+        let stopped = matches!(pid, "" | "<no value>") && matches!(state, Some("exited" | "dead"));
+        // A stopped shared server, only while no run leases or starts it.
+        let shared = fields.next().filter(|_| stopped);
+        let idle = shared.and_then(super::shared::idle);
+        if let Some(id) = id.filter(|_| idle.is_some() || ended(pid)) {
             let _ = output(Command::new(tool).args(["rm", "-f", "-v", id]), "", tool);
         }
     }
 }
 
 /// True only when `ps` ran and found no process with this PID.
+#[cfg(unix)]
 fn ended(pid: &str) -> bool {
     let mut ps = Command::new("ps");
     ps.args(["-p", pid]).stdout(Stdio::null());
     pid.parse::<u32>().is_ok() && ps.status().is_ok_and(|status| status.code() == Some(1))
+}
+
+/// True only when `tasklist` ran and listed no process with this PID.
+/// Windows has no `ps`, so before this a killed run's containers and
+/// folders stayed for good.
+#[cfg(windows)]
+fn ended(pid: &str) -> bool {
+    let Ok(number) = pid.parse::<u32>() else {
+        return false;
+    };
+    // From System32, never from PATH, as `key_file` runs `icacls`.
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return false;
+    };
+    let mut tasklist = Command::new(
+        std::path::Path::new(&root)
+            .join("System32")
+            .join("tasklist.exe"),
+    );
+    let filter = format!("PID eq {number}");
+    tasklist.args(["/FI", &filter, "/FO", "CSV", "/NH"]);
+    let Ok(listed) = tasklist.stderr(Stdio::null()).output() else {
+        return false;
+    };
+    // A listed process is a CSV line whose second field is the PID. With
+    // none, tasklist prints an INFO line and also exits 0.
+    let quoted = format!("\"{number}\"");
+    let text = String::from_utf8_lossy(&listed.stdout);
+    let listed_pid = |line: &str| line.split(',').nth(1) == Some(quoted.as_str());
+    listed.status.success() && !text.lines().any(listed_pid)
 }
 
 fn host() -> Option<String> {
@@ -253,6 +377,24 @@ fn tcp(address: &str) -> std::io::Result<TcpStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The leftover sweep removes only what a run that has ended left. On
+    /// Windows `ended` was always false, so nothing was ever removed.
+    #[test]
+    fn only_a_process_that_has_ended_is_ended() {
+        assert!(!ended(&std::process::id().to_string()));
+        assert!(!ended("not a PID"));
+        let exe = std::env::current_exe().unwrap();
+        let mut child = Command::new(exe)
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id().to_string();
+        assert!(!ended(&pid) || child.try_wait().unwrap().is_some());
+        child.wait().unwrap();
+        assert!(ended(&pid), "PID {pid}");
+    }
 
     #[test]
     fn each_scheme_loopback_host_and_context_is_classified() {
@@ -349,7 +491,6 @@ mod tests {
     /// A server that reports ready where the CLI cannot connect gives an
     /// error that names it, its address, and the endpoint, within the timeout.
     #[test]
-    #[cfg(unix)]
     fn an_unreachable_server_is_named_within_the_timeout() {
         // TEST-NET-1 (RFC 5737): no host answers, so a connection either
         // fails at once or waits for the timeout. A freed loopback port could

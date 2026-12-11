@@ -87,7 +87,8 @@ async function run(dir: string, mode: string): Promise<Run> {
 }
 
 function project(method: string): string {
-  const dir = projectWithApp();
+  // Its own copy, because the test writes a package there.
+  const dir = projectWithApp([], "copied");
   mkdirSync(join(dir, "node_modules", "pg"), { recursive: true });
   writeFileSync(join(dir, "node_modules", "pg", "package.json"), JSON.stringify({ name: "pg", version: "99.0.0", main: "index.js" }));
   writeFileSync(join(dir, "node_modules", "pg", "index.js"), fakePg(method));

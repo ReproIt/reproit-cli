@@ -33,7 +33,7 @@ fn first_bytes(stream: &mut (impl std::io::Read + std::io::Write), store: Store)
 /// connection closes the stream, and a stopped one is a fault.
 #[test]
 fn container_servers_seed_and_forward_through_a_relay() {
-    let Some(mut daemon) = reach::container_tool(true) else {
+    let Ok(mut daemon) = reach::container_tool(true) else {
         eprintln!("skipped: no Docker or Podman");
         return;
     };
@@ -41,7 +41,7 @@ fn container_servers_seed_and_forward_through_a_relay() {
     let none = (config::Seeded::default(), Recorded::default());
     let mut servers = Servers::new().unwrap();
     servers
-        .run(&none.0, PG_REDIS, &none.1, Some(&daemon))
+        .run(&none.0, PG_REDIS, &none.1, Ok(&daemon))
         .unwrap();
     assert!(matches!(redis_address(&servers), Address::Exec(_)));
     seeds_and_forwards(&servers);
@@ -73,9 +73,21 @@ fn container_servers_seed_and_forward_through_a_relay() {
         redis: false,
         mongodb: false,
     };
-    mysql.run(&none.0, stores, &none.1, Some(&daemon)).unwrap();
-    mysql.sql(None, "CREATE DATABASE t;").unwrap();
-    mysql::create(&mysql, "u", "t").unwrap();
+    mysql.run(&none.0, stores, &none.1, Ok(&daemon)).unwrap();
+    // The copy of the template and the load of its dump run in one `mysql` call.
+    let template = "CREATE DATABASE t; CREATE TABLE t.x (n INT); INSERT INTO t.x VALUES (7);";
+    mysql.sql(None, template).unwrap();
+    mysql.template = Some("t".into());
+    mysql::create(&mysql, "u", "").unwrap();
+    assert_eq!(mysql.sql(None, "SELECT n FROM u.x;").unwrap().trim(), "7");
+    // With no `[seeded] migrate` there is no template, and the run starts empty.
+    mysql.template = None;
+    mysql::create(&mysql, "v", "DROP DATABASE IF EXISTS u;\n").unwrap();
+    let left = "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA IN ('u', 'v');";
+    assert_eq!(mysql.sql(None, left).unwrap().trim(), "0");
+    // A batch still names the statement that failed.
+    let error = mysql::create(&mysql, "w", "SELECT 1;\nSELEC 2;\n").unwrap_err();
+    assert!(error.to_string().contains("at line 2"), "{error}");
     let at = mysql.sql.as_ref().unwrap().address.clone();
     let mut app = App::new(vec![(Store::Mysql, "MySQL", at)]);
     assert_eq!(

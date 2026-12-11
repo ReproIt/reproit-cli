@@ -1,0 +1,50 @@
+# cargo nextest runs each test in its own process, and the tests of all
+# binaries at once. cargo test runs one binary after another, so its slowest
+# end-to-end binaries ran alone (decision 350).
+
+[profile.default]
+fail-fast = false
+# A test that runs over 2 minutes is reported. One that runs 30 minutes ends,
+# so a hung app or server never stops the suite.
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+# The tests that start database containers or seeded servers. On Windows each
+# container starts in the WSL2 VM, and too many at once make each start slow.
+[test-groups]
+containers = { max-threads = 4 }
+# The same tests on a remote engine (`remote-docker`), where the containers run
+# on a Linux host with more cores. On the 16-vCPU test VM, 4 at once took
+# 143 s, 8 took 117 s, 12 took 113 s, and no limit 112 s (decision 350).
+remote-containers = { max-threads = 8 }
+
+[[profile.default.overrides]]
+filter = """
+binary_id(reproit::sqlx_transactions) | binary_id(reproit::crash_pending)
+| binary_id(reproit::sqlx_mysql) | binary_id(reproit::seeded)
+| binary_id(reproit::prefix_divergence) | binary_id(reproit-cli::answer)
+| (binary_id(reproit-cli::bin/reproit) & test(/^seeded::/))
+| (binary_id(reproit) & test(/sqlx_postgres::types::tests/))
+"""
+test-group = "containers"
+
+
+# Windows runs the seeded databases of its tests on a Docker engine on Linux,
+# through DOCKER_HOST, because each database start and `docker exec` in Docker
+# Desktop takes about 6.5 times as long (decision 350). These tests stay on
+# the local Docker engine of the test machine: they test its own routes, such
+# as the mounted socket and the shared servers.
+[profile.local-docker]
+default-filter = "binary_id(reproit-cli::answer) | (binary_id(reproit-cli::bin/reproit) & test(/^seeded::/))"
+
+# All other tests, for the run with a remote DOCKER_HOST.
+[profile.remote-docker]
+default-filter = "not (binary_id(reproit-cli::answer) | (binary_id(reproit-cli::bin/reproit) & test(/^seeded::/)))"
+
+[[profile.remote-docker.overrides]]
+filter = """
+binary_id(reproit::sqlx_transactions) | binary_id(reproit::crash_pending)
+| binary_id(reproit::sqlx_mysql) | binary_id(reproit::seeded)
+| binary_id(reproit::prefix_divergence)
+| (binary_id(reproit) & test(/sqlx_postgres::types::tests/))
+"""
+test-group = "remote-containers"

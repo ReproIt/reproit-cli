@@ -103,7 +103,7 @@ function journaled(dir: string): Record<string, number> {
 
 void test("a crash while an update retries on a locked document replays to the cut, and a bounded fix is kept", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async (t) => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
-  const dir = projectWithApp(["mongodb"]);
+  const dir = projectWithApp(["mongodb"], "linked");
   const app = join(dir, "test", "fixtures", "locked-mongo.ts").replaceAll("\\", "/");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
   const locker = new MongoClient(server?.url ?? "");
@@ -162,7 +162,7 @@ void test("a crash while an update retries on a locked document replays to the c
 void test("a crash while a transaction abort waits replays to the crash, and a bounded fix is kept", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async () => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const fixture = "transaction-mongo.ts";
-  const dir = projectWithApp(["mongodb"]);
+  const dir = projectWithApp(["mongodb"], "linked");
   const app = join(dir, "test", "fixtures", fixture).replaceAll("\\", "/");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
   const admin = new MongoClient(server?.url ?? "");
@@ -216,7 +216,7 @@ void test("a crash while a transaction abort waits replays to the crash, and a b
 void test("a crash while an insert waits replays to the crash, and a driver timeout is kept", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async () => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const fixture = "timeout-mongo.ts";
-  const dir = projectWithApp(["mongodb"]);
+  const dir = projectWithApp(["mongodb"], "linked");
   const app = join(dir, "test", "fixtures", fixture).replaceAll("\\", "/");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
   const admin = new MongoClient(server?.url ?? "");

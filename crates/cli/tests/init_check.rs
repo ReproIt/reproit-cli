@@ -149,6 +149,15 @@ fn init_writes_the_sink_and_keys_and_names_the_server_secret_file() {
         assert_eq!(mode(&mask_path), 0o600);
         assert_eq!(mode(path.parent().unwrap()), 0o700);
     }
+    // Windows: one protected entry, for this user, on each file and the folder.
+    #[cfg(windows)]
+    for private in [&path, &mask_path, &path.parent().unwrap().to_owned()] {
+        let output = Command::new("icacls").arg(private).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let entries = text.lines().filter(|line| line.contains(":(")).count();
+        assert_eq!(entries, 1, "{text}");
+        assert!(!text.contains("(I)"), "{text}");
+    }
 
     // A second run keeps the keys, so it makes no new secret. It names the
     // mask key file again, so a script that reads its output finds it.

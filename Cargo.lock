@@ -2909,6 +2909,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uds_windows",
+ "url",
  "webpki-root-certs",
  "windows-sys 0.61.2",
 ]

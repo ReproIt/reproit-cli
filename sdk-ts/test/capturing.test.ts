@@ -2,8 +2,8 @@
 // whether this process makes captures now. Each state runs the fixture app
 // and reads its `/health` route. Needs `npm run build:native`.
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
-import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -29,17 +29,21 @@ async function capturing(port: number): Promise<boolean> {
 
 /** Runs the fixture app with `config` as reproit.toml and `key` as
  * REPROIT_REDACT_KEY. `blocked`: a regular file stands where the journal
- * directory should be, so the journal cannot be made (a full disk). */
+ * or spool directory should be, so it cannot be made (a full disk). */
 async function withApp(
   config: string,
   key: string | undefined,
   check: (port: number, dir: string) => Promise<void>,
-  blocked = false,
+  blocked?: "journal" | "spool",
 ): Promise<void> {
-  const dir = projectWithApp();
+  const dir = projectWithApp([], "linked");
   writeFileSync(join(dir, "reproit.toml"), config);
-  if (blocked) writeFileSync(join(dir, "blocked"), "");
-  const app = await start(dir, join(dir, blocked ? join("blocked", "journal") : "journal"), key);
+  if (blocked === "journal") writeFileSync(join(dir, "blocked"), "");
+  if (blocked === "spool") {
+    mkdirSync(join(dir, "journal"));
+    writeFileSync(join(dir, "journal", "spool"), "");
+  }
+  const app = await start(dir, join(dir, blocked === "journal" ? join("blocked", "journal") : "journal"), key);
   try {
     await check(app.port, dir);
   } finally {
@@ -99,7 +103,7 @@ void test("capturing() is false while the disk is full and true after", async ()
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     },
-    true,
+    "journal",
   );
 });
 
@@ -121,12 +125,11 @@ void test("capturing() is false while the spool cannot be written and the sink i
   const sink = `[sink]\nurl = "s3://caps/p"\nendpoint = "http://127.0.0.1:${closed.port}"\n${sinkKey}`;
   const config = `[app]\nstart = "node app.ts"\n${sink}`;
   try {
+    // A regular file where the spool directory should be, from before the
+    // start: writes fail. The app probes the spool and makes the folder
+    // again by design, so a file put there later races the probe.
     await withApp(config, redactKey, async (port, dir) => {
-      await until(port, true);
-      // A regular file where the spool directory should be: writes fail.
       const spool = join(dir, "journal", "spool");
-      rmSync(spool, { recursive: true, force: true });
-      writeFileSync(spool, "");
       await until(port, false);
       assert.equal((await fetch(`http://127.0.0.1:${port}/boom`)).status, 500);
       // Four refused attempts and their pauses take about 1.4 s (2 s each on Windows).
@@ -135,7 +138,7 @@ void test("capturing() is false while the spool cannot be written and the sink i
       assert.equal(readFileSync(spool, "utf8"), "", "the capture was dropped, not written");
       rmSync(spool);
       await until(port, true);
-    });
+    }, "spool");
   } finally {
     await closed.close();
   }
@@ -163,9 +166,22 @@ function files(dir: string, prefix = ""): number {
 const failures = (captures: string): number => files(captures, "f-");
 
 /** The disk fills for the spool: a regular file stands where it should be. */
+/** Makes the spool folder refuse new files, as a full disk does. A file in
+ * its place raced with the app, which makes the folder again by design
+ * between the removal and the write (decision 350). The folder stays, and
+ * only the right to add a file to it is taken away. */
 function fill(spool: string): void {
-  rmSync(spool, { recursive: true, force: true });
-  writeFileSync(spool, "");
+  mkdirSync(spool, { recursive: true });
+  if (process.platform !== "win32") return chmodSync(spool, 0o500);
+  const denied = spawnSync("icacls", [spool, "/deny", `${process.env.USERNAME}:(WD,AD)`], { encoding: "utf8" });
+  assert.equal(denied.status, 0, denied.stdout + denied.stderr);
+}
+
+/** Gives the spool folder back its space. */
+function unfill(spool: string): void {
+  if (process.platform !== "win32") return chmodSync(spool, 0o700);
+  const removed = spawnSync("icacls", [spool, "/remove:d", `${process.env.USERNAME}`], { encoding: "utf8" });
+  assert.equal(removed.status, 0, removed.stdout + removed.stderr);
 }
 
 /** A failure with its own status, so the failure sampler takes each one. */
@@ -177,7 +193,7 @@ async function fail(port: number, code: number): Promise<void> {
 // the spool. A failure still reaches the sink, a crash still gives a
 // capture, and capturing() is false only while the sink is down too.
 void test("a full disk stops only the spool", async () => {
-  const dir = projectWithApp();
+  const dir = projectWithApp([], "linked");
   writeFileSync(join(dir, "reproit.toml"), localConfig);
   const [sink, journal] = [join(dir, ".reproit"), join(dir, "journal")];
   const [captures, spool, away] = [join(sink, "captures"), join(journal, "spool"), join(dir, "away")];
@@ -199,7 +215,7 @@ void test("a full disk stops only the spool", async () => {
     await new Promise((resolve) => setTimeout(resolve, 4_000));
     assert.equal(app.logged("the spool cannot take captures"), 1);
     // Space returns: the spool keeps a failure until the sink returns.
-    rmSync(spool);
+    unfill(spool);
     await until(app.port, true);
     await fail(app.port, 503);
     await waitFor("the spooled failure", () => files(spool) > 0);
@@ -221,5 +237,7 @@ void test("a full disk stops only the spool", async () => {
     await until(app.port, true);
   } finally {
     await killApp(app.child);
+    // The project folder is removed after the test, which needs the right back.
+    unfill(spool);
   }
 });

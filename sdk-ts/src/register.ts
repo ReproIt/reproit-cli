@@ -1,10 +1,11 @@
 // The one import: `import "@reproit/sdk/register"`, first in the app's entry
 // file. It chooses the mode, opens the startup operation, and installs every
-// hook before the app loads its libraries.
+// hook before the app loads its libraries. A database driver is hooked when
+// the app loads it.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import Module, { createRequire } from "node:module";
 import { join } from "node:path";
 
 import * as crypto from "./hooks/crypto.ts";
@@ -18,9 +19,10 @@ import * as rand from "./hooks/rand.ts";
 import * as redis from "./hooks/redis.ts";
 import * as time from "./hooks/time.ts";
 import { settleAll } from "./buffer.ts";
+import { probe } from "./drift.ts";
 import { native } from "./engine.ts";
 import * as express from "./middleware/express.ts";
-import { guarded, init, journalFatal, noteError, operations } from "./mode.ts";
+import { driverWork, guarded, init, journalFatal, noteError, operations } from "./mode.ts";
 import * as serve from "./serve.ts";
 
 /** The git revision: `REPROIT_REVISION`, then `.reproit-revision` (written
@@ -41,6 +43,62 @@ function revision(): string {
   } catch {
     return "";
   }
+}
+
+type Install = (require: NodeJS.Require) => void;
+
+/** Each database driver hook, and the specifiers whose entry files start
+ * it. mysql2/promise does not load the main entry of mysql2. */
+const DRIVERS: [specifiers: string[], install: Install][] = [
+  [["pg"], pg.install],
+  [["redis", "@redis/client"], redis.installNodeRedis],
+  [["ioredis"], redis.installIoredis],
+  [["mongodb"], mongodb.install],
+  [["mysql2", "mysql2/promise"], mysql2.install],
+];
+
+type Load = (...args: unknown[]) => unknown;
+
+/** Hooks each driver when the app first loads it, not here. A driver that
+ * loads at start costs memory and time even when the app never uses it, and
+ * that made a replay under memory pressure depend on the installed packages.
+ * `require` and `import` of a CommonJS driver both evaluate it in
+ * `Module._load` in every supported Node.js version (22.18 and later). A
+ * resolve hook is not enough: the static imports of the entry file resolve
+ * before this file runs. The wrap patches the driver when its entry file
+ * has loaded, before `_load` gives it to the app or to the ESM loader. So no
+ * call reaches an unhooked driver.
+ * Loading the driver is driver work: its clock, randomness, and environment
+ * reads are not the app's calls. */
+function hookDriversOnLoad(require: NodeJS.Require): void {
+  const pending = new Map<Install, string[]>();
+  for (const [specifiers, install] of DRIVERS) {
+    const entries = specifiers.flatMap((specifier) => probe(() => require.resolve(specifier)) ?? []);
+    if (entries.length > 0) pending.set(install, entries);
+  }
+  const loader = Module as unknown as { _load: Load };
+  const realLoad = loader._load;
+  const installLoaded = (): void => {
+    for (const [install, entries] of pending) {
+      const modules = entries.map((entry) => require.cache[entry]);
+      // An entry that is still loading can load another entry first, as
+      // redis loads @redis/client: its exports are not complete yet.
+      if (!modules.some((module) => module?.loaded) || modules.some((module) => module && !module.loaded)) continue;
+      // Removed first: the install loads the driver again.
+      pending.delete(install);
+      driverWork(() => install(require));
+    }
+    // Another wrap after this one stays in place.
+    if (pending.size === 0 && loader._load === load) loader._load = realLoad;
+  };
+  const load = function load(this: unknown, ...args: unknown[]): unknown {
+    const exports = Reflect.apply(realLoad, this, args);
+    installLoaded();
+    return exports;
+  };
+  loader._load = load;
+  // A driver that a preload script loaded is hooked now.
+  installLoaded();
 }
 
 function start(): void {
@@ -64,10 +122,7 @@ function start(): void {
   time.install();
   rand.install();
   http.install();
-  pg.install(require);
-  redis.install(require);
-  mongodb.install(require);
-  mysql2.install(require);
+  hookDriversOnLoad(require);
   crypto.install(require);
   express.install(require);
   // `[capture] error_logs`: both modes read it, so replay counts the same failures.

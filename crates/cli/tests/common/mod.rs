@@ -34,6 +34,18 @@ pub async fn listen() -> reproit::net::TcpListener {
     listener
 }
 
+/// Test side: an app that ends with the test, also when an assert fails. A
+/// left app keeps the output pipe of the test runner open, so a runner that
+/// reads to its end waits forever.
+pub struct App(pub Child);
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Test side: the port that the app in `dir` names. It stops at once when
 /// the app ends first, and after `LISTEN_LIMIT`. It removes the file, so a
 /// next start of an app in `dir` names its own port.

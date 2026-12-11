@@ -4,7 +4,7 @@
 // bounded stop of a fixture app.
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { after } from "node:test";
@@ -36,10 +36,10 @@ export type DirScope = "test" | "file";
  * allocates in full. When the folders waited for the exit of the test
  * process, a run that a signal or a timeout ended left all of them, and they
  * filled the disk. */
-export function tempDir(prefix: string, scope: DirScope = "test"): string {
+export function tempDir(prefix: string, scope: DirScope = "test", parent = tmpdir()): string {
   // The real path: on macOS the temporary folder is under a symbolic link
   // (/var is /private/var), and the CLI and `require` print real paths.
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  const dir = realpathSync(mkdtempSync(join(parent, prefix)));
   made.add(dir);
   if (scope === "test") after(() => removeDir(dir));
   return dir;
@@ -120,28 +120,72 @@ function copyNative(to: string): void {
   }
 }
 
+/** Package files that Node.js never loads: types, source maps, documents,
+ * and tool settings. Each file that Windows makes takes 1 to 2 ms, and a
+ * project held 3,800 files of packages, 10 s on the test VM (decision 350).
+ * Without these it holds about half of them. */
+const UNLOADED = /\.d\.[cm]?ts$|\.map$|\.(md|markdown|yml|yaml)$|^(licen[cs]e|changelog|history)(\..*)?$|^\./i;
+
+/** How a project holds its packages. "shared": the project is made in a
+ * folder whose `node_modules` all projects of this test process with the
+ * same `packages` share, as an app in a workspace finds the packages that
+ * are hoisted to its root. A copy is 2,400 files: 6.5 s on the test VM and
+ * 0.1 s on Linux, and 24 s each with 8 at once, so a copy for each project
+ * took most of the Windows suite (decision 350). A link to one copy cost
+ * each sandboxed replay 0.8 s more on Windows, because the sandbox runs
+ * Node.js with `--preserve-symlinks` and each module read crossed the link.
+ * "copied": the project's own copy, for a test that changes a package or
+ * needs it in the project. "linked": a link to the SDK's own
+ * `node_modules`, for a test whose app never runs in the replay sandbox
+ * (only with `--no-sandbox`, or with no CLI) and that never changes a
+ * package. A change there would change the SDK's packages. */
+export type Packages = "shared" | "copied" | "linked";
+
+/** The folders that hold the shared packages of this test process, by package set. */
+const sharedRoots = new Map<string, string>();
+
+/** The folder whose `node_modules` holds `packages`, made once for each set. */
+function sharedRoot(packages: string[]): string {
+  const key = [...packages].sort().join(" ");
+  let root = sharedRoots.get(key);
+  if (root === undefined) {
+    // Removed when the test file ends, after the projects in it.
+    root = tempDir("reproit-sdk-packages-", "file");
+    copyPackages(join(root, "node_modules"), packages);
+    sharedRoots.set(key, root);
+  }
+  return root;
+}
+
 /** A temporary project that holds the fixture app, the SDK, and the
  * packages the app imports, in the layout of `sdk-ts`. The Windows
- * AppContainer reads only the project (decision 43), so nothing may load
- * from outside it. `packages` are the packages the app imports beyond the
- * frameworks and `jsonwebtoken`. */
-export function projectWithApp(packages: string[] = []): string {
-  const dir = tempDir("reproit-sdk-project-");
+ * AppContainer reads only the project (decision 43) and the package folders
+ * that Node.js loads from, so nothing may load from outside them.
+ * `packages` are the packages the app imports beyond the frameworks and
+ * `jsonwebtoken`. */
+export function projectWithApp(packages: string[] = [], held: Packages = "shared"): string {
+  const parent = held === "shared" ? sharedRoot(packages) : tmpdir();
+  const dir = tempDir("reproit-sdk-project-", "test", parent);
   for (const part of ["package.json", "src", join("test", "fixtures")]) {
     cpSync(join(sdk, part), join(dir, part), { recursive: true });
   }
   copyNative(join(dir, "native"));
+  if (held === "copied") copyPackages(join(dir, "node_modules"), packages);
+  if (held === "linked") symlinkSync(join(sdk, "node_modules"), join(dir, "node_modules"), "junction");
+  return dir;
+}
+
+/** Copies the packages that the fixture apps and `packages` need into `to`. */
+function copyPackages(to: string, packages: string[]): void {
   const modules = join(sdk, "node_modules");
   for (const found of packageClosure(["express", "fastify", "jsonwebtoken", ...packages])) {
     // A nested package is copied with the top-level package that holds it.
     const [first = "", second = ""] = relative(modules, found).split(sep);
     const top = first.startsWith("@") ? join(first, second) : first;
-    const copy = join(dir, "node_modules", top);
-    if (!existsSync(copy)) cpSync(join(modules, top), copy, { recursive: true });
+    const copy = join(to, top);
+    if (!existsSync(copy)) cpSync(join(modules, top), copy, { recursive: true, filter: (source) => !UNLOADED.test(basename(source)) });
   }
-  return dir;
 }
-
 
 /** How long a test waits for a fixture app to exit. */
 const EXIT_LIMIT_MS = 20_000;

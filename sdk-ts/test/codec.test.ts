@@ -100,7 +100,7 @@ void test("the crypto digest matches the engine's for plain values and masks", (
   const bcrypt = `$2b$04$redacted${"0".repeat(13)}.${"a".repeat(30)}.`;
   const argon2 = `$argon2id$v=19$m=19456,t=2,p=1$redacted${"A".repeat(14)}$${"B".repeat(43)}`;
   const hashes = [bcrypt, argon2, bcrypt.replace("redacted", "redactex"), argon2.replace("$redacted", "$redactex")];
-  for (const input of ["hunter22", "", mask, `${mask}@redacted.invalid`, `postgres://${mask}.invalid`, ...hashes]) {
+  for (const input of ["hunter22", "", mask, `${mask}@redacted.invalid`, `postgres://${mask}.invalid`, `postgres://redacted:redacted@${mask}.invalid:1/redacted`, `redis://redacted:redacted@${mask}.invalid:1/0`, ...hashes]) {
     assert.equal(cryptoDigest(input), native.cryptoDigest(Buffer.from(input)), input);
   }
   for (const input of [bcrypt, argon2]) assert.equal(cryptoDigest(input), input);

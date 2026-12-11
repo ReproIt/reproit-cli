@@ -340,7 +340,7 @@ fn forward(server: &ReplayServer, pg_port: u16, redis_port: u16) -> Arc<AtomicUs
         } else {
             redis_port
         };
-        let server = TcpStream::connect(("127.0.0.1", port));
+        let server = TcpStream::connect((common::docker::address().as_str(), port));
         let slot = counted.take();
         match (server, slot) {
             (Ok(server), Some(slot)) => pipe(app, server, slot, None).unwrap(),
@@ -510,6 +510,8 @@ fn origins_then_seeded_replay() {
         "-e",
         "POSTGRES_DB=seeded",
         "-e",
+        // Trust, as the seeded server of the CLI: replay does not have the
+        // password that record used, because the capture masks it.
         "POSTGRES_HOST_AUTH_METHOD=trust",
         "-p",
         "127.0.0.1::5432",
@@ -567,9 +569,15 @@ fn record(dir: &Path, pg_port: u16, redis_port: u16) -> Vec<Capture> {
             (ENV_MODE, "record".into()),
             (
                 "DATABASE_URL",
-                format!("postgres://reproit@127.0.0.1:{pg_port}/seeded"),
+                format!(
+                    "postgres://reproit:seeded-pw@{}:{pg_port}/seeded",
+                    common::docker::address()
+                ),
             ),
-            ("REDIS_URL", format!("redis://127.0.0.1:{redis_port}")),
+            (
+                "REDIS_URL",
+                format!("redis://{}:{redis_port}", common::docker::address()),
+            ),
         ],
     );
     let port = common::app_port(dir, &mut app);

@@ -40,6 +40,10 @@ index = "sparse+https://<registry>/api/v1/crates/"
 reproit = { version = "<version>", registry = "reproit" }
 ```
 
+`reproit init` also sets `AWS_LC_SYS_NO_JITTER_ENTROPY = "1"` in the `[env]`
+table of that file. Without it, the crypto library of the crate aborts the app
+now and then on some machines, such as a Windows VM, at its first random bytes.
+
 ## Quickstart
 
 This loop needs no cloud: `examples/quickstart`, Postgres in Docker, and a

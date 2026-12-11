@@ -36,13 +36,16 @@ mod mongodb;
 mod mysql;
 mod reach;
 mod relay;
+mod shared;
 mod stores;
 use stores::{RedisServer, SqlServer, Stores, listed, product};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MAJOR: u64 = 17;
 /// A temporary database needs no durability, and replay runs faster without.
-const POSTGRES_FAST: &str = "-c fsync=off -c synchronous_commit=off -c full_page_writes=off";
+/// The log keeps no error, whose detail can hold a seeded value (decision 349).
+const POSTGRES_FAST: &str =
+    "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c log_min_messages=log";
 const PG_SOCKET: &str = "/var/run/postgresql/.s.PGSQL.5432";
 /// The database that `[seeded] migrate` fills once and each run copies.
 const TEMPLATE: &str = "seed_template";
@@ -84,23 +87,25 @@ pub fn check(
     }
 }
 
-/// Makes the template database and runs `[seeded] migrate` once. Migrate
-/// fills a SQL database or MongoDB, so it runs only when one of them runs.
+/// Runs `[seeded] migrate` once, when a SQL database or MongoDB runs, into the template that
+/// each run copies. With no migrate, a run starts empty and needs no template.
 fn migrate(replay: &Replay, servers: &mut Servers) -> Result<(), CliError> {
-    if servers.sql.is_some() {
-        servers.sql(None, &format!("CREATE DATABASE {TEMPLATE};"))?;
-    }
     let command = replay.project.config.seeded.migrate.as_ref();
     let Some(command) = command.filter(|_| servers.sql.is_some() || servers.mongodb.is_some())
     else {
         return Ok(());
     };
+    let template = servers.named(TEMPLATE);
+    if servers.sql.is_some() {
+        servers.sql(None, &format!("CREATE DATABASE {template};"))?;
+        servers.template = Some(template.clone());
+    }
     let mut migrate = app::shell(replay.project, command);
     // A relay gets a loopback port for the time of migrate (decision 340).
     let (fault, mut kept) = (Fault::default(), Vec::new());
     if let Some(sql) = &servers.sql {
         let at = relay::local(&sql.address, product(sql.system), &fault, &mut kept)?;
-        migrate.env("DATABASE_URL", sql.url(&at, TEMPLATE));
+        migrate.env("DATABASE_URL", sql.url(&at, &template));
     }
     if let Some(mongo) = &servers.mongodb {
         let at = relay::local(mongo.address(), "MongoDB", &fault, &mut kept)?;
@@ -192,17 +197,21 @@ fn one_run(
     (servers, recorded, turns): (&Servers, &Recorded, &mut Turns),
     index: usize,
 ) -> Result<(ReplayEnd, Comparison), CliError> {
-    let database = format!("run{index}");
-    let create = format!("CREATE DATABASE {database} TEMPLATE {TEMPLATE};");
+    let database = servers.named(&format!("run{index}"));
+    // The database of the run before goes, so a slot holds at most two (decision 349).
+    let before = (index > 0).then(|| servers.named(&format!("run{}", index - 1)));
+    let gone = before.map_or(String::new(), |b| format!("DROP DATABASE IF EXISTS {b};\n"));
+    let copy = servers.template.as_ref().map(|t| format!(" TEMPLATE {t}"));
+    let create = format!("CREATE DATABASE {database}{};", copy.unwrap_or_default());
     match servers.sql.as_ref().map(|sql| sql.system) {
-        Some(System::Mysql) => mysql::create(servers, &database, TEMPLATE)?,
-        Some(_) => drop(servers.sql(None, &create)?),
+        Some(System::Mysql) => mysql::create(servers, &database, &gone)?,
+        Some(_) => drop(servers.sql(None, &(gone + &create))?),
         None => {}
     }
     if servers.redis.is_some() {
         servers.redis("FLUSHALL\n")?;
     }
-    if let Some(mongo) = &servers.mongodb {
+    if let Some(mongo) = servers.mongodb.as_ref().filter(|_| index > 0) {
         mongo.reset()?;
     }
     let mut run = Run {
@@ -475,6 +484,10 @@ struct Servers {
     processes: Vec<Child>,
     /// The temporary folder of the sockets and the local data.
     dir: TempDir,
+    /// Lease shared containers (decision 349), not start the run's own.
+    share: bool,
+    /// The SQL database that `[seeded] migrate` filled, which each run copies.
+    template: Option<String>,
 }
 
 impl Servers {
@@ -488,11 +501,12 @@ impl Servers {
         images: bool,
     ) -> Result<Servers, CliError> {
         let mut servers = Servers::new()?;
+        servers.share = true;
         if stores.sql.is_none() && !stores.redis {
             return Ok(servers);
         }
         let daemon = reach::container_tool(images);
-        servers.run(seeded, stores, of, daemon.as_ref())?;
+        servers.run(seeded, stores, of, daemon.as_ref().map_err(String::as_str))?;
         Ok(servers)
     }
 
@@ -504,6 +518,8 @@ impl Servers {
             stop_commands: Vec::new(),
             processes: Vec::new(),
             dir: reach::temp_dir()?,
+            share: false,
+            template: None,
         })
     }
 
@@ -514,13 +530,17 @@ impl Servers {
         seeded: &config::Seeded,
         stores: Stores,
         of: &Recorded,
-        daemon: Option<&reach::Daemon>,
+        daemon: Result<&reach::Daemon, &str>,
     ) -> Result<(), CliError> {
         match daemon {
-            Some(daemon) => stores::run_containers(self, daemon, stores, of.major)?,
-            None => stores::local(self, seeded, stores)?,
+            Ok(daemon) => stores::run_containers(self, daemon, stores, of.major)?,
+            Err(silent) => stores::local(self, seeded, stores, silent)?,
         }
         self.wait_ready()?;
+        if let Some(lease) = self.sql.as_ref().and_then(|sql| sql.lease.as_ref()) {
+            // No mark only costs the next check a read of the log.
+            let _ = std::fs::File::create(lease.sockets().join(shared::READY));
+        }
         let endpoint = daemon.map_or("local binaries", |daemon| &daemon.endpoint);
         if let Some(sql) = &self.sql {
             reach::reach(product(sql.system), &sql.address, endpoint)?;
@@ -528,7 +548,7 @@ impl Servers {
         if let Some(redis) = &self.redis {
             reach::reach("Redis", &redis.address, endpoint)?;
         }
-        Ok(())
+        self.clean()
     }
 
     /// The SQL server. A call that needs it when the capture used no SQL store is a fault.
@@ -612,7 +632,12 @@ impl Servers {
             }
             if started.elapsed() > READY_TIMEOUT {
                 let (names, limit) = (listed(&waiting), READY_TIMEOUT);
-                let reason = format!("the seeded {names} did not start within {limit:?}");
+                let mut reason = format!("the seeded {names} did not start within {limit:?}");
+                let logs = self.sql.as_ref().and_then(|sql| sql.logs.as_ref());
+                if let Some([stopped, _]) = logs.and_then(|logs| reach::stopped(&logs[0], &logs[2]))
+                {
+                    reason = format!("{reason}: {stopped}");
+                }
                 return Err(CliError::Replay(reason));
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -621,6 +646,7 @@ impl Servers {
 
     /// Stops the servers and gives how each local process ended.
     fn stop(&mut self) -> Vec<std::process::ExitStatus> {
+        self.release();
         for command in &mut self.stop_commands {
             let _ = output(command, "", "stop");
         }
@@ -650,18 +676,32 @@ fn write_stand_ins(path: &Path, stand_ins: &StandIns) -> Result<(), CliError> {
     std::fs::rename(&written, path).map_err(io)
 }
 
-/// Runs `command` with `input` on stdin and returns its stdout.
+/// Runs `command` with `input` on stdin and returns its stdout. A command
+/// made by `shared::exec` keeps its input open until its output ends, and
+/// output that lost its end is an error, never a short answer.
 fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliError> {
+    let head = shared::head(command, Some(input.len()));
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let child = command.stderr(Stdio::piped()).spawn();
     let mut child = child.map_err(|e| CliError::Replay(format!("cannot run {what}: {e}")))?;
     let io = |e: std::io::Error| CliError::io(what, &e);
-    if let Some(mut stdin) = child.stdin.take() {
+    let mut stdin = child.stdin.take();
+    if let Some(stdin) = stdin.as_mut() {
+        let input = head.clone().unwrap_or_default() + input;
         stdin.write_all(input.as_bytes()).map_err(io)?;
     }
-    let output = child.wait_with_output().map_err(io)?;
+    stdin = stdin.filter(|_| head.is_some());
+    let output = child.wait_with_output().map_err(io);
+    drop(stdin);
+    let output = output?;
     if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let Some(_) = head else { return Ok(text) };
+        let text = text
+            .strip_suffix(&format!("{}\n", shared::DONE))
+            .map(str::to_owned);
+        let cut = format!("{what}: the output of the container ended before the command did");
+        return text.ok_or(CliError::Replay(cut));
     }
     let error = String::from_utf8_lossy(&output.stderr);
     Err(CliError::Replay(format!("{what} failed: {}", error.trim())))

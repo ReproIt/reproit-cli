@@ -22,7 +22,7 @@ const FAST: &str = "--skip-log-bin --mysqlx=OFF --innodb-flush-log-at-trx-commit
 /// Docker Desktop VM that took half of a 40 s start (Windows). A temporary
 /// database needs no disk. `mode=1777` lets the server write it as the CLI's
 /// user on the `Mount` route.
-pub(super) const RUN: [&str; 2] = ["--tmpfs", "/var/lib/mysql:mode=1777"];
+pub(super) const RUN: [&str; 2] = ["--tmpfs", "/var/lib/mysql:mode=1777,size=2g"];
 /// The image and its arguments, split at spaces.
 pub(super) fn image(mounted: bool) -> String {
     let socket = if mounted {
@@ -33,11 +33,10 @@ pub(super) fn image(mounted: bool) -> String {
     format!("{IMAGE} {FAST}{socket}")
 }
 
-/// The `mysql` command line of the container.
-pub(super) fn client(tool: &str, container: &str, mounted: bool) -> Vec<OsString> {
-    let prefix = argv(&[tool, "exec", "-i", container]);
+/// The `mysql` command line of the container, after `prefix`, which runs a program there.
+pub(super) fn client(prefix: &[OsString], mounted: bool) -> Vec<OsString> {
     let socket = mounted.then(|| OsString::from(format!("--socket={SOCKET}")));
-    let [client, ..] = lines(&prefix, &|program| program.into(), socket.as_ref());
+    let [client, ..] = lines(prefix, &|program| program.into(), socket.as_ref());
     client
 }
 
@@ -63,24 +62,24 @@ fn lines(
     ]
 }
 
-/// A database for a run, as a copy of `template`: its tables and the rows
-/// that `[seeded] migrate` wrote.
-pub(super) fn create(servers: &Servers, database: &str, template: &str) -> Result<(), CliError> {
+/// A database for a run, as a copy of the template that `[seeded] migrate`
+/// filled, in one `mysql` call. `gone` drops the database of the run before.
+pub(super) fn create(servers: &Servers, database: &str, gone: &str) -> Result<(), CliError> {
+    let create = format!("{gone}CREATE DATABASE `{database}`;\nUSE `{database}`;\n");
+    let Some(template) = &servers.template else {
+        return servers.sql(None, &create).map(drop);
+    };
     // `mysqldump` sits next to `mysql` and takes the same connection options.
     let mut line = servers.sql_server()?.command.clone();
     let at = line.iter().position(|a| a == "--no-defaults").unwrap_or(1);
     line[at - 1] = Path::new(&line[at - 1]).with_file_name("mysqldump").into();
-    line.truncate(
-        line.iter()
-            .position(|a| a == "--batch")
-            .unwrap_or(line.len()),
-    );
+    let batch = line.iter().position(|a| a == "--batch");
+    line.truncate(batch.unwrap_or(line.len()));
     let mut dump = Command::new(&line[0]);
     dump.args(&line[1..])
         .args(["--no-tablespaces", "--routines", "--triggers", template]);
     let script = output(&mut dump, "", "mysqldump")?;
-    servers.sql(None, &format!("CREATE DATABASE `{database}`;"))?;
-    servers.sql(Some(database), &script).map(drop)
+    servers.sql(None, &(create + &script)).map(drop)
 }
 
 /// A `DATABASE_URL` for `[seeded] migrate`, in the form that Prisma and
@@ -99,6 +98,9 @@ pub(super) fn url(address: &Local, database: &str) -> String {
 
 /// MySQL from the `[seeded] mysql` binaries in `path`, on a Unix socket only.
 pub(super) fn local_commands(bin: &Path, path: &Path) -> Result<LocalSql, CliError> {
+    if let Some(warning) = case_warning(cfg!(windows)) {
+        eprintln!("{warning}");
+    }
     let programs = ["mysqld", "mysql", "mysqldump", "mysqladmin"];
     if let Some(program) = programs.into_iter().find(|p| !bin.join(p).is_file()) {
         let reason = format!("[seeded] mysql has no {program} in {}", bin.display());
@@ -142,6 +144,31 @@ pub(super) fn local_commands(bin: &Path, path: &Path) -> Result<LocalSql, CliErr
         address: super::Address::Unix(socket),
         command,
         logs: None,
+        lease: None,
     };
     Ok(((server, sql), stop))
+}
+
+/// MySQL on Windows keeps table names in lowercase and compares them with no
+/// case (`lower_case_table_names=1`), and on Linux it keeps their case. A query
+/// with `Orders` for a table `orders` passes here and fails on a Linux server.
+fn case_warning(windows: bool) -> Option<&'static str> {
+    windows.then_some(
+        "warning: [seeded] mysql runs the local binaries on Windows, where table names \
+         have no case. A table name with the wrong case passes here and fails on a \
+         Linux server. Use Docker or Podman to replay with the case rules of Linux.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::case_warning;
+
+    #[test]
+    fn local_mysql_on_windows_warns_that_table_names_have_no_case() {
+        let warning = case_warning(true).unwrap();
+        assert!(warning.contains("table names have no case"), "{warning}");
+        assert!(warning.contains("Linux server"), "{warning}");
+        assert_eq!(case_warning(false), None);
+    }
 }

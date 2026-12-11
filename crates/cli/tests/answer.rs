@@ -248,17 +248,19 @@ fn recorded_posts(posts: &[(&str, &str)], config: &str) -> (tempfile::TempDir, V
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let mut app = Command::new(&exe)
-        .args(["--ignored", "--exact", "app", "--nocapture"])
-        .current_dir(dir)
-        .env("REPROIT_MODE", "record")
-        .env("REPROIT_CONFIG", dir.join("reproit.toml"))
-        .env("REPROIT_REDACT_KEY", REDACT_KEY)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let port = common::app_port(dir, &mut app);
+    let mut app = common::App(
+        Command::new(&exe)
+            .args(["--ignored", "--exact", "app", "--nocapture"])
+            .current_dir(dir)
+            .env("REPROIT_MODE", "record")
+            .env("REPROIT_CONFIG", dir.join("reproit.toml"))
+            .env("REPROIT_REDACT_KEY", REDACT_KEY)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let port = common::app_port(dir, &mut app.0);
     for (path, body) in posts {
         send_post(port, path, body);
     }
@@ -278,8 +280,7 @@ fn recorded_posts(posts: &[(&str, &str)], config: &str) -> (tempfile::TempDir, V
         assert!(Instant::now() < deadline, "no failure capture");
         std::thread::sleep(Duration::from_millis(50));
     };
-    let _ = app.kill();
-    let _ = app.wait();
+    drop(app);
     (project, ids)
 }
 
@@ -868,19 +869,20 @@ fn a_check_that_cannot_run_does_not_stop_the_others() {
     std::fs::write(dir.join("fixed"), "").unwrap();
     // A PATH with no `docker` and no `podman`, and no machine paths.
     let no_tools = tempfile::tempdir().unwrap();
-    let check = |json: bool| {
+    let check_on = |json: bool, path: &Path| {
         let mut args = vec!["check", &ids[0], &ids[1], "--no-sandbox"];
         args.extend(json.then_some("--json"));
         Command::new(env!("CARGO_BIN_EXE_reproit"))
             .args(args)
             .current_dir(dir)
             .env("REPROIT_PRIVATE_KEY", &SEAL.1)
-            .env("PATH", no_tools.path())
+            .env("PATH", path)
             .env_remove("REPROIT_SEEDED_POSTGRES_BIN")
             .env_remove("REPROIT_SEEDED_REDIS_SERVER")
             .output()
             .unwrap()
     };
+    let check = |json: bool| check_on(json, no_tools.path());
     let shown = check(false);
     let shown_text = text(&shown);
     assert_eq!(shown.status.code(), Some(2), "{shown_text}");
@@ -905,6 +907,23 @@ fn a_check_that_cannot_run_does_not_stop_the_others() {
     assert!(results[1].get("verdict").is_none(), "{results}");
     let message = results[1]["error"].as_str().unwrap_or_default();
     assert!(message.contains(needs), "{results}");
+
+    // A `docker` that is installed but does not answer, as a stopped Docker
+    // Desktop: the error says so, with the first line of what it said.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let broken = tempfile::tempdir().unwrap();
+        let docker = broken.path().join("docker");
+        let script = "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\necho docker-second-line >&2\nexit 1\n";
+        std::fs::write(&docker, script).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let shown = text(&check_on(false, broken.path()));
+        let silent = "docker was found but did not answer: Cannot connect to the Docker daemon";
+        assert!(shown.contains(needs), "{shown}");
+        assert!(shown.contains(silent), "{shown}");
+        assert!(!shown.contains("docker-second-line"), "{shown}");
+    }
 }
 
 /// Decision 340: with `DOCKER_HOST` on another machine, seeded replay starts
@@ -913,26 +932,34 @@ fn a_check_that_cannot_run_does_not_stop_the_others() {
 /// Before, seeded replay stopped at once (decision 278, trial 28). A `docker`
 /// stub records each call and refuses `run`. Strict replay needs no Docker, so
 /// its check still gets its verdict.
-#[cfg(unix)]
 #[test]
 fn a_remote_docker_daemon_runs_seeded_containers_with_no_mount_or_port() {
-    use std::os::unix::fs::PermissionsExt as _;
     let (project, ids) = recorded_failures(&["/orders", "/ship"], "");
     let dir = project.path();
     std::fs::write(dir.join("fixed"), "").unwrap();
     let tools = tempfile::tempdir().unwrap();
-    let (docker, calls) = (tools.path().join("docker"), tools.path().join("calls"));
-    let script = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in version) echo 29.0;; ps) ;; \
-         *) echo refused >&2; exit 1;; esac\n",
-        calls.display()
-    );
-    std::fs::write(&docker, script).unwrap();
-    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let exe = std::env::consts::EXE_SUFFIX;
+    let docker = tools.path().join(format!("docker{exe}"));
+    let calls = tools.path().join("calls");
+    // The `docker_stub` example, an executable because Windows runs no
+    // script as `docker`. Cargo builds it with all tests, in the `examples`
+    // folder next to the CLI.
+    let cli = Path::new(env!("CARGO_BIN_EXE_reproit"));
+    let stub = cli
+        .with_file_name("examples")
+        .join(format!("docker_stub{exe}"));
+    let copied = std::fs::copy(&stub, &docker);
+    copied.unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}. Build it with --example docker_stub",
+            stub.display()
+        )
+    });
     let check = |id: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_reproit"));
         command.args(["check", id, "--no-sandbox"]).current_dir(dir);
         command.env("REPROIT_PRIVATE_KEY", &SEAL.1);
+        command.env("REPROIT_TEST_DOCKER_CALLS", &calls);
         // `ps` and `hostname` for the leftover sweep, and the stub.
         let path = std::env::var_os("PATH").unwrap_or_default();
         let paths = std::iter::once(tools.path().to_owned()).chain(std::env::split_paths(&path));

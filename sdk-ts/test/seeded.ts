@@ -13,11 +13,12 @@ import { dirname, join } from "node:path";
 import { after, before, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { dockerCount } from "./docker-count.ts";
 import { localConfig, localSink, readCapture, readJournal } from "./keys.ts";
 import { testsInParts } from "./part.ts";
 import { appPort } from "./port.ts";
 import { type DirScope, killApp, projectWithApp, tempDir } from "./project.ts";
-import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
+import { hasDocker, pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
 import { shellQuoted, shellWords } from "./shell.ts";
 
 // The parts run at the same time (part.ts). Each pattern holds about as much time as
@@ -37,6 +38,12 @@ const SERVER_READY_MS = 10_000;
 const REPLAY_MS = 120_000;
 const CLI_MS = 300_000;
 const TEST_MS = 900_000;
+// The docker calls of one seeded Postgres check on a running shared server:
+// the tool and the sweep (version, ps), the endpoint and route (context and
+// info on Linux, port on Docker Desktop), the server (inspect), 7 psql steps,
+// and on a remote engine 2 relays. It was 14 to 15 before decision 350.
+const DOCKER_CALLS = 13;
+const DOCKER_EXECS = 9;
 // A copied app on Windows can take 30 s to answer. The tests try 600
 // times, 100 ms apart, and TEST_MS limits each test.
 const START_ATTEMPTS = 600;
@@ -80,8 +87,8 @@ async function within<T>(promise: Promise<T>, ms: number, what: string): Promise
 }
 
 /** Runs the CLI in `dir`, and fails after CLI_MS. */
-function runCli(cli: string, dir: string, args: string[]): SpawnSyncReturns<string> {
-  const result = spawnSync(cli, args, { cwd: dir, encoding: "utf8", timeout: CLI_MS });
+function runCli(cli: string, dir: string, args: string[], env = process.env): SpawnSyncReturns<string> {
+  const result = spawnSync(cli, args, { cwd: dir, encoding: "utf8", timeout: CLI_MS, env });
   if (result.error) throw new Error(`reproit ${args.join(" ")} (limit ${CLI_MS} ms): ${result.error.message}`);
   return result;
 }
@@ -104,7 +111,7 @@ async function recordApp(dir: string, fixture: string, env: Record<string, strin
   try {
     port = await listen.port(child);
   } catch (error) {
-    child.kill("SIGKILL");
+    await killApp(child, "SIGKILL");
     throw error;
   }
   for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
@@ -115,7 +122,7 @@ async function recordApp(dir: string, fixture: string, env: Record<string, strin
       await pause(100);
     }
   }
-  child.kill("SIGKILL");
+  await killApp(child, "SIGKILL");
   throw new Error(`${fixture} did not start`);
 }
 
@@ -134,12 +141,18 @@ async function captures(dir: string, count: number): Promise<Capture[]> {
  * picks, for the replay server, which reads no sealed file. */
 async function opened(storeDir: string, dir: string, wanted: (capture: Capture) => boolean): Promise<string> {
   const folder = join(storeDir, ".reproit", "captures");
-  for (const name of readdirSync(folder)) {
-    const text = await readCapture(join(folder, name));
-    if (!wanted(JSON.parse(text) as Capture)) continue;
-    const path = join(dir, "opened-capture.json");
-    writeFileSync(path, text);
-    return path;
+  // The app stores each capture after its response, so the wanted one can
+  // come after the captures that a caller waited for.
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const names = existsSync(folder) ? readdirSync(folder) : [];
+    for (const name of names.filter((f) => f.endsWith(".json"))) {
+      const text = await readCapture(join(folder, name));
+      if (!wanted(JSON.parse(text) as Capture)) continue;
+      const path = join(dir, "opened-capture.json");
+      writeFileSync(path, text);
+      return path;
+    }
+    await pause(50);
   }
   throw new Error(`no wanted capture in ${folder}`);
 }
@@ -176,10 +189,12 @@ async function replay(dir: string, fixture: string, capture: string, how: "seria
   const host = spawn(server, [socket, TOKEN, capture, how, ...forwards], { stdio: ["ignore", "pipe", "inherit"] });
   const exited = new Promise<number | null>((resolve) => host.on("exit", resolve));
   // A child of the server can hold its stdout open after the kill, and the
-  // open pipe would keep this test process alive.
-  const stop = (): void => {
-    host.kill("SIGKILL");
+  // open pipe would keep this test process alive. The wait for the exit
+  // frees the socket in `dir`, which Windows cannot delete before.
+  const stop = async (): Promise<void> => {
+    const killed = killApp(host, "SIGKILL");
     host.stdout.destroy();
+    await killed;
   };
   let printed = "";
   let failed: Error | undefined;
@@ -187,7 +202,7 @@ async function replay(dir: string, fixture: string, capture: string, how: "seria
   host.stdout.on("data", (chunk: Buffer) => (printed += chunk.toString()));
   for (let waited = 0; waited < SERVER_READY_MS && !failed && !printed.startsWith("ready"); waited += 50) await pause(50);
   if (!printed.startsWith("ready")) {
-    stop();
+    await stop();
     throw new Error(`the replay server ${server} did not print ready within ${SERVER_READY_MS} ms: ${failed?.message ?? printed}`);
   }
   const appEnv = { ...process.env, ...env, REPROIT_MODE: "replay", REPROIT_REPLAY_SOCKET: socket, REPROIT_REPLAY_TOKEN: TOKEN };
@@ -196,8 +211,10 @@ async function replay(dir: string, fixture: string, capture: string, how: "seria
   try {
     code = await within(exited, REPLAY_MS, `the replay server did not finish: ${printed}`);
   } finally {
-    app.kill("SIGKILL");
-    stop();
+    // Windows cannot delete `dir` while a process in it lives, so the test
+    // waits for each exit.
+    await killApp(app, "SIGKILL");
+    await stop();
   }
   assert.equal(code, 0, `the replay server failed: ${printed}`);
   const lines = printed.trim().split("\n").slice(1).map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -220,9 +237,10 @@ void test("operations started together run at the same time, with spans", { time
     assert.ok(earlier.span.start_us < later.target.span.end_us && later.target.span.start_us < earlier.span.end_us, "the spans overlap");
     assert.ok(later.startup.span && later.startup.span.start_us <= earlier.span.start_us);
   } finally {
-    child.kill("SIGKILL");
+    await killApp(child, "SIGKILL");
   }
-  // The journal of the killed process keeps the span clock too.
+  // The journal of the killed process keeps the span clock too. Windows
+  // locks a live journal, so it is read after the exit.
   const journals = join(dir, ".reproit", "journal");
   const names = readdirSync(journals).filter((f) => f.endsWith(".journal"));
   const journal = names.map((f) => readJournal(readFileSync(join(journals, f))).join("\n")).join("");
@@ -250,20 +268,21 @@ let stored: Capture[] = [];
 
 /** Skips `t` and returns true when the app cannot use these servers as its
  * seeded servers. The SDK connects to a seeded Postgres as `reproit` with no
- * password, and to logical database 0 of a seeded Redis with no password. */
+ * password, and to logical database 0 of a seeded Redis with no password, as
+ * the test containers take it. A shared server needs a password. */
 function notSeedable(t: TestContext): boolean {
-  if (!pg || !redis) return false;
-  const postgres = new URL(pg.url);
-  const cache = new URL(redis.url);
-  if (postgres.username === "reproit" && !postgres.password && !cache.password && redis.scope === "0") return false;
+  if (!pg || !redis || (!pg.shared && !redis.shared)) return false;
   t.skip("the SDK reaches a seeded server as Postgres user reproit and Redis database 0 with no password, which these servers do not give");
   return true;
 }
 
 before(async () => {
   if (SKIP) return;
-  pg = await startServer("postgres");
-  redis = await startServer("redis");
+  // Containers where Docker runs, so the seeded tests run also when the
+  // shared servers are set.
+  const own = hasDocker();
+  pg = await startServer("postgres", { own });
+  redis = await startServer("redis", { own });
   databaseUrl = pg.url;
   redisUrl = redis.url;
   storeDir = appDir("store", "file");
@@ -399,13 +418,15 @@ void test("seeded turns do not use up the libuv pool", { skip: SKIP, timeout: TE
   const env = { REDIS_URL: redisUrl };
   const { child, port } = await recordApp(dir, "turns.ts", env, "/nothing");
   const names = ["a", "b", "c", "d", "e", "f"];
+  let path: string;
   try {
     for (const name of names) assert.equal((await request(port, `/${name}`)).status, 200);
-    await captures(dir, names.length);
+    // The app stores each capture after its response, so the wait for the
+    // last one ends before the app does.
+    path = await opened(dir, dir, (capture) => capture.target.name === "GET /f");
   } finally {
     await killApp(child);
   }
-  const path = await opened(dir, dir, (capture) => capture.target.name === "GET /f");
   const capture = JSON.parse(readFileSync(path, "utf8")) as Capture;
   const routes = [...capture.prefix, capture.target].filter((op) => op.name.startsWith("GET /") && op.name !== "GET /nothing");
   assert.deepEqual(routes.map((op) => op.name), names.map((name) => `GET /${name}`));
@@ -890,6 +911,21 @@ void test("seeded reads of rows that the capture never read are proven or answer
     const proven = run(legacy ?? "");
     assert.match(proven.out, /fixed \(seeded\)/, proven.out);
     assert.ok(!proven.out.includes("answered"), proven.out);
+    // One seeded check on a running shared server makes a bounded number of
+    // docker calls, on each route (decision 350). Each call costs about 150 ms
+    // on a remote engine.
+    const count = dockerCount(dir);
+    if (count) {
+      const counted = runCli(cli, dir, [legacy ?? ""], count.env);
+      assert.match(counted.stdout + counted.stderr, /fixed \(seeded\)/, counted.stderr);
+      // The sweep of ended runs removes their containers by ID. Other test
+      // files end runs at any time, so those calls are not the check's own.
+      const calls = count.calls().filter(([kind, , , id]) => !(kind === "rm" && /^[0-9a-f]{12,64}$/.test(id ?? "")));
+      const kinds = calls.map(([kind]) => kind ?? "");
+      const shown = calls.map((call) => call.slice(0, 3).join(" ")).join("\n");
+      assert.ok(calls.length <= DOCKER_CALLS, `${calls.length} docker calls:\n${shown}`);
+      assert.ok(kinds.filter((kind) => kind === "exec").length <= DOCKER_EXECS, shown);
+    }
     assert.equal(run("keep", legacy ?? "").status, 0);
     // A fix proves nothing until replay of the code with the bug fails.
     for (const id of [dee, eve]) assert.match(run(id ?? "").out, /still_fails/);

@@ -479,7 +479,10 @@ fn record_with(
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_REDACT_KEY", REDACT_KEY)
-        .env("MYSQL_URL", format!("mysql://root@127.0.0.1:{port}/app"))
+        .env(
+            "MYSQL_URL",
+            format!("mysql://root@{}:{port}/app", common::docker::address()),
+        )
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()

@@ -1763,13 +1763,60 @@ temporary database that holds the recorded state.
   Only the binaries of the stores used are necessary, and the error names
   only those. `[seeded] migrate` runs only when a SQL store or MongoDB
   runs. It gets `DATABASE_URL` only when a SQL store runs and
-  `MONGODB_URL` only when MongoDB runs. Each run gets a fresh
-  database, Redis, MongoDB, and app. A container is removed with its
-  anonymous volumes (`rm -f -v`, decision 271). The MySQL container keeps
-  its data folder in memory (`--tmpfs`): its first start writes a new data
-  folder with many syncs, which made it start in 40 s on the disk of a
-  Docker Desktop VM on Windows. Seeded replay runs on all three systems
-  (decision 338).
+  `MONGODB_URL` only when MongoDB runs. Each run gets fresh databases, an
+  empty Redis and MongoDB, and a fresh app. With containers the servers are
+  shared (see "Shared servers"). A run's own container is removed with its
+  anonymous volumes (`rm -f -v`, decision 271). Each container keeps its
+  data folder in memory (`--tmpfs`, at most 2 GiB), so no seeded value
+  reaches the disk. The first start of MySQL writes a new data folder with
+  many syncs, which made it start in 40 s on the disk of a Docker Desktop
+  VM on Windows. Seeded replay runs on all three systems (decision 338).
+- **Shared servers** (decision 349): a container start is slow (MySQL
+  about 22 s on Windows), so a run leases a server that runs on. A server
+  is shared for one kind: its store, its image and options, the route,
+  the endpoint, this host, the user, and the temporary folder. A server of another kind, such as
+  another Postgres major, is never reused.
+  - **SQL:** one Postgres or MySQL serves at most 32 runs at once. A run
+    holds a slot, and its databases are `s<slot>_seed_template` and
+    `s<slot>_run<n>`. The app gets that name in
+    `REPROIT_SEEDED_DATABASE`, as it got `run<n>` before, whatever its URL
+    says. Each run creates its template, runs `[seeded] migrate` into it,
+    and copies it for each seeded run. The copy of a run drops the copy
+    before it, so a slot holds at most two databases. The holds lock only
+    in the run's database: the Postgres advisory lock and the MySQL user
+    lock `reproit_pending_<database>` are checked in that database only.
+  - **Redis and MongoDB:** their holds (`CLIENT PAUSE`, the global write
+    lock) and their names (the app picks the MongoDB databases and the
+    Redis index) are server-wide. So a Redis or MongoDB serves one run at
+    a time, and up to 8 of each kind run. The lease empties it: Redis
+    loses its keys, scripts, functions, and pause, and MongoDB every
+    database of the app.
+  - **Slots:** a slot is a lock file in `reproit-seeded-s-<key>-<n>` in
+    the temporary folder. The system frees the lock of a run that was
+    killed. A run that finds every slot in use waits for a free slot, at
+    most 5 minutes, and then fails with an error that names the slots and
+    the wait. It never starts its own container, so the servers on one
+    engine stay within the pool (decision 350). One lock lets one run start
+    a server, and the next run waits for it and then uses that server.
+  - **Leftovers:** when it starts, a run drops the databases of its own
+    slot and of each slot that no run holds, after it ends their sessions
+    (a hold of a killed CLI). At its end it drops its databases, or
+    empties its Redis or MongoDB, and frees its slot.
+  - **Idle stop:** each command of the CLI in the container writes a
+    marker. A watcher in the container stops the server after 15 minutes
+    with no marker, and the server goes with its container. A run that
+    finds no running server starts a new one.
+  - **Logs:** a shared server keeps its log until it stops. Postgres logs
+    no error (`log_min_messages=log`), whose detail can hold a value, and
+    MongoDB logs no slow query, which holds its filter.
+  - **Routes:** each route of decision 340 uses the same model. On `Mount`
+    the socket folders are in the slot folder and the servers run as the
+    CLI's user. On `Publish` (Docker Desktop, rootless Docker, and Podman)
+    the CLI reads the published port of the shared container. On `Exec` the
+    relay runs in the shared container.
+  - **Not shared:** the `[seeded]` binaries run as child processes of the
+    CLI and start in about a second, so each run starts its own. Strict
+    replay starts no server.
 - **Docker endpoint:** the CLI uses the endpoint of `DOCKER_HOST`, else
   of the current context, as `docker` does, so rootless Docker, Podman,
   and a remote daemon work (decision 340). Podman uses `CONTAINER_HOST`,
@@ -1804,7 +1851,8 @@ temporary database that holds the recorded state.
   replay the CLI removes the folders, and this host's containers with their
   volumes, whose CLI has ended. One whose CLI runs, or whose PID `ps`
   cannot check, stays, and so does the container of another host on a
-  shared daemon. With a mounted socket folder, the SQL and Redis
+  shared daemon. A shared server has no PID label. It stays while it runs,
+  and a stopped one goes. With a mounted socket folder, the SQL and Redis
   containers run as the CLI's user (`--user`, Postgres with
   `PGDATA=/tmp/pgdata`), so the CLI can remove the socket files in its
   folders when the run ends (decision 295).
@@ -1840,7 +1888,8 @@ temporary database that holds the recorded state.
 - **MongoDB:** the server is the one node of a replica set, as a hosted
   MongoDB is, so transactions run. The app's driver connects to its bridge
   of the channel, with no TLS and no credentials, whatever its URL says. Before
-  each run the CLI drops every database of the app. The app's own index
+  each run, and when a run leases the server, the CLI drops every database
+  of the app. The app's own index
   setup at startup runs live. `[seeded] migrate` runs once with
   `MONGODB_URL` set to the seeded MongoDB (and `DATABASE_URL` as for
   Postgres). Each run then gets the collections, their options, and the
@@ -2489,6 +2538,15 @@ All limits are explicit and tested at the boundary.
   store starts one `docker exec`, and over `ssh://` one SSH connection. A
   pool that opens many connections starts slower. A seeded image that has
   neither Bash nor busybox `nc` has no relay.
+- A shared SQL server keeps the objects of the whole server, such as a
+  Postgres role or a MySQL user that `[seeded] migrate` makes, so a second
+  run that makes it again fails. A `[seeded] migrate` that runs longer than
+  the idle time with no other command of the CLI loses its server. A run
+  that leases a server in the second when its watcher stops it fails with a
+  server error, never a verdict, and the next run starts a new server. A
+  database of an ended run that Postgres or MySQL cannot drop, such as one
+  with a prepared transaction, makes each later run of that slot fail with
+  an error, until the container goes.
 
 ### Platforms
 
@@ -2616,9 +2674,9 @@ Rules:
 - Files stay at 1,000 lines or fewer, and functions aim for 70 lines or
   fewer.
 - Size: `reproit-record`, `reproit-engine`, and the CLI together stay at or
-  under 26,000 lines, counting every line of `src` before a `#[cfg(test)]`
-  module and no separate test files. 26,000 is a hard ceiling set by the
-  owner (decisions 299 and 342). Feature work runs no size pass. One size
+  under 26,050 lines, counting every line of `src` before a `#[cfg(test)]`
+  module and no separate test files. 26,050 is a hard ceiling set by the
+  owner (decisions 299, 342, and 350). Feature work runs no size pass. One size
   pass runs at release, and it keeps behavior and does not narrow masking.
   Default masking is core privacy
   and is not cut to fit the ceiling. Each SDK stays at or under 4,000 lines without its
@@ -2642,6 +2700,21 @@ Rules:
 
 A release is ready when all of these pass on the final source:
 
+- The full test suite passes on macOS, Linux, and Windows:
+  `cargo nextest run --workspace`, then in `sdk-ts` `npm run build:native`
+  and `npm test`. Nextest runs the tests of all binaries at once, each in its
+  own process. `.config/nextest.toml` lets at most 4 tests that start
+  database containers or seeded servers run at the same time on a local
+  engine, and 8 on a remote one (decision 350). On Windows, the
+  `remote-docker` profile runs the database tests on a Docker engine on
+  Linux (`DOCKER_HOST`), and the `local-docker` profile runs the tests of
+  the local engine's own routes on Docker Desktop. The two profiles run at
+  the same time, in two `cargo nextest` processes. The
+  `REPROIT_TEST_*_URL` servers of `examples/test-databases.sh` can serve
+  several runs at once, because each run makes its own databases.
+  `cargo test --workspace` runs the same tests, one binary after another, so
+  it takes about twice as long. CI runs only the library matrix of
+  `compat.yml`, so a person runs the full suite on each system.
 - The reference app (Axum and Express, Postgres, Redis, JWT login, argon2
   passwords, a job queue, S3 attachments) replays with no network, database,
   or secrets, on macOS, Linux, and Windows.
@@ -2783,8 +2856,7 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 - The Postgres and MySQL seeded containers still use `--rm` and read the
   published port at once, so a server that ends at start gives an unclear
   error, as MongoDB did before decision 228.
-- `run_containers` in `crates/cli/src/seeded.rs` is 78 lines, over the aim
-  of 70. The `seed mongodb` adapter is at 996 of 1,000 lines.
+- The `seed mongodb` adapter is at 1,000 of 1,000 lines (decision 349).
 - Node.js record cost: the CPU gate passes at 135 to 145 us against 150 us
   (decisions 209 and 225), a small margin. The `pending` records of the work
   at `a13b9ab` give 152 to 170 us, so the gate fails (decision 243). The

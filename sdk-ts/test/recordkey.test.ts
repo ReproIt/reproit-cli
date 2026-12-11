@@ -47,7 +47,7 @@ async function run(
   privateKey?: string,
   keyFile?: string,
 ): Promise<{ dir: string; stderr: string }> {
-  const dir = projectWithApp();
+  const dir = projectWithApp([], "linked");
   writeFileSync(join(dir, "reproit.toml"), localConfig);
   const listen = appPort(dir);
   const env: NodeJS.ProcessEnv = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0",
