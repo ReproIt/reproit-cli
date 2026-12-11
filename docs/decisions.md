@@ -11810,3 +11810,19 @@ for each.
       the same version, so it needs an image with both Node.js and uv, and
       a full publish of all platforms. It gets a Python part when the four
       wheels are published with the npm packages of one build.
+
+387. **`keep` blames a random value only when one changes the verdict.** In
+    one of 20 runs on the Windows VM under load (before decision 360),
+    `keep` refused a capture that replay had just given `fixed`: "its
+    verdict needs these recorded random values" with an empty list.
+    - **The cause.** `keep` replays with fresh random values, and delta
+      debugging finds the values that change the verdict. The replay gave
+      another verdict also with no value changed, so the list was empty. The
+      verdict did not repeat. It did not depend on a random value. The run
+      came before decision 360, and a hold that ended early is the likely
+      cause. After 360 the test passed 20 of 20 runs on the VM under load
+      and 20 of 20 on strix.
+    - **The fix.** When the recorded values change the verdict too, `keep`
+      says that replay gave the other verdict and that the verdict does not
+      repeat. A kept check still never holds a verdict that did not repeat.
+    - **Test.** `a_verdict_that_does_not_repeat_blames_no_random_value`.
