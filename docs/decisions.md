@@ -11029,3 +11029,40 @@ for each.
     - **Checks** (Linux, the DGX): fmt, clippy of the workspace with
       warnings as errors, and `cargo test --workspace`: 776 passed, 0
       failed, 21 ignored. Size: core 26,320 of 26,050 (+35 from 26,285).
+
+353. **The reach check of a relay gives no input.** On the `Exec` route
+    (decision 340), the check after ready ran the relay through
+    `docker exec -i` with an empty input, and the relay ended at the end of
+    its input. `seeded::mongodb::tests::a_container_server_answers_through_a_relay`
+    failed 1 time in 20 loaded runs of the CLI tests on the DGX with
+    `no answer in 5s`, the 5 s limit (`REACH_TIMEOUT`) of the product check.
+    - **Cause.** Not a slow check: at load average 29 to 65, 570 checks of a
+      ready MongoDB took at most 0.58 s. The check hung. With a 120 s
+      limit, one check in 40 loaded runs ran for the full 120 s. While a
+      check hung, both `dd` copies of the relay still ran in the container:
+      Docker 29 kept the input of `exec -i` open after the CLI closed it,
+      and the server sends nothing first. The same relay script run in the
+      container with no `docker exec` hung 0 times in 3,000. So a larger
+      limit fixes nothing, and the 5 s limit stays.
+    - **The rule.** The check is not the relay. A program in the container
+      connects once and ends: Bash `exec 3<>/dev/tcp/...`, or busybox `nc`
+      with a script that ends at once in `redis:7-alpine`. It runs through
+      `exec` with no `-i`, so its end waits for no input. A port with no
+      server still fails at once with the error of the connect.
+    - **Measured** (the DGX, a MongoDB container, the CLI tests and 20 busy
+      loops at the same time): the old check ran over 10 s 7 times in
+      2,600, the new check 0 times in 2,600.
+    - **Not chosen.** A 60 s limit: the check hangs, it is not slow. A
+      retry: it hides the hang. The streams keep `exec -i`, because they
+      need the input. Their end does not wait for Docker: the CLI stops a
+      relay that still runs `ENDING` (2 s) after its stream ended.
+    - **Where.** `connect` and `Exec::probing` in
+      `crates/cli/src/seeded/relay.rs`. Design "Routes" says so.
+    - **Tests.** `relay::tests::a_probe_waits_for_no_input`: each store's
+      check runs `exec` with no `-i`. `container_servers_seed_and_forward_through_a_relay`
+      checks a ready Postgres and Redis, and gets an error that is not a
+      timeout for a port with no server. The MongoDB test uses
+      `REACH_TIMEOUT`, not its own 5 s.
+    - **Checks.** fmt, and clippy of the workspace with warnings as errors.
+      20 loaded runs of the CLI test binary on the DGX: 0 failed. The relay
+      tests pass on macOS and on the Windows VM. Size: core 26,345 (+25).
