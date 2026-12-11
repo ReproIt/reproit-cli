@@ -10876,17 +10876,65 @@ for each.
       4, 174 s at 8, and 164 s at the default. On the test VM, with strix at
       a load of 10 to 14 from other work, it took 1,259 s at 4, 1,035 s at
       8, and 939 s at the default. `npm test` runs 8 at once everywhere.
-    - **Result at this decision's last commit.** All tests pass on each
-      system. Linux (the DGX, load 2 to 5): 245.7 s, Rust 76.8 s and Node
-      168.9 s. macOS (20 cores, Docker Desktop with 8 GB, load 19 to 43 from
-      other work): 291.0 s, Rust 98.0 s and Node 193.0 s, 1.18 times Linux.
-      Windows (the 16-vCPU test VM, with strix at a load of 7 to 13 from
-      other work): 831.5 s, Rust 259.1 s (130.3 s local, 128.8 s remote)
-      and Node 572.4 s, 3.38 times Linux. Before this decision, under the
-      same kind of load, Windows took 1,732 s. The Windows goal of 1.5
-      times is not met: a replay costs about 3.5 times its Linux time on
-      the VM (Node.js start and the SDK load, above), and the VM shares its
-      host with other work.
+    - **Test projects share their packages.** Each test project still
+      copied about 2,400 package files: 6.5 s and 1 s to remove on the VM,
+      24 s and 6 s each with 8 at once, and 0.1 s on Linux. Hard links took
+      8.7 s with 8 at once. A project is now made inside a folder whose
+      `node_modules` holds the packages, copied once for each test process
+      and package set, as an app in a workspace finds hoisted packages. A
+      junction to one copy cost each sandboxed replay 0.8 s more, because
+      the sandbox runs Node.js with `--preserve-symlinks` and each module
+      read crossed the link. `npm test` on the VM went from 572 s to 361 s.
+    - **The fixture app loads one framework.** It imported Express and
+      Fastify and ran one, 697 modules in each replay. One replay of the
+      Fastify app lives about 930 ms on the VM, and 800 ms of it is module
+      loading: Node.js loads a module in about 1 ms there, against 0.25 ms
+      on Linux. The helper of the sandbox takes 40 to 50 ms of a replay:
+      the profile and the SID 20 ms, the grants 10 ms, the start 10 ms. The
+      profile is made once per machine, not at each replay.
+    - **One sandbox helper at a time uses the AppContainer profile.** With
+      8 test files at once, a replay failed now and then with "cannot start
+      node.exe: the system cannot find the file specified" for a `node.exe`
+      that was there, and another next to it with "cannot create the
+      AppContainer profile: 0x8000ffff". The PATH was not the cause: the
+      helper had found and read the program just before. 48 helpers at
+      once failed in 62 of 960 starts, in `CreateAppContainerProfile` (a
+      sharing violation, a missing path, E_UNEXPECTED) and in
+      `CreateProcessW` next to it. A named mutex of the session now covers
+      the profile call and the start, at most 30 s, and 0 of 960 failed. A
+      test starts 48 helpers as separate processes: it failed in 2 of 3
+      runs without the mutex and in 0 of 3 with it. Threads in one process
+      did not fail. The helper also finds the program once, before the
+      grants, and starts it by that path.
+    - **A seeded MongoDB server resets in its ready check.** Each `docker`
+      call from the VM to the engine on strix takes 110 to 190 ms more than
+      a call to the local engine of the DGX (`docker version` 204 ms
+      against 13 ms, `docker exec` of `mongosh` 388 ms against 274 ms). In one seeded check, 48 s of 72 s
+      were `docker` calls, and each run started `mongosh` 5 times. The
+      reset of a run's start now runs in the ready check: 4 times.
+    - **The full-disk test takes away a right, not the folder.** It removed
+      the spool folder, then wrote a file in its place, and the app made
+      the folder again between the two steps (EISDIR on Windows). The
+      folder now stays, and the test takes away the right to add files
+      (`chmod 500`, or an `icacls` deny of WD and AD), then gives it back.
+    - **Result at this decision's last commit.** Linux (the DGX, load 1 to
+      4): 248.0 s, Rust 75.0 s and Node 173.0 s, all tests pass. macOS (20
+      cores, Docker Desktop with 8 GB, load 19 to 43 from other work, at an
+      earlier commit of this decision): 291.0 s, Rust 98.0 s and Node 193.0
+      s, 1.18 times Linux. Windows (the 16-vCPU test VM, with strix at a
+      load of 7 to 14, also from other work): 630.6 s, Rust 263.9 s (131.8 s
+      local, 132.1 s remote) and Node 366.8 s, 2.54 times Linux. Node is
+      2.12 times Linux and Rust 3.52 times. Before this decision, under the
+      same kind of load, Windows took 1,732 s, and 831.5 s before the shared
+      packages above. All Node tests pass on Windows. One Rust test,
+      `sink::gcs::tests::service_account_key_signs_a_jwt`, ended with
+      `0xC0000409` once, the abort of decision 80. It passed 96 of 96 runs
+      alone, 16 at once. The test VM now writes crash dumps
+      (`C:\agent-work\dumps`) for the next abort. The Windows goal of 1.5
+      times is not met. A replay still costs about 3.5 times its Linux time
+      on the VM (module loading, above), each `docker` call to the engine on
+      strix costs 110 to 190 ms more, and the VM shares its host with other
+      work.
     - **Docker that does not answer is not missing Docker.** When `docker`
       is installed but `docker version` fails, as with a stopped Docker
       Desktop, the error says that it was found but did not answer, with
