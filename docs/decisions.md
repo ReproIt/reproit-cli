@@ -10917,24 +10917,39 @@ for each.
       the folder again between the two steps (EISDIR on Windows). The
       folder now stays, and the test takes away the right to add files
       (`chmod 500`, or an `icacls` deny of WD and AD), then gives it back.
-    - **Result at this decision's last commit.** Linux (the DGX, load 1 to
-      4): 248.0 s, Rust 75.0 s and Node 173.0 s, all tests pass. macOS (20
-      cores, Docker Desktop with 8 GB, load 19 to 43 from other work, at an
-      earlier commit of this decision): 291.0 s, Rust 98.0 s and Node 193.0
-      s, 1.18 times Linux. Windows (the 16-vCPU test VM, with strix at a
-      load of 7 to 14, also from other work): 630.6 s, Rust 263.9 s (131.8 s
-      local, 132.1 s remote) and Node 366.8 s, 2.54 times Linux. Node is
-      2.12 times Linux and Rust 3.52 times. Before this decision, under the
-      same kind of load, Windows took 1,732 s, and 831.5 s before the shared
-      packages above. All Node tests pass on Windows. One Rust test,
-      `sink::gcs::tests::service_account_key_signs_a_jwt`, ended with
-      `0xC0000409` once, the abort of decision 80. It passed 96 of 96 runs
-      alone, 16 at once. The test VM now writes crash dumps
-      (`C:\agent-work\dumps`) for the next abort. The Windows goal of 1.5
-      times is not met. A replay still costs about 3.5 times its Linux time
-      on the VM (module loading, above), each `docker` call to the engine on
-      strix costs 110 to 190 ms more, and the VM shares its host with other
-      work.
+    - **The two Windows profiles run at once.** `local-docker` (4 tests at
+      once on Docker Desktop) and `remote-docker` (8 at once on the engine
+      on strix) ran one after the other: 263.9 s. They now run at the same
+      time in two `cargo nextest` processes: 190.8 s. One nextest run cannot
+      hold both, because the two sets need a different `DOCKER_HOST`.
+    - **aws-lc takes its entropy from the system.** The abort of decision 80
+      came back once in a full Windows run, in the GCS signing test. Crash
+      dumps show `abort()` in `tree_jitter_initialize_once`: the CPU Jitter
+      self-test made `jent_entropy_collector_alloc` fail, and aws-lc aborts
+      with no retry. A program with only `aws-lc-rs` aborted 20 of 10,000
+      processes on the VM at their first random bytes, also with one thread,
+      so a race of two threads was not the cause. Any process of the engine
+      could abort so: a journal seal, a JWT, or a TLS handshake. With
+      `AWS_LC_SYS_NO_JITTER_ENTROPY=1`, aws-lc takes its entropy from the
+      system, and 0 of 10,000 aborted. The workspace sets it in
+      `.cargo/config.toml`, so the CLI and the Node.js addon get it. `reproit
+      init` writes it for a Rust app, and the README names it. A test reads
+      the entropy source that aws-lc chose, and fails when it is CPU Jitter.
+      aws-lc-sys 0.47.0 is the newest release.
+    - **Result at this decision's last commit.** All tests pass on each
+      system. Linux (the DGX, load 1 to 4): 247.8 s, Rust 74.8 s and Node
+      172.9 s. macOS (20 cores, Docker Desktop with 8 GB, load 19 to 43 from
+      other work, at an earlier commit of this decision): 291.0 s, Rust 98.0
+      s and Node 193.0 s, 1.18 times Linux. Windows (the 16-vCPU test VM,
+      with strix at a load of 8 to 19, also from other work): 542.1 s, Rust
+      174.1 s (both profiles at once) and Node 368.0 s, 2.19 times Linux.
+      Rust is 2.33 times Linux and Node 2.13 times. Before this decision,
+      under the same kind of load, Windows took 1,732 s, and 831.5 s before
+      the shared packages above. The Windows goal of 1.5 times, and of at
+      most 2 times, is not met. A replay still costs about 3.5 times its
+      Linux time on the VM (module loading, above), each `docker` call to
+      the engine on strix costs 110 to 190 ms more, and the VM shares its
+      host with other work.
     - **Docker that does not answer is not missing Docker.** When `docker`
       is installed but `docker version` fails, as with a stopped Docker
       Desktop, the error says that it was found but did not answer, with

@@ -2708,7 +2708,8 @@ A release is ready when all of these pass on the final source:
   engine, and 8 on a remote one (decision 350). On Windows, the
   `remote-docker` profile runs the database tests on a Docker engine on
   Linux (`DOCKER_HOST`), and the `local-docker` profile runs the tests of
-  the local engine's own routes on Docker Desktop. The
+  the local engine's own routes on Docker Desktop. The two profiles run at
+  the same time, in two `cargo nextest` processes. The
   `REPROIT_TEST_*_URL` servers of `examples/test-databases.sh` can serve
   several runs at once, because each run makes its own databases.
   `cargo test --workspace` runs the same tests, one binary after another, so
