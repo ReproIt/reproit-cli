@@ -11770,3 +11770,43 @@ for each.
     stand-in reply (a writable primary for `hello`). In seeded replay the
     topology is the bridge of the seeded MongoDB (decision 338), with no
     TLS and no credentials.
+
+414. **The Python SDK ships as abi3 wheels from a local registry.** Phase 3
+    of the market order puts the platform wheels in a registry, so a trial
+    installs `reproit-sdk` as a user does, with no Rust toolchain.
+    - **Build.** `sdk-py/scripts/wheels.sh` builds one abi3 wheel for each
+      platform with maturin: linux-arm64 and linux-x64 on the DGX,
+      darwin-arm64 on the Mac, and win32-x64 in the Windows VM. The script
+      runs on the Mac and reaches the other hosts with `on`, as
+      `sdk-ts/scripts/prebuild.sh` does. maturin `--zig` builds both Linux
+      wheels on the arm64 host, also the C code of aws-lc-sys, and links
+      them against glibc 2.17 (manylinux2014). So no host builds in an
+      emulator, and strix stays free for the Windows timing runs.
+    - **Version.** A wheel has the build version of the npm packages and
+      the crates, in the form of PEP 440: `0.1.0-dev.N` becomes
+      `0.1.0.devN`. The script writes it in a copy of
+      `sdk-py/pyproject.toml` only. A version of another form stops the
+      build, because it has no single PEP 440 form.
+    - **Registry.** `examples/registry/pypi.sh` runs pypiserver in Docker,
+      with its packages in `~/agent-work/reproit-pypi-registry/` on the
+      host and a port that Docker picks. Uploads need no password.
+      `registry.sh publish URL CARGO_URL PYPI_URL` checks the npm, cargo,
+      and Python registries and the wheels in `sdk-py/dist/` before the
+      first upload, and stops when one of them has the version. Without
+      the third URL it works as before. A wheel of a platform that comes
+      after the publish needs a new version, so all four wheels are built
+      before it.
+    - **Tests.** From a clean uv environment on the DGX, `uv pip install
+      --index-url URL/simple/` installed the arm64 wheel from the registry,
+      and `python -m reproit.serve` recorded a failure of the `shop`
+      fixture that `reproit check` replayed as `still_fails`. The 69 tests
+      of `sdk-py/tests` passed with that wheel in place of the source
+      tree. The wheel loads on Python 3.10, 3.12, 3.13, and 3.14. A second
+      publish of the version stopped before any upload. The x86_64 wheel
+      needs glibc 2.17 at most, but no x86_64 host has run it yet.
+    - **install-test.sh has no Python part yet.** It installs one version
+      from npm in clean Node.js containers and in the Windows VM. A Python
+      test needs the CLI from npm and the wheel from the Python registry at
+      the same version, so it needs an image with both Node.js and uv, and
+      a full publish of all platforms. It gets a Python part when the four
+      wheels are published with the npm packages of one build.
