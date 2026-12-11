@@ -568,9 +568,31 @@ completion order, `diverged`, and seeded replay through `reproit._seeded`.
 `hook.driver_work()` marks a pool's own work (decision 251). Seeded replay
 uses `hook.seeded_address(system)` for the bridge address.
 
-**Outbound HTTP.** httpx is the first client, in phase 2, as a driver
-adapter. Until then an outbound call is not recorded, and a capture that
-needs one diverges in replay.
+**Outbound HTTP (httpx).** `drivers/httpx.py` (decision 409) hooks
+`Client` and `AsyncClient`, and so the top-level functions too. It wraps
+the transport that the client picks for each request, so the client's own
+work (auth, redirects, cookies, event hooks) runs in both modes.
+
+- Each request that goes to the network is one `http` call: the method,
+  the URL, the headers, and the body, as the Node.js fetch hook records
+  it. A redirect is one call for each step.
+- The response is read in full when it arrives. The capture stores the
+  status, the headers, and the decoded body. The app gets a response that
+  holds the same bytes, also from `client.stream`. A body above its limit
+  marks the capture `incomplete`.
+- Replay sends nothing. The transport gives the recorded response, an
+  `httpx.Response` with the recorded headers (`content-encoding` too) and
+  the decoded body, which the client does not decode again. A recorded
+  error is the httpx exception of the same name (`ConnectError`,
+  `ReadTimeout`), and the client adds the request to it.
+- A request that was pending at the crash never answers. Its read timeout
+  ends it with `ReadTimeout`, on the real clock of the event loop, so a
+  fix that sets a timeout gives `fixed`.
+- The library's own work is driver work (decision 251): making a client
+  (the proxy and certificate settings), the cookie jar, and the timer of
+  `Response.elapsed`. So a fix that adds a request stops at that request,
+  and `keep --answer` can answer it.
+- In seeded replay an outbound call still comes from the recording.
 
 **Masking.** The engine masks each capture with the default rules and
 `[redact]`, as for every SDK. The `logging` hook masks each record before a
@@ -850,7 +872,9 @@ code.
   - Header values get masks, but protocol headers (`content-type`, `accept`,
     `cache-control`, `user-agent`, `access-control-*`, `sec-*`, `if-*`, and
     others in `PROTOCOL_HEADERS`) stay, because replay needs them. A
-    credential header keeps its own rule.
+    credential header keeps its own rule. A `location` header gets the
+    masks of a URL, part by part, so a client that follows a redirect in
+    replay asks for the URL of the next recorded call (decision 410).
   - A cache key and a hash field stay, so seeded replay writes the keys
     that the app reads. Column metadata (`origins`, `fields`, `types`) and
     the key order of a MongoDB document (`$keys`) stay. Binary data stays,
@@ -2833,8 +2857,11 @@ All limits are explicit and tested at the boundary.
 - A `random.Random` that the app makes is not hooked. Its values change in
   replay.
 - `time.sleep` in replay with no recorded timer is `diverged`.
-- No driver is hooked yet, and outbound HTTP is not recorded (decision
-  373).
+- Outbound HTTP is recorded only through httpx (decision 409). A call of
+  `requests`, `aiohttp`, or `urllib` is not recorded.
+- The httpx hook reads each response in full when it arrives, as the
+  Node.js fetch hook does. A response that never ends (`text/event-stream`)
+  waits forever in record mode.
 - uvicorn workers, reload, and Gunicorn are not supported.
 - Replay of a Python app is not tested on Windows yet. The AppContainer
   grants the project folder, and a uv virtual environment runs a base
