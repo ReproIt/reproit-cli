@@ -223,6 +223,16 @@ fn first_cache_reads_are_written_and_writes_are_left_to_replay() {
     );
 }
 
+/// A Python hash whose fields are not sorted keeps their order in `$keys`
+/// (the redis-py adapter). The seed writes the fields, never `$keys`.
+#[test]
+fn a_hash_read_writes_its_fields_without_their_order() {
+    let reply = json!({"b": "2", "a": "1", "$keys": ["b", "a"]});
+    let recorded = Recorded::of(&capture(vec![cache("HGETALL", &["h"], reply)]));
+    let plan = recorded.plan(&Schema::default());
+    assert_eq!(plan.redis, "\"HSET\" \"h\" \"a\" \"1\" \"b\" \"2\"\n");
+}
+
 #[test]
 fn live_calls_must_stay_within_what_the_capture_read() {
     let schema = schema();
