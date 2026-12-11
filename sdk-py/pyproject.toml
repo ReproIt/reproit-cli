@@ -23,6 +23,7 @@ dev = [
     "greenlet>=3",
     "redis>=5.0",
     "httpx>=0.26",
+    "pymongo>=4.18",
 ]
 
 [tool.maturin]

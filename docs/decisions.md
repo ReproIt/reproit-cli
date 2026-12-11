@@ -11706,3 +11706,36 @@ for each.
     recorded call. The header is now masked part by part, as a call URL
     is, so the two are equal. Its scheme, host, and plain parts stay. It
     adds 4 lines to the core.
+
+412. **PyMongo is hooked at the wire.** From PyMongo 4.18 every command of
+    the sync and the async client goes through `send_message` and
+    `receive_message` of the connection classes. The adapter records one
+    OP_MSG request and its reply as one call, in the form of the Node.js
+    `mongodb` adapter (decision 214), and replay gives the recorded reply
+    to the driver's own code. So the cursors, the result types, the errors,
+    and the session and transaction state come from PyMongo, and the
+    adapter has no code for each method. The seed part of decision 228
+    works with no change.
+    - **Oldest version.** 4.18 is the first version with one command runner
+      for all commands and no `datetime.now` reads around each command.
+      Earlier versions read the clock in the app's context for each command,
+      which would put driver clock reads in every capture.
+    - **Tests.** `test_pymongo.py` against a MongoDB 7 replica set of one
+      node: strict replay of each kind of call and of a transaction with
+      `still_fails`, `same`, and `fixed`, BSON types kept, masking,
+      `incomplete (seeded)` for a changed query, seeded replay of a fixed
+      update with the sync and the async client, and fail open for each
+      engine fault. `test_pymongo_values.py`: each BSON type comes back with
+      the same bytes. Tested with 4.18.0 and 4.20.3.
+
+413. **The driver's own sources and a stand-in server in replay.** The
+    clock reads, random draws, and sleeps of PyMongo are its own: each
+    PyMongo module gets the real `time`, `random`, and `asyncio.sleep` at
+    install, so their number does not depend on timing. The client, the
+    pool, the handshake, authentication, server sessions, the monitors, and
+    SRV lookups are driver work (decision 251). In replay no connection
+    reaches a network: a connection is one end of a local socket pair, the
+    topology is one direct server, and the driver's own commands get a
+    stand-in reply (a writable primary for `hello`). In seeded replay the
+    topology is the bridge of the seeded MongoDB (decision 338), with no
+    TLS and no credentials.

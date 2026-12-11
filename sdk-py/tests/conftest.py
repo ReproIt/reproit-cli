@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+import servers
 
 HERE = Path(__file__).parent
 REPO = HERE.parent.parent
@@ -144,12 +145,18 @@ def wait_until(what: str, done):
 
 
 @contextlib.contextmanager
-def made_project(tmp_path: Path, fixture: str, extra: dict | None = None):
-    """A project with the fixture app `fixture`, its keys, and `init` done."""
+def made_project(
+    tmp_path: Path, fixture: str, extra: dict | None = None, names: dict | None = None
+):
+    """A project with the fixture app `fixture`, its keys, and `init` done.
+    Each key of `names` in the app text is replaced by its value."""
     assert CLI.is_file(), f"build the CLI first: {CLI}"
-    root = tmp_path / "shop"
+    root = tmp_path / fixture
     root.mkdir()
-    shutil.copy(HERE / "fixtures" / fixture / "main.py", root / "main.py")
+    text = (HERE / "fixtures" / fixture / "main.py").read_text(encoding="utf-8")
+    for name, value in (names or {}).items():
+        text = text.replace(name, value)
+    (root / "main.py").write_text(text, encoding="utf-8")
     (root / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
     config = tmp_path / "config"
     env = {key: value for key, value in os.environ.items() if not key.startswith("REPROIT_")}
@@ -235,3 +242,27 @@ def pg_project(tmp_path: Path, database_url: str):
     """A project with the Postgres fixture app and its own database."""
     with made_project(tmp_path, "psyshop", {"DATABASE_URL": database_url}) as made:
         yield made
+
+
+@pytest.fixture
+def make_project(tmp_path: Path):
+    """Makes projects of other fixture apps: `make_project(fixture, names)`."""
+    stack = contextlib.ExitStack()
+    count = 0
+
+    def make(fixture: str, names: dict | None = None) -> Project:
+        nonlocal count
+        base = tmp_path / f"project-{count}"
+        count += 1
+        base.mkdir()
+        return stack.enter_context(made_project(base, fixture, names=names))
+
+    with stack:
+        yield make
+
+
+@pytest.fixture(scope="session")
+def mongo_url():
+    """A MongoDB 7 replica set of one node (REPROIT_TEST_MONGODB_URL, or
+    Docker), for the PyMongo tests."""
+    yield from servers.mongodb()

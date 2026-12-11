@@ -56,13 +56,17 @@
         "test": ["tests/test_psycopg_wire.py", "tests/test_psycopg.py"],
         "io": true
       },
+      "pymongo": {
+        "oldest": "4.18.0", "newest": "4.20.3",
+        "test": ["tests/test_pymongo.py", "tests/test_pymongo_values.py"], "io": true
+      },
       "sqlalchemy": { "oldest": "2.0.41", "newest": "2.0.59", "test": "tests/test_psycopg.py", "io": true },
       "starlette": { "oldest": "0.40.0", "newest": "1.10.0", "test": "tests/test_roundtrip.py", "io": true },
       "uvicorn": { "oldest": "0.30.0", "newest": "0.56.0", "test": "tests/test_roundtrip.py", "io": true },
       "redis": { "oldest": "5.0.0", "newest": "8.2.0", "test": "tests/test_redis.py", "io": true }
     },
     "unhooked_io": [
-      "aiohttp", "pymongo", "requests"
+      "aiohttp", "requests"
     ]
   }
 }

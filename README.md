@@ -218,6 +218,7 @@ CI tests each library at these versions. `reproit init` warns outside them.
 | Python | `fastapi` | 0.115.0 | 0.167.0 |
 | Python | `httpx` | 0.26.0 | 0.29.0 |
 | Python | `psycopg` | 3.2.10 | 3.3.10 |
+| Python | `pymongo` | 4.18.0 | 4.20.3 |
 | Python | `redis` | 5.0.0 | 8.2.0 |
 | Python | `sqlalchemy` | 2.0.41 | 2.0.59 |
 | Python | `starlette` | 0.40.0 | 1.10.0 |

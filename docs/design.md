@@ -595,6 +595,45 @@ work (auth, redirects, cookies, event hooks) runs in both modes.
   and `keep --answer` can answer it.
 - In seeded replay an outbound call still comes from the recording.
 
+**PyMongo** (decisions 412 and 413, `drivers/pymongo.py`) supports
+PyMongo 4.18 and later, the sync and the async client. From 4.18 every
+command goes through `send_message` and `receive_message` of the
+connection classes, so the adapter hooks the wire.
+
+- One call is one OP_MSG request and its reply. The statement and the
+  value form are those of the Node.js `mongodb` adapter: `{"collection",
+  "db", "op"}`, the command document as the one parameter, and the reply as
+  `{"reply": ...}` without `$clusterTime` and `operationTime`. The command
+  leaves out the fields that the session, the topology, and the clock add
+  at the send (`lsid`, `txnNumber`, `$clusterTime`, `autocommit`,
+  `startTransaction`, `$readPreference`, the server API fields,
+  `readConcern.afterClusterTime`, and `maxTimeMS` under a client timeout).
+- The send waits for the reply, so a call is one effect with its result. A
+  write with no acknowledgement is one effect with no result.
+- Replay gives the recorded reply to the driver as its own reply message.
+  The driver then makes its cursors, result types, `OperationFailure`,
+  and `DuplicateKeyError`, and the session and transaction state move as
+  in production. A recorded connection error comes back as the PyMongo
+  error of the same class.
+- `ObjectId()` is one random draw of 12 bytes.
+- Driver work: the client, the topology, the pool and its connections,
+  the handshake, authentication, server sessions, the monitors, SRV
+  lookups, and `close`. The modules of PyMongo get the real `time`,
+  `random`, and `asyncio.sleep`, so a request ID, a retry jitter, or a wait
+  in server selection is not a call of the app.
+- In replay each connection is one end of a local socket pair, and the
+  topology is one direct server. A command of the driver's own work gets a
+  stand-in reply: a writable primary of a replica set for `hello`, and
+  `{"ok": 1}` for the others. An SRV name resolves to a stand-in host.
+- In seeded replay the client connects to the bridge of the seeded
+  MongoDB, with no TLS, no credentials, and a direct connection, whatever
+  the app's URL says. The seed part is the one of the Node.js adapter
+  (decision 228).
+
+**Outbound HTTP.** httpx is the first client, in phase 2, as a driver
+adapter. Until then an outbound call is not recorded, and a capture that
+needs one diverges in replay.
+
 **Masking.** The engine masks each capture with the default rules and
 `[redact]`, as for every SDK. The `logging` hook masks each record before a
 handler formats it: the message with its arguments, and the exception text
@@ -3149,6 +3188,11 @@ All limits are explicit and tested at the boundary.
   `command_timeout`, not at a server deadline (`statement_timeout`) of its
   session. `get_server_version` and `is_in_transaction` do not give the
   recorded values in strict replay.
+- PyMongo: an exhaust cursor is not recorded. A call that waited at the
+  crash never ends in replay of the async client and is `diverged` with
+  the sync client: the driver's own timeouts are not replayed. BSON
+  symbols, `undefined`, and DBPointers come back as a string, null, and a
+  DBRef.
 - uvicorn workers, reload, and Gunicorn are not supported.
 - Replay of a Python app is not tested on Windows yet. The AppContainer
   grants the project folder, and a uv virtual environment runs a base
