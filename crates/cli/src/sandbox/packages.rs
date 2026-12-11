@@ -1,4 +1,4 @@
-//! The folders that Node.js loads packages from, for a sandbox that grants reads by folder.
+//! The folders that Node.js and Python load code from, for a sandbox that grants reads by folder.
 
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -31,6 +31,14 @@ fn links(modules: &Path, scopes: bool, roots: &mut Vec<PathBuf>) -> io::Result<(
         }
     }
     Ok(())
+}
+
+/// The `home` in the `pyvenv.cfg` of `program`: a uv environment runs that base interpreter.
+pub fn venv_home(program: &Path) -> Option<PathBuf> {
+    let config = fs::read_to_string(program.parent()?.parent()?.join("pyvenv.cfg")).ok()?;
+    let mut pairs = config.lines().filter_map(|line| line.split_once('='));
+    let (_, home) = pairs.find(|(key, _)| key.trim() == "home")?;
+    Some(PathBuf::from(home.trim()))
 }
 
 /// The real folder at `path`, or `None` when no folder is there.

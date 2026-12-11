@@ -72,3 +72,28 @@ fn a_hoisted_parent_node_modules_counts() {
     fs::write(app.join("node_modules"), "").unwrap();
     assert_eq!(package_roots(&app).unwrap(), found);
 }
+
+/// A uv environment names its base interpreter in `pyvenv.cfg`, and the
+/// sandbox must grant that folder too. A program outside an environment
+/// gives no folder.
+#[test]
+fn a_virtual_environment_gives_its_base_interpreter() {
+    let dir = tempfile::tempdir().unwrap();
+    let venv = dir.path().join(".venv");
+    fs::create_dir_all(venv.join("Scripts")).unwrap();
+    let home = dir.path().join("uv").join("cpython-3.13");
+    let config = format!(
+        "implementation = CPython\nhome = {}\nuv = 0.9.0\n",
+        home.display()
+    );
+    fs::write(venv.join("pyvenv.cfg"), config).unwrap();
+    let program = venv.join("Scripts").join("python.exe");
+    assert_eq!(venv_home(&program), Some(home));
+    assert_eq!(venv_home(&dir.path().join("node").join("node.exe")), None);
+    fs::write(venv.join("pyvenv.cfg"), "version_info = 3.13\n").unwrap();
+    assert_eq!(
+        venv_home(&program),
+        None,
+        "a config with no home names no folder"
+    );
+}
