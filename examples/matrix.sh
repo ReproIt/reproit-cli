@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # The cross-OS replay matrix, driven from a Mac. Each host records the planted
-# bug of each app, every host gets all captures, every host replays them in
-# strict and seeded replay, and the table compares the verdicts.
+# bug and the OS bug of each app, every host gets all captures, every host
+# replays them in strict and seeded replay on the code with the bugs and on
+# the fixed code, and keeps the planted bugs that it recorded. Every host gets
+# all kept checks and checks them on the fixed code. The table compares the
+# verdicts.
 #
 #   examples/matrix.sh SYSTEM=HOST...
 #   examples/matrix.sh macos=local linux=<host> windows=<host>
@@ -36,6 +39,8 @@ WORK="${MATRIX_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/reproit-matrix.XXXXXX")}"
 REVISION="$(git -C "$ROOT" rev-parse HEAD)"
 
 # The hosts by system, in plain variables: the bash of macOS has no maps.
+# host() reads them by name.
+# shellcheck disable=SC2034
 HOST_linux="" HOST_macos="" HOST_windows="" SYSTEMS=()
 for pair in "$@"; do
   system="${pair%%=*}"
@@ -47,7 +52,7 @@ done
 host() { local name="HOST_$1"; echo "${!name}"; }
 [ "${#SYSTEMS[@]}" -gt 0 ] || { echo "usage: matrix.sh SYSTEM=HOST... (for example macos=local)" >&2; exit 2; }
 
-mkdir -p "$WORK/captures" "$WORK/results"
+mkdir -p "$WORK/captures" "$WORK/kept" "$WORK/results"
 cleanup() {
   rm -f "${WORK:?}/keys.json"
   local system
@@ -120,7 +125,7 @@ send() {
     local to="$UNIX_DIR/matrix/$name"
     local clear=""
     [ "$name" = src ] && to="$UNIX_DIR/src"
-    [ "$name" = all ] && clear="rm -rf $to && "
+    case "$name" in all | kept-all) clear="rm -rf $to && " ;; esac
     COPYFILE_DISABLE=1 tar c --no-xattrs -C "$from" . | remote "$system" "${clear}mkdir -p $to && tar x -C $to"
   fi
 }
@@ -142,18 +147,19 @@ copy_source() {
   fi
 }
 
-# fetch SYSTEM: copies the captures that the host recorded to $WORK/captures.
+# fetch SYSTEM NAME: copies the folder NAME (captures or kept) of the host's
+# matrix folder to $WORK/NAME.
 fetch() {
-  local system="$1"
+  local system="$1" name="$2"
   if [ "$(host "$system")" = local ]; then
     return 0
   elif [ "$system" = windows ]; then
     # `on` cannot pull from Windows, so the archive comes back as base64 text.
-    remote "$system" "Set-Location '$WIN_DIR\\matrix'; tar -czf captures.tgz captures; \
-[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path captures.tgz)))" |
+    remote "$system" "Set-Location '$WIN_DIR\\matrix'; tar -czf $name.tgz $name; \
+[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path $name.tgz)))" |
       tr -d '\r\n' | base64 -d | tar xz -C "$WORK"
   else
-    remote "$system" "tar c -C $UNIX_DIR/matrix captures" | tar x -C "$WORK"
+    remote "$system" "tar c -C $UNIX_DIR/matrix $name" | tar x -C "$WORK"
   fi
 }
 
@@ -182,21 +188,53 @@ done
 [ "$failed" = 0 ] || { echo "FAIL a record step failed, see $WORK/results" >&2; exit 1; }
 
 # 2. Collect all captures, and give every host all of them.
-for system in "${SYSTEMS[@]}"; do fetch "$system"; done
+for system in "${SYSTEMS[@]}"; do fetch "$system" captures; done
 for system in "${SYSTEMS[@]}"; do
   [ "$(host "$system")" = local ] || send "$system" "$WORK/captures" all
 done
 
-# 3. Replay on each host at the same time. Each prints one JSON line a cell.
+# clear_kept SYSTEM: removes the kept checks of an earlier run from the host.
+clear_kept() {
+  if [ "$1" = windows ]; then
+    remote "$1" "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '$WIN_DIR\\matrix\\kept'"
+  else
+    remote "$1" "rm -rf $UNIX_DIR/matrix/kept"
+  fi
+}
+
+# 3. Replay on each host at the same time, on the code with the bugs and on
+# the fixed code, and keep the planted bugs of the host. Each host prints one
+# JSON line a cell.
 pids=()
 for system in "${SYSTEMS[@]}"; do
-  all="$(folder "$system")/all"
-  [ "$(host "$system")" = local ] && all="$WORK/captures"
-  matrix "$system" replay "$all" --keys "$(folder "$system")/keys.json" \
-    > "$WORK/results/replay-$system.jsonl" 2> "$WORK/results/replay-$system.log" &
+  (
+    all="$(folder "$system")/all"
+    [ "$(host "$system")" = local ] && all="$WORK/captures"
+    [ "$(host "$system")" = local ] || clear_kept "$system"
+    matrix "$system" replay "$all" --keys "$(folder "$system")/keys.json" \
+      --kept "$(folder "$system")/kept"
+  ) > "$WORK/results/replay-$system.jsonl" 2> "$WORK/results/replay-$system.log" &
   pids+=("$!")
 done
 for pid in "${pids[@]}"; do wait "$pid" || echo "a replay step failed, see $WORK/results" >&2; done
 
-# 4. The table.
-(cd "$ROOT" && node examples/matrix.mjs table "$WORK"/results/replay-*.jsonl)
+# 4. Collect all kept checks, and give every host all of them.
+for system in "${SYSTEMS[@]}"; do fetch "$system" kept || echo "no kept checks from $system" >&2; done
+for system in "${SYSTEMS[@]}"; do
+  [ "$(host "$system")" = local ] || send "$system" "$WORK/kept" kept-all
+done
+
+# 5. Check the kept checks on each host at the same time, on the fixed code.
+pids=()
+for system in "${SYSTEMS[@]}"; do
+  all="$(folder "$system")/kept-all"
+  [ "$(host "$system")" = local ] && all="$WORK/kept"
+  matrix "$system" check "$all" --keys "$(folder "$system")/keys.json" \
+    > "$WORK/results/check-$system.jsonl" 2> "$WORK/results/check-$system.log" &
+  pids+=("$!")
+done
+for pid in "${pids[@]}"; do wait "$pid" || echo "a check step failed, see $WORK/results" >&2; done
+
+# 6. The table.
+(cd "$ROOT" && node examples/matrix.mjs table "$WORK"/results/replay-*.jsonl \
+  "$WORK"/results/check-*.jsonl)

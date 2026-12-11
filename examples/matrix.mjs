@@ -5,7 +5,8 @@
 //
 //   node examples/matrix.mjs keys KEYS_FILE
 //   node examples/matrix.mjs record APP --keys KEYS_FILE --out DIR [--revision SHA]
-//   node examples/matrix.mjs replay DIR --keys KEYS_FILE
+//   node examples/matrix.mjs replay DIR --keys KEYS_FILE --kept KEPT_DIR
+//   node examples/matrix.mjs check KEPT_DIR --keys KEYS_FILE
 //   node examples/matrix.mjs table FILE...
 //
 // keys    makes one key pair and mask key with `reproit init`, as
@@ -13,15 +14,23 @@
 //         uses this one file, so each host opens the captures of the others.
 // record  starts Postgres and Redis (and for todo-axum MinIO and Mailpit) in
 //         Docker on loopback ports, starts APP in record mode with a folder
-//         sink, sends the planted bug request, waits for the capture, and stops
-//         everything. The captures go to DIR/<system>-<APP>.
+//         sink, sends the request of the planted bug and of the OS bug, waits
+//         for the captures, and stops everything. The captures go to
+//         DIR/<system>-<APP>.
 // replay  replays each capture of each DIR/<system>-<app> folder on this
 //         system with `reproit <id> --json` (strict) and
-//         `reproit check <id> --seeded --json` (seeded). It prints one JSON
-//         line for each cell.
-// table   prints the matrix of the replay lines. It exits with 1 when a cell
-//         is missing, or differs from the expected verdict and has no label
-//         in KNOWN.
+//         `reproit check <id> --seeded --json` (seeded): first the code with
+//         the bugs (kinds `bug` and `os`), then the code with the fix of the
+//         planted bug (kind `fix`). Then it keeps each planted bug that this
+//         system recorded, on the fixed code, and copies the kept check to
+//         KEPT_DIR/<system>-<app>. It prints one JSON line for each cell.
+// check   runs `reproit check` of each kept check in each
+//         KEPT_DIR/<system>-<app> folder, strict and seeded, on the fixed
+//         code, with no proof or marker of this system (kind `kept`). So only
+//         the proof in the kept check can give a real verdict (decision 343).
+// table   prints the matrix of the lines. It exits with 1 when a cell is
+//         missing, or differs from the expected verdict and has no label in
+//         KNOWN.
 //
 // APP is todo-axum or bench-fastify. The Cargo target folder is
 // CARGO_TARGET_DIR, else target/ in the repository. Each wait has a limit.
@@ -50,7 +59,10 @@ const REPROIT = join(TARGET, "debug", `reproit${EXE}`);
 const SYSTEM = { linux: "linux", darwin: "macos", win32: "windows" }[process.platform];
 const SYSTEMS = ["linux", "macos", "windows"];
 const MODES = ["strict", "seeded"];
-const EXPECTED = { strict: "still_fails", seeded: "still_fails" };
+// bug: the planted bug on the code with the bug. fix: the planted bug on the
+// fixed code. kept: the kept check of the planted bug on the fixed code. os:
+// the OS bug, which fails only on the system that recorded it.
+const KINDS = ["bug", "fix", "kept", "os"];
 
 const MINUTE_MS = 60_000;
 const BUILD_TIMEOUT_MS = 60 * MINUTE_MS;
@@ -111,6 +123,12 @@ const APPS = {
       path: "/coupons/apply",
       body: { code: "LEGACY", amount: 100, email: "matrix@example.test" },
     },
+    // The README fix of bug D: a coupon with no discount takes 0.
+    fix: {
+      file: "src/routes.rs",
+      from: 'coupon.discount.expect("a coupon has a discount"); // BUG D',
+      to: "coupon.discount.unwrap_or(0); // BUG D",
+    },
   },
   // The /price bug: an item with no cached discount gives null.
   "bench-fastify": {
@@ -124,8 +142,19 @@ const APPS = {
       PAYMENTS_URL: "http://127.0.0.1:9",
     }),
     request: { method: "GET", path: "/price/1" },
+    // The fix in the comment of the route: use 0 when the discount is null.
+    fix: {
+      file: "src/server.ts",
+      from: '(JSON.parse(cached ?? "null") as { percent: number }).percent; // BUG',
+      to: '(JSON.parse(cached ?? "null") as { percent: number } | null)?.percent ?? 0; // BUG',
+    },
   },
 };
+
+// The OS bug of each app: the native branch of the separator route fails, so
+// only the system that serves the request fails.
+const OS_ROUTE = "/separator/";
+const OS_REQUEST = { method: "GET", path: `${OS_ROUTE}${SYSTEM}` };
 
 // Cleanups run in reverse order at exit, also after Ctrl-C.
 const cleanups = [];
@@ -400,42 +429,49 @@ async function record(appName, keysFile, outDir, revision) {
       if (child.exitCode !== null) fail(`the app exited with ${child.exitCode}`);
       return (await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(5000) })).ok;
     });
-    const { method, path, body } = app.request;
-    const response = await fetch(`${baseUrl}${path}`, {
-      method,
-      headers: body ? { "content-type": "application/json" } : {},
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (response.status !== 500)
-      fail(`${method} ${path} answered ${response.status}, want 500: ${await response.text()}`);
-    log(`${method} ${path} answered 500`);
+    for (const { method, path, body } of [app.request, OS_REQUEST]) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: body ? { "content-type": "application/json" } : {},
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (response.status !== 500)
+        fail(`${method} ${path} answered ${response.status}, want 500: ${await response.text()}`);
+      log(`${method} ${path} answered 500`);
+    }
     const cli = cliEnv(keys, revision);
     const failure = (capture) => capture.label === "failure";
     await until(
-      "no failure capture",
+      "no failure capture of each bug",
       CAPTURE_TIMEOUT_MS,
-      async () => captures(appDir, cli, failure).length > 0,
+      async () => captures(appDir, cli, failure).length >= 2,
     );
     await stopApp(child);
-    const found = captures(appDir, cli, failure);
-    const meta = {
-      system: SYSTEM,
-      app: appName,
-      revision,
-      captures: found.map((capture) => capture.id),
-      routes: found.map((c) => c.route),
-    };
+    const found = captures(appDir, cli, failure).map((capture) => ({
+      id: capture.id,
+      route: capture.route,
+      bug: capture.route.includes(OS_ROUTE) ? "os" : "planted",
+    }));
+    const count = (bug) => found.filter((capture) => capture.bug === bug).length;
+    if (count("planted") !== 1 || count("os") !== 1)
+      fail(`want one capture of each bug, got ${JSON.stringify(found)}`);
+    const meta = { system: SYSTEM, app: appName, revision, captures: found };
     writeFileSync(join(sinkDir, "matrix.json"), `${JSON.stringify(meta, null, 2)}\n`);
-    log(`recorded ${meta.captures.join(", ")} (${meta.routes.join(", ")}) to ${sinkDir}`);
+    const names = found.map((capture) => `${capture.id} (${capture.route})`);
+    log(`recorded ${names.join(", ")} to ${sinkDir}`);
   } catch (error) {
     throw new Error(`${error.message}\napp log:\n${appLog()}`);
   }
 }
 
-/** One replay cell: the verdict and the detail of `reproit <id>` (strict) or `check --seeded`. */
-function replayCell(appDir, env, id, mode) {
-  const args = mode === "strict" ? [id, "--json"] : ["check", id, "--seeded", "--json"];
+/**
+ * One cell: the verdict and the detail of `reproit <id>` (strict) or
+ * `check --seeded`. A kept check runs as CI runs it, with `check` in each mode.
+ */
+function replayCell(appDir, env, id, mode, kind) {
+  const strict = kind === "kept" ? ["check", id, "--json"] : [id, "--json"];
+  const args = mode === "strict" ? strict : ["check", id, "--seeded", "--json"];
   const command = `reproit ${args.join(" ")}`;
   const result = spawnSync(REPROIT, args, {
     cwd: appDir,
@@ -469,35 +505,164 @@ function replayCell(appDir, env, id, mode) {
   };
 }
 
-function replay(dir, keysFile) {
-  const keys = readKeys(keysFile);
+/** The <system>-<app>/matrix.json folders in DIR, by app. */
+function foldersByApp(dir) {
   const folders = readdirSync(dir)
     .filter((name) => existsSync(join(dir, name, "matrix.json")))
     .map((name) => ({
-      sinkDir: resolve(dir, name),
+      dir: resolve(dir, name),
       meta: JSON.parse(readFileSync(join(dir, name, "matrix.json"), "utf8")),
     }));
   if (folders.length === 0) fail(`no <system>-<app>/matrix.json in ${dir}`);
-  const built = new Set();
-  for (const { sinkDir, meta } of folders) {
-    const app = APPS[meta.app] ?? fail(`${sinkDir}: unknown app ${meta.app}`);
-    const env = cliEnv(keys, meta.revision);
-    process.env.REPROIT_REVISION = meta.revision;
-    if (!built.has(meta.app)) {
-      app.build();
-      built.add(meta.app);
-    }
-    const appDir = join(EXAMPLES, meta.app);
-    // Each folder is its own sink, so each seal is undone before the next.
+  const apps = new Map();
+  for (const folder of folders) {
+    if (!APPS[folder.meta.app]) fail(`${folder.dir}: unknown app ${folder.meta.app}`);
+    apps.set(folder.meta.app, [...(apps.get(folder.meta.app) ?? []), folder]);
+  }
+  return apps;
+}
+
+/**
+ * Applies the fix of the planted bug as acceptance-app.sh applies its fixes:
+ * one edit of the marked line, which fails when the line is gone. The source
+ * comes back at exit.
+ */
+function applyFix(appName) {
+  const { file, from, to } = APPS[appName].fix;
+  const path = join(EXAMPLES, appName, file);
+  const source = readFileSync(path, "utf8");
+  if (!source.includes(from)) fail(`${path}: no line '${from}' to fix`);
+  cleanups.push(() => writeFileSync(path, source));
+  writeFileSync(path, source.replace(from, to));
+  log(`fixed the planted bug of ${appName}`);
+}
+
+/** Runs `body` with the app config sealed to one folder, then undoes the seal. */
+function sealed(appName, sinkDir, keys, body) {
+  const app = APPS[appName];
+  const restoreFrom = cleanups.length;
+  sealConfig(join(EXAMPLES, appName), sinkDir, keys, app.binary?.());
+  try {
+    body();
+  } finally {
+    while (cleanups.length > restoreFrom) cleanups.pop()();
+  }
+}
+
+function printCells(appName, meta, id, kind, env) {
+  for (const mode of MODES) {
+    log(`${kind} ${meta.system} ${appName} ${id} ${mode}`);
+    const cell = replayCell(join(EXAMPLES, appName), env, id, mode, kind);
+    const line = { recorded: meta.system, replay: SYSTEM, app: appName, kind, mode, id, ...cell };
+    console.log(JSON.stringify(line));
+  }
+}
+
+function replay(dir, keysFile, keptOut) {
+  const keys = readKeys(keysFile);
+  // A failed keep leaves its kept cells missing, and the other apps still run.
+  const failed = [];
+  for (const [appName, folders] of foldersByApp(dir)) {
+    const app = APPS[appName];
     const restoreFrom = cleanups.length;
-    sealConfig(appDir, sinkDir, keys, app.binary?.());
-    for (const id of meta.captures) {
-      for (const mode of MODES) {
-        log(`replay ${meta.system} ${meta.app} ${id} ${mode}`);
-        const cell = replayCell(appDir, env, id, mode);
-        const line = { recorded: meta.system, replay: SYSTEM, app: meta.app, mode, id, ...cell };
-        console.log(JSON.stringify(line));
-      }
+    process.env.REPROIT_REVISION = folders[0].meta.revision;
+    app.build();
+    for (const { dir: sinkDir, meta } of folders) {
+      const env = cliEnv(keys, meta.revision);
+      sealed(appName, sinkDir, keys, () => {
+        for (const { id, bug } of meta.captures)
+          printCells(appName, meta, id, bug === "os" ? "os" : "bug", env);
+      });
+    }
+    applyFix(appName);
+    app.build();
+    for (const { dir: sinkDir, meta } of folders) {
+      const env = cliEnv(keys, meta.revision);
+      sealed(appName, sinkDir, keys, () => {
+        const planted = meta.captures.filter((capture) => capture.bug === "planted");
+        for (const { id } of planted) printCells(appName, meta, id, "fix", env);
+        if (meta.system !== SYSTEM) return;
+        try {
+          keep(appName, meta, planted, env, keptOut);
+        } catch (error) {
+          failed.push(error.message);
+        }
+      });
+    }
+    while (cleanups.length > restoreFrom) cleanups.pop()();
+  }
+  if (failed.length > 0) fail(failed.join("\n"));
+}
+
+/**
+ * Keeps each planted bug that this system recorded, on the fixed code, and
+ * copies the kept check to KEPT_DIR/<system>-<app>. The kept check must hold
+ * `fixed` and the proof of decision 343: reproduced and fixed on this system.
+ */
+function keep(appName, meta, planted, env, keptOut) {
+  const appDir = join(EXAMPLES, appName);
+  const out = resolve(keptOut, `${SYSTEM}-${appName}`);
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  const kept = [];
+  for (const { id } of planted) {
+    const file = join(appDir, "reproit", "kept", `${id}.json`);
+    if (existsSync(file)) fail(`${file} is already there: remove it`);
+    cleanups.push(() => rmSync(file, { force: true }));
+    log(`keep ${appName} ${id}`);
+    const result = run(REPROIT, ["keep", id, "--json"], {
+      cwd: appDir,
+      env,
+      timeoutMs: CELL_TIMEOUT_MS,
+      allowFailure: true,
+    });
+    if (result.status !== 0)
+      fail(
+        `reproit keep ${id} exited with ${result.status}: ${tail(result.stdout + result.stderr)}`,
+      );
+    const report = JSON.parse(result.stdout)[0];
+    const check = JSON.parse(readFileSync(file, "utf8"));
+    const proof = check.proof ?? {};
+    if (report.verdict !== "fixed" || proof.reproduced !== SYSTEM || proof.fixed !== SYSTEM) {
+      const got = `${report.verdict} and proof ${JSON.stringify(check.proof ?? null)}`;
+      fail(`keep ${id} gave ${got}, want fixed and the proof reproduced and fixed on ${SYSTEM}`);
+    }
+    writeFileSync(join(out, `${id}.json`), readFileSync(file));
+    rmSync(file, { force: true });
+    kept.push(id);
+  }
+  const keptMeta = { system: SYSTEM, app: appName, revision: meta.revision, kept };
+  writeFileSync(join(out, "matrix.json"), `${JSON.stringify(keptMeta, null, 2)}\n`);
+  log(`kept ${kept.join(", ")} with the proof of ${SYSTEM} to ${out}`);
+}
+
+/**
+ * Checks each kept check of DIR/<system>-<app> on the fixed code. The proofs
+ * and the markers of this system go first, so only the proof in the kept
+ * check can give a real verdict on another system.
+ */
+function checkKept(dir, keysFile) {
+  const keys = readKeys(keysFile);
+  for (const [appName, folders] of foldersByApp(dir)) {
+    const app = APPS[appName];
+    const appDir = join(EXAMPLES, appName);
+    const restoreFrom = cleanups.length;
+    process.env.REPROIT_REVISION = folders[0].meta.revision;
+    applyFix(appName);
+    app.build();
+    for (const name of ["proofs", "reproduced"])
+      rmSync(join(appDir, ".reproit", name), { recursive: true, force: true });
+    for (const { dir: keptDir, meta } of folders) {
+      const env = cliEnv(keys, meta.revision);
+      sealed(appName, keptDir, keys, () => {
+        for (const id of meta.kept) {
+          const file = join(appDir, "reproit", "kept", `${id}.json`);
+          if (existsSync(file)) fail(`${file} is already there: remove it`);
+          cleanups.push(() => rmSync(file, { force: true }));
+          writeFileSync(file, readFileSync(join(keptDir, `${id}.json`)));
+          printCells(appName, meta, id, "kept", env);
+        }
+      });
     }
     while (cleanups.length > restoreFrom) cleanups.pop()();
   }
@@ -510,6 +675,56 @@ function shown(cell) {
   return seeded === (cell.mode === "seeded")
     ? cell.verdict
     : `${cell.verdict} (${seeded ? "seeded" : "strict"})`;
+}
+
+/**
+ * What a cell must give. A kept check on another system gives its real
+ * verdict through its proof, and the detail names both systems (decision
+ * 343). The OS bug on another system gives `unsupported` and names the
+ * recorded system, never `fixed` (decision 339).
+ */
+function expectation(kind, recorded, replaySystem) {
+  const other = recorded !== replaySystem;
+  switch (kind) {
+    case "bug":
+      return { verdict: "still_fails", detail: [] };
+    case "fix":
+      return { verdict: "fixed", detail: [] };
+    case "kept": {
+      const proof = `the failure reproduced on ${recorded} and the fix passed on ${recorded}`;
+      return { verdict: "fixed", detail: other ? [proof] : [] };
+    }
+    case "os": {
+      if (!other) return { verdict: "still_fails", detail: [] };
+      const reason = `did not reproduce on ${replaySystem}. It was recorded on ${recorded}`;
+      return { verdict: "unsupported", detail: [reason] };
+    }
+    default:
+      return fail(`unknown kind ${kind}`);
+  }
+}
+
+/** The text of a cell, and its problem when it does not pass. */
+function judge(cell, mode, labels) {
+  const verdict = shown(cell);
+  const want = expectation(cell.kind, cell.recorded, cell.replay);
+  const missing = want.detail.find((text) => !cell.detail.includes(text));
+  if (verdict === want.verdict && !missing) return { text: verdict };
+  const known = KNOWN.find(
+    (k) =>
+      k.replay === cell.replay &&
+      k.mode === mode &&
+      k.kind === cell.kind &&
+      k.verdict === verdict &&
+      cell.detail.includes(k.detail),
+  );
+  if (known) {
+    const where = `${cell.app} ${cell.kind} ${cell.recorded} on ${cell.replay} ${mode}`;
+    labels.push(`${where}: ${known.reason}`);
+    return { text: `${verdict}*` };
+  }
+  const why = missing ? `the detail does not say '${missing}'` : `want ${want.verdict}`;
+  return { text: `${verdict}!`, problem: { ...cell, verdict, why } };
 }
 
 function table(files) {
@@ -526,6 +741,7 @@ function table(files) {
   const head = [
     "app",
     "recorded",
+    "kind",
     ...columns.map(({ replaySystem, mode }) => `${replaySystem} ${mode}`),
   ];
   const rows = [head];
@@ -533,53 +749,29 @@ function table(files) {
   const labels = [];
   for (const app of apps) {
     for (const recorded of systems) {
-      const row = [app, recorded];
-      for (const { replaySystem, mode } of columns) {
-        const found = cells.filter(
-          (c) =>
-            c.app === app &&
-            c.recorded === recorded &&
-            c.replay === replaySystem &&
-            c.mode === mode,
-        );
-        if (found.length === 0) {
-          row.push("missing");
-          problems.push({
-            app,
-            recorded,
-            replay: replaySystem,
-            mode,
-            verdict: "missing",
-            detail: "no replay line",
-            command: "",
-          });
-          continue;
-        }
-        const verdicts = [];
-        for (const cell of found) {
-          const verdict = shown(cell);
-          if (verdict === EXPECTED[mode]) {
-            verdicts.push(verdict);
+      for (const kind of KINDS) {
+        const row = [app, recorded, kind];
+        for (const { replaySystem, mode } of columns) {
+          const found = cells.filter(
+            (c) =>
+              c.app === app &&
+              c.recorded === recorded &&
+              c.kind === kind &&
+              c.replay === replaySystem &&
+              c.mode === mode,
+          );
+          if (found.length === 0) {
+            row.push("missing");
+            const where = { app, recorded, kind, replay: replaySystem, mode };
+            problems.push({ ...where, verdict: "missing", why: "no line", detail: "" });
             continue;
           }
-          const known = KNOWN.find(
-            (k) =>
-              k.replay === cell.replay &&
-              k.mode === mode &&
-              k.verdict === verdict &&
-              cell.detail.includes(k.detail),
-          );
-          if (known) {
-            verdicts.push(`${verdict}*`);
-            labels.push(`${app} ${recorded} on ${replaySystem} ${mode}: ${known.reason}`);
-          } else {
-            verdicts.push(`${verdict}!`);
-            problems.push({ ...cell, verdict });
-          }
+          const judged = found.map((cell) => judge(cell, mode, labels));
+          row.push(judged.map((j) => j.text).join(","));
+          problems.push(...judged.flatMap((j) => (j.problem ? [j.problem] : [])));
         }
-        row.push(verdicts.join(","));
+        rows.push(row);
       }
-      rows.push(row);
     }
   }
   const widths = head.map((_, i) => Math.max(...rows.map((row) => row[i].length)));
@@ -590,14 +782,17 @@ function table(files) {
         .join("  ")
         .trimEnd(),
     );
-  const expected = MODES.map((mode) => `${EXPECTED[mode]} (${mode})`).join(", ");
-  console.log(`\nexpected: ${expected}. * a known label, ! a failing cell.`);
+  console.log(
+    "\nexpected: bug still_fails, fix fixed, kept fixed (on another system the detail names " +
+      "the proof), os still_fails on the recorded system and unsupported that names it on " +
+      "another. A seeded cell says seeded. * a known label, ! a failing cell.",
+  );
   for (const label of [...new Set(labels)]) console.log(`* ${label}`);
   for (const problem of problems) {
-    const { app, recorded, replay, mode, verdict } = problem;
-    console.log(`! ${app} ${recorded} on ${replay} ${mode}: ${verdict}`);
+    const { app, kind, recorded, replay, mode, verdict, why } = problem;
+    console.log(`! ${app} ${kind} ${recorded} on ${replay} ${mode}: ${verdict}, ${why}`);
     if (problem.command) console.log(`  command: ${problem.command} (capture ${problem.id})`);
-    console.log(`  detail: ${problem.detail}`);
+    if (problem.detail) console.log(`  detail: ${problem.detail}`);
   }
   return problems.length === 0 ? 0 : 1;
 }
@@ -624,7 +819,7 @@ function revisionOf(args) {
 const USAGE = [
   "usage: node examples/matrix.mjs keys FILE",
   "  | record APP --keys FILE --out DIR [--revision SHA]",
-  "  | replay DIR --keys FILE | table FILE...",
+  "  | replay DIR --keys FILE --kept KEPT_DIR | check KEPT_DIR --keys FILE | table FILE...",
 ].join("\n");
 
 async function main() {
@@ -645,8 +840,15 @@ async function main() {
     }
     case "replay": {
       const keys = option(args, "--keys");
+      const kept = option(args, "--kept");
+      if (args.length !== 1 || !keys || !kept) fail(USAGE);
+      replay(args[0], keys, kept);
+      return 0;
+    }
+    case "check": {
+      const keys = option(args, "--keys");
       if (args.length !== 1 || !keys) fail(USAGE);
-      replay(args[0], keys);
+      checkKept(args[0], keys);
       return 0;
     }
     case "table":

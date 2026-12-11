@@ -11039,3 +11039,52 @@ for each.
     - Work below 27,000 does not stop for size. The one release size pass
       still runs, keeps behavior, and does not narrow masking.
     - `scripts/size.mjs` and the Size rule in docs/design.md say 27,000.
+
+353. **The cross-OS matrix proves the fix, the kept check, and a bug of one
+    system.** Before, `examples/matrix.sh` proved only that each capture
+    reproduces: each app recorded on each system, replayed on each system,
+    strict and seeded, gave `still_fails`. The owner wants it to prove the
+    whole loop of decisions 339 and 343 on each system.
+    - **Four kinds of row.** For each app and recorded system the table has
+      `bug` (the planted bug on the code with the bug: `still_fails`), `fix`
+      (the same capture on the fixed code: `fixed`), `kept` (`reproit
+      check` of the kept check on the fixed code: `fixed`), and `os` (the OS
+      bug: `still_fails` on the recorded system, `unsupported` on the
+      others). Each cell runs strict and seeded, and a seeded cell must say
+      `seeded`.
+    - **The fix.** `matrix.mjs` edits the marked line as the acceptance
+      scripts do, and fails when the line is gone. Bug D of `todo-axum`
+      takes 0 for a NULL discount. The `/price` route of `bench-fastify`
+      takes 0 for a null discount. Neither fix makes a new call, so strict
+      replay proves it.
+    - **The kept check.** The recording system keeps its planted bug on the
+      fixed code. The kept check must hold `fixed` and the proof
+      `reproduced` and `fixed` with that system. Every host gets every kept
+      check. Before the check, each host removes `.reproit/proofs` and
+      `.reproit/reproduced` of the app, because its own replay of the bug
+      wrote a marker, and with the marker any kept check gives a real
+      verdict. So on another system only the proof can give one. A real
+      verdict is the verdict of the replay compared with the kept outcome,
+      not `unsupported` (design "Any system", "A kept fix"). For the fixed
+      code that is `fixed`, and on another system the detail must say "the
+      failure reproduced on <system> and the fix passed on <system>".
+    - **The OS bug.** Each app has `GET /separator/<system>`, which gives the
+      path separator of a client system. Only the server's own system takes
+      the native branch, and that branch reads the second character of the
+      one-character native separator, so it fails. The recording host sends
+      its own system name. So the capture fails only on the system that
+      recorded it, and replay on another system answers 200. Design "Any
+      system" says that this gives `unsupported`, never `fixed`, and the
+      detail must say "did not reproduce on <system>. It was recorded on
+      <system>". No other test calls the route. A platform check, and not a
+      real path or file system difference, because Linux and macOS share
+      their path rules, and each of the three systems needs a bug that only
+      it has.
+    - **Not chosen.** A kept check of the OS bug: decision 343 names its
+      limit, a bug that only the recorded system has gives `fixed` on
+      another system also before the fix. A buggy-code `check` of the kept
+      check: it gives `still_fails` on any system with no proof, so it
+      proves nothing about decision 343.
+    - **Result** (macOS, Linux on ARM64, and Windows 11 in a VM, two
+      apps): all 144 cells pass, 0 labels. No product defect was found.
+      `scripts/size.mjs`: core 26,320 of 27,000, no change.
