@@ -10764,9 +10764,9 @@ for each.
       the `remote-docker` profile runs the database tests on a Docker
       engine on Linux (`DOCKER_HOST`, with `REPROIT_TEST_DOCKER_ADDRESS` for
       the published ports), 8 at once: 143 s at 4, 117 s at 8, 113 s at 12,
-      and 112 s with no limit on the 16-vCPU test VM. The `local-docker` profile keeps the tests of
-      the local engine's own routes (the mounted socket, the shared servers)
-      on Docker Desktop.
+      and 112 s with no limit on the 16-vCPU test VM. The `local-docker`
+      profile keeps the tests of the local engine's own routes (the mounted
+      socket, the shared servers) on Docker Desktop.
     - **Test projects copy less.** A test project copied 3,800 package
       files, 10 s on the Windows VM and 0.1 s on Linux. The copy skips the
       files that Node.js never loads, and a test whose app never runs in the
@@ -10822,5 +10822,76 @@ for each.
       259 ms on Linux: Node.js starts in 69 ms against 22 ms, and the SDK
       loads in 290 ms against 122 ms, 157 ms of it in type stripping. The
       native addon costs little, and a compile cache gave no suite gain.
-    - **The test VM.** The paging file is 16 to 32 GiB, because the build
-      failed with os error 1455.
+    - **The test VM.** It has 16 vCPUs and 16 GB. The paging file is 16 to
+      32 GiB, because the build failed with os error 1455. Defender skips the
+      work folders and, since this decision, the processes `node.exe`,
+      `reproit.exe`, `docker.exe`, `cargo.exe`, `rustc.exe`, and
+      `cargo-nextest.exe`: `reproit check` of one capture went from 777 ms
+      to 724 ms, and Node.js start (69 ms) and the SDK load (302 ms) did not
+      change. A virtio disk with `cache=writeback` did not boot, so the disk
+      stays on IDE.
+    - **`docker exec` keeps its input open until its output ends.** With 8
+      seeded checks at once on a remote engine, `docker exec` gave empty
+      output and exit code 0 for some `mongosh` scripts, so `ping` gave
+      nothing. 8 parallel runs of the same script lost the output in 6 of
+      200 runs when the CLI closed the input at its end, and in 0 of 160
+      when it kept the input open. A command made by `shared::exec` now
+      reads a first input line: a byte count, then the script, which the
+      command reads from a file, or `-` to stream the rest, for a session
+      that holds locks. The CLI keeps the input open until the output ends,
+      and the output of a command that succeeds ends with a mark. Output
+      without the mark is an error, never a short answer. `psql`, `mysql`,
+      and `redis-cli` take the same path.
+    - **A sweep and a lease agree through the same locks.** The sweep of
+      ended runs removed each stopped shared server by ID, while a run that
+      leased it removed it by name and started it again. When both ran at
+      once, the new start found its name in use. On macOS, where mongo:8
+      always stops at start, this failed Node tests. The sweep now removes a
+      stopped shared server only while it holds the server's start lock and
+      no run holds a slot of it.
+    - **mongo:8 refused once per process.** Where mongo:8 refuses its
+      kernel (SERVER-121912), a process remembers the engine and starts
+      mongo:7 there at once, not after mongo:8 has ended again. Which
+      images an engine refused, and why a container stopped, are engine
+      facts in `reach.rs`, so the MongoDB seed adapter stays at its 1,000
+      lines.
+    - **An engine short of memory is named.** On Docker Desktop for macOS
+      with 8 GB, the out-of-memory killer ended `mysqld` in seeded and test
+      containers (the kernel log shows it), and a check said only that the
+      seeded MySQL did not start within 60 s. A seeded container that exits
+      with code 137 before it is ready now gives an error that says the
+      engine killed it, most often for memory. The test of checks at once
+      starts at most 4 servers, within the pool.
+    - **A full pool waits, and never grows.** A run that found each slot of
+      a pool of shared servers in use started its own server, so the
+      servers on one engine had no bound. A run now waits for a free slot,
+      at most 5 minutes, then fails with an error that names the slots and
+      the wait. Each store leases through the same function. A test holds
+      the one slot of a pool of 1, and a second run waits, starts no
+      server, and takes the slot when it is free.
+    - **8 Node.js test files at once on every system.** Node's default is
+      `os.availableParallelism() - 1`: 19 on the DGX and on a 20-core Mac,
+      15 on the test VM. Docker Desktop on a Mac with 8 GB could not carry
+      the servers of 19 files at once. `npm test` on the DGX took 230 s at
+      4, 174 s at 8, and 164 s at the default. On the test VM, with strix at
+      a load of 10 to 14 from other work, it took 1,259 s at 4, 1,035 s at
+      8, and 939 s at the default. `npm test` runs 8 at once everywhere.
+    - **Docker that does not answer is not missing Docker.** When `docker`
+      is installed but `docker version` fails, as with a stopped Docker
+      Desktop, the error says that it was found but did not answer, with
+      the first line of what it said.
+    - **Test defects that more files at once showed.** The redaction test
+      listed the captures folder, then ran `stat` on an entry that the app
+      had renamed (it now takes the entry types from the listing). A seeded
+      test ended the app once 6 captures were stored, which can be before
+      the app stored the one that the test wants (it now waits for that
+      one, then ends the app). The capturing test put a file where the
+      spool folder goes while the app ran, but the app's spool probe makes
+      that folder again by design (the file is now there before the start).
+      On macOS, the docker shim of the call count was a hard link of node,
+      which Homebrew's node cannot start from (it is now a symbolic link off
+      Windows), and the stdout error test used a read-only file, whose
+      EBADF std takes as success on stdout (it now uses a file size limit
+      of 0, which gives EFBIG). `examples/test-databases.sh` starts mongo:7
+      where mongo:8 ends at start (Linux 6.19.0 to 7.0.13, as on Docker
+      Desktop for macOS), as seeded replay does.
