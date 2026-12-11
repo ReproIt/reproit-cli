@@ -123,7 +123,7 @@ A non-2xx mail response is a job failure.
 
 Each bug has one fix. The acceptance scripts apply each fix as a source
 edit, so the fix lines are marked with a `BUG A` to `BUG F` comment. Bug D
-has a `BUG D` comment and no fix in a script. The fixes of bugs A to C add
+has a `BUG D` comment, and only the cross-OS matrix fixes it. The fixes of bugs A to C add
 no dependency call, so strict replay can prove them: there, a fix that makes
 a new call can only be reported as `diverged`. The fixes of bugs E and F
 change the database and cache calls, so `examples/seeded.sh` proves them
@@ -145,7 +145,8 @@ with seeded replay.
   have a NULL discount. The coupon route assumes a number, so it fails with
   a 500 (Rust: `expect` panics, TypeScript: a thrown `TypeError`). It has no
   fix in the acceptance script: `examples/finding-bugs.sh` shows that
-  `reproit <id>` names the `discount` field.
+  `reproit <id>` names the `discount` field. The cross-OS matrix fixes it in
+  `todo-axum`: a NULL discount is 0.
 - **Bug E (a race).** The order route reads the stock, checks it, and then
   subtracts in a second statement. The read is awaited before the update, so
   two orders at the same time for an item with stock 1 both pass the check,
@@ -169,17 +170,48 @@ A release check: a capture recorded on one system must replay with the same
 verdict on Linux, macOS, and Windows. `examples/matrix.mjs` runs on all three
 systems with Node.js, so Windows needs no bash.
 
-Two apps record one planted bug each:
+Two apps record two bugs each:
 
-- `todo-axum`: bug D (`POST /coupons/apply` with `LEGACY`).
-- `bench-fastify`: `GET /price/1`. The route reads the item from Postgres
-  and its discount from Redis. No discount is cached, so the route reads a
-  field of null and fails with a 500 (the `// BUG` line).
+- The planted bug. `todo-axum`: bug D (`POST /coupons/apply` with
+  `LEGACY`). `bench-fastify`: `GET /price/1`. The route reads the item from
+  Postgres and its discount from Redis. No discount is cached, so the route
+  reads a field of null and fails with a 500 (the `// BUG` line).
+- The OS bug: `GET /separator/<system>`, where `<system>` is the recording
+  system. The route gives the path separator of a client system. Only the
+  server's own system takes the native branch, and that branch reads the
+  second character of the one-character native separator (the `// OS BUG`
+  line). So the request fails only on the system that serves it, and its
+  capture fails only when replay runs on that system. No other test calls
+  this route.
+
+`matrix.mjs` fixes each planted bug as the acceptance scripts do: one edit of
+the marked line, which fails when the line is gone. Bug D takes 0 for a NULL
+discount, and the `/price` route takes 0 for a null discount. Neither fix
+makes a new call, so strict replay can prove it.
 
 Each capture replays on each system in strict replay (`reproit <id>
 --json`) and in seeded replay (`reproit check <id> --seeded --json`, because
-`reproit <id>` has no `--seeded` flag). For unchanged code each cell must give
-`still_fails`, and the seeded cell must say `seeded`.
+`reproit <id>` has no `--seeded` flag). A seeded cell must say `seeded`. The
+table has four rows for each app and recorded system:
+
+| Kind | What runs | Expected |
+|---|---|---|
+| `bug` | the planted bug on the code with the bug | `still_fails` |
+| `fix` | the planted bug on the fixed code | `fixed` |
+| `kept` | `reproit check` of the kept check, on the fixed code | `fixed`, and on another system the detail names the proof |
+| `os` | the OS bug on the code with the bug | `still_fails` on the recorded system, else `unsupported` that names it |
+
+`kept` proves decision 343. The recording system keeps its planted bug on
+the fixed code, and the kept check must hold the proof `reproduced` and
+`fixed` with that system. Each host then removes its own proofs and markers
+(`.reproit/proofs` and `.reproit/reproduced`), so on another system only the
+proof in the kept check can give a real verdict. Without it the verdict is
+`unsupported` (decision 339). The detail must say "the failure reproduced on
+<system> and the fix passed on <system>".
+
+`os` proves decision 339: replay on another system ends without the
+recorded failure, and that never gives `fixed`. The detail must say "did not
+reproduce on <system>. It was recorded on <system>".
 
 Run it from a Mac. Each host needs Docker, Rust, and Node.js. A host other
 than `local` runs through the `on` tool:
@@ -191,23 +223,25 @@ MATRIX_SETUP_LINUX='export PATH=<node bin folder>:$PATH' \
 
 The driver makes one key pair and mask key, so every host opens the
 captures of the others. It copies the source and the keys to each host,
-records on each host, gives each host all captures, replays on each host,
-and prints the table. It exits with 1 when a cell fails. The results stay in
-the work folder that it prints. The keys are removed at the end.
+records on each host, gives each host all captures, replays and keeps on
+each host, gives each host all kept checks, checks them on each host, and
+prints the table. It exits with 1 when a cell fails. The results stay in the
+work folder that it prints. The keys are removed at the end.
 
 The steps also run alone, on one host:
 
 ```sh
 node examples/matrix.mjs keys keys.json
 node examples/matrix.mjs record todo-axum --keys keys.json --out captures
-node examples/matrix.mjs replay captures --keys keys.json > replay-linux.jsonl
-node examples/matrix.mjs table replay-*.jsonl
+node examples/matrix.mjs replay captures --keys keys.json --kept kept > replay-linux.jsonl
+node examples/matrix.mjs check kept --keys keys.json > check-linux.jsonl
+node examples/matrix.mjs table replay-*.jsonl check-*.jsonl
 ```
 
 `record` starts its own containers on loopback ports and removes them. It
-writes the captures to `captures/<system>-<app>`. `replay` prints one JSON
-line for each cell: the recorded system, the replay system, the app, the
-mode, the verdict, and the detail. A cell with another verdict fails, unless
-`KNOWN` in `matrix.mjs` labels it with a reason. Until decision 338 is
-merged, seeded replay on Windows gives `unsupported`, and that label covers
-it.
+writes the captures to `captures/<system>-<app>`. `replay` writes the kept
+checks to `kept/<system>-<app>`. `replay` and `check` print one JSON line
+for each cell: the recorded system, the replay system, the app, the kind,
+the mode, the verdict, and the detail. They put the source, `reproit.toml`,
+and `reproit/kept/` back at the end. A cell with another verdict fails,
+unless `KNOWN` in `matrix.mjs` labels it with a reason.

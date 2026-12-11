@@ -2728,6 +2728,12 @@ A release is ready when all of these pass on the final source:
 - The reference app (Axum and Express, Postgres, Redis, JWT login, argon2
   passwords, a job queue, S3 attachments) replays with no network, database,
   or secrets, on macOS, Linux, and Windows.
+- The cross-OS matrix (`examples/matrix.sh`) passes each cell, for each app
+  recorded on each system and replayed on each system, strict and seeded:
+  the planted bug gives `still_fails`, and `fixed` on the fixed code. Its
+  kept check gives `fixed` on each system, by its proof on another system.
+  A bug of the recorded system gives `unsupported` that names that system
+  on the others (decision 353).
 - A failing capture shrinks and still reproduces. A changed success is
   reported until it is kept.
 - No masked field appears in a capture, the journal, the spool, or a kept
