@@ -200,8 +200,10 @@ impl Recorded {
                 "MGET" => ("SET", vec![reply_text(&reply[index])?]),
                 "HGET" => ("HSET", vec![texts.get(1)?.clone(), reply_text(reply)?]),
                 "HGETALL" => {
-                    let fields = reply.as_object().filter(|m| !m.is_empty())?;
-                    let pairs = fields.iter().flat_map(|(f, v)| [f.clone(), text_of(v)]);
+                    let fields = reply.as_object().filter(|m| !m.is_empty())?.iter();
+                    // `$keys` holds the field order of a Python hash, not a field.
+                    let fields = fields.filter(|(f, _)| *f != "$keys");
+                    let pairs = fields.flat_map(|(f, v)| [f.clone(), text_of(v)]);
                     ("HSET", pairs.collect())
                 }
                 _ => ("SET", vec![reply_text(reply)?]),

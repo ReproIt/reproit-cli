@@ -24,6 +24,7 @@ from urllib.parse import unquote
 from . import (
     _mode,
     _order,
+    _seeded,
     asgi,
     register,  # noqa: F401 - first: the hooks install before the app loads
 )
@@ -94,7 +95,7 @@ async def _replay(app) -> None:
     loop = asyncio.get_running_loop()
     running: set[asyncio.Task] = set()
     while True:
-        text = await loop.run_in_executor(None, engine.next_operation)
+        text = await _seeded.waited("reproit-next-operation", engine.next_operation)
         if text is None:
             break
         operation = json.loads(text)

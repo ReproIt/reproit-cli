@@ -11645,3 +11645,29 @@ for each.
     holds only the app's statements. SQLAlchemy has no adapter of its own
     for the wire: psycopg's adapter records each statement, and asyncpg's
     adapter will do the same for `postgresql+asyncpg`.
+
+406. **redis-py replays on the recorded replies, not on recorded results.**
+    The adapter records the reply of each command at the call of the client
+    and feeds the recorded replies back to the connection in strict replay.
+    The client then parses them with its own callbacks. So the result types
+    (for example `bytes`, `float` scores, tuples), the decoded text of
+    `decode_responses`, RESP3, pipelines, and the error classes
+    (for example `NoScriptError`) are the same as in production, from one
+    small record format. Connect, health checks, and writes to the socket
+    are driver work and touch no server in strict replay. A read with no
+    recorded reply fails as a `ConnectionError`.
+
+407. **A Python hash keeps its field order in `$keys`.** The capture sorts
+    the keys of a JSON object, and Python keeps the order of a dict. Without
+    the order, a replayed `HGETALL` gave its fields in another order, and a
+    success replayed as `changed`. The adapter writes `"$keys"` only when
+    the order is not sorted. The engine seed skips `$keys`, so a seeded
+    hash gets only its fields.
+
+408. **Seeded turns wait on their own threads.** `asyncio.to_thread` used
+    the default executor, which has at most 32 threads, and the wait for the
+    next operation holds one for the whole replay. Turns that waited for a
+    later operation used up the pool, and seeded replay stalled. Each wait
+    now has its own thread, as in the Node.js SDK, so there is one thread
+    for each operation that waits. `tests/test_redis.py` replays 40
+    overlapping requests in the reverse of their start order.

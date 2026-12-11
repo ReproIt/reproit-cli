@@ -117,11 +117,11 @@ class Project:
 
         return wait_until(f"a capture of {route}", found)
 
-    def fix(self) -> None:
+    def fix(self, old: str = FIX[0], new: str = FIX[1]) -> None:
         path = self.dir / "main.py"
         text = path.read_text(encoding="utf-8")
-        assert FIX[0] in text
-        path.write_text(text.replace(*FIX), encoding="utf-8")
+        assert old in text
+        path.write_text(text.replace(old, new), encoding="utf-8")
 
 
 def _serves(app: App) -> bool:
