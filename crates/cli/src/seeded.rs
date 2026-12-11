@@ -632,7 +632,11 @@ impl Servers {
             }
             if started.elapsed() > READY_TIMEOUT {
                 let (names, limit) = (listed(&waiting), READY_TIMEOUT);
-                let reason = format!("the seeded {names} did not start within {limit:?}");
+                let mut reason = format!("the seeded {names} did not start within {limit:?}");
+                let logs = self.sql.as_ref().and_then(|sql| sql.logs.as_ref());
+                if let Some(killed) = logs.and_then(|logs| reach::killed(&logs[0], &logs[2])) {
+                    reason = format!("{reason}: {killed}");
+                }
                 return Err(CliError::Replay(reason));
             }
             std::thread::sleep(Duration::from_millis(200));

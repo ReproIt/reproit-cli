@@ -4,6 +4,7 @@
 //! machine shares neither, so each stream goes through `exec -i` of a relay
 //! in the store's container (`relay`).
 
+use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::net::{IpAddr, TcpStream, ToSocketAddrs as _};
 use std::path::Path;
@@ -190,6 +191,23 @@ pub(super) fn labels() -> Vec<String> {
     let pid = format!("{PID}={}", std::process::id());
     let labels = std::iter::once(pid).chain(host().map(|host| format!("{HOST}={host}")));
     labels.flat_map(|l| ["--label".to_owned(), l]).collect()
+}
+
+const KILLED: &str = "(exit code 137), most often because it ran out of memory: give it \
+                      more memory, or run fewer seeded checks at once";
+
+/// Why the engine stopped the container `name`, when it killed it: an exit by
+/// SIGKILL is most often the out-of-memory killer of a small engine.
+pub(super) fn killed(tool: impl AsRef<OsStr>, name: impl AsRef<OsStr>) -> Option<String> {
+    let state = [
+        "inspect",
+        "--format",
+        "{{.State.Running}} {{.State.ExitCode}}",
+    ]
+    .map(OsStr::new);
+    let state = output(Command::new(tool).args(state).arg(&name), "", "inspect").ok()?;
+    let name = name.as_ref().to_string_lossy();
+    (state.trim() == "false 137").then(|| format!("the engine killed {name} {KILLED}"))
 }
 
 /// Lets each user write in `folder`: a server that runs as its own user makes

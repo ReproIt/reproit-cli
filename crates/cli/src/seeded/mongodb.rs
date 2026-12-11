@@ -199,7 +199,12 @@ impl Mongo {
         running.filter(|running| running.trim() == "false")?;
         let logs = Command::new(tool).args(["logs", name]).output().ok()?;
         let text = String::from_utf8_lossy(&logs.stdout) + String::from_utf8_lossy(&logs.stderr);
-        Some(fatal(&text).unwrap_or_else(|| "the container stopped".to_owned()))
+        let killed = || super::reach::killed(tool, name);
+        Some(
+            fatal(&text)
+                .or_else(killed)
+                .unwrap_or_else(|| "the container stopped".to_owned()),
+        )
     }
 }
 
