@@ -4,7 +4,7 @@
 // operation goes into the server through an in-memory socket pair, and the
 // middleware reports its outcome back here.
 
-import http from "node:http";
+import type http from "node:http";
 import { duplexPair } from "node:stream";
 
 import { bodyBytes, type Body, EMPTY_BODY, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
@@ -12,6 +12,11 @@ import { runJob } from "./hooks/task.ts";
 import { realHttp } from "./hooks/http.ts";
 import { watchBody } from "./middleware/begin.ts";
 import { currentMode, finishStartup, newContext, real } from "./mode.ts";
+
+// The SDK takes node:http with `getBuiltinModule`: an `import` of it makes its
+// whole namespace, which loads undici, about 40 ms of each start on Windows
+// (decision 357).
+const nodeHttp = process.getBuiltinModule("node:http");
 
 export const OPERATION_HEADER = "x-reproit-operation";
 export const NAME_HEADER = "x-reproit-name";
@@ -61,7 +66,7 @@ const listenWaiters = new Set<() => void>();
 
 export function markAppServer(server: unknown): void {
   middlewareMade = true;
-  if (server instanceof http.Server) appServers.add(server as http.Server);
+  if (server instanceof nodeHttp.Server) appServers.add(server as http.Server);
 }
 
 export function markMiddleware<T extends object>(middleware: T): T {
@@ -195,9 +200,9 @@ async function replayLoop(): Promise<void> {
 export function install(): void {
   // Called below with apply, so `this` is the server.
   // eslint-disable-next-line @typescript-eslint/unbound-method
-  const realListen = http.Server.prototype.listen;
+  const realListen = nodeHttp.Server.prototype.listen;
   let started = false;
-  http.Server.prototype.listen = function listen(this: http.Server, ...args: unknown[]): http.Server {
+  nodeHttp.Server.prototype.listen = function listen(this: http.Server, ...args: unknown[]): http.Server {
     finishStartup();
     // Watch each body before any body parser reads it (decision 264).
     if (currentMode() === "record") this.prependListener("request", (request: http.IncomingMessage) => watchBody(request));

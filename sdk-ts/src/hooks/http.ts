@@ -6,8 +6,7 @@
 // gets a Response, and http.request gets a request object that emits the
 // recorded response.
 
-import http from "node:http";
-import https from "node:https";
+import type http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { Readable, Writable } from "node:stream";
 
@@ -28,9 +27,21 @@ import {
 import { armTimeout } from "./time.ts";
 
 /** The real request functions, for the replay dispatcher. */
-export const realHttp = { request: http.request, get: http.get };
-const realHttps = { request: https.request, get: https.get };
-const realFetch = globalThis.fetch;
+// The SDK takes node:http with `getBuiltinModule`: an `import` of it makes its
+// whole namespace, which loads undici, about 40 ms of each start on Windows
+// (decision 357).
+const nodeHttp = process.getBuiltinModule("node:http");
+const nodeHttps = process.getBuiltinModule("node:https");
+export const realHttp = { request: nodeHttp.request, get: nodeHttp.get };
+const realHttps = { request: nodeHttps.request, get: nodeHttps.get };
+// Reading `globalThis.fetch` makes Node.js load undici, about 40 ms of each
+// start on Windows, so the real fetch is read at the first call (decision 357).
+const fetchSlot = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+let loadedFetch: typeof fetch | undefined;
+const realFetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  loadedFetch ??= (fetchSlot?.get ? fetchSlot.get.call(globalThis) : fetchSlot?.value) as typeof fetch;
+  return loadedFetch(input, init);
+};
 
 interface Recorded {
   status: number;
@@ -322,7 +333,7 @@ class ReplayRequest extends Writable {
     const response = new Readable({ read() {} }) as Readable & Partial<http.IncomingMessage>;
     Object.assign(response, {
       statusCode: recorded.status,
-      statusMessage: http.STATUS_CODES[recorded.status] ?? "",
+      statusMessage: nodeHttp.STATUS_CODES[recorded.status] ?? "",
       headers: Object.fromEntries(recorded.headers),
       rawHeaders: recorded.headers.flat(),
       httpVersion: "1.1",
@@ -360,8 +371,8 @@ function hookedGet(request: RequestFunction): RequestFunction {
 export function install(): void {
   const plainRequest = hookedRequest(realHttp.request, "http:");
   const secureRequest = hookedRequest(realHttps.request, "https:");
-  Object.assign(http, { request: plainRequest, get: hookedGet(plainRequest) });
-  Object.assign(https, { request: secureRequest, get: hookedGet(secureRequest) });
+  Object.assign(nodeHttp, { request: plainRequest, get: hookedGet(plainRequest) });
+  Object.assign(nodeHttps, { request: secureRequest, get: hookedGet(secureRequest) });
   syncBuiltinESMExports();
   globalThis.fetch = hookedFetch;
 }

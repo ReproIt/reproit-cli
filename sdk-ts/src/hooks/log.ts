@@ -241,13 +241,21 @@ function watchCopies(hooks: LogHooks): void {
   });
 }
 
-export function install(require: NodeJS.Require, hooks: LogHooks): void {
+export function install(hooks: LogHooks): void {
   if (active || (!hooks.notes && !hooks.masks)) return;
   active = hooks;
   guarded(() => installConsole(hooks));
-  for (const name of Object.keys(LOGGERS) as Logger[]) {
-    const entry = probe(() => require.resolve(name));
-    if (entry) installCopy(name, entry, hooks);
-  }
   guarded(() => watchCopies(hooks));
 }
+
+/** The copy of each logger that the app's `require` finds, hooked when the
+ * app loads it, as the drivers are (decision 357). */
+export const LIBRARIES: [specifiers: string[], install: (require: NodeJS.Require) => void][] = (
+  Object.keys(LOGGERS) as Logger[]
+).map((name) => [
+  [name],
+  (require) => {
+    const entry = probe(() => require.resolve(name));
+    if (entry && active) installCopy(name, entry, active);
+  },
+]);

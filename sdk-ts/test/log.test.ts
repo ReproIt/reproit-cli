@@ -17,7 +17,7 @@ import { tempDir } from "./project.ts";
 import pino from "pino";
 import winston from "winston";
 
-import { install } from "../src/hooks/log.ts";
+import { install, LIBRARIES } from "../src/hooks/log.ts";
 import { failureFor, newContext, operations, type OpContext } from "../src/mode.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -32,7 +32,9 @@ type Caller = (work: () => void) => void;
 const { fromApp } = (await import(pathToFileURL(join(dir, "app.mjs")).href)) as { fromApp: Caller };
 const { fromApp: fromLibrary } = (await import(pathToFileURL(join(dir, "node_modules", "lib", "index.mjs")).href)) as { fromApp: Caller };
 
-install(createRequire(import.meta.url), { notes: true, masks: true });
+install({ notes: true, masks: true });
+// The loggers loaded above: the SDK hooks a loaded logger at once (decision 357).
+for (const [, hook] of LIBRARIES) hook(createRequire(import.meta.url));
 
 /** Runs `log` in a fresh operation and returns what it noted. */
 function logged(log: () => void, caller: Caller = fromApp): OpContext["logged"] {

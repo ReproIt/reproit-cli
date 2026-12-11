@@ -1,6 +1,7 @@
 // An app that loads its database driver in a request, not at start. The SDK
 // hooks a driver when the app loads it, so GET /answer records its query and
-// replay serves it. GET /loaded names the drivers that are loaded. With
+// replay serves it. GET /loaded names the drivers and the hooked libraries
+// that are loaded, and `undici` when fetch is (decision 357). With
 // `via=require` the app loads pg with `require`, else with `import`. The
 // app never accepts the answer, so each GET /answer fails.
 import "../../src/register.ts";
@@ -10,7 +11,7 @@ import { createRequire } from "node:module";
 
 type Pg = typeof import("pg").default;
 
-const DRIVERS = ["pg", "mysql2", "mongodb", "redis", "@redis/client", "ioredis"];
+const DRIVERS = ["pg", "mysql2", "mongodb", "redis", "@redis/client", "ioredis", "jsonwebtoken", "pino", "winston"];
 const require = createRequire(import.meta.url);
 
 async function loadPg(via: unknown): Promise<Pg> {
@@ -22,7 +23,9 @@ const app = express();
 app.use(reproit.express());
 app.get("/loaded", (_req, res) => {
   const files = Object.keys(require.cache).map((file) => file.replaceAll("\\", "/"));
-  res.json(DRIVERS.filter((name) => files.some((file) => file.includes(`/node_modules/${name}/`))));
+  const loaded = DRIVERS.filter((name) => files.some((file) => file.includes(`/node_modules/${name}/`)));
+  const internal = (process as unknown as { moduleLoadList: string[] }).moduleLoadList;
+  res.json(internal.some((name) => name.includes("undici")) ? [...loaded, "undici"] : loaded);
 });
 app.get("/answer", async (req, res) => {
   const pg = await loadPg(req.query.via);

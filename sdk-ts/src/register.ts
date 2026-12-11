@@ -70,9 +70,9 @@ type Load = (...args: unknown[]) => unknown;
  * call reaches an unhooked driver.
  * Loading the driver is driver work: its clock, randomness, and environment
  * reads are not the app's calls. */
-function hookDriversOnLoad(require: NodeJS.Require): void {
+function hookDriversOnLoad(require: NodeJS.Require, hooks: [string[], Install][]): void {
   const pending = new Map<Install, string[]>();
-  for (const [specifiers, install] of DRIVERS) {
+  for (const [specifiers, install] of hooks) {
     const entries = specifiers.flatMap((specifier) => probe(() => require.resolve(specifier)) ?? []);
     if (entries.length > 0) pending.set(install, entries);
   }
@@ -116,17 +116,19 @@ function start(): void {
   if (mode === "off") {
     // Record mode is off with no redaction key, but the app's log lines are
     // still masked. `REPROIT_MODE=off` turns off the whole SDK (decision 257).
-    if (process.env.REPROIT_MODE !== "off") guarded(() => log.install(require, { notes: false, masks: native.masksAppLogs() }));
+    if (process.env.REPROIT_MODE !== "off") {
+      guarded(() => log.install({ notes: false, masks: native.masksAppLogs() }));
+      hookDriversOnLoad(require, log.LIBRARIES);
+    }
     return;
   }
   time.install();
   rand.install();
   http.install();
-  hookDriversOnLoad(require);
-  crypto.install(require);
   express.install(require);
   // `[capture] error_logs`: both modes read it, so replay counts the same failures.
-  log.install(require, { notes: native.errorLogs(), masks: native.masksAppLogs() });
+  log.install({ notes: native.errorLogs(), masks: native.masksAppLogs() });
+  hookDriversOnLoad(require, [...DRIVERS, ...crypto.LIBRARIES, ...log.LIBRARIES]);
   serve.install();
   // Observes an error that will crash the process, without changing that.
   process.on("uncaughtExceptionMonitor", (error) => {

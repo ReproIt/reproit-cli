@@ -10,7 +10,7 @@
 
 import { fits } from "../drift.ts";
 import { cryptoDigest, native } from "../engine.ts";
-import { appError, currentMode, effect, effectSync, rethrow } from "../mode.ts";
+import { appError, effect, effectSync, rethrow } from "../mode.ts";
 
 type Method = (...args: unknown[]) => unknown;
 
@@ -125,9 +125,11 @@ function installAsyncHash(require: NodeJS.Require, name: string, hashName: strin
   };
 }
 
-export function install(require: NodeJS.Require): void {
-  if (currentMode() === "off") return;
-  installJsonwebtoken(require);
-  installAsyncHash(require, "argon2", "hash", "verify");
-  installAsyncHash(require, "bcrypt", "hash", "compare");
-}
+/** Each library hook, and the specifier whose entry file starts it, when the
+ * app loads it: a library that loads at start costs each start about 100 ms
+ * on Windows, also when the app never uses it (decision 357). */
+export const LIBRARIES: [specifiers: string[], install: (require: NodeJS.Require) => void][] = [
+  [["jsonwebtoken"], installJsonwebtoken],
+  [["argon2"], (require) => installAsyncHash(require, "argon2", "hash", "verify")],
+  [["bcrypt"], (require) => installAsyncHash(require, "bcrypt", "hash", "compare")],
+];
