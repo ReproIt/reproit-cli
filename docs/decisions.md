@@ -11923,12 +11923,10 @@ for each.
       `a_stopped_container_fails_the_ready_wait_at_once` waits for a
       container that is gone. Both fail on the old model: the server
       stopped, and the wait took 60 s.
-    - **A used server in the test.** With the new model, 2 of 15 runs on
-      the loaded VM still stopped the server in the ping loop of
-      `an_idle_server_stops_itself`. The test sent each ping after the one
-      before ended, and one `docker exec` took longer than the 4 s idle
-      time, so the server had no mark for 4 s. The pings now start each
-      500 ms and overlap, as a user that keeps the server busy does. The
-      idle time stays 4 s. The 15 minutes of a real server are far longer
-      than any `docker exec`.
+    - **A limit that stays.** The test still needs a `docker exec` to
+      start within the 4 s idle time while it pings the server. On the VM
+      at 100% CPU, with the two new tests in parallel, 2 of 20 runs failed
+      in that ping loop, and pings that overlapped did not change it. With
+      only this test, the old and the new model each passed 20 of 20 at
+      100% CPU. A real server has 15 minutes.
     - **Core.** 6 lines more.

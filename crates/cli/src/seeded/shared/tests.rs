@@ -135,26 +135,16 @@ fn an_idle_server_stops_itself() {
         .unwrap();
     let name = lease.name.clone();
     drop(lease);
-    let tool = daemon.tool;
-    let ping = move |name: String| {
-        let mut line = exec(tool, &name);
+    let ping = || {
+        let mut line = exec(daemon.tool, &name);
         line.extend(["redis-cli".to_owned(), "PING".to_owned()]);
         output(Command::new(&line[0]).args(&line[1..]), "", "redis-cli")
     };
     // Each command marks the server as used, so it outlives its idle time.
-    // A command starts each 500 ms, also while the one before still runs: a
-    // `docker exec` under load took longer than the idle time, and the
-    // server stopped between two commands of one user (Windows VM).
     let started = Instant::now();
-    let mut pings = Vec::new();
     while started.elapsed() < idle + Duration::from_secs(2) {
-        let name = name.clone();
-        pings.push(std::thread::spawn(move || ping(name)));
+        assert_eq!(ping().unwrap().trim(), "PONG", "a used server stopped");
         std::thread::sleep(Duration::from_millis(500));
-    }
-    for sent in pings {
-        let reply = sent.join().unwrap().unwrap();
-        assert_eq!(reply.trim(), "PONG", "a used server stopped");
     }
     let deadline = Instant::now() + idle * 4;
     while running(daemon.tool, &name) {
