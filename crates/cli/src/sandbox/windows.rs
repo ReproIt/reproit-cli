@@ -71,13 +71,17 @@ fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, S
     let inside = project_root.canonicalize();
     let inside = inside.map_err(|e| format!("cannot read the project root: {e}"))?;
     let outside = roots.into_iter().filter(|dir| !dir.starts_with(&inside));
-    for dir in outside.chain(program_dir(&argv[0])) {
+    let program = program_path(&argv[0])?;
+    let real = program
+        .canonicalize()
+        .map_err(|e| format!("cannot read {}: {e}", program.display()))?;
+    for dir in outside.chain(real.parent().map(Path::to_path_buf)) {
         grant_tree(sid.0, &dir)?;
     }
     grant_session(&sid)?;
     let job = kill_on_close_job()?;
     let argv = node_without_realpath(argv);
-    let process = start_in_container(&sid, &argv)?;
+    let process = start_in_container(&sid, &program, &argv)?;
     // SAFETY: both handles are valid: `job` from CreateJobObjectW and the
     // process and thread handles from CreateProcessW, which succeeded.
     unsafe {
@@ -178,21 +182,26 @@ fn node_without_realpath(argv: &[String]) -> Vec<String> {
     argv
 }
 
-/// The directory of the program. A bare name (`node`) is looked up on `PATH`,
-/// because a user-wide install (`WinGet` puts Node.js under `AppData`) is not
-/// readable by an `AppContainer` until it is granted.
-fn program_dir(program: &str) -> Option<PathBuf> {
+/// The program's path, found once here and passed to `CreateProcessW`, so
+/// the start does not search again. A bare name (`node`) is looked up on
+/// `PATH`, because a user-wide install (`WinGet` puts Node.js under
+/// `AppData`) is not readable by an `AppContainer` until it is granted.
+fn program_path(program: &str) -> Result<PathBuf, String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
     let bases: Vec<PathBuf> = if program.contains(['/', '\\']) {
         vec![PathBuf::from(program)]
     } else {
-        let path = std::env::var_os("PATH")?;
-        let dirs = std::env::split_paths(&path);
-        dirs.map(|dir| dir.join(program)).collect()
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(program))
+            .collect()
     };
     let exe = |base: &PathBuf| [base.clone(), base.with_extension("exe")];
-    let mut found = bases.iter().flat_map(exe).filter(|c| c.is_file());
-    let found = found.find_map(|candidate| candidate.canonicalize().ok())?;
-    found.parent().map(Path::to_path_buf)
+    let found = bases
+        .iter()
+        .flat_map(exe)
+        .find(|candidate| candidate.is_file());
+    let path = path.to_string_lossy();
+    found.ok_or_else(|| format!("cannot find {program} in the folders of PATH ({path})"))
 }
 
 pub(crate) struct Job(pub(crate) HANDLE);
@@ -230,9 +239,14 @@ pub(crate) fn kill_on_close_job() -> Result<Job, String> {
     Ok(job)
 }
 
-fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INFORMATION, String> {
+fn start_in_container(
+    sid: &ContainerSid,
+    program: &Path,
+    argv: &[String],
+) -> Result<PROCESS_INFORMATION, String> {
     let quoted: Vec<String> = argv.iter().map(|arg| quote(arg)).collect();
     let mut command_line = wide(quoted.join(" "));
+    let program_wide = wide(program);
     // No capabilities: the zero count with a null array is the default.
     let mut capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: sid.0,
@@ -269,7 +283,7 @@ fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INF
         let mut process: PROCESS_INFORMATION = std::mem::zeroed();
         let created = updated != 0
             && CreateProcessW(
-                std::ptr::null(),
+                program_wide.as_ptr(),
                 command_line.as_mut_ptr(),
                 std::ptr::null(),
                 std::ptr::null(),
@@ -283,7 +297,7 @@ fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INF
         DeleteProcThreadAttributeList(list);
         if !created {
             let error = std::io::Error::last_os_error();
-            return Err(format!("cannot start {}: {error}", argv[0]));
+            return Err(format!("cannot start {}: {error}", program.display()));
         }
         Ok(process)
     }
