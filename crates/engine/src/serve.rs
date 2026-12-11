@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reproit_record::encode::to_canonical;
 use reproit_record::limits::{CHILD_OPERATIONS, FRAME_BYTES, PREFIX_OPERATIONS, SEEDED_ROWS};
@@ -227,8 +227,8 @@ struct Shared {
 /// the server of its store, or records in the fault why it cannot.
 pub type Forward = Box<dyn Fn(Store, UnixStream, &Fault) + Send + Sync>;
 
-/// How long a live call waits for its turn. A fix that changes how many
-/// calls an operation makes does not wait: see `Order::may_run`.
+/// How long a live call waits for its turn while no other call moves. A fix that changes how
+/// many calls an operation makes does not wait: see `Order::may_run`.
 pub const TURN_WAIT: Duration = Duration::from_secs(2);
 
 /// Seeded replay: a live state call waits until the calls before it in other operations
@@ -527,13 +527,25 @@ fn wait_for_turn(shared: &Shared, operation: &OperationId) {
     let index = order.asked.get(operation).copied().unwrap_or(0);
     order.asked.insert(operation.clone(), index + 1);
     shared.turned.notify_all();
-    let waiting = |order: &mut Order| !order.may_run(operation, index);
-    let waited = shared.turned.wait_timeout_while(order, TURN_WAIT, waiting);
-    // The run left the recorded order, so a pass proves nothing (decision 126).
-    if waited.is_ok_and(|w| w.1.timed_out())
-        && let Ok(mut seeded) = shared.seeded.lock()
-    {
-        seeded.stalled.get_or_insert_with(|| operation.clone());
+    // A long chain of turns that each come in time is no stall (decision 430).
+    let moves = |o: &Order| o.asked.values().sum::<usize>() + o.finished.len();
+    let mut last = (moves(&order), Instant::now());
+    while !order.may_run(operation, index) {
+        if moves(&order) != last.0 {
+            last = (moves(&order), Instant::now());
+        }
+        let left = TURN_WAIT.saturating_sub(last.1.elapsed());
+        // The run left the recorded order, so a pass proves nothing (decision 126).
+        if left.is_zero() {
+            if let Ok(mut seeded) = shared.seeded.lock() {
+                seeded.stalled.get_or_insert_with(|| operation.clone());
+            }
+            return;
+        }
+        let Ok((next, _)) = shared.turned.wait_timeout(order, left) else {
+            return;
+        };
+        order = next;
     }
 }
 
@@ -975,6 +987,52 @@ mod tests {
         // first, because B neither asked again nor ended.
         let stalled = server.seeded_calls().stalled.map(|id| id.to_string());
         assert_eq!(stalled, Some("ha".into()));
+    }
+
+    /// Regression (decision 430): a turn that waits behind a chain of turns
+    /// that each come in time is no stall, also when the chain takes longer
+    /// than `TURN_WAIT` in all. On the Windows test VM, 39 turns of a Python
+    /// app came one by one in more than 2 s, and the fix gave `diverged`.
+    #[test]
+    fn a_chain_of_turns_that_each_come_in_time_is_no_stall() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replay.sock");
+        let call = Call::Database {
+            system: System::Postgres,
+            sql: "SELECT 1".into(),
+            params: vec![],
+        };
+        let operation = |id: &str, at: u64| {
+            let mut capture =
+                capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+            capture.target.id = OperationId::try_from(id.to_owned()).unwrap();
+            let mut effect = reproit_record::Effect::new(0, call.clone(), json!({"ok": 1}));
+            effect.at_us = Some(at);
+            capture.target.effects.push(effect);
+            capture.target
+        };
+        let chain = [operation("ha", 1), operation("hb", 2), operation("hc", 3)];
+        let capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        let server = ReplayServer::bind(&path, "t".into(), Matcher::new(&capture)).unwrap();
+        server.keep_order(crate::turns::Turns::of(&chain.iter().collect::<Vec<_>>()).order());
+        let client = Arc::new(ReplayClient::connect(&path, "t", "test", "0").unwrap());
+        let last = chain[2].id.clone();
+        let waiting = {
+            let client = Arc::clone(&client);
+            std::thread::spawn(move || client.turn(&last).unwrap())
+        };
+        let started = Instant::now();
+        // Each turn before the last comes and ends within `TURN_WAIT`, and the two together take
+        // longer than `TURN_WAIT`.
+        let gap = TURN_WAIT * 3 / 4;
+        for earlier in &chain[..2] {
+            client.turn(&earlier.id).unwrap();
+            std::thread::sleep(gap);
+            server.finished(&earlier.id);
+        }
+        waiting.join().unwrap();
+        assert!(started.elapsed() > TURN_WAIT);
+        assert_eq!(server.seeded_calls().stalled, None, "no turn stalled");
     }
 
     /// Decision 338: a seeded hello with the token hands the stream, after

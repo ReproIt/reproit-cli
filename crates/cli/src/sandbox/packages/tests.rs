@@ -73,26 +73,49 @@ fn a_hoisted_parent_node_modules_counts() {
     assert_eq!(package_roots(&app).unwrap(), found);
 }
 
-/// A uv environment names its base interpreter in `pyvenv.cfg`, and the
-/// sandbox must grant that folder too. A program outside an environment
-/// gives no folder.
+/// A Python environment loads code from three places outside the folder of
+/// its `python.exe`: the environment itself (`Lib`, `pyvenv.cfg`), the base
+/// interpreter that `pyvenv.cfg` names as `home`, and each folder that a
+/// `.pth` file names (an editable install, such as a uv workspace member).
+/// uv names the base interpreter by a link (a junction on Windows) to the
+/// folder of the patch version, so each folder is the real one (decision
+/// 430). A program outside an environment gives no folder.
 #[test]
-fn a_virtual_environment_gives_its_base_interpreter() {
+fn a_virtual_environment_gives_its_python_folders() {
     let dir = tempfile::tempdir().unwrap();
     let venv = dir.path().join(".venv");
+    let site = venv.join("Lib").join("site-packages");
     fs::create_dir_all(venv.join("Scripts")).unwrap();
+    fs::create_dir_all(&site).unwrap();
+    let patch = dir.path().join("uv").join("cpython-3.13.5");
+    let member = dir.path().join("libs").join("shared");
+    for folder in [&patch, &member] {
+        fs::create_dir_all(folder).unwrap();
+    }
     let home = dir.path().join("uv").join("cpython-3.13");
+    link_dir(&patch, &home);
     let config = format!(
         "implementation = CPython\nhome = {}\nuv = 0.9.0\n",
         home.display()
     );
     fs::write(venv.join("pyvenv.cfg"), config).unwrap();
+    let pth = format!("# editable\n{}\nimport _shared_hook\n", member.display());
+    fs::write(site.join("shared.pth"), pth).unwrap();
+    fs::write(site.join("relative.pth"), "../../../libs\n").unwrap();
+    fs::write(site.join("notes.txt"), "../../../uv\n").unwrap();
     let program = venv.join("Scripts").join("python.exe");
-    assert_eq!(venv_home(&program), Some(home));
-    assert_eq!(venv_home(&dir.path().join("node").join("node.exe")), None);
+    let mut found = python_roots(&program).unwrap();
+    found.sort();
+    let mut expected = [&venv, &patch, &member, &dir.path().join("libs")].map(|path| real(path));
+    expected.sort();
+    assert_eq!(found, expected);
+    assert_eq!(
+        python_roots(&dir.path().join("node").join("node.exe")),
+        None
+    );
     fs::write(venv.join("pyvenv.cfg"), "version_info = 3.13\n").unwrap();
     assert_eq!(
-        venv_home(&program),
+        python_roots(&program),
         None,
         "a config with no home names no folder"
     );

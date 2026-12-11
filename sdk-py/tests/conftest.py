@@ -22,7 +22,10 @@ import servers
 
 HERE = Path(__file__).parent
 REPO = HERE.parent.parent
-EXE = "reproit.exe" if sys.platform == "win32" else "reproit"
+WINDOWS = sys.platform == "win32"
+# The app gets its own process group on Windows, so Ctrl+Break reaches only the app.
+GROUP = subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0
+EXE = "reproit.exe" if WINDOWS else "reproit"
 CLI = Path(
     os.environ.get("REPROIT_CLI")
     or Path(os.environ.get("CARGO_TARGET_DIR") or REPO / "target") / "debug" / EXE
@@ -58,8 +61,17 @@ class App:
             return error.code, error.read().decode()
 
     def stop(self, sig: int = signal.SIGTERM) -> None:
+        """Asks the app to stop with SIGTERM or SIGINT. Windows has neither for
+        another process: there the app gets Ctrl+Break in its own process
+        group, which uvicorn stops on as it does on SIGINT."""
         if self.process.poll() is None:
-            self.process.send_signal(sig)
+            self.process.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else sig)
+        self.process.wait(timeout=WAIT_S)
+
+    def kill(self) -> None:
+        """Ends the app with no chance to clean up: SIGKILL, or on Windows
+        TerminateProcess, which the uv launcher passes to the interpreter."""
+        self.process.kill()
         self.process.wait(timeout=WAIT_S)
 
 
@@ -68,6 +80,8 @@ class Project:
     dir: Path
     env: dict = field(default_factory=dict)
     apps: list[App] = field(default_factory=list)
+    # uvicorn options of the start command in record mode.
+    options: tuple = ()
 
     def cli(self, *args: str, ok: bool = True) -> subprocess.CompletedProcess:
         done = subprocess.run(
@@ -90,9 +104,19 @@ class Project:
         port = free_port()
         log = self.dir / f"app-{len(self.apps)}.log"
         env = {**self.env, "REPROIT_MODE": "record", "REPROIT_REVISION": "abcdef0", **(extra or {})}
-        command = [sys.executable, "-m", "reproit.serve", "main:app", "--port", str(port)]
+        command = [
+            sys.executable,
+            "-m",
+            "reproit.serve",
+            "main:app",
+            "--port",
+            str(port),
+            *self.options,
+        ]
         with log.open("wb") as out:
-            process = subprocess.Popen(command, cwd=self.dir, env=env, stdout=out, stderr=out)
+            process = subprocess.Popen(
+                command, cwd=self.dir, env=env, stdout=out, stderr=out, creationflags=GROUP
+            )
         app = App(process, port, log)
         self.apps.append(app)
         if ready:
@@ -241,6 +265,9 @@ def database_url(postgres_url: str):
 def pg_project(tmp_path: Path, database_url: str):
     """A project with the Postgres fixture app and its own database."""
     with made_project(tmp_path, "psyshop", {"DATABASE_URL": database_url}) as made:
+        # The async mode of psycopg needs a selector loop, and on Windows uvicorn
+        # picks the proactor loop. A Windows app with psycopg starts the same way.
+        made.options = ("--loop", "asyncio:SelectorEventLoop")
         yield made
 
 
