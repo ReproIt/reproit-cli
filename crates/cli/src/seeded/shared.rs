@@ -22,8 +22,10 @@ pub const IDLE: Duration = Duration::from_mins(15);
 /// Runs at once on one shared SQL server, each in its own databases.
 pub const SQL_SLOTS: usize = 32;
 /// Shared Redis or MongoDB servers of one kind. A run that finds each busy
-/// starts its own server, as before.
+/// waits for one, at most `WAIT`, and never starts its own (decision 350).
 pub const POOL: usize = 8;
+/// How long a run waits for a slot of a full pool.
+pub const WAIT: Duration = Duration::from_mins(5);
 /// Each command of the CLI in a container writes this file, and the watcher
 /// of the server removes it. The watcher counts the checks with no file.
 const USED: &str = "/tmp/reproit-used";
@@ -62,8 +64,26 @@ impl Lease {
 /// A slot of a shared server of `kind`, which is the image, its options, and
 /// the route: a server of another kind is never reused. `start` starts the
 /// server with its name and the lease when none runs. `None` when each slot
-/// of each of `servers` is in use.
+/// of each of `servers` was in use for `wait`.
 pub fn lease(
+    daemon: &Daemon,
+    kind: &str,
+    pool: (usize, usize),
+    wait: Duration,
+    start: &mut dyn FnMut(&str, &Lease) -> Result<(), CliError>,
+) -> Result<Option<Lease>, CliError> {
+    let waited = std::time::Instant::now();
+    loop {
+        let lease = free(daemon, kind, pool, start)?;
+        if lease.is_some() || waited.elapsed() >= wait {
+            return Ok(lease);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// A free slot of a server of `kind`, which `start` starts when none runs.
+fn free(
     daemon: &Daemon,
     kind: &str,
     (servers, slots): (usize, usize),
@@ -110,7 +130,8 @@ pub type Launch<'a> = dyn Fn(&str, &Path, Vec<String>, &[String]) -> Result<(), 
 
 /// The name, the socket folder, and the lease of a container of `kind`: a
 /// leased shared server when `share`, which `launch` starts with the idle
-/// watcher, else `own` in `dir`, which the caller starts.
+/// watcher, else `own` in `dir`, which the caller starts. A full pool is an
+/// error after `WAIT`.
 pub fn place(
     daemon: &Daemon,
     (share, kind, pool): (bool, &str, (usize, usize)),
@@ -123,7 +144,10 @@ pub fn place(
         launch(name, &lease.sockets().join(suffix), labels(lease), &image)
     };
     let lease = if share {
-        lease(daemon, kind, pool, start)?
+        let slots = pool.0 * pool.1;
+        let busy = format!("all {slots} shared seeded {suffix} slots were in use for {WAIT:?}");
+        let busy = CliError::Replay(format!("{busy}: run fewer seeded checks at once"));
+        Some(lease(daemon, kind, pool, WAIT, start)?.ok_or(busy)?)
     } else {
         None
     };

@@ -1793,9 +1793,11 @@ temporary database that holds the recorded state.
     database of the app.
   - **Slots:** a slot is a lock file in `reproit-seeded-s-<key>-<n>` in
     the temporary folder. The system frees the lock of a run that was
-    killed. A run that finds every slot in use starts its own container, as
-    before. One lock lets one run start a server, and the next run waits
-    for it and then uses that server.
+    killed. A run that finds every slot in use waits for a free slot, at
+    most 5 minutes, and then fails with an error that names the slots and
+    the wait. It never starts its own container, so the servers on one
+    engine stay within the pool (decision 350). One lock lets one run start
+    a server, and the next run waits for it and then uses that server.
   - **Leftovers:** when it starts, a run drops the databases of its own
     slot and of each slot that no run holds, after it ends their sessions
     (a hold of a killed CLI). At its end it drops its databases, or

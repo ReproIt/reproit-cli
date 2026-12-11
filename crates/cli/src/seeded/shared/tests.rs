@@ -68,7 +68,7 @@ fn two_runs_start_one_server_and_another_kind_gets_its_own() {
                 started.fetch_add(1, Ordering::SeqCst);
                 start(name, lease)
             };
-            lease(&daemon, &kind, (1, 2), &mut counted)
+            lease(&daemon, &kind, (1, 2), WAIT, &mut counted)
                 .unwrap()
                 .unwrap()
         };
@@ -83,12 +83,19 @@ fn two_runs_start_one_server_and_another_kind_gets_its_own() {
     assert_eq!(leases[0].name, leases[1].name);
     assert_ne!(leases[0].slot, leases[1].slot);
     assert!(running(daemon.tool, &leases[0].name));
-    // Both slots are in use, so a third run gets no lease and starts its own.
+    // Both slots are in use, so a third run gets no lease within its wait.
     let mut full = |_: &str, _: &Lease| panic!("a full server started again");
-    assert!(lease(&daemon, &kind, (1, 2), &mut full).unwrap().is_none());
+    let none = Duration::ZERO;
+    assert!(
+        lease(&daemon, &kind, (1, 2), none, &mut full)
+            .unwrap()
+            .is_none()
+    );
     let other = format!("{kind}:other");
     let mut start = redis(&daemon, IDLE);
-    let fresh = lease(&daemon, &other, (1, 2), &mut start).unwrap().unwrap();
+    let fresh = lease(&daemon, &other, (1, 2), WAIT, &mut start)
+        .unwrap()
+        .unwrap();
     assert_ne!(
         fresh.name, leases[0].name,
         "a server of another kind was reused"
@@ -110,7 +117,9 @@ fn an_idle_server_stops_itself() {
     let kind = format!("idle {} {REDIS}", std::process::id());
     let idle = Duration::from_secs(4);
     let mut start = redis(&daemon, idle);
-    let lease = lease(&daemon, &kind, (1, 1), &mut start).unwrap().unwrap();
+    let lease = lease(&daemon, &kind, (1, 1), WAIT, &mut start)
+        .unwrap()
+        .unwrap();
     let name = lease.name.clone();
     drop(lease);
     let ping = || {
@@ -296,4 +305,42 @@ fn a_stopped_shared_server_is_idle_only_while_no_run_holds_it() {
     );
     drop(held);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Decision 350: with every slot of the pool in use, a run started its own
+/// server, so the servers on one engine had no bound. With one run more than
+/// the pool, the extra run waits for a slot and no run starts another server.
+#[test]
+fn one_run_more_than_the_pool_waits_for_a_slot() {
+    let Some(daemon) = daemon() else { return };
+    let kind = format!("wait {} {REDIS}", std::process::id());
+    let mut start = redis(&daemon, IDLE);
+    let first = lease(&daemon, &kind, (1, 1), WAIT, &mut start)
+        .unwrap()
+        .unwrap();
+    let name = first.name.clone();
+    let never = || |_: &str, _: &Lease| -> Result<(), CliError> { panic!("another server") };
+    let short = Duration::from_millis(500);
+    assert!(
+        lease(&daemon, &kind, (1, 1), short, &mut never())
+            .unwrap()
+            .is_none()
+    );
+    let waited = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| lease(&daemon, &kind, (1, 1), WAIT, &mut never()));
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!waiter.is_finished(), "the extra run did not wait");
+        drop(first);
+        waiter.join().unwrap().unwrap().unwrap()
+    });
+    assert_eq!(
+        waited.name, name,
+        "the extra run did not take the free slot"
+    );
+    drop(waited);
+    let _ = output(
+        Command::new(daemon.tool).args(["rm", "-f", "-v", &name]),
+        "",
+        "rm",
+    );
 }
