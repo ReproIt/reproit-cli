@@ -11473,3 +11473,46 @@ for each.
     adapter of phase 2, not part of the core. In phase 1 an outbound call
     is not recorded, and a capture that needs one diverges in replay.
     `compat.json` lists httpx under `unhooked_io` until then.
+
+400. **The asyncpg adapter keeps the library's types in replay.** asyncpg
+    is the first Python driver and the first Python seeded store.
+    - **The hook point** is the six query methods of `Connection`, which a
+      pool, its proxy, and a transaction call. The result holds the rows,
+      the columns, and `origins`, in the form of `pg` in the Node.js SDK.
+    - **Types.** A value that JSON has no type for is text in the form that
+      Postgres reads, so seeded replay writes it with no change, and
+      default masking keeps a number, a date, and a UUID raw. `fields`
+      keeps the Python type of each such column. Replay makes each row with
+      asyncpg's own `Record` (`protocol._create_record`). An interval is
+      its seconds as a decimal number: the first test run showed that
+      default masking masked the text `3 days 14400 seconds`, and replay
+      gave the app a `str`.
+    - **Strict replay has no server.** The connection gets an in-process
+      transport that answers the startup and the driver's simple queries,
+      so pools, resets, and transactions run with no socket. A type codec
+      does nothing there.
+    - **Seeded replay** connects each connection to the Postgres bridge of
+      the channel. The tests prove `same (seeded)` for typed rows, and
+      `still_fails (seeded)` then `fixed (seeded)` for the null-key order
+      of trial 13 and the masked `uuid` token of decision 325.
+    - **Fail open.** A value that the capture cannot hold marks the
+      capture `incomplete`. The app keeps its result.
+
+401. **asyncpg origins come from the generic plan of the statement.**
+    asyncpg reads the table OID and the column number of each result
+    column, but it does not expose them. So the adapter asks the server
+    for the plan, as driver work, once for each statement text (at most
+    1,024, and no more after 8 failures).
+    - **The plan has no values.** The first version ran `EXPLAIN` with the
+      app's arguments. The seeded test of trial 13 showed that a read by a
+      null key (`WHERE id = $1` with null) plans as a constant with no
+      table, so its columns were computed, and the next read by a real key
+      got the same cached origins: seeded replay said `incomplete`.
+      `GENERIC_PLAN` with bound values folds the filter too. The adapter
+      now runs `PREPARE`, then `EXPLAIN EXECUTE` with null arguments under
+      `SET LOCAL plan_cache_mode = force_generic_plan`, in its own
+      transaction or in a savepoint of the app's, then `DEALLOCATE`.
+    - The output column `alias.column` of a plan names its table through
+      the alias of its scan. A plan with one table gives bare names. An
+      expression, a subquery, and an alias of two tables give a computed
+      column.

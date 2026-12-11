@@ -606,6 +606,37 @@ process with code 70.
 (decision 253) and runs a seeded call live, against the seeded server of
 the CLI, through the same `hook.effect`. The phase 2 drivers use it.
 
+**asyncpg** (decisions 400 and 401, `drivers/asyncpg.py`) has the behavior
+of `pg` in the Node.js SDK.
+
+- It hooks `fetch`, `fetchrow`, `fetchval`, `fetchmany`, `execute`, and
+  `executemany` of `Connection`. A pool, its connection proxy, and a
+  transaction call them. Each call is `Call::Database` with the SQL and the
+  parameters. `fetchval` records the row that it reads.
+- A result holds the rows by column name, `fields` (the name and type OID
+  of each column), `origins`, and `server_version_num`. `execute` holds its
+  status string. A value that JSON has no type for is text in the form
+  that Postgres reads: `Decimal`, `UUID`, a date, a time, an address, and an
+  interval as its seconds. `fields` keeps the Python type of such a column,
+  and bytes are `{"$bytes": base64}`. So replay gives `Record` objects with
+  the same types, in the column order. A value of another type (`Point`, a
+  range, a composite) marks the capture `incomplete`, and the app keeps
+  its result.
+- An error of the server keeps its SQLSTATE and its fields, and replay
+  raises the asyncpg class of that SQLSTATE (`UniqueViolationError`).
+- `origins` come from the generic plan of the statement, because asyncpg
+  does not give the table OID of a column (decision 401).
+- Driver work: connecting, the `init` of a pool's new connection, a pool's
+  reset on release, and a type codec.
+- In strict replay a connection has no server. The startup and the
+  driver's own simple queries get an answer in the process. A type codec
+  does nothing, because the recorded values are already decoded.
+- In seeded replay every connection goes to the Postgres bridge of the
+  channel as `reproit` with no TLS, whatever the app's URL says, and a
+  masked parameter goes as its stand-in (decision 325).
+- `prepare`, cursors, and the `copy_*` calls are not recorded. They mark
+  the capture `incomplete`.
+
 **Size.** `scripts/size.mjs` counts the Python SDK as the Rust crate in
 `sdk-py/src` and the Python package without `drivers/`, against the SDK
 budget of 4,000 lines. Each file in `drivers/` is an adapter, with 1,000
@@ -2833,8 +2864,14 @@ All limits are explicit and tested at the boundary.
 - A `random.Random` that the app makes is not hooked. Its values change in
   replay.
 - `time.sleep` in replay with no recorded timer is `diverged`.
-- No driver is hooked yet, and outbound HTTP is not recorded (decision
-  373).
+- asyncpg is the only hooked driver, and outbound HTTP is not recorded
+  (decision 373).
+- asyncpg in replay: a custom `record_class` gives plain `Record` objects.
+  A query with arguments in a pool `init` fails in strict replay. A
+  statement pending at a crash ends at the call timeout or
+  `command_timeout`, not at a server deadline (`statement_timeout`) of its
+  session. `get_server_version` and `is_in_transaction` do not give the
+  recorded values in strict replay.
 - uvicorn workers, reload, and Gunicorn are not supported.
 - Replay of a Python app is not tested on Windows yet. The AppContainer
   grants the project folder, and a uv virtual environment runs a base
