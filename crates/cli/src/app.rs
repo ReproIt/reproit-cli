@@ -282,6 +282,7 @@ fn drive_seeded(
     server.keep_order(seeding.order.clone());
     let mut running: Vec<&Operation> = Vec::new();
     let (mut target, mut result, mut waits_until) = (None, Ok(()), None);
+    let mut decided = None;
     // Before the next operation starts, the running ones that do not overlap
     // it end. After the last, all of them end.
     for next in operations.into_iter().map(Some).chain([None]) {
@@ -301,6 +302,7 @@ fn drive_seeded(
                 running.retain(|op| op.id != id);
                 if id == capture.target.id {
                     target = Some(outcome(ran));
+                    decided = Some(Instant::now());
                 }
             });
         }
@@ -313,6 +315,8 @@ fn drive_seeded(
             running.push(next);
         }
     }
+    // With no outcome, the end of the wait decides the target.
+    seeding.decided(decided.unwrap_or_else(Instant::now));
     let waits =
         matches!(&result, Err(ServeError::Io(e)) if matches!(e.kind(), WouldBlock | TimedOut));
     let waits = waits && target.is_none();

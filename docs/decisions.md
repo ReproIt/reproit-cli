@@ -11259,3 +11259,34 @@ for each.
       hook skips it. A resolve by the app still hooks its copy.
     - The late-driver test is the regression test. It covers the defect only
       on Node.js 26 or later, so the macOS suite must run on Node.js 26.
+
+360. **A seeded run whose hold can have ended is `incomplete`, never
+    `fixed`.** On the Windows VM under load, an unchanged app got `fixed
+    (seeded)` for a MongoDB insert that a seeded collection lock should hold
+    (`crash-pending.ts`, "maxTimeMS fixes it").
+    - **The cause.** The MongoDB hold is a `sleep` command that ends by
+      itself `wait + 4 s` after it starts. The wait of replay starts only
+      when the CLI sees the lock granted. Each grant check starts `mongosh`
+      in the container: 3.1 to 4.9 s each on the VM under load, as does the
+      start of the hold itself. So the lock could start more than 4 s
+      before the CLI saw it, and end before the wait did. The held insert
+      then ran, the app answered 200, and the run said `fixed`. A Redis
+      pause has the same bound: it starts when its command runs.
+    - **The fix.** A MongoDB lock lasts 60 s longer, the most time that the
+      grant check can take. The CLI ends it at the end of the run, and a
+      reset of a shared server ends the locks that a killed run left. The
+      CLI notes the earliest time that each hold that ends by itself can
+      end: the send of its command plus its length. A run whose target is
+      decided at or after that time is `incomplete` with a detail that says
+      the held call can have run. A check never passes on it.
+    - **Not chosen.** A longer wait or a retry in the test: it would hide a
+      wrong verdict that users get. A longer Redis pause: `CLIENT UNPAUSE`
+      answers only when the pause ends, so each run would wait for it.
+    - **Measured** (the one test in a loop, 20 runs each). Before, on the
+      VM with 16 busy loops: `fixed` for the unchanged app in 4 runs, and 2
+      other failures (a grant over 60 s, and a `keep` that named random
+      values). On strix: 0 of 20. After: 20 of 20 pass on the VM under the
+      same load, and 20 of 20 on strix.
+    - **Tests.** `hold::tests` (a run decided at or after the earliest end
+      proves nothing) and the MongoDB hold test of `seed::pending` (the lock
+      lasts the grant time longer, a Redis pause does not).

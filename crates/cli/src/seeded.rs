@@ -43,6 +43,10 @@ mod stores;
 use stores::{RedisServer, SqlServer, Stores, listed, product};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
+/// The detail of a run whose hold can have ended before its target was decided.
+const LAPSED: &str = "the hold of a call that was pending at the crash can have ended before the \
+                      run decided, so the call can have run and the run proves nothing. Run the \
+                      check again";
 const DEFAULT_MAJOR: u64 = 17;
 /// A temporary database needs no durability, and replay runs faster without.
 /// The log keeps no error, whose detail can hold a seeded value (decision 349).
@@ -232,6 +236,7 @@ fn one_run(
         fault: None,
         held: hold::Held::default(),
         unheld: None,
+        lapsed: false,
         stand_ins: None,
     };
     let (end, comparison, _) = replay.run(capture, Some(&mut run))?;
@@ -243,6 +248,9 @@ fn one_run(
     }
     if let Some(reason) = run.unheld {
         return Ok((end, Comparison::new(Verdict::Unsupported, reason)));
+    }
+    if run.lapsed {
+        return Ok((end, Comparison::new(Verdict::Incomplete, LAPSED.to_owned())));
     }
     turns.learn(&calls.calls);
     let incomplete = match run.seeded {
@@ -353,6 +361,8 @@ pub struct Run<'a> {
     held: hold::Held,
     /// Why a pending call cannot be held, so the run proves nothing.
     unheld: Option<String>,
+    /// A hold can have ended before the target was decided (decision 360).
+    lapsed: bool,
     /// The file of the stand-ins that the SDK binds (decision 325).
     stand_ins: Option<PathBuf>,
 }
@@ -434,9 +444,14 @@ impl Run<'_> {
         };
         let margin = app::PENDING_GRACE + hold::MARGIN;
         let hold_ms = wait_ms.saturating_add(margin.as_millis().try_into().unwrap_or(u64::MAX));
-        match Holds::of(schema, self.recorded.system, &pending, hold_ms) {
+        let grant_ms = READY_TIMEOUT.as_millis().try_into().unwrap_or(u64::MAX);
+        let lasts = hold::Lasts {
+            hold: Duration::from_millis(hold_ms),
+            grant: READY_TIMEOUT,
+        };
+        match Holds::of(schema, self.recorded.system, &pending, (hold_ms, grant_ms)) {
             Err(reason) => self.unheld = Some(reason),
-            Ok(holds) => match hold::Held::start(self.servers, &self.database, &holds) {
+            Ok(holds) => match hold::Held::start(self.servers, &self.database, &holds, lasts) {
                 Ok(held) => self.held = held,
                 Err(error) => self.fault = Some(error.to_string()),
             },
@@ -458,6 +473,12 @@ impl Run<'_> {
             }
             _ => {}
         }
+    }
+
+    /// The target was decided at `at`. A hold that can have ended by itself
+    /// before then can have let a held call run, so the run proves nothing.
+    pub fn decided(&mut self, at: Instant) {
+        self.lapsed = self.held.ended_by(at);
     }
 
     pub fn finish(&mut self, calls: SeededCalls) {

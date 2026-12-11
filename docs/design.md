@@ -2042,7 +2042,13 @@ temporary database that holds the recorded state.
     because a read takes no collection lock. `maxTimeMS` or a client
     timeout ends the wait.
   - A Redis pause and a MongoDB lock end by themselves 4 s after the wait.
-    A read that a timeout ended read no row, so it needs no seed. A
+    The wait starts when the CLI sees the MongoDB lock granted, which can
+    take up to 60 s, so the lock lasts 60 s longer. The CLI ends both at
+    the end of the run, and a reset ends the locks that a killed run left.
+    A run whose target is decided when a hold can have ended is
+    `incomplete`, never `fixed`, because the held call can have run
+    (decision 360). A read that a timeout ended read no row, so it needs
+    no seed. A
     statement of the other SQL system comes from the recording, which never
     answers it.
   - `unsupported`: a pending SQL statement that names no table of the
