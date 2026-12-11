@@ -269,9 +269,9 @@ before(async () => {
   if (SKIP) return;
   // Containers where Docker runs, so the seeded tests run also when the
   // shared servers are set.
-  const container = hasDocker();
-  pg = await startServer("postgres", { container });
-  redis = await startServer("redis", { container });
+  const own = hasDocker();
+  pg = await startServer("postgres", { own });
+  redis = await startServer("redis", { own });
   databaseUrl = pg.url;
   redisUrl = redis.url;
   storeDir = appDir("store", "file");

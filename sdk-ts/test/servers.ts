@@ -237,9 +237,10 @@ function startContainer(kind: Kind, name: string): string {
   return IMAGES[kind].admin(published);
 }
 
-/** The server of `kind` for this test file, with a new scope on it. */
-export async function startServer(kind: Kind, { container = false } = {}): Promise<TestServer> {
-  const given = container ? undefined : process.env[URL_ENV[kind]];
+/** The server of `kind` for this test file, with a new scope on it. `own`
+ * starts a container also when the shared server of `kind` is set. */
+export async function startServer(kind: Kind, { own = false } = {}): Promise<TestServer> {
+  const given = own ? undefined : process.env[URL_ENV[kind]];
   const container = given ? undefined : `reproit-test-${kind}-${unique()}`;
   const removeContainer = (): void => {
     if (container) spawnSync("docker", ["rm", "-f", "-v", container], { stdio: "ignore", timeout: DOCKER_MS });
