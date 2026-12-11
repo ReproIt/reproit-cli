@@ -22,7 +22,14 @@ import { settleAll } from "./buffer.ts";
 import { probe } from "./drift.ts";
 import { native } from "./engine.ts";
 import * as express from "./middleware/express.ts";
-import { driverWork, guarded, init, journalFatal, noteError, operations } from "./mode.ts";
+import {
+  driverWork,
+  guarded,
+  init,
+  journalFatal,
+  noteError,
+  operations,
+} from "./mode.ts";
 import * as serve from "./serve.ts";
 
 /** The git revision: `REPROIT_REVISION`, then `.reproit-revision` (written
@@ -34,12 +41,19 @@ function revision(): string {
   const mode = process.env.REPROIT_MODE;
   if (mode === "replay" || mode === "off") return "";
   try {
-    return readFileSync(join(process.cwd(), ".reproit-revision"), "utf8").trim();
+    return readFileSync(
+      join(process.cwd(), ".reproit-revision"),
+      "utf8",
+    ).trim();
   } catch {
     // No file: ask git.
   }
   try {
-    return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim();
+    return execFileSync("git", ["rev-parse", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5_000,
+    }).trim();
   } catch {
     return "";
   }
@@ -70,10 +84,16 @@ type Load = (...args: unknown[]) => unknown;
  * call reaches an unhooked driver.
  * Loading the driver is driver work: its clock, randomness, and environment
  * reads are not the app's calls. */
-function hookDriversOnLoad(require: NodeJS.Require, hooks: [string[], Install][]): void {
+function hookDriversOnLoad(
+  require: NodeJS.Require,
+  hooks: [string[], Install][],
+): void {
   const pending = new Map<Install, string[]>();
   for (const [specifiers, install] of hooks) {
-    const entries = specifiers.flatMap((specifier) => probe(() => require.resolve(specifier)) ?? []);
+    const entries = specifiers.flatMap(
+      (specifier) =>
+        probe(() => log.sdkResolve(() => require.resolve(specifier))) ?? [],
+    );
     if (entries.length > 0) pending.set(install, entries);
   }
   const loader = Module as unknown as { _load: Load };
@@ -83,7 +103,11 @@ function hookDriversOnLoad(require: NodeJS.Require, hooks: [string[], Install][]
       const modules = entries.map((entry) => require.cache[entry]);
       // An entry that is still loading can load another entry first, as
       // redis loads @redis/client: its exports are not complete yet.
-      if (!modules.some((module) => module?.loaded) || modules.some((module) => module && !module.loaded)) continue;
+      if (
+        !modules.some((module) => module?.loaded) ||
+        modules.some((module) => module && !module.loaded)
+      )
+        continue;
       // Removed first: the install loads the driver again.
       pending.delete(install);
       driverWork(() => install(require));
@@ -117,7 +141,9 @@ function start(): void {
     // Record mode is off with no redaction key, but the app's log lines are
     // still masked. `REPROIT_MODE=off` turns off the whole SDK (decision 257).
     if (process.env.REPROIT_MODE !== "off") {
-      guarded(() => log.install({ notes: false, masks: native.masksAppLogs() }));
+      guarded(() =>
+        log.install({ notes: false, masks: native.masksAppLogs() }),
+      );
       hookDriversOnLoad(require, log.LIBRARIES);
     }
     return;
@@ -128,7 +154,11 @@ function start(): void {
   express.install(require);
   // `[capture] error_logs`: both modes read it, so replay counts the same failures.
   log.install({ notes: native.errorLogs(), masks: native.masksAppLogs() });
-  hookDriversOnLoad(require, [...DRIVERS, ...crypto.LIBRARIES, ...log.LIBRARIES]);
+  hookDriversOnLoad(require, [
+    ...DRIVERS,
+    ...crypto.LIBRARIES,
+    ...log.LIBRARIES,
+  ]);
   serve.install();
   // Observes an error that will crash the process, without changing that.
   process.on("uncaughtExceptionMonitor", (error) => {
