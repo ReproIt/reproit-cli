@@ -2421,8 +2421,12 @@ temporary database that holds the recorded state.
     empties its Redis or MongoDB, and frees its slot.
   - **Idle stop:** each command of the CLI in the container writes a
     marker. A watcher in the container stops the server after 15 minutes
-    with no marker, and the server goes with its container. A run that
-    finds no running server starts a new one.
+    with no marker, and the server goes with its container. The time
+    counts from the last marker. Before the first marker, the server also
+    has the ready limit (60 s), so a slow first `docker exec` cannot stop a
+    server that no run used yet. A run that finds no running server starts
+    a new one. A Redis or SQL server whose container stops before it is
+    ready fails the run at once with the reason, as MongoDB does.
   - **Logs:** a shared server keeps its log until it stops. Postgres logs
     no error (`log_min_messages=log`), whose detail can hold a value, and
     MongoDB logs no slow query, which holds its filter.

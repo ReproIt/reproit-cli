@@ -135,22 +135,81 @@ fn an_idle_server_stops_itself() {
         .unwrap();
     let name = lease.name.clone();
     drop(lease);
-    let ping = || {
-        let mut line = exec(daemon.tool, &name);
+    let tool = daemon.tool;
+    let ping = move |name: String| {
+        let mut line = exec(tool, &name);
         line.extend(["redis-cli".to_owned(), "PING".to_owned()]);
         output(Command::new(&line[0]).args(&line[1..]), "", "redis-cli")
     };
     // Each command marks the server as used, so it outlives its idle time.
+    // A command starts each 500 ms, also while the one before still runs: a
+    // `docker exec` under load took longer than the idle time, and the
+    // server stopped between two commands of one user (Windows VM).
     let started = Instant::now();
+    let mut pings = Vec::new();
     while started.elapsed() < idle + Duration::from_secs(2) {
-        assert_eq!(ping().unwrap().trim(), "PONG", "a used server stopped");
+        let name = name.clone();
+        pings.push(std::thread::spawn(move || ping(name)));
         std::thread::sleep(Duration::from_millis(500));
+    }
+    for sent in pings {
+        let reply = sent.join().unwrap().unwrap();
+        assert_eq!(reply.trim(), "PONG", "a used server stopped");
     }
     let deadline = Instant::now() + idle * 4;
     while running(daemon.tool, &name) {
         assert!(Instant::now() < deadline, "the idle server still runs");
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// Regression: the idle time counted from the container start, so a server
+/// whose first `docker exec` came after its idle time (Docker Desktop under
+/// load) stopped before anyone used it, and the run waited 60 s for Redis.
+/// The idle time now counts from the first use.
+#[test]
+fn a_server_that_nobody_used_yet_outlives_its_idle_time() {
+    let Some(daemon) = daemon() else { return };
+    let idle = Duration::from_secs(4);
+    let name = format!("reproit-seeded-unused-{}", std::process::id());
+    let mut run = Command::new(daemon.tool);
+    run.args(["run", "-d", "--rm", "--name", &name])
+        .args(reach::labels());
+    output(run.args(watched(&[REDIS, "redis-server"], idle)), "", "run").unwrap();
+    // The first command comes later than the idle time.
+    std::thread::sleep(idle + Duration::from_secs(3));
+    let mut line = exec(daemon.tool, &name);
+    line.extend(["redis-cli".to_owned(), "PING".to_owned()]);
+    let ping = output(Command::new(&line[0]).args(&line[1..]), "", "redis-cli");
+    let _ = output(
+        Command::new(daemon.tool).args(["rm", "-f", &name]),
+        "",
+        "rm",
+    );
+    assert_eq!(ping.unwrap().trim(), "PONG", "the unused server stopped");
+}
+
+/// The Redis and SQL waits see a container that stopped and fail at once
+/// with the reason, as the MongoDB wait does. Before, they waited 60 s.
+#[test]
+fn a_stopped_container_fails_the_ready_wait_at_once() {
+    let Some(daemon) = daemon() else { return };
+    let name = format!("reproit-seeded-gone-{}", std::process::id());
+    let mut servers = Servers::new().unwrap();
+    let mut command = exec(daemon.tool, &name);
+    command.push("redis-cli".to_owned());
+    servers.redis = Some(RedisServer {
+        address: Address::Tcp(String::new()),
+        command: argv(&command),
+        lease: None,
+    });
+    let started = Instant::now();
+    let error = servers.wait_ready().unwrap_err().to_string();
+    assert!(started.elapsed() < Duration::from_secs(30), "{error}");
+    assert!(
+        error.contains("Redis did not start: the `--rm` container stopped"),
+        "{error}"
+    );
 }
 
 /// Two runs on one shared SQL server: each reads only its own databases,
