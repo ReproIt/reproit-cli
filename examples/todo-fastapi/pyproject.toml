@@ -1,0 +1,12 @@
+[project]
+name = "todo-fastapi"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["fastapi>=0.115", "uvicorn>=0.30", "reproit-sdk"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+# The SDK of this checkout. An app outside it adds the published package.
+reproit-sdk = { path = "../../sdk-py" }

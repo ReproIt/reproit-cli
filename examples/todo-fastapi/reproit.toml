@@ -1,0 +1,6 @@
+[app]
+# The SDK runner starts the app in production and in replay.
+start = "python -m reproit.serve main:app"
+
+[redact]
+fields = ["$.email", "$.password", "$.token"]
