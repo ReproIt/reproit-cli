@@ -215,10 +215,24 @@ mod tests {
         assert!(uploads[0].contains("authorization: bearer meta-token"));
     }
 
+    /// aws-lc takes its entropy from the system (`.cargo/config.toml`). Its
+    /// CPU Jitter self-test failed at the first random bytes of 20 of 10,000
+    /// processes on a Windows VM, and aws-lc then aborts (decision 350). The
+    /// check reads the chosen source and does not start it.
+    #[test]
+    fn aws_lc_takes_its_entropy_from_the_system() {
+        let jitter = aws_lc_rs::try_fips_cpu_jitter_entropy();
+        assert!(
+            jitter.is_err(),
+            "aws-lc uses CPU Jitter entropy: build it with \
+            AWS_LC_SYS_NO_JITTER_ENTROPY=1"
+        );
+    }
+
     #[test]
     fn service_account_key_signs_a_jwt() {
-        // Made with the pure Rust `rsa` crate: aws-lc key generation can abort
-        // on Windows when tests run in parallel (decision 80).
+        // Made with the pure Rust `rsa` crate, as in decision 80. The abort
+        // seen then was aws-lc's CPU Jitter self-test (decision 350).
         let key = rsa::RsaPrivateKey::new(&mut rand_core::OsRng, 2048).unwrap();
         let der = key.to_pkcs8_der().unwrap();
         let pair = RsaKeyPair::from_pkcs8(der.as_bytes()).unwrap();
