@@ -14,7 +14,9 @@ use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GENERIC_ALL, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
@@ -32,11 +34,11 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::StationsAndDesktops::{GetProcessWindowStation, GetThreadDesktop};
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentThreadId, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
-    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    CREATE_SUSPENDED, CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentThreadId, GetExitCodeProcess, INFINITE,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ReleaseMutex, ResumeThread,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use crate::app;
@@ -45,6 +47,8 @@ mod acl;
 
 const CONTAINER_NAME: &str = "reproit.replay";
 const ALREADY_EXISTS: i32 = 0x8007_00B7_u32.cast_signed();
+/// The longest wait for the profile lock, in ms. A holder keeps it for one Win32 call.
+const LOCK_WAIT_MS: u32 = 30_000;
 /// The rights of `icacls` `(RX)`: read and run.
 const READ_EXECUTE: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 
@@ -63,7 +67,7 @@ pub fn run_helper(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Ex
 }
 
 fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, String> {
-    let sid = ContainerSid::open()?;
+    let sid = ProfileLock::take().and_then(|_lock| ContainerSid::open())?;
     grant(sid.0, replay_dir, FILE_ALL_ACCESS)?;
     grant_tree(sid.0, project_root)?;
     let roots = super::packages::package_roots(project_root);
@@ -81,7 +85,8 @@ fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, S
     grant_session(&sid)?;
     let job = kill_on_close_job()?;
     let argv = node_without_realpath(argv);
-    let process = start_in_container(&sid, &program, &argv)?;
+    let process =
+        ProfileLock::take().and_then(|_lock| start_in_container(&sid, &program, &argv))?;
     // SAFETY: both handles are valid: `job` from CreateJobObjectW and the
     // process and thread handles from CreateProcessW, which succeeded.
     unsafe {
@@ -97,6 +102,48 @@ fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, S
         GetExitCodeProcess(process.hProcess, &raw mut code);
         CloseHandle(process.hProcess);
         Ok(code)
+    }
+}
+
+/// Lets one helper of this session at a time use the `AppContainer` profile. With 48 helpers
+/// at once, 6% failed: `CreateAppContainerProfile` with sharing violations and missing paths,
+/// and `CreateProcessW` next to it with "file not found" for a program that is there
+/// (decision 350). Under the lock, 0 failed.
+struct ProfileLock(HANDLE);
+
+impl ProfileLock {
+    fn take() -> Result<ProfileLock, String> {
+        let name = wide("Local\\reproit.replay.profile");
+        // SAFETY: the name is NUL-terminated and lives for the call. Null
+        // security attributes give the default ACL, and 0: not owned yet.
+        let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if mutex.is_null() {
+            let error = std::io::Error::last_os_error();
+            return Err(format!(
+                "cannot make the AppContainer profile lock: {error}"
+            ));
+        }
+        // SAFETY: `mutex` is a valid handle. An abandoned mutex (its holder
+        // ended) is owned by this thread all the same.
+        let waited = unsafe { WaitForSingleObject(mutex, LOCK_WAIT_MS) };
+        if waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED {
+            return Ok(ProfileLock(mutex));
+        }
+        // SAFETY: `mutex` is valid and not owned, so it is only closed.
+        unsafe { CloseHandle(mutex) };
+        Err(format!(
+            "the AppContainer profile lock was not free within {LOCK_WAIT_MS} ms"
+        ))
+    }
+}
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // SAFETY: this thread owns the mutex, which `take` waited for.
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
     }
 }
 
@@ -466,5 +513,48 @@ mod tests {
                 project.display()
             );
         }
+    }
+
+    /// Many helpers at once all start their app. Without the profile lock,
+    /// about 6% of 48 helpers at once failed in the profile or the process start. The failures
+    /// need separate processes, so each helper is a copy of this test binary that runs
+    /// `one_helper`.
+    #[test]
+    fn helpers_at_once_all_start_their_app() {
+        let test = std::env::current_exe().unwrap();
+        let name = "sandbox::windows::tests::one_helper";
+        let mut helper = Command::new(test);
+        helper
+            .args([name, "--exact", "--nocapture"])
+            .env(ONE_HELPER, "1");
+        helper
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        // All 48 start before the first is awaited.
+        let started: Vec<_> = (0..48).map(|_| helper.spawn().unwrap()).collect();
+        let failed: Vec<_> = started
+            .into_iter()
+            .map(|child| child.wait_with_output().unwrap())
+            .filter(|output| !output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stderr).into_owned())
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "{} of 48 failed: {failed:?}",
+            failed.len()
+        );
+    }
+
+    const ONE_HELPER: &str = "REPROIT_TEST_ONE_HELPER";
+
+    /// One helper with `node -e 0`, only in a copy that the test above starts.
+    #[test]
+    fn one_helper() {
+        if std::env::var_os(ONE_HELPER).is_none() {
+            return;
+        }
+        let (project, replay) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let argv = ["node", "-e", "0"].map(str::to_owned);
+        assert_eq!(run(replay.path(), project.path(), &argv), Ok(0));
     }
 }
