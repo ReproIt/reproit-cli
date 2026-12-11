@@ -11,8 +11,8 @@ use reproit_engine::seed::{MYSQL_HELD, POSTGRES_HELD, Recorded};
 use reproit_record::{System, config};
 
 use super::super::reach::{self, Daemon};
-use super::super::stores::Stores;
-use super::super::{Servers, output};
+use super::super::stores::{RedisServer, Stores};
+use super::super::{Address, Servers, argv, output};
 use super::*;
 
 const REDIS: &str = "docker.io/library/redis:7-alpine";
@@ -38,7 +38,9 @@ fn shared(system: System) -> Servers {
     Servers::start(&none.0, sql_only(system), &none.1, true).unwrap()
 }
 
-/// Starts a Redis whose watcher stops it after `idle`, as a lease does.
+/// Starts a Redis whose watcher stops it after `idle`, as a lease does, and
+/// waits until it answers, as `Servers::start` does. Before, a test sent its
+/// first command before Redis listened and got "Connection refused".
 fn redis(daemon: &Daemon, idle: Duration) -> impl FnMut(&str, &Lease) -> Result<(), CliError> {
     let tool = daemon.tool;
     move |name, lease| {
@@ -46,7 +48,17 @@ fn redis(daemon: &Daemon, idle: Duration) -> impl FnMut(&str, &Lease) -> Result<
         run.args(["run", "-d", "--rm", "--name", name])
             .args(labels(lease));
         run.args(watched(&[REDIS, "redis-server"], idle));
-        output(&mut run, "", "run").map(drop)
+        output(&mut run, "", "run")?;
+        let mut servers = Servers::new()?;
+        let mut command = exec(tool, name);
+        command.push("redis-cli".to_owned());
+        // The wait reaches Redis only through `command`, in the container.
+        servers.redis = Some(RedisServer {
+            address: Address::Tcp(String::new()),
+            command: argv(&command),
+            lease: None,
+        });
+        servers.wait_ready()
     }
 }
 
@@ -232,8 +244,8 @@ fn hold(servers: &Servers, database: &str, script: &str) -> Child {
     child
 }
 
-/// The child of `a_killed_runs_databases_are_removed_by_the_next_run`: a
-/// seeded run with its template database, until it is killed.
+/// The child of `the_next_run_steps`: a seeded run with its template
+/// database, until it is killed.
 #[test]
 #[ignore = "a child process of another test"]
 fn a_shared_run_until_killed() {
@@ -248,12 +260,25 @@ fn a_shared_run_until_killed() {
 
 /// A killed run never drops its databases. A run while it lives keeps them,
 /// and the first run after it removes them, whatever slot that run gets.
+/// Each other run on the same server can also take or clean the slot first,
+/// as another test or the tests of another checkout on this host. So the
+/// steps run with their own temporary folder, which gives them their own key
+/// and server.
 #[test]
 fn a_killed_runs_databases_are_removed_by_the_next_run() {
-    use std::io::{BufRead as _, BufReader};
     if daemon().is_none() {
         return;
     }
+    // A short folder keeps the sockets of the `Mount` route in the path limit.
+    let temp = tempfile::Builder::new().prefix("rs").tempdir().unwrap();
+    in_child("the_next_run_steps", Some(temp.path()));
+}
+
+/// The child of `a_killed_runs_databases_are_removed_by_the_next_run`.
+#[test]
+#[ignore = "a child process of another test"]
+fn the_next_run_steps() {
+    use std::io::{BufRead as _, BufReader};
     let mut child = Command::new(std::env::current_exe().unwrap());
     child.args(["--ignored", "--exact", "--nocapture"]);
     child.arg("seeded::shared::tests::a_shared_run_until_killed");
@@ -278,17 +303,52 @@ fn a_killed_runs_databases_are_removed_by_the_next_run() {
     drop(live);
     let _ = (child.kill(), child.wait());
     let next = shared(System::Postgres);
-    assert!(
-        !exists(&next),
-        "the next run left the database of a killed run"
-    );
+    let left = exists(&next);
+    let name = next.sql.as_ref().and_then(|sql| sql.lease.as_ref());
+    let name = name.unwrap().name.clone();
+    drop(next);
+    let rm = ["rm", "-f", "-v", name.as_str()];
+    let _ = output(Command::new(daemon().unwrap().tool).args(rm), "", "rm");
+    assert!(!left, "the next run left the database of a killed run");
 }
 
 /// Decision 350: the sweep of ended runs removed a stopped shared server
 /// while a lease started it again, and the new start found its name in use.
 /// The sweep now removes one only while no run holds a slot of it or starts it.
+/// A child process shares each open lock of its parent until it runs its
+/// program, so a lock that this process frees can stay held while another
+/// test starts a process. The steps run in a child with one test thread.
 #[test]
 fn a_stopped_shared_server_is_idle_only_while_no_run_holds_it() {
+    in_child("the_idle_steps_in_one_thread", None);
+}
+
+/// Runs the ignored test `name` of this module in a child of the test binary
+/// with one test thread, with `temp` as its temporary folder when given.
+fn in_child(name: &str, temp: Option<&std::path::Path>) {
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args(["--ignored", "--exact", "--test-threads=1"]);
+    child.arg(format!("seeded::shared::tests::{name}"));
+    if let Some(temp) = temp {
+        // Unix reads `TMPDIR`, and Windows reads `TMP`, then `TEMP`.
+        for var in ["TMPDIR", "TMP", "TEMP"] {
+            child.env(var, temp);
+        }
+    }
+    let output = child.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The child of `a_stopped_shared_server_is_idle_only_while_no_run_holds_it`:
+/// no other test thread of this process starts a process.
+#[test]
+#[ignore = "a child process of another test"]
+fn the_idle_steps_in_one_thread() {
     let key = format!("test-{}-0", crate::app::random_token());
     let dir = std::env::temp_dir().join(format!("{FOLDER}{key}"));
     std::fs::create_dir_all(&dir).unwrap();
