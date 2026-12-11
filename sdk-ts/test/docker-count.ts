@@ -1,11 +1,13 @@
 // Counts the docker calls of one CLI run (decision 350), so that the
 // container commands of a seeded replay cannot grow back. The shim is a link
 // of node named `docker`: the CLI starts only an `.exe` on Windows, so a shell
-// script cannot take its place there. A preload in `NODE_OPTIONS` logs each
+// script cannot take its place there. Off Windows the link is symbolic,
+// because Homebrew's node loads its library relative to its real folder,
+// which a hard link elsewhere does not have. A preload in `NODE_OPTIONS` logs each
 // call of the shim and runs the real docker with the same stdio. Any other
 // node process, such as the app, ignores the preload.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 const PRELOAD = `"use strict";
@@ -39,10 +41,13 @@ export function dockerCount(dir: string): DockerCount | undefined {
   mkdirSync(shim, { recursive: true });
   const docker = join(shim, process.platform === "win32" ? "docker.exe" : "docker");
   if (!existsSync(docker)) {
-    try {
-      linkSync(process.execPath, docker);
-    } catch {
-      copyFileSync(process.execPath, docker);
+    if (process.platform !== "win32") symlinkSync(process.execPath, docker);
+    else {
+      try {
+        linkSync(process.execPath, docker);
+      } catch {
+        copyFileSync(process.execPath, docker);
+      }
     }
   }
   const preload = join(shim, "count.cjs");
