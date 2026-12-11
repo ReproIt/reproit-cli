@@ -41,5 +41,15 @@
       "@grpc/grpc-js", "@prisma/client", "amqplib", "axios", "better-sqlite3", "got", "kafkajs",
       "mongoose", "node-fetch", "nodemailer", "sqlite3"
     ]
+  },
+  "python": {
+    "hooked": {
+      "fastapi": { "oldest": "0.115.0", "newest": "0.167.0", "test": "tests/test_roundtrip.py", "io": true },
+      "starlette": { "oldest": "0.40.0", "newest": "1.10.0", "test": "tests/test_roundtrip.py", "io": true },
+      "uvicorn": { "oldest": "0.30.0", "newest": "0.56.0", "test": "tests/test_roundtrip.py", "io": true }
+    },
+    "unhooked_io": [
+      "aiohttp", "asyncpg", "httpx", "psycopg", "pymongo", "redis", "requests", "sqlalchemy"
+    ]
   }
 }
