@@ -149,8 +149,10 @@ function sharedRoot(packages: string[]): string {
   const key = [...packages].sort().join(" ");
   let root = sharedRoots.get(key);
   if (root === undefined) {
-    // Removed when the test file ends, after the projects in it.
-    root = tempDir("reproit-sdk-packages-", "file");
+    // Removed when the test file ends, after the projects in it. The names
+    // are short because a project sits inside this folder, and macOS limits
+    // a Unix socket path to 104 bytes (a fixture listens on one in it).
+    root = tempDir("rsp-", "file");
     copyPackages(join(root, "node_modules"), packages);
     sharedRoots.set(key, root);
   }
@@ -165,7 +167,7 @@ function sharedRoot(packages: string[]): string {
  * `jsonwebtoken`. */
 export function projectWithApp(packages: string[] = [], held: Packages = "shared"): string {
   const parent = held === "shared" ? sharedRoot(packages) : tmpdir();
-  const dir = tempDir("reproit-sdk-project-", "test", parent);
+  const dir = tempDir("rsa-", "test", parent);
   for (const part of ["package.json", "src", join("test", "fixtures")]) {
     cpSync(join(sdk, part), join(dir, part), { recursive: true });
   }
