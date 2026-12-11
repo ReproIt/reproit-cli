@@ -170,12 +170,14 @@ A release check: a capture recorded on one system must replay with the same
 verdict on Linux, macOS, and Windows. `examples/matrix.mjs` runs on all three
 systems with Node.js, so Windows needs no bash.
 
-Two apps record two bugs each:
+Two apps record two bugs each by default. `MATRIX_APPS` can add
+`todo-fastapi`, the Python app:
 
 - The planted bug. `todo-axum`: bug D (`POST /coupons/apply` with
   `LEGACY`). `bench-fastify`: `GET /price/1`. The route reads the item from
   Postgres and its discount from Redis. No discount is cached, so the route
   reads a field of null and fails with a 500 (the `// BUG` line).
+  `todo-fastapi`: bug A (`GET /todos/no-such-id`), with no service.
 - The OS bug: `GET /separator/<system>`, where `<system>` is the recording
   system. The route gives the path separator of a client system. Only the
   server's own system takes the native branch, and that branch reads the
@@ -186,8 +188,9 @@ Two apps record two bugs each:
 
 `matrix.mjs` fixes each planted bug as the acceptance scripts do: one edit of
 the marked line, which fails when the line is gone. Bug D takes 0 for a NULL
-discount, and the `/price` route takes 0 for a null discount. Neither fix
-makes a new call, so strict replay can prove it.
+discount, the `/price` route takes 0 for a null discount, and bug A gives 404
+for a todo that is not there. No fix makes a new call, so strict replay can
+prove it.
 
 Each capture replays on each system in strict replay (`reproit <id>
 --json`) and in seeded replay (`reproit check <id> --seeded --json`, because
@@ -213,8 +216,8 @@ proof in the kept check can give a real verdict. Without it the verdict is
 recorded failure, and that never gives `fixed`. The detail must say "did not
 reproduce on <system>. It was recorded on <system>".
 
-Run it from a Mac. Each host needs Docker, Rust, and Node.js. A host other
-than `local` runs through the `on` tool:
+Run it from a Mac. Each host needs Docker, Rust, and Node.js, and uv for
+`todo-fastapi`. A host other than `local` runs through the `on` tool:
 
 ```sh
 MATRIX_SETUP_LINUX='export PATH=<node bin folder>:$PATH' \

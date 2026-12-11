@@ -11770,3 +11770,42 @@ for each.
     stand-in reply (a writable primary for `hello`). In seeded replay the
     topology is the bridge of the seeded MongoDB (decision 338), with no
     TLS and no credentials.
+
+420. **todo-fastapi runs the crash acceptance test.** `examples/crash.sh
+    todo-fastapi` runs the same checks as for todo-axum and todo-express,
+    with no check changed for Python. Test-only choices:
+    - The fatal case is `/crash/exception`. An exception in an asyncio
+      handler or in a thread does not end a Python process, so the route
+      raises in a worker thread, and the app's `threading.excepthook` calls
+      the hook that was there and then `os._exit(1)`, as a service that
+      fails fast does. The SDK's hook writes the error to the journal
+      first (see "Journal and crash capture").
+    - `/crash/segfault` reads address zero with `ctypes.string_at(0)`.
+    - `/crash/memory` pauses 20 ms for each 8 MiB with
+      `threading.Event.wait`, not the hooked `time.sleep`, because the pause
+      is not an input. With a pause of 10 ms the last 10% of the 256 MiB
+      limit took less than one poll of 50 ms, and three of five runs gave
+      `crashed:unknown`, not `memory_pressure`. With 20 ms five of five
+      runs gave `memory_pressure`. Both kinds replay as `still_fails`.
+    - The image builds the SDK of the checkout with uv and maturin, and
+      Python comes from uv in `/python`, so the virtual environment works in
+      a slim image at the same paths. The app runs under the Docker init
+      process, as the Express app does.
+    - todo-fastapi has no `[sink]` of its own, because its README flow needs
+      no service. For the run, `crash.sh` adds the S3 sink of the image's
+      bucket to the app's `reproit.toml` and puts the file back at the end.
+    - On a Linux host the container writes the files of the mounted sink as
+      root, so the cleanup removes them with a container. Before, `crash.sh`
+      exited with 1 after all checks passed on such a host.
+
+421. **The cross-OS matrix accepts todo-fastapi.** `MATRIX_APPS` can name
+    `todo-fastapi`. Its planted bug is bug A (`GET /todos/no-such-id`), and
+    its OS bug is the separator route, as for the other apps. The fix gives
+    404. The app has no service. `uv sync --frozen --reinstall-package
+    reproit-sdk` builds the SDK of the checkout and does not change the
+    committed `uv.lock`, and `[app] start` names the python of
+    the app's virtual environment, so the CLI needs no `uv run`. The default
+    `MATRIX_APPS` stays `todo-axum bench-fastify`. Replay of a Python app on
+    Windows is a known limit (see "Known limits", Python), and the Windows
+    cells of todo-fastapi have not run yet. Add it to the default when they
+    pass.

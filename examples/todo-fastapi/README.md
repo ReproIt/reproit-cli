@@ -48,3 +48,11 @@ Then `uv run ../../target/debug/reproit <id>` gives `fixed`, and
 
 Run the CLI through `uv run`, so the replayed app finds the SDK in the
 virtual environment of the app.
+
+## Test routes
+
+`GET /separator/{system}` has the OS bug of the cross-OS matrix
+(`examples/matrix.mjs`). The routes in `crash.py` end the process, for
+`examples/crash.sh todo-fastapi`. They exist only when
+`EXAMPLE_CRASH_ROUTES` is set. `/crash/exception` raises in a worker thread,
+and a thread hook then ends the process, as in a service that fails fast.

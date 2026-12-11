@@ -23,10 +23,11 @@
 #                     PowerShell for windows)
 #   MATRIX_WORK       the local folder for keys, captures, and results
 #                     (default: a new temporary folder)
-#   MATRIX_APPS       the apps (default "todo-axum bench-fastify")
+#   MATRIX_APPS       the apps: todo-axum, bench-fastify, todo-fastapi
+#                     (default "todo-axum bench-fastify")
 #
-# Each host needs Docker, Rust, and Node.js. The table exits with 1 when a
-# cell fails. The keys of the run are removed at the end.
+# Each host needs Docker, Rust, and Node.js, and uv for todo-fastapi. The
+# table exits with 1 when a cell fails. The keys of the run are removed at the end.
 set -euo pipefail
 
 EXAMPLES="$(cd "$(dirname "$0")" && pwd)"
@@ -136,7 +137,7 @@ copy_source() {
   mkdir -p "$stage"
   # The copy has no git, so the revision comes from REPROIT_REVISION.
   COPYFILE_DISABLE=1 tar c --no-xattrs --exclude=./target --exclude=node_modules --exclude=.git \
-    --exclude=.reproit -C "$ROOT" . | tar x -C "$stage"
+    --exclude=.venv --exclude=.reproit -C "$ROOT" . | tar x -C "$stage"
   send "$system" "$stage" src
   mkdir -p "$WORK/stage/keys"
   cp "$WORK/keys.json" "$WORK/stage/keys/keys.json"

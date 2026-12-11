@@ -1,7 +1,8 @@
 # The example apps in containers with a memory limit, for examples/crash.sh.
 # They use the backing services of examples/services (start them with
 # examples/services/dev first) and are reached by name through the edge
-# proxy: http://axum.reproit.localhost and http://express.reproit.localhost.
+# proxy: http://axum.reproit.localhost, http://express.reproit.localhost, and
+# http://fastapi.reproit.localhost.
 name: reproit-crash
 
 x-app: &app
@@ -61,9 +62,29 @@ services:
       - traefik.http.routers.reproit-express.rule=Host(`express.reproit.localhost`)
       - traefik.http.services.reproit-express.loadbalancer.server.port=8080
 
+  fastapi:
+    <<: *app
+    # The SDK has no signal handler, and Python as PID 1 ignores a SIGSEGV
+    # that another process sends, so the app runs under the init process too.
+    init: true
+    build:
+      context: ../..
+      dockerfile: examples/crash/Dockerfile
+      target: fastapi
+    environment:
+      <<: *env
+      REPROIT_REVISION: ${REPROIT_REVISION:-}
+    volumes: [fastapi-journal:/journal]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=edge
+      - traefik.http.routers.reproit-fastapi.rule=Host(`fastapi.reproit.localhost`)
+      - traefik.http.services.reproit-fastapi.loadbalancer.server.port=8080
+
 volumes:
   axum-journal:
   express-journal:
+  fastapi-journal:
 
 networks:
   services:
