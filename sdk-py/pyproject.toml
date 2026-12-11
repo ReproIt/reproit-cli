@@ -18,6 +18,9 @@ dev = [
     "uvicorn>=0.30",
     "ruff>=0.8",
     "asyncpg>=0.29",
+    "psycopg[binary]>=3.2.10",
+    "sqlalchemy>=2.0.41",
+    "greenlet>=3",
 ]
 
 [tool.maturin]
