@@ -10714,8 +10714,8 @@ for each.
       project would start its own servers, and a run's databases already
       keep it apart. A Redis database index for each run: `CLIENT PAUSE`
       holds every index, and an app that selects an index would leave its
-      own. A pool of SQL servers with one run each: on the 8 GB Windows VM,
-      8 MySQL servers do not fit.
+      own. A pool of SQL servers with one run each: on the Windows test VM
+      (16 GB, Docker Desktop with 8.3 GB), 8 MySQL servers do not fit.
     - **Tests** (the DGX). `two_runs_start_one_server_and_another_kind_gets_its_own`,
       `an_idle_server_stops_itself`, `parallel_runs_on_one_server_are_isolated`
       (Postgres and MySQL: each run reads only its own rows, and the hold
@@ -11224,3 +11224,24 @@ for each.
     - **Tests.** `late-driver.test.ts`: the fixture reports `jsonwebtoken`,
       `pino`, `winston`, and undici as loaded or not. None loads at start.
       The log tests hook the loaded loggers as the load hook does.
+
+358. **The capturing tests make a full spool without a race, and kill their
+    app on a panic.** `a_full_disk_stops_only_the_spool` failed once on the
+    Windows VM under full CPU load: "Access is denied" when it wrote the file
+    that stands in for the spool.
+    - **The cause is in the test.** The test deleted the spool folder and
+      then wrote a file at its path. The app's disk probe runs every 200 ms
+      and makes the folder again (`create_private` makes the parents). A
+      probe between the two steps leaves a folder, and a file write to a
+      folder fails: "Access is denied" on Windows, "Is a directory" on
+      Linux. Now the folder moves away in one rename, `create_new` makes the
+      file only where nothing is, and a folder made in the gap moves away
+      too. Any other error fails the test.
+    - **The product cannot hit it.** The SDK never deletes the spool folder,
+      and each spool file has a new name (`<ms>-<pid>-<seq>`). So a delete
+      that is still pending never holds a name the SDK writes next.
+    - **No leaked app.** A test that panicked left its app process running.
+      It kept the output pipes of the test open, so the test runner waited
+      for it. The app is now a `Killed` guard, which kills and waits for it
+      on each exit. The 4 copies of that guard in other test files are now
+      one, in `tests/common`.

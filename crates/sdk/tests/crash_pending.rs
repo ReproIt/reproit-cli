@@ -40,7 +40,7 @@ use std::fs::File;
 use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -56,6 +56,8 @@ use sqlx::{Connection, Executor, MySqlConnection, PgConnection};
 use tracing_subscriber::layer::SubscriberExt as _;
 
 mod common;
+
+use common::Killed;
 
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
@@ -412,16 +414,6 @@ static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLo
 
 fn block_on<T>(future: impl Future<Output = T>) -> T {
     RUNTIME.block_on(future)
-}
-
-/// A child process that is killed when the test ends, also on a panic.
-struct Killed(Child);
-
-impl Drop for Killed {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 fn cli() -> PathBuf {

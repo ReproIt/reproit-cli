@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -22,6 +22,8 @@ use axum::routing::get;
 use reproit_record::decode_capture;
 
 mod common;
+
+use common::Killed;
 
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
@@ -78,16 +80,6 @@ fn app() {
             .await
             .unwrap();
     });
-}
-
-/// A child process that is killed when the test ends, also on a panic.
-struct Killed(Child);
-
-impl Drop for Killed {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 /// Runs the CLI in `dir` with its output in files, and stops it after
