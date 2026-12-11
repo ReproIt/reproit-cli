@@ -699,14 +699,17 @@ impl Servers {
             if waiting.is_empty() {
                 return Ok(());
             }
+            // The client line of a container is `docker exec -i <name> ...`.
+            let redis = self.redis.iter().map(|r| &r.command);
+            let lines = self.sql.iter().map(|s| &s.command).chain(redis);
+            let mut exec = lines.filter(|c| c.len() > 3 && c[1] == "exec");
+            if let Some([why, _]) = exec.find_map(|c| reach::stopped(&c[0], &c[3])) {
+                let reason = format!("the seeded {} did not start: {why}", listed(&waiting));
+                return Err(CliError::Replay(reason));
+            }
             if started.elapsed() > READY_TIMEOUT {
                 let (names, limit) = (listed(&waiting), READY_TIMEOUT);
-                let mut reason = format!("the seeded {names} did not start within {limit:?}");
-                let logs = self.sql.as_ref().and_then(|sql| sql.logs.as_ref());
-                if let Some([stopped, _]) = logs.and_then(|logs| reach::stopped(&logs[0], &logs[2]))
-                {
-                    reason = format!("{reason}: {stopped}");
-                }
+                let reason = format!("the seeded {names} did not start within {limit:?}");
                 return Err(CliError::Replay(reason));
             }
             std::thread::sleep(Duration::from_millis(200));

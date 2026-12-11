@@ -153,6 +153,55 @@ fn an_idle_server_stops_itself() {
     }
 }
 
+/// Regression: the idle time counted from the container start, so a server
+/// whose first `docker exec` came after its idle time (Docker Desktop under
+/// load) stopped before anyone used it, and the run waited 60 s for Redis.
+/// The idle time now counts from the first use.
+#[test]
+fn a_server_that_nobody_used_yet_outlives_its_idle_time() {
+    let Some(daemon) = daemon() else { return };
+    let idle = Duration::from_secs(4);
+    let name = format!("reproit-seeded-unused-{}", std::process::id());
+    let mut run = Command::new(daemon.tool);
+    run.args(["run", "-d", "--rm", "--name", &name])
+        .args(reach::labels());
+    output(run.args(watched(&[REDIS, "redis-server"], idle)), "", "run").unwrap();
+    // The first command comes later than the idle time.
+    std::thread::sleep(idle + Duration::from_secs(3));
+    let mut line = exec(daemon.tool, &name);
+    line.extend(["redis-cli".to_owned(), "PING".to_owned()]);
+    let ping = output(Command::new(&line[0]).args(&line[1..]), "", "redis-cli");
+    let _ = output(
+        Command::new(daemon.tool).args(["rm", "-f", &name]),
+        "",
+        "rm",
+    );
+    assert_eq!(ping.unwrap().trim(), "PONG", "the unused server stopped");
+}
+
+/// The Redis and SQL waits see a container that stopped and fail at once
+/// with the reason, as the MongoDB wait does. Before, they waited 60 s.
+#[test]
+fn a_stopped_container_fails_the_ready_wait_at_once() {
+    let Some(daemon) = daemon() else { return };
+    let name = format!("reproit-seeded-gone-{}", std::process::id());
+    let mut servers = Servers::new().unwrap();
+    let mut command = exec(daemon.tool, &name);
+    command.push("redis-cli".to_owned());
+    servers.redis = Some(RedisServer {
+        address: Address::Tcp(String::new()),
+        command: argv(&command),
+        lease: None,
+    });
+    let started = Instant::now();
+    let error = servers.wait_ready().unwrap_err().to_string();
+    assert!(started.elapsed() < Duration::from_secs(30), "{error}");
+    assert!(
+        error.contains("Redis did not start: the `--rm` container stopped"),
+        "{error}"
+    );
+}
+
 /// Two runs on one shared SQL server: each reads only its own databases,
 /// and the hold of one is not the hold of the other. Before, the hold check
 /// counted the advisory or user locks of the whole server.

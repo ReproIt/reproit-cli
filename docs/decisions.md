@@ -11900,3 +11900,33 @@ for each.
       Between the two steps the upload worker made the folder again with a
       capture of the spool, which is correct, and the rename failed on the
       VM. The test now moves the files into that folder when it exists.
+
+389. **The idle time of a shared server counts from its first use.** The
+    watcher in a shared container counted idle time from the container
+    start. On the Windows VM under load, the first `docker exec` of a
+    server came after the 4 s idle time of
+    `an_idle_server_stops_itself`, so the server stopped before any run
+    used it, and the Redis wait failed after 60 s (1 of 17 suite runs).
+    - **The model.** The idle time counts from the last use. Each `docker
+      exec` of the CLI is a use, also the first ready probe. Before the
+      first use, the server also has the ready limit of 60 s. A run waits
+      at most that long for a server to be ready, so a server that nobody
+      used in that time has no run that can still use it, and it still
+      stops. The test keeps its 4 s idle time.
+    - **A stopped container fails the wait at once.** The Redis and SQL
+      waits now check the container of each server that is not ready yet,
+      as the MongoDB wait does, and fail with the reason. A `--rm`
+      container that stopped is gone, so an inspect that finds no such
+      container also means that it stopped. Before, they waited 60 s.
+    - **Tests.** `a_server_that_nobody_used_yet_outlives_its_idle_time`
+      sends its first command after the idle time.
+      `a_stopped_container_fails_the_ready_wait_at_once` waits for a
+      container that is gone. Both fail on the old model: the server
+      stopped, and the wait took 60 s.
+    - **A limit that stays.** The test still needs a `docker exec` to
+      start within the 4 s idle time while it pings the server. On the VM
+      at 100% CPU, with the two new tests in parallel, 2 of 20 runs failed
+      in that ping loop, and pings that overlapped did not change it. With
+      only this test, the old and the new model each passed 20 of 20 at
+      100% CPU. A real server has 15 minutes.
+    - **Core.** 6 lines more.

@@ -345,10 +345,11 @@ const KILLED: &str = "the engine killed the container (exit code 137), most ofte
 pub(super) fn stopped(tool: impl AsRef<OsStr>, name: impl AsRef<OsStr>) -> Option<[String; 2]> {
     let format = "{{.State.Running}} {{.State.ExitCode}}";
     let state = ["inspect", "--format", format];
-    let state = output(Command::new(&tool).args(state).arg(&name), "", "inspect").ok()?;
-    let reason = match state.trim() {
+    let state = output(Command::new(&tool).args(state).arg(&name), "", "inspect");
+    let reason = match state.unwrap_or_else(|e| e.to_string()).trim() {
         "false 137" => KILLED,
         state if state.starts_with("false") => "the container stopped",
+        state if state.to_lowercase().contains("no such") => "the `--rm` container stopped",
         _ => return None,
     };
     let logs = Command::new(tool).arg("logs").arg(name).output().ok()?;

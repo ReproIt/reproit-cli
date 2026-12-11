@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 use super::reach::{self, Daemon};
 use reproit_record::System;
 
-use super::{CliError, Servers, output};
+use super::{CliError, READY_TIMEOUT, Servers, output};
 
 /// A shared server stops itself after this long with no command of a CLI.
 pub const IDLE: Duration = Duration::from_mins(15);
@@ -166,13 +166,15 @@ pub fn labels(lease: &Lease) -> Vec<String> {
 /// The image and its arguments, run by a shell that first starts the idle
 /// watcher. The image's entrypoint runs the shell as it is, and the shell
 /// then runs the entrypoint with the arguments, as without the watcher.
+/// Idle time counts from the last use, plus the ready limit before the first use.
 pub fn watched(image: &[&str], idle: Duration) -> Vec<String> {
     let step = (idle.as_secs() / 15).max(1);
     let count = idle.as_secs().div_ceil(step);
+    let unused = READY_TIMEOUT.as_secs() / step;
     // TERM ends MySQL, Redis, and MongoDB. INT is the fast stop of Postgres,
     // whose TERM waits for its sessions.
     let script = format!(
-        "(n=0; while sleep {step}; do if rm {USED} 2>/dev/null; then n=0; else n=$((n+1)); \
+        "(n=-{unused}; while sleep {step}; do if rm {USED} 2>/dev/null; then n=0; else n=$((n+1)); \
          [ $n -lt {count} ] || {{ kill -INT 1; kill 1; }}; fi; done) & \
          exec docker-entrypoint.sh \"$@\""
     );
