@@ -16,6 +16,11 @@ containers = { max-threads = 4 }
 # on a Linux host with more cores. On the 16-vCPU test VM, 4 at once took
 # 143 s, 8 took 117 s, 12 took 113 s, and no limit 112 s (decision 350).
 remote-containers = { max-threads = 8 }
+# The same tests on Docker Desktop of the test VM (`local-docker`), which has
+# 8.3 GB. Alone, 4 at once took 83 s, 6 took 69 s, and 8 took 66 s, each 3 of
+# 3 runs with no out-of-memory kill (decision 356). The default stays 4,
+# because macOS ran out of memory at high counts.
+local-containers = { max-threads = 8 }
 
 [[profile.default.overrides]]
 filter = """
@@ -35,6 +40,10 @@ test-group = "containers"
 # as the mounted socket and the shared servers.
 [profile.local-docker]
 default-filter = "binary_id(reproit-cli::answer) | (binary_id(reproit-cli::bin/reproit) & test(/^seeded::/))"
+
+[[profile.local-docker.overrides]]
+filter = "all()"
+test-group = "local-containers"
 
 # All other tests, for the run with a remote DOCKER_HOST.
 [profile.remote-docker]

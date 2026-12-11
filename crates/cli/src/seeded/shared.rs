@@ -28,7 +28,7 @@ pub const POOL: usize = 8;
 pub const WAIT: Duration = Duration::from_mins(5);
 /// Each command of the CLI in a container writes this file, and the watcher
 /// of the server removes it. The watcher counts the checks with no file.
-const USED: &str = "/tmp/reproit-used";
+pub(super) const USED: &str = "/tmp/reproit-used";
 /// The last output line of a command made by `exec` that succeeded.
 pub const DONE: &str = "reproit-exec-done";
 /// The label of a shared container: the key of its kind.
@@ -349,15 +349,15 @@ impl Servers {
     fn drop_slots(&self, slots: &[usize]) -> Result<(), CliError> {
         let list: Vec<String> = slots.iter().map(usize::to_string).collect();
         let pattern = format!("^s({})_", list.join("|"));
-        let (mut command, mysql) = self.client(None)?;
+        let mysql = matches!(&self.sql, Some(sql) if sql.system == System::Mysql);
         if !mysql {
-            command.args(["-A", "-t", "-v", "ON_ERROR_STOP=1", "-f", "-"]);
-            let script = POSTGRES_DROP.replace("PATTERN", &pattern);
-            return output(&mut command, &script, "psql").map(drop);
+            return self
+                .sql(None, &POSTGRES_DROP.replace("PATTERN", &pattern))
+                .map(drop);
         }
         let script = self.sql(None, &MYSQL_DROP.replace("PATTERN", &pattern))?;
         // A session that ended after the list is no error.
-        output(command.arg("--force"), &script, "mysql").map(drop)
+        self.sql_with(None, &["--force"], &script).map(drop)
     }
 }
 
