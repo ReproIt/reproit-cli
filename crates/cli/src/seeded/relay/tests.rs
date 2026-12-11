@@ -10,7 +10,7 @@ use super::super::tests::{
     App, PG_REDIS, a_stopped_server_is_an_outage, open, redis_address, seeds_and_forwards,
 };
 use super::super::{Address, Local, Servers, mysql, reach, stores::Stores};
-use super::local;
+use super::{Exec, local};
 
 /// The first byte of the answer to a Postgres `SSLRequest`, and the protocol
 /// version in the MySQL greeting, through `stream`.
@@ -44,6 +44,22 @@ fn container_servers_seed_and_forward_through_a_relay() {
         .run(&none.0, PG_REDIS, &none.1, Ok(&daemon))
         .unwrap();
     assert!(matches!(redis_address(&servers), Address::Exec(_)));
+    // The probe with no input tells a server from a port with no server.
+    let Address::Exec(pg) = servers.sql.as_ref().unwrap().address.clone() else {
+        panic!("a relay");
+    };
+    let Address::Exec(redis) = redis_address(&servers).clone() else {
+        panic!("a relay");
+    };
+    for exec in [&pg, &redis] {
+        exec.probe(reach::REACH_TIMEOUT).unwrap();
+    }
+    let missing = Exec {
+        store: Store::Mysql,
+        ..pg
+    };
+    let error = missing.probe(reach::REACH_TIMEOUT).unwrap_err();
+    assert_ne!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
     seeds_and_forwards(&servers);
     let pg = servers.sql.as_ref().unwrap().address.clone();
     let mut app = App::new(vec![(Store::Postgres, "Postgres", pg)]);
@@ -95,4 +111,23 @@ fn container_servers_seed_and_forward_through_a_relay() {
         10
     );
     assert_eq!(app.server.seeded_calls().fault, None);
+}
+
+/// Decision 353: a probe through `exec -i` with no input ran on in 1 or 2 of
+/// 300 tries under load, because Docker kept its input open, and a ready
+/// MongoDB failed its check. The probe now runs with no `-i`, so its end does
+/// not wait for the end of an input.
+#[test]
+fn a_probe_waits_for_no_input() {
+    for store in [Store::Postgres, Store::Mysql, Store::Redis, Store::Mongodb] {
+        let exec = Exec {
+            tool: "docker".into(),
+            container: "c".into(),
+            store,
+        };
+        let command = exec.probing();
+        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(args[..2], ["exec", "c"], "{store:?}");
+        assert!(!args.iter().any(|arg| arg == "-i"), "{store:?}: {args:?}");
+    }
 }

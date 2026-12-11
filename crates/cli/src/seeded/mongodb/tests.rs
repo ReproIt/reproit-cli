@@ -147,7 +147,7 @@ fn a_container_server_answers_through_a_relay() {
     let Address::Exec(exec) = mongo.address() else {
         panic!("a relay, not {:?}", mongo.address());
     };
-    exec.probe(Duration::from_secs(5)).unwrap();
+    exec.probe(super::super::reach::REACH_TIMEOUT).unwrap();
     mongo.seed().unwrap();
     let fault = reproit_engine::bridge::Fault::default();
     let mut kept = Vec::new();

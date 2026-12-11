@@ -49,6 +49,18 @@ pub(super) fn relay(store: Store) -> Vec<String> {
     }
 }
 
+/// A program of the image of `store` that connects once to its server and
+/// ends, with no input. `NC` runs a script that ends at once on the socket.
+fn connect(store: Store) -> Vec<String> {
+    let port = port(store).to_string();
+    match store {
+        Store::Redis => ["sh", "-c", NC, &port, "exit 0"].map(str::to_owned).into(),
+        _ => ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/\"$0\"", &port]
+            .map(str::to_owned)
+            .into(),
+    }
+}
+
 /// The relay to the `store` server in `container` of `tool`.
 #[derive(Clone, Debug)]
 pub struct Exec {
@@ -74,10 +86,23 @@ impl Exec {
         command
     }
 
-    /// Connects once with no input: the relay ends at once, with success
-    /// only when it reached the server. At most `limit`.
+    /// The probe: `exec` with no `-i`, so its end does not wait for an input.
+    fn probing(&self) -> Command {
+        let mut command = Command::new(&self.tool);
+        command
+            .args(["exec", &self.container])
+            .args(connect(self.store));
+        command.stderr(Stdio::piped());
+        command
+    }
+
+    /// Connects once and ends, with success only when it reached the server.
+    /// At most `limit`. The probe is not the relay: under load, Docker 29
+    /// sometimes kept the input of `exec -i` open after the CLI closed it, so
+    /// a relay with no input waited for the server, which sends nothing
+    /// first (decision 354).
     pub fn probe(&self, limit: Duration) -> io::Result<()> {
-        let mut command = self.command();
+        let mut command = self.probing();
         let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
         let status = ended_within(&mut child, limit);
         let Some(status) = status else {

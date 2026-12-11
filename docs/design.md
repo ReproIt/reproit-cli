@@ -1853,6 +1853,9 @@ temporary database that holds the recorded state.
   - After each server reports ready, the CLI connects to it once through
     its forward (5 s limit), before `[seeded] migrate` or the app runs. A
     failure names the server, its address, the endpoint, and the error.
+    On a remote endpoint this check is not the relay: a program in the
+    container connects and ends, through `exec` with no input, because
+    Docker can keep the input of `exec -i` open (decision 354).
   - The images are named in full (`docker.io/library/...`), because Podman
     resolves a short name only where its registries list allows it.
 - **Leftovers:** each seeded container has the labels
