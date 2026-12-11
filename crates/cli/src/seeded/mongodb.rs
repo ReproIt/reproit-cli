@@ -24,6 +24,9 @@ pub const ENV_MONGODB_BIN: &str = "REPROIT_SEEDED_MONGODB_BIN";
 /// MongoDB 8 refuses to start on Linux 6.19 to 7.0.13 (SERVER-121912), such
 /// as the Docker Desktop VM of macOS, where MongoDB 7 runs.
 const IMAGES: [&str; 2] = ["docker.io/library/mongo:8", "docker.io/library/mongo:7"];
+/// The endpoints where the first image refused to start for its kernel: the
+/// rest of the process starts the next image there at once (decision 350).
+static REFUSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// No diagnostics, little cache, `sleep` (decision 253), no slow query log (decision 349).
 const FAST: &str = "--setParameter diagnosticDataCollectionEnabled=false --wiredTigerCacheSizeGB \
                     0.25 --setParameter enableTestCommands=1 --slowms 2147483647";
@@ -211,7 +214,10 @@ fn fatal(log: &str) -> Option<String> {
 /// is ready gives way to the next image: at most one start per image.
 fn first_ready(daemon: &Daemon, share: bool) -> Result<Mongo, CliError> {
     let mut ended = Vec::new();
-    for image in IMAGES {
+    let refused = REFUSED
+        .lock()
+        .is_ok_and(|all| all.contains(&daemon.endpoint));
+    for image in IMAGES.into_iter().skip(usize::from(refused)) {
         let mut mongo = container(daemon, image, super::reach::temp_dir()?, share)?;
         // A shared server holds no database of an ended run.
         match mongo.wait_ready(27017).and_then(|()| mongo.reset()) {
@@ -225,7 +231,15 @@ fn first_ready(daemon: &Daemon, share: bool) -> Result<Mongo, CliError> {
                 mongo.address = daemon.address(name, Store::Mongodb)?;
                 return Ok(mongo);
             }
-            Err(error) if mongo.ended().is_some() => ended.push(format!("{image}: {error}")),
+            Err(error) if mongo.ended().is_some() => {
+                if image == IMAGES[0] && error.to_string().contains("known incompatibility") {
+                    REFUSED
+                        .lock()
+                        .map(|mut all| all.push(daemon.endpoint.clone()))
+                        .ok();
+                }
+                ended.push(format!("{image}: {error}"));
+            }
             Err(error) => return Err(error),
         }
     }
