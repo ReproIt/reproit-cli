@@ -30,9 +30,7 @@ const FAST: &str = "--setParameter diagnosticDataCollectionEnabled=false --wired
 const RUN_SCRIPT: &str = "f=$(mktemp) && cat > \"$f\" && \"$0\" --quiet --norc \"$1\" \
                           --file \"$f\"; s=$?; rm -f \"${f:?}\"; exit $s";
 const OPTIONS: &str = "directConnection=true&serverSelectionTimeoutMS=5000";
-/// Ends the holds of an earlier run, which a killed CLI leaves until they end by
-/// themselves (decision 360). Then drops the app's databases, and makes the kept
-/// collections and indexes.
+/// Ends the holds of a killed run (decision 360), drops the app databases, makes the kept schema.
 const RESET: &str = r#"const schema = EJSON.parse(SCHEMA, { relaxed: false });
 for (const op of db.currentOp({ "command.sleep": { $exists: true } }).inprog) db.killOp(op.opid);
 const own = ["admin", "config", "local"];
