@@ -10763,8 +10763,8 @@ for each.
       Docker Desktop took about 6.5 times as long as on Linux, so on Windows
       the `remote-docker` profile runs the database tests on a Docker
       engine on Linux (`DOCKER_HOST`, with `REPROIT_TEST_DOCKER_ADDRESS` for
-      the published ports), 8 at once: 143 s at 4, 117 s at 8, and 113 s at
-      12 on the 8-vCPU test VM. The `local-docker` profile keeps the tests of
+      the published ports), 8 at once: 143 s at 4, 117 s at 8, 113 s at 12,
+      and 112 s with no limit on the 16-vCPU test VM. The `local-docker` profile keeps the tests of
       the local engine's own routes (the mounted socket, the shared servers)
       on Docker Desktop.
     - **Test projects copy less.** A test project copied 3,800 package

@@ -13,8 +13,8 @@ slow-timeout = { period = "120s", terminate-after = 15 }
 [test-groups]
 containers = { max-threads = 4 }
 # The same tests on a remote engine (`remote-docker`), where the containers run
-# on a Linux host with more cores. On the 8-vCPU test VM, 4 at once took
-# 143 s, 8 took 117 s, and 12 took 113 s (decision 350).
+# on a Linux host with more cores. On the 16-vCPU test VM, 4 at once took
+# 143 s, 8 took 117 s, 12 took 113 s, and no limit 112 s (decision 350).
 remote-containers = { max-threads = 8 }
 
 [[profile.default.overrides]]
