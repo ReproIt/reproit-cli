@@ -10,6 +10,7 @@ use std::io::Write as _;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use reproit_engine::bridge::{CONNECTIONS, Fault, Limit, Store, pipe};
@@ -36,6 +37,7 @@ mod mongodb;
 mod mysql;
 mod reach;
 mod relay;
+mod session;
 mod shared;
 mod stores;
 use stores::{RedisServer, SqlServer, Stores, listed, product};
@@ -497,6 +499,8 @@ struct Servers {
     share: bool,
     /// The SQL database that `[seeded] migrate` filled, which each run copies.
     template: Option<String>,
+    /// The one `docker exec` of the SQL scripts of this check (decision 356).
+    session: Mutex<Option<session::Session>>,
     /// What the ready check of a leased server read for `clean`.
     probed: std::cell::RefCell<shared::Probed>,
 }
@@ -531,6 +535,7 @@ impl Servers {
             share: false,
             template: None,
             probed: std::cell::RefCell::default(),
+            session: Mutex::default(),
         })
     }
 
@@ -587,11 +592,39 @@ impl Servers {
 
     /// Runs a script in `database`, or in the server's own database.
     fn sql(&self, database: Option<&str>, script: &str) -> Result<String, CliError> {
-        let (mut command, mysql) = self.client(database)?;
-        if !mysql {
-            command.args(["-A", "-t", "-v", "ON_ERROR_STOP=1", "-f", "-"]);
+        self.sql_with(database, &[], script)
+    }
+
+    /// As `sql`, with `more` client options. A server in a container runs all
+    /// scripts of a check through one `docker exec` (decision 356).
+    fn sql_with(&self, at: Option<&str>, more: &[&str], script: &str) -> Result<String, CliError> {
+        let sql = self.sql_server()?;
+        let mysql = sql.system == System::Mysql;
+        let mut options: Vec<&str> = Vec::new();
+        if mysql {
+            options.extend(at);
+        } else {
+            options.extend(["-U", "reproit", "-d", at.unwrap_or("postgres"), "-X", "-q"]);
+            options.extend(["-A", "-t", "-v", "ON_ERROR_STOP=1", "-f", "-"]);
         }
-        output(&mut command, script, if mysql { "mysql" } else { "psql" })
+        options.extend(more);
+        let what = if mysql { "mysql" } else { "psql" };
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        if session.as_ref().is_none_or(|s| s.broken) {
+            *session = session::Session::start(&sql.command).transpose()?;
+        }
+        if let Some(open) = session.as_mut() {
+            let ran = open.run(&options, script, what);
+            if !(ran.is_err() && open.broken) {
+                return ran;
+            }
+            let why;
+            (*session, why) = session::Session::reopen(&sql.command, what);
+            let with = |e: CliError| CliError::Replay(format!("{e}. {}", why.unwrap_or_default()));
+            return ran.map_err(with);
+        }
+        let mut command = Command::new(&sql.command[0]);
+        output(command.args(&sql.command[1..]).args(&options), script, what)
     }
 
     fn redis(&self, script: &str) -> Result<(), CliError> {

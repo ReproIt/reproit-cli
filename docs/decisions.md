@@ -11156,3 +11156,40 @@ for each.
       `sdk-ts/test/seeded.ts` is 9 calls and 8 execs, from 13 and 9.
     - **Tests.** `seeded::reach::tests::a_listed_container_gives_its_state_and_published_port`
       and `the_context_endpoint_is_read_from_the_docker_config`.
+
+356. **One SQL session per seeded check, and 8 local containers on the
+    Windows VM.** After decision 355 the Windows suite was 2.08 times the
+    Linux suite, over the limit of 2. A seeded check on Windows took about
+    3 times as long as on Linux. The largest part that the CLI owns was its
+    SQL scripts: 6 `docker exec` calls of about 290 ms each on Docker Desktop.
+    - **The split.** One seeded subtest of `sdk-ts/test/seeded.ts` (13
+      checks) on Docker Desktop, summed: seed 28.5 s (Linux 5.0 s), app
+      start 29.9 s (7.7 s), the check after a run 12.7 s (2.3 s), and the
+      servers 11.2 s (3.3 s). The `AppContainer` profile is made once per
+      machine already: `CreateAppContainerProfile` gives `ALREADY_EXISTS`,
+      and no run deletes it.
+    - **The session.** `seeded/session.rs` starts one `docker exec` for the
+      SQL client of a check. A shell loop in the container runs each script
+      as its own `psql` or `mysql` process, with its own options, and
+      replies with the exit status and the byte counts of the output and the
+      error text. So each script keeps the status and the error text of a
+      client of its own. Each script marks the server as used, as before.
+      `q` ends the loop, because Docker 29 can keep the input of `exec -i`
+      open (decision 354). A client on this machine (the `[seeded]`
+      binaries) runs one process for each script, as before.
+    - **A broken session.** The script is not run again. One new exec that
+      runs only `--version` says why the session ended, as "container is not
+      running", and serves the next script when it works.
+    - **Not changed.** Holds keep their own session, and `mysqldump` of the
+      template its own call. Redis and MongoDB keep one exec per command.
+    - **Local containers.** The `local-docker` profile of nextest runs 8
+      container tests at once. Alone, its 54 tests took 83 s at 4, 69 s at
+      6, and 66 s at 8 (medians of 3), each with 3 of 3 passes and no
+      out-of-memory event on Docker Desktop with 8.3 GB. The default stays
+      4, because macOS ran out of memory at high counts.
+    - **Measured.** The subtest on Docker Desktop: 99.2 s to 64.5 s. On
+      Linux (strix): 21.9 s to 15.7 s. The bound in `sdk-ts/test/seeded.ts`
+      is 4 calls and 3 execs, from 9 and 8.
+    - **Tests.** `seeded::session::tests::a_reply_line_is_read_exactly` and
+      `each_script_gets_its_own_status_output_and_error`. The seeded
+      container tests pass on Linux, with the error of a stopped server.
