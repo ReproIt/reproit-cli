@@ -11193,3 +11193,30 @@ for each.
     - **Tests.** `seeded::session::tests::a_reply_line_is_read_exactly` and
       `each_script_gets_its_own_status_output_and_error`. The seeded
       container tests pass on Linux, with the error of a stopped server.
+
+357. **The SDK loads no library at start that the app has not loaded.** A
+    Node.js app start in replay took about 650 ms on Windows, against 166 ms
+    on Linux, and a seeded check starts the app 2 or more times. Users pay it
+    on each replay.
+    - **The split** (the start of an Express app in a test project, medians
+      of 15, from the SDK's built `dist`): on Windows `node` alone 62 ms,
+      the SDK register 201 ms, express 108 ms, listen 20 ms. On Linux 15,
+      95, 28, and 6 ms. A profile of the register on Windows gave 104 ms to
+      the hook of `jsonwebtoken`, 48 ms to the hook of `pino`, and about
+      40 ms to undici. Each loaded at start, also when the app did not use
+      it.
+    - **Libraries on load.** The hooks of `jsonwebtoken`, `argon2`,
+      `bcrypt`, `pino`, and `winston` install when the app loads the
+      library, in the `Module._load` wrap of the drivers. A library that a
+      preload loaded is hooked at once, as before. Other copies of a logger
+      are still hooked as they resolve (decision 292).
+    - **No undici at start.** The SDK takes `node:http` and `node:https`
+      with `process.getBuiltinModule`. An `import` of `node:http` makes its
+      whole namespace, which loads undici. The fetch hook reads the real
+      `fetch` at its first call, because reading `globalThis.fetch` loads
+      undici too.
+    - **Measured** (register import, `dist`): Windows 201 ms to 93 ms (the whole start 412 ms to 315 ms),
+      Linux 95 ms to 76 ms.
+    - **Tests.** `late-driver.test.ts`: the fixture reports `jsonwebtoken`,
+      `pino`, `winston`, and undici as loaded or not. None loads at start.
+      The log tests hook the loaded loggers as the load hook does.

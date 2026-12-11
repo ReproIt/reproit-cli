@@ -18,7 +18,7 @@ import { identity, openSealed, sinkKey } from "./keys.ts";
 import { appPort } from "./port.ts";
 import { killApp, tempDir } from "./project.ts";
 
-import { install } from "../src/hooks/log.ts";
+import { install, LIBRARIES } from "../src/hooks/log.ts";
 import { fastify } from "../src/middleware/fastify.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -64,7 +64,9 @@ interface Logger {
   child(bindings: object): Logger;
 }
 
-install(createRequire(import.meta.url), { notes: true, masks: true });
+install({ notes: true, masks: true });
+// The loggers loaded above: the SDK hooks a loaded logger at once (decision 357).
+for (const [, hook] of LIBRARIES) hook(createRequire(import.meta.url));
 
 void test("a nested copy of pino is hooked when require resolves it", () => {
   const modules = modulesIn(tempDir("reproit-pino-copy-"), ["fastify"]);

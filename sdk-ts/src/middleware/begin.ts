@@ -4,10 +4,15 @@
 // effects with no operation, so the journal gives no crash capture (trial 12,
 // Fastify).
 
-import { IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { deferredBody, type RawBody, rawBody, type RawOutcome } from "../engine.ts";
 import { beginOperation, failureFor, journalInput, type OpContext } from "../mode.ts";
+
+// The SDK takes node:http with `getBuiltinModule`: an `import` of it makes its
+// whole namespace, which loads undici, about 40 ms of each start on Windows
+// (decision 357).
+const nodeHttp = process.getBuiltinModule("node:http");
 
 /** An HTTP input as the journal stores it. */
 export interface HttpInput {
@@ -65,20 +70,20 @@ function hookPrototypes(): void {
   if (hooked) return;
   hooked = true;
   // eslint-disable-next-line @typescript-eslint/unbound-method
-  const { push } = IncomingMessage.prototype;
-  IncomingMessage.prototype.push = function watchedPush(this: IncomingMessage, chunk: unknown, encoding?: BufferEncoding): boolean {
+  const { push } = nodeHttp.IncomingMessage.prototype;
+  nodeHttp.IncomingMessage.prototype.push = function watchedPush(this: IncomingMessage, chunk: unknown, encoding?: BufferEncoding): boolean {
     const watch = watched.get(this);
     if (watch && chunk === null) watch.ended?.();
     else if (watch && chunk !== undefined) watch.chunks.push(Buffer.from(chunk as Uint8Array));
     return push.call(this, chunk, encoding);
   };
   // eslint-disable-next-line @typescript-eslint/unbound-method
-  const { write, end } = ServerResponse.prototype;
-  ServerResponse.prototype.write = function watchedWrite(this: ServerResponse, chunk: unknown, ...rest: unknown[]): boolean {
+  const { write, end } = nodeHttp.ServerResponse.prototype;
+  nodeHttp.ServerResponse.prototype.write = function watchedWrite(this: ServerResponse, chunk: unknown, ...rest: unknown[]): boolean {
     keepSent(this, chunk, rest[0]);
     return (write as (...a: unknown[]) => boolean).call(this, chunk, ...rest);
   };
-  ServerResponse.prototype.end = function watchedEnd(this: ServerResponse, chunk?: unknown, ...rest: unknown[]): ServerResponse {
+  nodeHttp.ServerResponse.prototype.end = function watchedEnd(this: ServerResponse, chunk?: unknown, ...rest: unknown[]): ServerResponse {
     if (typeof chunk !== "function") keepSent(this, chunk, rest[0]);
     return (end as (...a: unknown[]) => ServerResponse).call(this, chunk, ...rest);
   };
