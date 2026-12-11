@@ -111,7 +111,7 @@ async function recordApp(dir: string, fixture: string, env: Record<string, strin
   try {
     port = await listen.port(child);
   } catch (error) {
-    child.kill("SIGKILL");
+    await killApp(child, "SIGKILL");
     throw error;
   }
   for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
@@ -122,7 +122,7 @@ async function recordApp(dir: string, fixture: string, env: Record<string, strin
       await pause(100);
     }
   }
-  child.kill("SIGKILL");
+  await killApp(child, "SIGKILL");
   throw new Error(`${fixture} did not start`);
 }
 
@@ -189,10 +189,12 @@ async function replay(dir: string, fixture: string, capture: string, how: "seria
   const host = spawn(server, [socket, TOKEN, capture, how, ...forwards], { stdio: ["ignore", "pipe", "inherit"] });
   const exited = new Promise<number | null>((resolve) => host.on("exit", resolve));
   // A child of the server can hold its stdout open after the kill, and the
-  // open pipe would keep this test process alive.
-  const stop = (): void => {
-    host.kill("SIGKILL");
+  // open pipe would keep this test process alive. The wait for the exit
+  // frees the socket in `dir`, which Windows cannot delete before.
+  const stop = async (): Promise<void> => {
+    const killed = killApp(host, "SIGKILL");
     host.stdout.destroy();
+    await killed;
   };
   let printed = "";
   let failed: Error | undefined;
@@ -200,7 +202,7 @@ async function replay(dir: string, fixture: string, capture: string, how: "seria
   host.stdout.on("data", (chunk: Buffer) => (printed += chunk.toString()));
   for (let waited = 0; waited < SERVER_READY_MS && !failed && !printed.startsWith("ready"); waited += 50) await pause(50);
   if (!printed.startsWith("ready")) {
-    stop();
+    await stop();
     throw new Error(`the replay server ${server} did not print ready within ${SERVER_READY_MS} ms: ${failed?.message ?? printed}`);
   }
   const appEnv = { ...process.env, ...env, REPROIT_MODE: "replay", REPROIT_REPLAY_SOCKET: socket, REPROIT_REPLAY_TOKEN: TOKEN };
@@ -209,8 +211,10 @@ async function replay(dir: string, fixture: string, capture: string, how: "seria
   try {
     code = await within(exited, REPLAY_MS, `the replay server did not finish: ${printed}`);
   } finally {
-    app.kill("SIGKILL");
-    stop();
+    // Windows cannot delete `dir` while a process in it lives, so the test
+    // waits for each exit.
+    await killApp(app, "SIGKILL");
+    await stop();
   }
   assert.equal(code, 0, `the replay server failed: ${printed}`);
   const lines = printed.trim().split("\n").slice(1).map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -233,9 +237,10 @@ void test("operations started together run at the same time, with spans", { time
     assert.ok(earlier.span.start_us < later.target.span.end_us && later.target.span.start_us < earlier.span.end_us, "the spans overlap");
     assert.ok(later.startup.span && later.startup.span.start_us <= earlier.span.start_us);
   } finally {
-    child.kill("SIGKILL");
+    await killApp(child, "SIGKILL");
   }
-  // The journal of the killed process keeps the span clock too.
+  // The journal of the killed process keeps the span clock too. Windows
+  // locks a live journal, so it is read after the exit.
   const journals = join(dir, ".reproit", "journal");
   const names = readdirSync(journals).filter((f) => f.endsWith(".journal"));
   const journal = names.map((f) => readJournal(readFileSync(join(journals, f))).join("\n")).join("");
