@@ -11856,3 +11856,8 @@ for each.
       `.partial` file when it is complete, so one run on the VM failed with
       ENOENT. One helper, `filesUnder` in `test/project.ts`, now takes the
       types from the listing.
+    - **The full-disk test restores its sink without a race.** It removed
+      the file that held the sink path, then renamed the sink folder back.
+      Between the two steps the upload worker made the folder again with a
+      capture of the spool, which is correct, and the rename failed on the
+      VM. The test now moves the files into that folder when it exists.

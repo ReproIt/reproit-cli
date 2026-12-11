@@ -317,14 +317,38 @@ fn a_full_disk_stops_only_the_spool() {
     wait_for(port, "true");
     assert_eq!(get_path(port, "/fail/503").0, 503);
     until("the spooled failure", || files(&spool, "") > 0);
-    std::fs::remove_file(&sink).unwrap();
-    std::fs::rename(&away, &sink).unwrap();
+    restore(&away, &sink);
     // A failure that uploads makes the worker send the spool.
     assert_eq!(get_path(port, "/fail/504").0, 504);
     until("the spool sent", || {
         failures(&captures) == 3 && files(&spool, "") == 0
     });
     crash_while_full(dir, &key, app, port);
+}
+
+/// Puts the sink folder `away` back at `sink`, in place of the file there.
+/// The worker can make `sink` again between the two steps, with a capture of
+/// the spool in it (one run on the Windows VM), so the files of `away` then
+/// move into it.
+fn restore(away: &Path, sink: &Path) {
+    std::fs::remove_file(sink).unwrap();
+    if std::fs::rename(away, sink).is_err() {
+        move_into(away, sink);
+    }
+}
+
+fn move_into(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            move_into(&entry.path(), &target);
+        } else {
+            std::fs::rename(entry.path(), target).unwrap();
+        }
+    }
+    std::fs::remove_dir(from).unwrap();
 }
 
 /// The disk fills again, and the app is killed in a request. The next start
