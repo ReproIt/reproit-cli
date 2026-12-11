@@ -12,19 +12,15 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
-use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, LocalFree};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, SE_WINDOW_OBJECT,
-    SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE};
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
-use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, FreeSid, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_CAPABILITIES,
+use windows_sys::Win32::Security::{FreeSid, NO_INHERITANCE, PSID, SECURITY_CAPABILITIES};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
 };
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -45,8 +41,12 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::app;
 
+mod acl;
+
 const CONTAINER_NAME: &str = "reproit.replay";
 const ALREADY_EXISTS: i32 = 0x8007_00B7_u32.cast_signed();
+/// The rights of `icacls` `(RX)`: read and run.
+const READ_EXECUTE: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 
 pub fn run_helper(replay_dir: &Path, project_root: &Path, argv: &[String]) -> ExitCode {
     let result = run(replay_dir, project_root, argv);
@@ -64,16 +64,15 @@ pub fn run_helper(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Ex
 
 fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, String> {
     let sid = ContainerSid::open()?;
-    let sid_text = sid.to_text()?;
-    grant(&sid_text, replay_dir, "(OI)(CI)F")?;
-    grant_tree(&sid_text, project_root)?;
+    grant(sid.0, replay_dir, FILE_ALL_ACCESS)?;
+    grant_tree(sid.0, project_root)?;
     let roots = super::packages::package_roots(project_root);
     let roots = roots.map_err(|e| format!("cannot list the package folders: {e}"))?;
     let inside = project_root.canonicalize();
     let inside = inside.map_err(|e| format!("cannot read the project root: {e}"))?;
     let outside = roots.into_iter().filter(|dir| !dir.starts_with(&inside));
     for dir in outside.chain(program_dir(&argv[0])) {
-        grant_tree(&sid_text, &dir)?;
+        grant_tree(sid.0, &dir)?;
     }
     grant_session(&sid)?;
     let job = kill_on_close_job()?;
@@ -119,22 +118,6 @@ impl ContainerSid {
         let failed = || format!("cannot {verb} the AppContainer profile: {status:#x}");
         (status == 0).then(|| ContainerSid(sid)).ok_or_else(failed)
     }
-
-    fn to_text(&self) -> Result<String, String> {
-        let mut text: *mut u16 = std::ptr::null_mut();
-        // SAFETY: `self.0` is a valid SID; the function allocates `text`,
-        // which is read up to its NUL and then freed with LocalFree.
-        unsafe {
-            if ConvertSidToStringSidW(self.0, &raw mut text) == 0 {
-                return Err("cannot convert the AppContainer SID".into());
-            }
-            // A SID string is far shorter than 1,024 characters.
-            let length = (0..1_024).take_while(|&i| *text.add(i) != 0).count();
-            let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
-            LocalFree(text.cast());
-            Ok(value)
-        }
-    }
 }
 
 impl Drop for ContainerSid {
@@ -159,81 +142,28 @@ fn grant_session(sid: &ContainerSid) -> Result<(), String> {
         if handle.is_null() {
             return Err(format!("no {name}"));
         }
-        grant_object(handle, sid.0)
+        let window = acl::Object::Window(handle);
+        acl::grant(&window, sid.0, GENERIC_ALL, NO_INHERITANCE)
             .map_err(|code| format!("cannot grant the {name}: error {code}"))?;
     }
     Ok(())
 }
 
-fn grant_object(handle: HANDLE, sid: PSID) -> Result<(), u32> {
-    let mut old: *mut ACL = std::ptr::null_mut();
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: `handle` is a valid window object. GetSecurityInfo allocates
-    // `descriptor` (freed with LocalFree), and `old` points into it.
-    // SetEntriesInAclW allocates `new` (freed with LocalFree). The trustee
-    // name is the SID pointer, as TRUSTEE_IS_SID requires.
-    unsafe {
-        let got = GetSecurityInfo(
-            handle,
-            SE_WINDOW_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &raw mut old,
-            std::ptr::null_mut(),
-            &raw mut descriptor,
-        );
-        if got != 0 {
-            return Err(got);
-        }
-        let mut entry: EXPLICIT_ACCESS_W = std::mem::zeroed();
-        entry.grfAccessPermissions = GENERIC_ALL;
-        entry.grfAccessMode = GRANT_ACCESS;
-        entry.grfInheritance = NO_INHERITANCE;
-        entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-        entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
-        entry.Trustee.ptstrName = sid.cast();
-        let mut new: *mut ACL = std::ptr::null_mut();
-        let mut result = SetEntriesInAclW(1, &raw const entry, old, &raw mut new);
-        if result == 0 {
-            result = SetSecurityInfo(
-                handle,
-                SE_WINDOW_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                new,
-                std::ptr::null(),
-            );
-            LocalFree(new.cast());
-        }
-        LocalFree(descriptor.cast());
-        if result == 0 { Ok(()) } else { Err(result) }
-    }
+/// Grants the `AppContainer` SID `mask` on `path` and below. The system also
+/// applies the entry to files that exist already (the replay socket).
+fn grant(sid: PSID, path: &Path, mask: u32) -> Result<(), String> {
+    let failed = |code| format!("cannot grant access to {}: error {code}", path.display());
+    acl::grant(&acl::Object::file(path), sid, mask, acl::TREE).map_err(failed)
 }
 
-/// Grants the `AppContainer` SID access to `path` with `icacls`, which also
-/// applies the rights to files that exist already (the replay socket).
-fn grant(sid: &str, path: &Path, rights: &str) -> Result<(), String> {
-    let (mut icacls, grant) = (Command::new("icacls"), format!("*{sid}:{rights}"));
-    icacls.arg(path).args(["/grant", &grant, "/Q"]);
-    let status = icacls.stdout(std::process::Stdio::null()).status();
-    let status = status.map_err(|e| format!("cannot run icacls: {e}"))?;
-    let failed = || format!("icacls cannot grant access to {}", path.display());
-    status.success().then_some(()).ok_or_else(failed)
-}
-
-/// Read access to `dir` and below. `icacls /grant` writes each file (1.5 s for
+/// Read access to `dir` and below. A grant writes each file below (1.5 s for
 /// `node_modules`), so a granted folder stays: new files inherit the entry.
-fn grant_tree(sid: &str, dir: &Path) -> Result<(), String> {
-    let listed = Command::new("icacls").arg(dir).output();
-    let listed = listed.map_err(|e| format!("cannot run icacls: {e}"))?;
-    let entry = format!("{sid}:(OI)(CI)(RX)");
-    let text = String::from_utf8_lossy(&listed.stdout);
-    if text.lines().any(|line| line.trim_end().ends_with(&entry)) {
+fn grant_tree(sid: PSID, dir: &Path) -> Result<(), String> {
+    let failed = |code| format!("cannot read the access of {}: error {code}", dir.display());
+    if acl::granted(dir, sid, READ_EXECUTE).map_err(failed)? {
         return Ok(());
     }
-    grant(sid, dir, "(OI)(CI)RX")
+    grant(sid, dir, READ_EXECUTE)
 }
 
 /// Node.js resolves the real path of the entry script with `lstat` on every
@@ -302,7 +232,7 @@ pub(crate) fn kill_on_close_job() -> Result<Job, String> {
 
 fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INFORMATION, String> {
     let quoted: Vec<String> = argv.iter().map(|arg| quote(arg)).collect();
-    let mut command_line = wide(&quoted.join(" "));
+    let mut command_line = wide(quoted.join(" "));
     // No capabilities: the zero count with a null array is the default.
     let mut capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: sid.0,
@@ -359,8 +289,8 @@ fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INF
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    OsStr::new(text).encode_wide().chain([0]).collect()
+fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+    text.as_ref().encode_wide().chain([0]).collect()
 }
 
 /// Quotes one argument by the rules of `CommandLineToArgvW`.
@@ -389,35 +319,91 @@ fn quote(arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+
+    impl ContainerSid {
+        fn to_text(&self) -> Result<String, String> {
+            let mut text: *mut u16 = std::ptr::null_mut();
+            // SAFETY: `self.0` is a valid SID; the function allocates `text`,
+            // which is read up to its NUL and then freed with LocalFree.
+            unsafe {
+                if ConvertSidToStringSidW(self.0, &raw mut text) == 0 {
+                    return Err("cannot convert the AppContainer SID".into());
+                }
+                // A SID string is far shorter than 1,024 characters.
+                let length = (0..1_024).take_while(|&i| *text.add(i) != 0).count();
+                let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+                LocalFree(text.cast());
+                Ok(value)
+            }
+        }
+    }
 
     fn acl(path: &Path) -> String {
         let listed = Command::new("icacls").arg(path).output().unwrap();
         String::from_utf8_lossy(&listed.stdout).into_owned()
     }
 
+    /// The grants give the rights that `icacls` gave, read back with
+    /// `icacls`: full access to the replay folder and what is in it, and
+    /// read access to a tree.
+    #[test]
+    fn a_grant_gives_the_rights_of_icacls() {
+        let container = ContainerSid::open().unwrap();
+        let sid = container.to_text().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (replay, tree) = (dir.path().join("replay"), dir.path().join("tree"));
+        for folder in [&replay, &tree] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("file"), "").unwrap();
+        }
+        grant(container.0, &replay, FILE_ALL_ACCESS).unwrap();
+        grant_tree(container.0, &tree).unwrap();
+        for (path, entry) in [
+            (replay.clone(), "(OI)(CI)(F)"),
+            (replay.join("file"), "(I)(F)"),
+            (tree.clone(), "(OI)(CI)(RX)"),
+            (tree.join("file"), "(I)(RX)"),
+        ] {
+            let listed = acl(&path);
+            assert!(listed.contains(&format!("{sid}:{entry}")), "{listed}");
+        }
+        assert!(acl::granted(&tree, container.0, READ_EXECUTE).unwrap());
+        assert!(!acl::granted(&replay.join("file"), container.0, READ_EXECUTE).unwrap());
+        let missing = acl::granted(&dir.path().join("missing"), container.0, READ_EXECUTE);
+        assert!(
+            missing.is_err(),
+            "a missing folder is an error, not a grant"
+        );
+    }
+
     /// The second grant leaves the folder as it is, and a file made after
     /// the first grant inherits the entry, so the app can read it.
     #[test]
     fn a_granted_folder_is_not_granted_again_and_new_files_inherit() {
-        let sid = ContainerSid::open().unwrap().to_text().unwrap();
+        let container = ContainerSid::open().unwrap();
+        let sid = container.to_text().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("old");
         std::fs::write(&old, "").unwrap();
-        grant_tree(&sid, dir.path()).unwrap();
+        grant_tree(container.0, dir.path()).unwrap();
         assert!(
             acl(&old).contains(&format!("{sid}:(I)(RX)")),
             "{}",
             acl(&old)
         );
         // A file whose own ACL no longer has the entry stays so after the
-        // second call: icacls did not run on the tree again.
+        // second call: the tree was not granted again.
         // Two calls: in one call icacls removes the entry before it copies
         // the inherited entries, so the copy brings the entry back.
         let icacls = |args: &[&str]| Command::new("icacls").arg(&old).args(args).status();
         assert!(icacls(&["/inheritance:d", "/Q"]).unwrap().success());
         let entry = format!("*{sid}");
         assert!(icacls(&["/remove:g", &entry, "/Q"]).unwrap().success());
-        grant_tree(&sid, dir.path()).unwrap();
+        grant_tree(container.0, dir.path()).unwrap();
         assert!(!acl(&old).contains(&sid), "{}", acl(&old));
         let new = dir.path().join("new");
         std::fs::write(&new, "").unwrap();
