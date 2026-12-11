@@ -3585,7 +3585,7 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   - A capture that waits for overlapping operations (`CAPTURE_WAIT`, at
     most 5 s) is only in memory until the wait ends.
 - `examples/crash.sh` on a Linux host with SELinux: the bind mounts need
-  `:z`, and the cleanup cannot delete the files of the root container.
+  `:z`.
 - The Postgres and MySQL seeded containers still use `--rm` and read the
   published port at once, so a server that ends at start gives an unclear
   error, as MongoDB did before decision 228.

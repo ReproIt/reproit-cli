@@ -12,10 +12,11 @@
 // keys    makes one key pair and mask key with `reproit init`, as
 //         examples/test-key.sh does, and writes them to KEYS_FILE. Every host
 //         uses this one file, so each host opens the captures of the others.
-// record  starts Postgres and Redis (and for todo-axum MinIO and Mailpit) in
-//         Docker on loopback ports, starts APP in record mode with a folder
-//         sink, sends the request of the planted bug and of the OS bug, waits
-//         for the captures, and stops everything. The captures go to
+// record  starts the services of APP (Postgres and Redis, also MinIO and
+//         Mailpit for todo-axum, none for todo-fastapi) in Docker on loopback
+//         ports, starts APP in record mode with a folder sink, sends the
+//         request of the planted bug and of the OS bug, waits for the
+//         captures, and stops everything. The captures go to
 //         DIR/<system>-<APP>.
 // replay  replays each capture of each DIR/<system>-<app> folder on this
 //         system with `reproit <id> --json` (strict) and
@@ -32,8 +33,9 @@
 //         missing, or differs from the expected verdict and has no label in
 //         KNOWN.
 //
-// APP is todo-axum or bench-fastify. The Cargo target folder is
-// CARGO_TARGET_DIR, else target/ in the repository. Each wait has a limit.
+// APP is todo-axum, bench-fastify, or todo-fastapi. todo-fastapi needs uv. The
+// Cargo target folder is CARGO_TARGET_DIR, else target/ in the repository.
+// Each wait has a limit.
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -107,6 +109,7 @@ const APPS = {
     build: () => cargo(["build", "-p", "reproit-cli", "-p", "todo-axum"]),
     binary: () => join(TARGET, "debug", `todo-axum${EXE}`),
     start: (app) => [app.binary(), []],
+    replayStart: (app) => quoted(app.binary()),
     env: (urls) => ({
       DATABASE_URL: `postgres://todo:todo-dev-password@${urls.postgres}/todo`,
       REDIS_URL: `redis://${urls.redis}`,
@@ -149,7 +152,35 @@ const APPS = {
       to: '(JSON.parse(cached ?? "null") as { percent: number } | null)?.percent ?? 0; // BUG',
     },
   },
+  // Bug A: a todo that does not exist gives 500, not 404. The state is in
+  // memory, so the app needs no service.
+  "todo-fastapi": {
+    services: [],
+    build: buildFastapi,
+    python: () =>
+      join(EXAMPLES, "todo-fastapi", ".venv", WINDOWS ? "Scripts/python.exe" : "bin/python"),
+    start: (app, port) => [app.python(), ["-m", "reproit.serve", "main:app", "--port", `${port}`]],
+    // The CLI starts the app with the python of its virtual environment.
+    replayStart: (app) => `${quoted(app.python())} -m reproit.serve main:app`,
+    env: () => ({}),
+    request: { method: "GET", path: "/todos/no-such-id" },
+    // The README fix of bug A: 404 when the todo is not there.
+    fix: {
+      file: "main.py",
+      from: '    return {"title": todo["title"], "done": todo["done"]}  # BUG A',
+      to: [
+        "    if todo is None:",
+        '        raise HTTPException(404, "not_found")',
+        '    return {"title": todo["title"], "done": todo["done"]}  # BUG A',
+      ].join("\n"),
+    },
+  },
 };
+
+/** A path as one quoted word of `[app] start`, with / on Windows too. */
+function quoted(path) {
+  return `'${path.replaceAll("\\", "/")}'`;
+}
 
 // The OS bug of each app: the native branch of the separator route fails, so
 // only the system that serves the request fails.
@@ -230,6 +261,16 @@ function buildFastify() {
   });
 }
 
+/** uv builds the Python SDK of this checkout again each time, with maturin. */
+function buildFastapi() {
+  cargo(["build", "-p", "reproit-cli"]);
+  log("uv sync --frozen --reinstall-package reproit-sdk");
+  run("uv", ["sync", "--quiet", "--frozen", "--reinstall-package", "reproit-sdk"], {
+    cwd: join(EXAMPLES, "todo-fastapi"),
+    timeoutMs: BUILD_TIMEOUT_MS,
+  });
+}
+
 function readKeys(file) {
   const keys = JSON.parse(readFileSync(file, "utf8"));
   if (!/^age1pq1[0-9a-z]+$/.test(keys.public_key ?? "")) fail(`${file}: no valid public_key`);
@@ -280,9 +321,9 @@ function makeKeys(file) {
 
 /**
  * Points the app's reproit.toml at the sink folder and the public key, and
- * names the app binary that this host built. Restores the file at exit.
+ * sets `[app] start` to the app that this host built. Restores the file at exit.
  */
-function sealConfig(appDir, sinkDir, keys, binary) {
+function sealConfig(appDir, sinkDir, keys, start) {
   const file = join(appDir, "reproit.toml");
   const committed = readFileSync(file, "utf8");
   cleanups.push(() => writeFileSync(file, committed));
@@ -295,8 +336,8 @@ function sealConfig(appDir, sinkDir, keys, binary) {
     const header = /^\[([^\]]+)\]\s*$/.exec(line);
     if (header) table = header[1];
     if (table === "sink") continue;
-    if (table === "app" && binary && /^start\s*=/.test(line)) {
-      lines.push(`start = "'${binary.replaceAll("\\", "/")}'"`);
+    if (table === "app" && start && /^start\s*=/.test(line)) {
+      lines.push(`start = "${start}"`);
       continue;
     }
     lines.push(line);
@@ -404,10 +445,10 @@ async function record(appName, keysFile, outDir, revision) {
   if (!existsSync(REPROIT)) fail(`${REPROIT} is missing after the build`);
   rmSync(sinkDir, { recursive: true, force: true });
   mkdirSync(sinkDir, { recursive: true });
-  sealConfig(appDir, sinkDir, keys, app.binary?.());
+  sealConfig(appDir, sinkDir, keys, app.replayStart?.(app));
   const urls = await startServices(app.services);
   const port = await freePort();
-  const [command, args] = app.start(app);
+  const [command, args] = app.start(app, port);
   const { REPROIT_PRIVATE_KEY: _, ...base } = process.env;
   const env = {
     ...base,
@@ -541,7 +582,7 @@ function applyFix(appName) {
 function sealed(appName, sinkDir, keys, body) {
   const app = APPS[appName];
   const restoreFrom = cleanups.length;
-  sealConfig(join(EXAMPLES, appName), sinkDir, keys, app.binary?.());
+  sealConfig(join(EXAMPLES, appName), sinkDir, keys, app.replayStart?.(app));
   try {
     body();
   } finally {
