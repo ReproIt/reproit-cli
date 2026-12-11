@@ -2684,9 +2684,9 @@ Rules:
 - Files stay at 1,000 lines or fewer, and functions aim for 70 lines or
   fewer.
 - Size: `reproit-record`, `reproit-engine`, and the CLI together stay at or
-  under 26,050 lines, counting every line of `src` before a `#[cfg(test)]`
-  module and no separate test files. 26,050 is a hard ceiling set by the
-  owner (decisions 299, 342, and 350). Feature work runs no size pass. One size
+  under 27,000 lines, counting every line of `src` before a `#[cfg(test)]`
+  module and no separate test files. 27,000 is a hard ceiling set by the
+  owner (decisions 299, 342, 350, and 352). Feature work runs no size pass. One size
   pass runs at release, and it keeps behavior and does not narrow masking.
   Default masking is core privacy
   and is not cut to fit the ceiling. Each SDK stays at or under 4,000 lines without its

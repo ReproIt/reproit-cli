@@ -11029,3 +11029,13 @@ for each.
     - **Checks** (Linux, the DGX): fmt, clippy of the workspace with
       warnings as errors, and `cargo test --workspace`: 776 passed, 0
       failed, 21 ignored. Size: core 26,320 of 26,050 (+35 from 26,285).
+
+352. **The core limit is 27,000 lines for this release.** The owner set it.
+    Fixes after decision 350 took core from 26,050 to 26,320. Each one fixes
+    a defect that users would hit: the Windows sandbox read grant and the
+    AppContainer start race, the stand-in URL mask, the end marker of
+    `docker exec` output, the bounded shared-server pool, and the env names
+    of one fact on another system (decision 351).
+    - Work below 27,000 does not stop for size. The one release size pass
+      still runs, keeps behavior, and does not narrow masking.
+    - `scripts/size.mjs` and the Size rule in docs/design.md say 27,000.
