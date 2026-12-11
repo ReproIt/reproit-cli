@@ -179,7 +179,12 @@ def test_an_async_connection_gets_its_answer(fake):
             )
             return await cur.fetchall()
 
-    assert asyncio.run(run()) == [(5,)]
+    # The async mode of psycopg needs a selector loop, which is not the default on Windows.
+    loop = asyncio.SelectorEventLoop()
+    try:
+        assert loop.run_until_complete(run()) == [(5,)]
+    finally:
+        loop.close()
 
 
 def test_numbered_writes_placeholders_as_psycopg_sends_them():

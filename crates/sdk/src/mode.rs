@@ -576,7 +576,7 @@ pub(crate) fn mark_incomplete(reason: &str) {
 /// `effect` for calls that do not wait: the clock, randomness, the
 /// environment, crypto, and the rollback of a dropped transaction. In a
 /// seeded replay that rollback runs live, and its turn blocks this thread
-/// for at most `TURN_WAIT`.
+/// until it comes, or until no other call moves for `TURN_WAIT`.
 pub(crate) fn effect_sync(
     call: impl FnOnce() -> Call,
     live: impl FnOnce() -> Result<Value, Value>,

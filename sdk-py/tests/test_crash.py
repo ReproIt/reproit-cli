@@ -2,7 +2,6 @@
 next start makes its capture."""
 
 import contextlib
-import signal
 import threading
 import time
 
@@ -14,7 +13,7 @@ def test_a_killed_process_leaves_a_crash_capture_of_the_waiting_request(project)
     # The request now waits in its timer.
     time.sleep(1)
     assert any((project.dir / ".reproit" / "journal").glob("*.journal"))
-    app.stop(signal.SIGKILL)
+    app.kill()
     project.start()
     crash = project.capture_of("GET /slow")
     # The engine names a crash with no error identity `crashed:<signal>`.

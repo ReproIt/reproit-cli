@@ -79,7 +79,8 @@ fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, S
     let real = program
         .canonicalize()
         .map_err(|e| format!("cannot read {}: {e}", program.display()))?;
-    for dir in outside.chain(real.parent().map(Path::to_path_buf)) {
+    let dirs = outside.chain(real.parent().map(Path::to_path_buf));
+    for dir in dirs.chain(super::packages::python_roots(&real).into_iter().flatten()) {
         grant_tree(sid.0, &dir)?;
     }
     grant_session(&sid)?;

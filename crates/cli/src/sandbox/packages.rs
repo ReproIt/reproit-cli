@@ -1,4 +1,4 @@
-//! The folders that Node.js loads packages from, for a sandbox that grants reads by folder.
+//! The folders that Node.js and Python load code from, for a sandbox that grants reads by folder.
 
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -31,6 +31,25 @@ fn links(modules: &Path, scopes: bool, roots: &mut Vec<PathBuf>) -> io::Result<(
         }
     }
     Ok(())
+}
+
+/// The real folders that the Python environment of `program` loads code from, in the Windows
+/// layout: the environment, its base interpreter (`home`, which uv names by a link), and each
+/// folder that a `.pth` file names (an editable install). Other `.pth` lines name no folder.
+pub fn python_roots(program: &Path) -> Option<Vec<PathBuf>> {
+    let venv = program.parent()?.parent()?;
+    let config = fs::read_to_string(venv.join("pyvenv.cfg")).ok()?;
+    let mut pairs = config.lines().filter_map(|line| line.split_once('='));
+    let (_, home) = pairs.find(|(key, _)| key.trim() == "home")?;
+    let site = venv.join("Lib").join("site-packages");
+    let mut dirs = vec![venv.to_path_buf(), PathBuf::from(home.trim())];
+    for entry in fs::read_dir(&site).into_iter().flatten().flatten() {
+        if entry.path().extension().is_some_and(|ext| ext == "pth") {
+            let text = fs::read_to_string(entry.path()).unwrap_or_default();
+            dirs.extend(text.lines().map(|line| site.join(line.trim())));
+        }
+    }
+    Some(dirs.iter().flat_map(fs::canonicalize).collect())
 }
 
 /// The real folder at `path`, or `None` when no folder is there.

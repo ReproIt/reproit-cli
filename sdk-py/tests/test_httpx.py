@@ -9,7 +9,6 @@ import contextlib
 import json
 import os
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -181,7 +180,7 @@ def test_a_request_pending_at_a_kill_waits_in_replay_and_its_read_timeout_fixes_
     waiting.start()
     # The request now waits for the upstream, which answers after 10 s.
     time.sleep(1)
-    app.stop(signal.SIGKILL)
+    app.kill()
     outbound.start()
     crash = outbound.capture_of("GET /wait")
     assert crash["error"].startswith("crashed"), crash
