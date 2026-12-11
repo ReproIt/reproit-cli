@@ -19,7 +19,8 @@
 #        sdk-py/scripts/wheels.sh --pep440 VER   prints the PEP 440 form of VER
 # Remote hosts are reached with `on`. Their files go in
 # ~/agent-work/python-wheels/ (WHEELS_WORK can move it, and on Windows,
-# WIN_DIR can). WHEELS_LINUX_HOST changes the Linux build host.
+# WIN_DIR can). WIN_UV names the folder of uv in the VM when uv is not on its
+# PATH. WHEELS_LINUX_HOST changes the Linux build host.
 set -euo pipefail
 
 SDK="$(cd "$(dirname "$0")/.." && pwd)"
@@ -120,10 +121,19 @@ build_win() {
   local dir="${WIN_DIR:-\$HOME\\agent-work\\python-wheels}" name want got
   on_win "Remove-Item -Recurse -Force $dir\\src,$dir\\out -ErrorAction SilentlyContinue; exit 0"
   on_win push "$SRC" "$dir"
-  on_win "cd $dir\\src\\sdk-py; \$env:CARGO_TARGET_DIR=\"$dir\\target\"
+  # PowerShell gives no exit code for a command it cannot find, so a missing
+  # uvx must stop the build here, not leave it with no wheel and exit 0.
+  on_win "cd $dir\\src\\sdk-py
+    \$env:CARGO_TARGET_DIR=\"$dir\\target\"
+    ${WIN_UV:+\$env:PATH = \"$WIN_UV;\" + \$env:PATH}
+    if (-not (Get-Command uvx -ErrorAction SilentlyContinue)) {
+      Write-Error 'uvx is not on PATH: install uv, or set WIN_UV to its folder'; exit 1 }
     uvx --from 'maturin$MATURIN_RANGE' maturin build --release --locked --out $dir\\out
     exit \$LASTEXITCODE"
-  for name in $(on_win "(Get-ChildItem $dir\\out\\*.whl).Name" | tr -d '\r'); do
+  local names
+  names="$(on_win "(Get-ChildItem $dir\\out\\*.whl).Name" | tr -d '\r')"
+  [ -n "$names" ] || { echo "wheels: the Windows build made no wheel" >&2; return 1; }
+  for name in $names; do
     on_win "[Convert]::ToBase64String([IO.File]::ReadAllBytes(\"$dir\\out\\$name\"))" \
       | tr -d '\r\n' | base64 -d >"$DIST/$name"
     want="$(on_win "(Get-FileHash \"$dir\\out\\$name\" -Algorithm SHA256).Hash" \
