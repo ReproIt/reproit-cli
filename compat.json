@@ -45,11 +45,15 @@
   "python": {
     "hooked": {
       "fastapi": { "oldest": "0.115.0", "newest": "0.167.0", "test": "tests/test_roundtrip.py", "io": true },
+      "pymongo": {
+        "oldest": "4.18.0", "newest": "4.20.3",
+        "test": ["tests/test_pymongo.py", "tests/test_pymongo_values.py"], "io": true
+      },
       "starlette": { "oldest": "0.40.0", "newest": "1.10.0", "test": "tests/test_roundtrip.py", "io": true },
       "uvicorn": { "oldest": "0.30.0", "newest": "0.56.0", "test": "tests/test_roundtrip.py", "io": true }
     },
     "unhooked_io": [
-      "aiohttp", "asyncpg", "httpx", "psycopg", "pymongo", "redis", "requests", "sqlalchemy"
+      "aiohttp", "asyncpg", "httpx", "psycopg", "redis", "requests", "sqlalchemy"
     ]
   }
 }

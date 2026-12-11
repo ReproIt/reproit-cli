@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 import socket
 import subprocess
@@ -17,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+import servers
 
 HERE = Path(__file__).parent
 REPO = HERE.parent.parent
@@ -116,11 +116,11 @@ class Project:
 
         return wait_until(f"a capture of {route}", found)
 
-    def fix(self) -> None:
+    def fix(self, change: tuple[str, str] = FIX) -> None:
         path = self.dir / "main.py"
         text = path.read_text(encoding="utf-8")
-        assert FIX[0] in text
-        path.write_text(text.replace(*FIX), encoding="utf-8")
+        assert change[0] in text
+        path.write_text(text.replace(*change), encoding="utf-8")
 
 
 def _serves(app: App) -> bool:
@@ -142,12 +142,16 @@ def wait_until(what: str, done):
     raise AssertionError(f"timed out: {what}")
 
 
-@pytest.fixture
-def project(tmp_path: Path):
+def new_project(tmp_path: Path, fixture: str = "shop", names: dict | None = None) -> Project:
+    """A project with `fixtures/<fixture>/main.py`, each key of `names` in
+    its text replaced by its value, and `reproit init` done."""
     assert CLI.is_file(), f"build the CLI first: {CLI}"
-    root = tmp_path / "shop"
+    root = tmp_path / fixture
     root.mkdir()
-    shutil.copy(HERE / "fixtures" / "shop" / "main.py", root / "main.py")
+    text = (HERE / "fixtures" / fixture / "main.py").read_text(encoding="utf-8")
+    for name, value in (names or {}).items():
+        text = text.replace(name, value)
+    (root / "main.py").write_text(text, encoding="utf-8")
     (root / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
     config = tmp_path / "config"
     env = {key: value for key, value in os.environ.items() if not key.startswith("REPROIT_")}
@@ -156,8 +160,41 @@ def project(tmp_path: Path):
     env.update(REPROIT_REDACT_KEY=os.urandom(32).hex(), REPROIT_JOURNAL_KEY=os.urandom(32).hex())
     made = Project(root, env)
     made.cli("init", "--yes", "--dir", str(root))
-    yield made
+    return made
+
+
+def stop_apps(made: Project) -> None:
     for app in made.apps:
         if app.process.poll() is None:
             app.process.kill()
             app.process.wait(timeout=WAIT_S)
+
+
+@pytest.fixture
+def project(tmp_path: Path):
+    made = new_project(tmp_path)
+    yield made
+    stop_apps(made)
+
+
+@pytest.fixture
+def make_project(tmp_path: Path):
+    """Makes projects of other fixture apps: `make_project(fixture, names)`."""
+    made: list[Project] = []
+
+    def make(fixture: str, names: dict | None = None) -> Project:
+        base = tmp_path / f"project-{len(made)}"
+        base.mkdir()
+        made.append(new_project(base, fixture, names))
+        return made[-1]
+
+    yield make
+    for each in made:
+        stop_apps(each)
+
+
+@pytest.fixture(scope="session")
+def mongo_url():
+    """A MongoDB 7 replica set of one node (REPROIT_TEST_MONGODB_URL, or
+    Docker), for the PyMongo tests."""
+    yield from servers.mongodb()
