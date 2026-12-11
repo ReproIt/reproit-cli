@@ -161,12 +161,12 @@ impl Mongo {
         output(command.args(&self.shell[1..]), script, "mongosh")
     }
 
-    /// Waits until member `port` is the primary of its replica set, which the first check starts.
-    fn wait_ready(&mut self, port: u16) -> Result<(), CliError> {
+    /// Runs `then` once member `port` is the primary of its replica set (decision 350).
+    fn wait_ready(&mut self, port: u16, then: &str) -> Result<(), CliError> {
         let ready = format!(
             "try {{ rs.status(); }} catch (error) {{ rs.initiate({{ _id: \"rs\", members: \
-             [{{ _id: 0, host: \"127.0.0.1:{port}\" }}] }}); }}\n\
-             print(db.hello().isWritablePrimary ? \"ready\" : \"waiting\");\n"
+             [{{ _id: 0, host: \"127.0.0.1:{port}\" }}] }}); }}\nif (db.hello().isWritablePrimary)\
+             {{ {then}\nprint(\"ready\"); }} else print(\"waiting\");"
         );
         let started = Instant::now();
         while started.elapsed() <= READY_TIMEOUT {
@@ -208,8 +208,8 @@ fn first_ready(daemon: &Daemon, share: bool) -> Result<Mongo, CliError> {
     let mut ended = Vec::new();
     for image in reach::accepted(&daemon.endpoint, &IMAGES) {
         let mut mongo = container(daemon, image, reach::temp_dir()?, share)?;
-        // A shared server holds no database of an ended run.
-        match mongo.wait_ready(27017).and_then(|()| mongo.reset()) {
+        // A shared server holds no database of an ended run: the ready check resets it.
+        match mongo.wait_ready(27017, &RESET.replacen("SCHEMA", "\"[]\"", 1)) {
             Ok(()) if daemon.route == Route::Mount => return Ok(mongo),
             // A server that ended has no published port, so read it once ready.
             Ok(()) => {
@@ -337,7 +337,7 @@ fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
         url(&Local::Unix(socket)).into(),
     ];
     mongo.shell.extend(mongosh);
-    mongo.wait_ready(port).map(|()| mongo)
+    mongo.wait_ready(port, "").map(|()| mongo)
 }
 
 /// The URL of a server at `at`, also `MONGODB_URL` for `[seeded] migrate`.
