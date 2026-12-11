@@ -11,8 +11,8 @@ use reproit_engine::seed::{MYSQL_HELD, POSTGRES_HELD, Recorded};
 use reproit_record::{System, config};
 
 use super::super::reach::{self, Daemon};
-use super::super::stores::Stores;
-use super::super::{Servers, output};
+use super::super::stores::{RedisServer, Stores};
+use super::super::{Address, Servers, argv, output};
 use super::*;
 
 const REDIS: &str = "docker.io/library/redis:7-alpine";
@@ -38,7 +38,9 @@ fn shared(system: System) -> Servers {
     Servers::start(&none.0, sql_only(system), &none.1, true).unwrap()
 }
 
-/// Starts a Redis whose watcher stops it after `idle`, as a lease does.
+/// Starts a Redis whose watcher stops it after `idle`, as a lease does, and
+/// waits until it answers, as `Servers::start` does. Before, a test sent its
+/// first command before Redis listened and got "Connection refused".
 fn redis(daemon: &Daemon, idle: Duration) -> impl FnMut(&str, &Lease) -> Result<(), CliError> {
     let tool = daemon.tool;
     move |name, lease| {
@@ -46,7 +48,17 @@ fn redis(daemon: &Daemon, idle: Duration) -> impl FnMut(&str, &Lease) -> Result<
         run.args(["run", "-d", "--rm", "--name", name])
             .args(labels(lease));
         run.args(watched(&[REDIS, "redis-server"], idle));
-        output(&mut run, "", "run").map(drop)
+        output(&mut run, "", "run")?;
+        let mut servers = Servers::new()?;
+        let mut command = exec(tool, name);
+        command.push("redis-cli".to_owned());
+        // The wait reaches Redis only through `command`, in the container.
+        servers.redis = Some(RedisServer {
+            address: Address::Tcp(String::new()),
+            command: argv(&command),
+            lease: None,
+        });
+        servers.wait_ready()
     }
 }
 
