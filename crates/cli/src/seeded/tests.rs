@@ -6,6 +6,31 @@ use reproit_engine::matcher::Matcher;
 use super::*;
 use reproit_record::System;
 
+impl Servers {
+    /// `start_on` with the daemon that `images` allows, for the tests.
+    pub(crate) fn start(
+        seeded: &config::Seeded,
+        stores: Stores,
+        of: &Recorded,
+        images: bool,
+    ) -> Result<Servers, CliError> {
+        Servers::start_on(seeded, stores, of, &reach::container_tool(images))
+    }
+}
+
+impl mongodb::Mongo {
+    /// `start_on` with the daemon that `containers` allows, for the tests.
+    pub(crate) fn start(
+        capture: &Capture,
+        file: &config::Seeded,
+        machine: Option<OsString>,
+        containers: bool,
+    ) -> Result<mongodb::Mongo, CliError> {
+        let daemon = reach::container_tool(containers);
+        mongodb::Mongo::start_on(capture, file, machine, &daemon)
+    }
+}
+
 fn capture() -> Capture {
     let outcome = json!({"status": 200, "headers": [], "body": {"encoding": "empty"},
         "body_digest": "sha256:0", "error": null});

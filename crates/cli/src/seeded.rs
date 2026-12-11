@@ -73,9 +73,13 @@ pub fn check(
     // Seeded replay then starts again with that store too. Each restart adds
     // a store, so there are at most as many restarts as stores.
     loop {
-        let mut servers = Servers::start(&seeded, stores, &recorded, containers)?;
+        // One look at the daemon for all stores of the check (decision 355).
+        let any = stores.sql.is_some() || stores.redis || stores.mongodb;
+        let daemon = any.then(|| reach::container_tool(containers));
+        let daemon = daemon.unwrap_or_else(|| Err(String::new()));
+        let mut servers = Servers::start_on(&seeded, stores, &recorded, &daemon)?;
         if stores.mongodb {
-            let mongo = mongodb::Mongo::start(capture, &seeded, mongodb_bin.clone(), containers)?;
+            let mongo = mongodb::Mongo::start_on(capture, &seeded, mongodb_bin.clone(), &daemon)?;
             servers.mongodb = Some(mongo);
         }
         migrate(replay, &mut servers)?;
@@ -208,7 +212,9 @@ fn one_run(
         Some(_) => drop(servers.sql(None, &(gone + &create))?),
         None => {}
     }
-    if servers.redis.is_some() {
+    // The first run finds Redis empty: just started, or emptied by its ready
+    // check, and `[seeded] migrate` has no Redis (decision 355).
+    if servers.redis.is_some() && index > 0 {
         servers.redis("FLUSHALL\n")?;
     }
     if let Some(mongo) = servers.mongodb.as_ref().filter(|_| index > 0) {
@@ -242,7 +248,10 @@ fn one_run(
         _ if calls.overflow => Some(Divergence::text(OVERFLOW)),
         Some(Ok((schema, plan))) => {
             match (plan.incomplete(&schema, &calls.calls), &servers.mongodb) {
-                (None, Some(mongo)) => mongo.incomplete(&calls.calls, plan.rows())?,
+                (None, Some(mongo)) => {
+                    let unique = std::mem::take(&mut servers.probed.borrow_mut().unique);
+                    mongo.incomplete(&calls.calls, (plan.rows(), &unique))?
+                }
                 (found, _) => found,
             }
         }
@@ -488,24 +497,25 @@ struct Servers {
     share: bool,
     /// The SQL database that `[seeded] migrate` filled, which each run copies.
     template: Option<String>,
+    /// What the ready check of a leased server read for `clean`.
+    probed: std::cell::RefCell<shared::Probed>,
 }
 
 impl Servers {
-    /// The SQL server and Redis of `stores`: containers when `images` allows
-    /// them and Docker or Podman runs, else the `[seeded]` binaries. A
+    /// The SQL server and Redis of `stores`: containers on `daemon` when
+    /// containers are allowed and Docker or Podman runs, else the `[seeded]` binaries. A
     /// capture that used neither starts nothing here.
-    fn start(
+    fn start_on(
         seeded: &config::Seeded,
         stores: Stores,
         of: &Recorded,
-        images: bool,
+        daemon: &Result<reach::Daemon, String>,
     ) -> Result<Servers, CliError> {
         let mut servers = Servers::new()?;
         servers.share = true;
         if stores.sql.is_none() && !stores.redis {
             return Ok(servers);
         }
-        let daemon = reach::container_tool(images);
         servers.run(seeded, stores, of, daemon.as_ref().map_err(String::as_str))?;
         Ok(servers)
     }
@@ -520,6 +530,7 @@ impl Servers {
             dir: reach::temp_dir()?,
             share: false,
             template: None,
+            probed: std::cell::RefCell::default(),
         })
     }
 
@@ -604,19 +615,23 @@ impl Servers {
         if self.redis.is_some() {
             self.redis("PING\n").map_err(|e| failed("Redis", e))?;
         }
-        let mongo = self.mongodb.as_ref().map_or(Ok(()), mongodb::Mongo::alive);
-        mongo.map_err(|e| failed("MongoDB", e))
+        let mongo = self
+            .mongodb
+            .as_ref()
+            .map_or(Ok(String::new()), mongodb::Mongo::alive);
+        self.probed.borrow_mut().unique = mongo.map_err(|e| failed("MongoDB", e))?;
+        Ok(())
     }
 
     /// The names of the SQL server and Redis, of those that run, that are not ready yet.
     fn not_ready(&self) -> Vec<&'static str> {
         let mut waiting = Vec::new();
         if let Some(sql) = &self.sql
-            && !(sql.initialized() && self.sql(None, "SELECT 1;").is_ok())
+            && !(sql.initialized() && self.probe_sql().is_ok())
         {
             waiting.push(product(sql.system));
         }
-        if self.redis.is_some() && self.redis("PING\n").is_err() {
+        if self.redis.is_some() && self.probe_redis().is_err() {
             waiting.push("Redis");
         }
         waiting

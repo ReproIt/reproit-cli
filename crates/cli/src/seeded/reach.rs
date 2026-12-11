@@ -4,16 +4,17 @@
 //! machine shares neither, so each stream goes through `exec -i` of a relay
 //! in the store's container (`relay`).
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::net::{IpAddr, TcpStream, ToSocketAddrs as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reproit_engine::bridge::Store;
 use reproit_engine::serve::UnixStream;
+use sha2::{Digest as _, Sha256};
 
 use super::{Address, CliError, output, relay};
 
@@ -42,12 +43,31 @@ pub(super) enum Route {
     Exec,
 }
 
-/// The container tool, its endpoint, and the route to its servers.
+/// The container tool, its endpoint, the route to its servers, and the
+/// containers of this host when the check began.
 #[derive(Clone, Debug)]
 pub(super) struct Daemon {
     pub tool: &'static str,
     pub endpoint: String,
     pub route: Route,
+    listed: Vec<Listed>,
+    listed_at: Instant,
+}
+
+/// How long the `ps` of a check says that a server runs.
+const LISTED_FRESH: Duration = Duration::from_secs(5);
+
+/// One container of this host in the `ps` of the check: the one `ps` takes the
+/// place of `version`, `inspect`, and `port`, which cost about 290 ms each on
+/// Docker Desktop for Windows (decision 355).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Listed {
+    id: String,
+    state: String,
+    pid: String,
+    shared: String,
+    name: String,
+    ports: String,
 }
 
 impl Daemon {
@@ -85,11 +105,43 @@ impl Daemon {
                 store,
             }));
         }
+        let listed = self.listed.iter().find(|listed| listed.name == container);
+        if let Some(at) = listed.and_then(|listed| published(&listed.ports, port(store))) {
+            return Ok(Address::Tcp(at));
+        }
         let (mut query, port) = (Command::new(self.tool), format!("{}/tcp", port(store)));
         let text = output(query.args(["port", container, &port]), "", "port")?;
         let address = text.lines().next().unwrap_or_default().trim().to_owned();
         Ok(Address::Tcp(address))
     }
+
+    /// Whether the container `name` runs: from the `ps` of the check when it
+    /// ran then, else from `inspect`, because another run may have started it
+    /// since. A server is never started again while it runs. A `ps` older
+    /// than `LISTED_FRESH`, as after a wait for a slot, is not used: the
+    /// server may have stopped at its idle time since.
+    pub fn running(&self, name: &str) -> bool {
+        let fresh = self.listed_at.elapsed() < LISTED_FRESH;
+        let listed = self
+            .listed
+            .iter()
+            .filter(|_| fresh)
+            .find(|listed| listed.name == name);
+        if listed.is_some_and(|listed| listed.state == "running") {
+            return true;
+        }
+        let inspect = ["inspect", "--format", "{{.State.Running}}", name];
+        output(Command::new(self.tool).args(inspect), "", "inspect")
+            .is_ok_and(|state| state.trim() == "true")
+    }
+}
+
+/// The host port that `ports` (as `ps` shows them) publishes for `port`.
+fn published(ports: &str, port: u16) -> Option<String> {
+    let suffix = format!("->{port}/tcp");
+    let mut each = ports.split(", ");
+    let found = each.find_map(|one| one.trim().strip_suffix(suffix.as_str()));
+    found.filter(|at| !at.is_empty()).map(str::to_owned)
 }
 
 /// The port of the `store` server inside its container.
@@ -106,46 +158,89 @@ pub(super) fn port(store: Store) -> u16 {
 /// endpoint and route. Else the end of the error: what the first tool that
 /// is installed but does not answer said, as a stopped Docker Desktop.
 pub(super) fn container_tool(images: bool) -> Result<Daemon, String> {
+    sweep_folders();
     if !images {
-        sweep(None);
         return Err(String::new());
     }
-    // `version` asks the server, so a tool whose endpoint does not answer
-    // gives way to the next. Podman has no `.ServerVersion` in `info`.
-    let version = ["version", "--format", "{{.Server.Version}}"];
+    // `ps` asks the server, so a tool whose endpoint does not answer gives way
+    // to the next.
+    let host = host();
     let mut silent = String::new();
-    let mut runs = |tool: &&str| match Command::new(tool).args(version).output() {
-        Ok(out) if out.status.success() => true,
-        Err(error) if error.kind() == ErrorKind::NotFound => false,
-        ran => {
-            let out = ran.map(|out| String::from_utf8_lossy(&out.stderr).into_owned());
-            let said = out.unwrap_or_else(|error| error.to_string());
-            let line = said.lines().next().unwrap_or_default();
-            if silent.is_empty() {
-                silent = format!(". {tool} was found but did not answer: {line:.200}");
+    for tool in ["docker", "podman"] {
+        let listed_at = Instant::now();
+        let listed = match list(tool, host.as_deref()) {
+            Ok(listed) => listed,
+            Err(None) => continue,
+            Err(Some(line)) => {
+                if silent.is_empty() {
+                    silent = format!(". {tool} was found but did not answer: {line:.200}");
+                }
+                continue;
             }
-            false
+        };
+        if host.is_some() {
+            sweep(tool, &listed);
         }
-    };
-    let tool = ["docker", "podman"].into_iter().find(&mut runs);
-    sweep(tool);
-    tool.map(|tool| {
         let endpoint = endpoint(tool);
         let linux = cfg!(target_os = "linux");
-        let route = route(
-            &endpoint,
-            linux,
-            linux && !is_remote(&endpoint) && rootless(tool),
-        );
+        let rootless = linux && !is_remote(&endpoint) && rootless(tool);
+        let route = route(&endpoint, linux, rootless);
         let endpoint = Some(endpoint.trim().to_owned()).filter(|e| !e.is_empty());
         let endpoint = endpoint.unwrap_or_else(|| DEFAULT_ENDPOINT.to_owned());
-        Daemon {
+        return Ok(Daemon {
             tool,
             endpoint,
             route,
+            listed,
+            listed_at,
+        });
+    }
+    Err(silent)
+}
+
+/// The containers of this host, or of any host when its name is unknown.
+/// `Err(None)`: the tool is not installed. `Err(Some(line))`: what it said
+/// when its endpoint did not answer.
+fn list(tool: &str, host: Option<&str>) -> Result<Vec<Listed>, Option<String>> {
+    let filter = host.map_or(format!("label={HOST}"), |host| {
+        format!("label={HOST}={host}")
+    });
+    // Tabs between the fields: a label that a container lacks can show as `<no value>`.
+    let format = format!(
+        "{{{{.ID}}}}\t{{{{.State}}}}\t{{{{.Label \"{PID}\"}}}}\t{{{{.Label \"{}\"}}}}\t\
+         {{{{.Names}}}}\t{{{{.Ports}}}}",
+        super::shared::LABEL
+    );
+    let ps = ["ps", "-a", "--filter", &filter, "--format", &format];
+    let out = match Command::new(tool).args(ps).stdin(Stdio::null()).output() {
+        Ok(out) if out.status.success() => out,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Err(None),
+        ran => {
+            let out = ran.map(|out| String::from_utf8_lossy(&out.stderr).into_owned());
+            let said = out.unwrap_or_else(|error| error.to_string());
+            return Err(Some(said.lines().next().unwrap_or_default().to_owned()));
         }
+    };
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(parse_listed)
+        .collect())
+}
+
+/// One line of `list`, with tabs between the fields.
+fn parse_listed(line: &str) -> Option<Listed> {
+    let mut fields = line.splitn(6, '\t');
+    let mut next = || fields.next().map(str::to_owned);
+    let (id, state, pid, shared, name) = (next()?, next()?, next()?, next()?, next()?);
+    let ports = next().unwrap_or_default();
+    Some(Listed {
+        id,
+        state,
+        pid,
+        shared,
+        name,
+        ports,
     })
-    .ok_or(silent)
 }
 
 /// The endpoint of `tool` as it reads it: `DOCKER_HOST`, else the current
@@ -160,9 +255,53 @@ fn endpoint(tool: &str) -> String {
     };
     let set = std::env::var_os(variable).filter(|host| !host.is_empty());
     let set = set.map(|host| host.to_string_lossy().into_owned());
-    let context = || output(Command::new(tool).args(CONTEXT.split(' ')), "", tool).ok();
+    let context = || {
+        let file = context_files(std::env::var_os("DOCKER_CONTEXT"), docker_config());
+        file.or_else(|| output(Command::new(tool).args(CONTEXT.split(' ')), "", tool).ok())
+    };
     set.or_else(|| context().filter(|_| docker))
         .unwrap_or_default()
+}
+
+/// The folder of the Docker client's configuration, as `docker` finds it.
+fn docker_config() -> Option<PathBuf> {
+    let set = std::env::var_os("DOCKER_CONFIG").filter(|dir| !dir.is_empty());
+    set.map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".docker")))
+}
+
+/// The endpoint of the current Docker context, read from the files that
+/// `docker context inspect` reads, without a process: `DOCKER_CONTEXT`, else
+/// `currentContext` in `config.json`. Empty for the default context. `None`
+/// when a file is not as expected, so the CLI asks `docker` itself.
+fn context_files(set: Option<OsString>, config: Option<PathBuf>) -> Option<String> {
+    let config = config?;
+    let name = match set.filter(|name| !name.is_empty()) {
+        Some(name) => name.into_string().ok()?,
+        None => match std::fs::read(config.join("config.json")) {
+            Ok(text) => {
+                let json: serde_json::Value = serde_json::from_slice(&text).ok()?;
+                let current = json.get("currentContext").map(serde_json::Value::as_str);
+                current.unwrap_or(Some("")).map(str::to_owned)?
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+            Err(_) => return None,
+        },
+    };
+    if name.is_empty() || name == "default" {
+        return Some(String::new());
+    }
+    let folder = hex::encode(Sha256::digest(name.as_bytes()));
+    let meta = config
+        .join("contexts")
+        .join("meta")
+        .join(folder)
+        .join("meta.json");
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(meta).ok()?).ok()?;
+    let host = json
+        .pointer("/Endpoints/docker/Host")
+        .map(serde_json::Value::as_str);
+    host.unwrap_or(Some("")).map(str::to_owned)
 }
 
 /// The route to the servers of a daemon at `endpoint`.
@@ -179,12 +318,15 @@ fn route(endpoint: &str, linux: bool, rootless: bool) -> Route {
 /// A rootless daemon maps the CLI's user to root in the container, so a
 /// server that runs as the CLI's user (decision 295) cannot write the folder.
 fn rootless(tool: &str) -> bool {
-    let info = |format: &str| {
-        let mut info = Command::new(tool);
-        output(info.args(["info", "--format", format]), "", tool).unwrap_or_default()
+    // Podman names it in `.Host`, Docker in `.SecurityOptions`: one call each.
+    let format = if tool == "podman" {
+        "{{.Host.Security.Rootless}}"
+    } else {
+        "{{.SecurityOptions}}"
     };
-    info("{{.Host.Security.Rootless}}").trim() == "true"
-        || info("{{.SecurityOptions}}").contains("rootless")
+    let mut info = Command::new(tool);
+    let said = output(info.args(["info", "--format", format]), "", tool).unwrap_or_default();
+    said.trim() == "true" || said.contains("rootless")
 }
 
 /// The `run` arguments that mark a seeded container as this CLI's (decision 295).
@@ -255,7 +397,7 @@ pub(super) fn temp_dir() -> Result<tempfile::TempDir, CliError> {
 /// cannot be checked, stays. The host label keeps the containers of other
 /// machines on a shared daemon. A shared server has no PID (decision 349):
 /// it goes only once it stopped, as after its idle time.
-fn sweep(tool: Option<&str>) {
+fn sweep_folders() {
     let temp = std::env::temp_dir();
     for folder in std::fs::read_dir(temp).into_iter().flatten().flatten() {
         let name = folder.file_name().to_string_lossy().into_owned();
@@ -264,29 +406,23 @@ fn sweep(tool: Option<&str>) {
             let _ = std::fs::remove_dir_all(folder.path());
         }
     }
-    let (Some(tool), Some(host)) = (tool, host()) else {
-        return;
-    };
-    let filter = format!("label={HOST}={host}");
-    let format = format!(
-        "{{{{.ID}}}} {{{{.State}}}} {{{{.Label \"{PID}\"}}}} {{{{.Label \"{}\"}}}}",
-        super::shared::LABEL
-    );
-    let mut list = Command::new(tool);
-    list.args(["ps", "-a", "--filter", &filter, "--format", &format]);
-    for line in output(&mut list, "", tool).unwrap_or_default().lines() {
-        let mut fields = line.split(' ');
-        let (id, state, pid) = (
-            fields.next(),
-            fields.next(),
-            fields.next().unwrap_or_default(),
-        );
-        let stopped = matches!(pid, "" | "<no value>") && matches!(state, Some("exited" | "dead"));
+}
+
+/// Removes the `listed` containers of this host whose CLI has ended, and the
+/// stopped shared servers that no run leases or starts.
+fn sweep(tool: &str, listed: &[Listed]) {
+    for one in listed {
+        let pid = one.pid.as_str();
+        let stopped =
+            matches!(pid, "" | "<no value>") && matches!(one.state.as_str(), "exited" | "dead");
         // A stopped shared server, only while no run leases or starts it.
-        let shared = fields.next().filter(|_| stopped);
-        let idle = shared.and_then(super::shared::idle);
-        if let Some(id) = id.filter(|_| idle.is_some() || ended(pid)) {
-            let _ = output(Command::new(tool).args(["rm", "-f", "-v", id]), "", tool);
+        let idle = stopped.then(|| super::shared::idle(&one.shared)).flatten();
+        if idle.is_some() || ended(pid) {
+            let _ = output(
+                Command::new(tool).args(["rm", "-f", "-v", &one.id]),
+                "",
+                tool,
+            );
         }
     }
 }
@@ -533,5 +669,61 @@ mod tests {
             );
             assert!(error.contains(&named), "{error}");
         }
+    }
+
+    /// A `ps` line gives the container's fields, with the ports last, and
+    /// the published port of a store comes from them (decision 355).
+    #[test]
+    fn a_listed_container_gives_its_state_and_published_port() {
+        let line = "3f2a\trunning\t<no value>\t9c1e\treproit-seeded-9c1e-0\t\
+                    127.0.0.1:55001->5432/tcp, 127.0.0.1:55002->6379/tcp";
+        let listed = parse_listed(line).unwrap();
+        assert_eq!(listed.name, "reproit-seeded-9c1e-0");
+        assert_eq!(listed.state, "running");
+        assert_eq!(
+            published(&listed.ports, 5432).as_deref(),
+            Some("127.0.0.1:55001")
+        );
+        assert_eq!(
+            published(&listed.ports, 6379).as_deref(),
+            Some("127.0.0.1:55002")
+        );
+        assert_eq!(published(&listed.ports, 3306), None);
+        let stopped = parse_listed("3f2a\texited\t41\t\treproit-seeded-p41-postgres\t").unwrap();
+        assert_eq!((stopped.ports.as_str(), stopped.pid.as_str()), ("", "41"));
+        assert_eq!(parse_listed("3f2a\trunning"), None);
+    }
+
+    /// The endpoint of the current context comes from the files that
+    /// `docker context inspect` reads, and a file that is not as expected
+    /// leaves it to `docker` (decision 355).
+    #[test]
+    fn the_context_endpoint_is_read_from_the_docker_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Some(dir.path().to_owned());
+        // No config.json: the default context.
+        assert_eq!(context_files(None, config.clone()).as_deref(), Some(""));
+        std::fs::write(dir.path().join("config.json"), r#"{"auths": {}}"#).unwrap();
+        assert_eq!(context_files(None, config.clone()).as_deref(), Some(""));
+        let named = r#"{"currentContext": "desktop-linux"}"#;
+        std::fs::write(dir.path().join("config.json"), named).unwrap();
+        // The meta folder of the context is not there: ask docker.
+        assert_eq!(context_files(None, config.clone()), None);
+        let folder = hex::encode(Sha256::digest(b"desktop-linux"));
+        let meta = dir.path().join("contexts/meta").join(folder);
+        std::fs::create_dir_all(&meta).unwrap();
+        let host = r#"{"Name": "desktop-linux", "Endpoints": {"docker":
+            {"Host": "npipe:////./pipe/dockerDesktopLinuxEngine"}}}"#;
+        std::fs::write(meta.join("meta.json"), host).unwrap();
+        let read = context_files(None, config.clone());
+        assert_eq!(
+            read.as_deref(),
+            Some("npipe:////./pipe/dockerDesktopLinuxEngine")
+        );
+        // DOCKER_CONTEXT wins over config.json.
+        let default = context_files(Some("default".into()), config.clone());
+        assert_eq!(default.as_deref(), Some(""));
+        std::fs::write(dir.path().join("config.json"), "{not json").unwrap();
+        assert_eq!(context_files(None, config), None);
     }
 }
