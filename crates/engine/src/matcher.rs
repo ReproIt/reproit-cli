@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use reproit_record::{Body, Call, Capture, Effect, EffectKind, Operation, OperationId};
+use reproit_record::{Body, Call, Capture, Effect, EffectKind, Operation, OperationId, Os};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -32,6 +32,8 @@ pub struct Matcher {
     past_cut: Vec<(OperationId, String)>,
     /// A crashed or cancelled target: at its cut it reached the crash.
     failed: Option<OperationId>,
+    /// The system that recorded the capture, and the system of this replay (351).
+    systems: (Option<Os>, Option<Os>),
 }
 
 struct Slot {
@@ -93,6 +95,7 @@ impl Matcher {
             masker: crate::compare::masker(capture),
             cut,
             failed,
+            systems: (capture.os, Os::HOST),
             ..Matcher::default()
         }
     }
@@ -197,10 +200,15 @@ impl Matcher {
             }
             // The environment belongs to the process: a read that its operation did
             // not record takes the value that the capture recorded for the name
-            // elsewhere, when all agree (decision 251). Another variable is no help.
+            // elsewhere, when all agree (decision 251). Another variable is no help,
+            // except the name of the same fact on the recorded system (351).
             None if kind == EffectKind::Env => {
-                let all = self.operations.values().flatten();
-                let mut reads = all.filter(|s| s.effect.kind() == kind && s.effect.call_key == key);
+                let env = self.operations.values().flatten();
+                let env = env.filter(|s| s.effect.kind() == kind);
+                let recorded = |key: &String| env.clone().any(|s| s.effect.call_key == *key);
+                let mut names = std::iter::once(key.clone()).chain(same_fact(call, self.systems));
+                let key = names.find(recorded).unwrap_or(key);
+                let mut reads = env.filter(|s| s.effect.call_key == key);
                 let first = reads.next().map(|s| s.effect.result());
                 let agree = first.filter(|f| reads.all(|s| s.effect.result() == *f));
                 let value = agree.map(|v| (u32::MAX, v.clone()));
@@ -259,6 +267,33 @@ fn reach(crash: Option<&mut CrashTarget>, past: bool, call: &Call) -> String {
         reached.get_or_insert_with(|| call.summary());
     }
     call.summary()
+}
+
+/// Env names that hold one fact under another name on each system: `(Unix, Windows)`.
+/// `pg` reads `USER` on Unix and `USERNAME` on Windows when it loads (decision 351).
+const SAME_FACT: [(&str, &str); 4] = [
+    ("USER", "USERNAME"),
+    ("HOME", "USERPROFILE"),
+    ("TMPDIR", "TEMP"),
+    ("TMPDIR", "TMP"),
+];
+
+/// The call keys of the names that hold the fact of the env read `call` in a capture of
+/// the other system: none when both systems use one name, or when either is unknown.
+fn same_fact(call: &Call, systems: (Option<Os>, Option<Os>)) -> Vec<String> {
+    let windows = |os: Option<Os>| os.map(|os| os == Os::Windows);
+    let (recorded, here) = (windows(systems.0), windows(systems.1));
+    let (Call::Env { name }, Some(here)) = (call, here.filter(|h| recorded == Some(!h))) else {
+        return Vec::new();
+    };
+    let names = SAME_FACT.iter().filter_map(|&(unix, windows)| match here {
+        true if name == windows => Some(unix),
+        false if name == unix => Some(windows),
+        _ => None,
+    });
+    names
+        .map(|name| Call::Env { name: name.into() }.key())
+        .collect()
 }
 
 /// The `draw`-th new startup draw: the same bytes in each replay of one
