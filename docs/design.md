@@ -20,6 +20,41 @@ The loop:
 3. `reproit keep <id>` saves the replay as a check in git.
    `reproit check` runs every kept check in CI.
 
+### Mission
+
+Make every software bug reproducible, and give proof for every fix and
+every reported issue (decision 361). Web servers are the first target, not
+the scope. The six commands stay the same as the target grows.
+
+### General model
+
+This is the design direction. Only the web server part is built (see
+"Scope").
+
+A capsule is code, plus the ordered stream of every input that the code
+received at its boundary, plus the expected outcome.
+
+- **Entry events.** An entry event can be of any kind: an HTTP request, a
+  queue message, a scheduled tick, argv and stdin, terminal keystrokes, GUI
+  and touch events (taps, clicks, keys, scrolls, resizes), and sensor
+  readings. Each event has its time.
+- **Outside answers.** Below the entry events, every outside answer is
+  recorded and served back, as today: network, database, files, clock, and
+  randomness.
+- **A web request** is a stream of one entry event. Today's captures read as
+  that stream, with no change to the captures (see "Record format").
+- **Failure and proof.** A capsule proves a failure or a fix with crashes,
+  errors, error logs, the expected value or status, and effects. For a user
+  interface it also uses the UI state, as the accessibility tree or the
+  view state. It never compares pixels.
+- **Files.** The capsule holds the input files that the program read,
+  masked. Replay puts them in a temporary folder inside the sandbox.
+- **Known hard parts:**
+  - A thread race gives `diverged`, as in Rust today.
+  - Rendering and GPU output are compared as state, not as pixels.
+  - Each platform needs its own hooks: a browser, a desktop toolkit, and
+    each mobile system.
+
 ## Scope
 
 | SDK | Servers | Hooked dependencies |
@@ -32,9 +67,14 @@ versions. The README table is made from it.
 
 The engine and the CLI are Rust. Replay runs on macOS, Linux, and Windows.
 
+Not built yet (see "General model", decision 361):
+
+- Browser frontends. Today a frontend only sends a request ID header.
+- Desktop apps.
+- Mobile apps.
+
 Out of scope:
 
-- Browser frontends. A frontend only sends a request ID header.
 - WebSockets and server-sent events. Their captures are `unsupported`.
 - Native addons and worker threads in Node.js.
 - Thread races in Rust. A mismatch is reported as `diverged`.
@@ -503,6 +543,15 @@ the user to upgrade the CLI, also when it has fields that the reader does
 not know. A capture with no `format`, or with a value that is not a whole
 number from 1 up, is invalid. A format change that old readers cannot read
 gets the next number (decision 223).
+
+The general model (see "Product") reads a capture as a stream of entry
+events. Format 2 has one entry event, `target.input`, so a format 2 capture
+is a stream of one event. A capture with more than one entry event needs a
+new field, and that is a change that old readers cannot read, so it gets
+format 3. A format 3 build must read a format 2 capture as a stream of one
+event, with no step by the user. This is the one exception to "a build reads
+no other format", and the change that adds format 3 also adds a test of it
+(decision 361).
 
 ## Capture
 
@@ -2611,6 +2660,12 @@ Hosted storage is the default, as in Sentry (decision 346).
   ("Hosted storage contract"). The service is built in the private Cloud
   repository.
 
+Mission (decision 361): make every software bug reproducible, and give
+proof for every fix and every reported issue. The general capsule model in
+"Product" carries it past web servers. Each new kind of target (queue
+workers, CLIs, frontends, desktop and mobile apps) uses the same captures,
+kept checks, and storage.
+
 Long-term direction: Repro It is a verification company. It uses production
 behavior as evidence that a change is safe. The scope of a change grows in
 this order: bug fixes, feature changes, rewrites, dependency replacements,
@@ -2628,6 +2683,49 @@ users. Two rules keep that path open now:
 Migration proof needs many success captures. The current success budget is
 small on purpose, for privacy and cost. A migration product needs its own
 collection mode that the customer turns on.
+
+
+### Proof for review comments
+
+This is a direction (decision 362). It is not built. It comes after the
+Python SDK.
+
+Every finding that a review tool makes (Claude review, Greptile,
+CodeRabbit) comes with a capsule that proves it. The capsule runs on the
+base build and on the build of the pull request, and the output shows the
+difference.
+
+1. **Authored capsules.** An agent writes a capsule from nothing: the
+   request, the starting store state (rows, documents, keys), the answers
+   for outside calls, the env values, the clock and random seeds, and an
+   expectation.
+   - It replays in seeded replay.
+   - Each call that has no answer stops with `diverged` and prints its
+     `--answer` command, so the agent completes the capsule step by step.
+   - It is labeled authored. It is never shown as a production failure.
+   - The agent makes and runs it through `reproit mcp`. It is not a
+     seventh command.
+2. **Expectations by finding type:**
+   - **Bug:** the expected status or value.
+   - **Security:** an assertion on the response (the status, and data that
+     must not appear) and on the effects (calls that the app must not
+     make, such as one to an internal address, or SQL that must not run).
+   - **Performance:** counts first (database queries, outbound calls,
+     response bytes, peak memory). Then CPU time, as the median of repeated
+     replays with its spread.
+3. **Result.** Base and head side by side, with the difference, for
+   example "queries 2 -> 201", "status 401 -> 200", or "CPU 4.1 ms ->
+   38 ms, spread 0.3 ms". A capsule that confirms a finding can be kept as a
+   check. A capsule that does not confirm a finding disproves it.
+4. **Limits in the output.** The output states them each time:
+   - One request cannot show a concurrency problem, such as contention or
+     pool exhaustion.
+   - Replay timing is approximate.
+5. **Pull request replay of real captures** comes later, after the hosted
+   sink.
+
+Order: after the Python SDK. Authored capsules come first, because they
+need no hosted storage.
 
 ## Code layout
 
