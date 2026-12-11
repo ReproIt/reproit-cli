@@ -758,8 +758,15 @@ only the calls of one request in order. Overlapping requests that share
 state can diverge. The design states this limit before their adapters.
 
 **Platform wheels.** One abi3 wheel for each of Linux x86_64 and arm64
-(manylinux), macOS arm64, and Windows x86_64, built with `uvx maturin
-build --release`. Trials install them from a local registry.
+(manylinux2014), macOS arm64, and Windows x86_64.
+`sdk-py/scripts/wheels.sh` builds them with maturin (decision 414). zig
+links both Linux wheels against glibc 2.17 on one arm64 host. A wheel has
+the build version of the npm packages and the crates in the form of
+PEP 440: `0.1.0-dev.N` becomes `0.1.0.devN`. `examples/registry/pypi.sh`
+runs a local registry (pypiserver), and `registry.sh publish` with a third
+URL puts the wheels there in the same run as the npm packages and the
+crates. An app installs the SDK with `uv pip install --index-url
+URL/simple/ reproit-sdk==0.1.0.devN`.
 
 ### Driver adapters
 
@@ -2787,9 +2794,9 @@ The printed `reproit <id>` and `keep` commands quote for a POSIX shell.
   `REPROIT_MODE=off` still runs the app.
 - Every publish has a new version, `0.1.0-dev.<UTC YYYYMMDDHHMMSS>`, chosen
   once per build. A version is never published twice: `registry.sh publish`
-  stops before any upload when one of the npm or cargo versions exists. `reproit
-  --version` prints `reproit <version> (build <commit>)`. npm and cargo give
-  the same build.
+  stops before any upload when one of the npm, cargo, or Python versions
+  exists. `reproit --version` prints `reproit <version> (build <commit>)`.
+  npm, cargo, and the Python registry give the same build.
 - A Node.js image runs `npm ci` from the lockfile, with the host
   `node_modules` out of the build context. The README gives the Dockerfile,
   which builds from empty caches on Linux x64 and arm64 (decision 224).
