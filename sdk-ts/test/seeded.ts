@@ -18,7 +18,7 @@ import { localConfig, localSink, readCapture, readJournal } from "./keys.ts";
 import { testsInParts } from "./part.ts";
 import { appPort } from "./port.ts";
 import { type DirScope, killApp, projectWithApp, tempDir } from "./project.ts";
-import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
+import { hasDocker, pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
 import { shellQuoted, shellWords } from "./shell.ts";
 
 // The parts run at the same time (part.ts). Each pattern holds about as much time as
@@ -257,20 +257,21 @@ let stored: Capture[] = [];
 
 /** Skips `t` and returns true when the app cannot use these servers as its
  * seeded servers. The SDK connects to a seeded Postgres as `reproit` with no
- * password, and to logical database 0 of a seeded Redis with no password. */
+ * password, and to logical database 0 of a seeded Redis with no password, as
+ * the test containers take it. A shared server needs a password. */
 function notSeedable(t: TestContext): boolean {
-  if (!pg || !redis) return false;
-  const postgres = new URL(pg.url);
-  const cache = new URL(redis.url);
-  if (postgres.username === "reproit" && !postgres.password && !cache.password && redis.scope === "0") return false;
+  if (!pg || !redis || (!pg.shared && !redis.shared)) return false;
   t.skip("the SDK reaches a seeded server as Postgres user reproit and Redis database 0 with no password, which these servers do not give");
   return true;
 }
 
 before(async () => {
   if (SKIP) return;
-  pg = await startServer("postgres");
-  redis = await startServer("redis");
+  // Containers where Docker runs, so the seeded tests run also when the
+  // shared servers are set.
+  const container = hasDocker();
+  pg = await startServer("postgres", { container });
+  redis = await startServer("redis", { container });
   databaseUrl = pg.url;
   redisUrl = redis.url;
   storeDir = appDir("store", "file");

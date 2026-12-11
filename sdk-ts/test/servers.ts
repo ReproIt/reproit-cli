@@ -32,8 +32,10 @@ const DOCKER_ADDRESS = process.env.REPROIT_TEST_DOCKER_ADDRESS ?? "127.0.0.1";
 const IMAGES: Record<Kind, { image: string; port: number; env: string[]; admin: (port: number) => string }> = {
   postgres: {
     image: "postgres:17-alpine", port: 5432,
-    // A password, as a real DATABASE_URL has, which the capture masks (decision 350).
-    env: ["POSTGRES_USER=reproit", "POSTGRES_DB=reproit", "POSTGRES_PASSWORD=reproit-test"],
+    // The URL has a password, as a real DATABASE_URL has, so the capture
+    // masks it (decision 350). Trust, so seeded replay also reaches the
+    // server with no password, as the CLI's seeded server.
+    env: ["POSTGRES_USER=reproit", "POSTGRES_DB=reproit", "POSTGRES_HOST_AUTH_METHOD=trust"],
     admin: (port) => `postgres://reproit:reproit-test@${DOCKER_ADDRESS}:${port}/reproit`,
   },
   mysql: { image: "mysql:8", port: 3306, env: ["MYSQL_ALLOW_EMPTY_PASSWORD=yes"], admin: (port) => `mysql://root@${DOCKER_ADDRESS}:${port}/` },
@@ -52,7 +54,7 @@ const REDIS_CLAIM = "reproit-test:claim";
 
 let docker: boolean | undefined;
 
-function hasDocker(): boolean {
+export function hasDocker(): boolean {
   docker ??= spawnSync("docker", ["info"], { stdio: "ignore", timeout: 30_000 }).status === 0;
   return docker;
 }
@@ -236,8 +238,8 @@ function startContainer(kind: Kind, name: string): string {
 }
 
 /** The server of `kind` for this test file, with a new scope on it. */
-export async function startServer(kind: Kind): Promise<TestServer> {
-  const given = process.env[URL_ENV[kind]];
+export async function startServer(kind: Kind, { container = false } = {}): Promise<TestServer> {
+  const given = container ? undefined : process.env[URL_ENV[kind]];
   const container = given ? undefined : `reproit-test-${kind}-${unique()}`;
   const removeContainer = (): void => {
     if (container) spawnSync("docker", ["rm", "-f", "-v", container], { stdio: "ignore", timeout: DOCKER_MS });
