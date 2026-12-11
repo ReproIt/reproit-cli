@@ -2,8 +2,8 @@
 // whether this process makes captures now. Each state runs the fixture app
 // and reads its `/health` route. Needs `npm run build:native`.
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -166,9 +166,22 @@ function files(dir: string, prefix = ""): number {
 const failures = (captures: string): number => files(captures, "f-");
 
 /** The disk fills for the spool: a regular file stands where it should be. */
+/** Makes the spool folder refuse new files, as a full disk does. A file in
+ * its place raced with the app, which makes the folder again by design
+ * between the removal and the write (decision 350). The folder stays, and
+ * only the right to add a file to it is taken away. */
 function fill(spool: string): void {
-  rmSync(spool, { recursive: true, force: true });
-  writeFileSync(spool, "");
+  mkdirSync(spool, { recursive: true });
+  if (process.platform !== "win32") return chmodSync(spool, 0o500);
+  const denied = spawnSync("icacls", [spool, "/deny", `${process.env.USERNAME}:(WD,AD)`], { encoding: "utf8" });
+  assert.equal(denied.status, 0, denied.stdout + denied.stderr);
+}
+
+/** Gives the spool folder back its space. */
+function unfill(spool: string): void {
+  if (process.platform !== "win32") return chmodSync(spool, 0o700);
+  const removed = spawnSync("icacls", [spool, "/remove:d", `${process.env.USERNAME}`], { encoding: "utf8" });
+  assert.equal(removed.status, 0, removed.stdout + removed.stderr);
 }
 
 /** A failure with its own status, so the failure sampler takes each one. */
@@ -202,7 +215,7 @@ void test("a full disk stops only the spool", async () => {
     await new Promise((resolve) => setTimeout(resolve, 4_000));
     assert.equal(app.logged("the spool cannot take captures"), 1);
     // Space returns: the spool keeps a failure until the sink returns.
-    rmSync(spool);
+    unfill(spool);
     await until(app.port, true);
     await fail(app.port, 503);
     await waitFor("the spooled failure", () => files(spool) > 0);
@@ -224,5 +237,7 @@ void test("a full disk stops only the spool", async () => {
     await until(app.port, true);
   } finally {
     await killApp(app.child);
+    // The project folder is removed after the test, which needs the right back.
+    unfill(spool);
   }
 });
