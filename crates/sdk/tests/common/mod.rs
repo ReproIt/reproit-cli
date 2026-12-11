@@ -1,4 +1,4 @@
-//! Port helpers for the tests that run the test binary as the app.
+//! Port and process helpers for the tests that run the test binary as the app.
 //!
 //! A port that the test picks and frees can be taken by another process
 //! before the app binds it. Then the app cannot listen, or the test talks to
@@ -15,6 +15,18 @@ use std::time::{Duration, Instant};
 
 /// The file in the working directory of the app that names its port.
 pub const PORT_FILE: &str = "port";
+
+/// A child process that is killed and waited for when the test ends, also on
+/// a panic. A child left running keeps the test's output pipes open, so the
+/// test runner waits for it.
+pub struct Killed(pub Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 /// How long the test waits for the app to listen.
 const LISTEN_LIMIT: Duration = Duration::from_secs(30);

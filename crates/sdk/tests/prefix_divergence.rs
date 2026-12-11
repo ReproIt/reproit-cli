@@ -16,7 +16,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path as Segment, State};
@@ -28,6 +28,8 @@ use reproit_record::{Capture, Label, decode_capture};
 use serde_json::{Value, json};
 
 mod common;
+
+use common::Killed;
 
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
@@ -173,16 +175,6 @@ fn run(command: &mut Command) -> (bool, String) {
     };
     let text = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
     (status.success(), format!("{}{}", text(&out), text(&err)))
-}
-
-/// A child process, killed by its PID when the test ends.
-struct Killed(Child);
-
-impl Drop for Killed {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 /// A MySQL 8 container, removed when the test ends.
