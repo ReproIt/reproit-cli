@@ -514,7 +514,7 @@ fn transactions_record_replay_and_fix() {
     let pg_env = [
         "POSTGRES_USER=reproit",
         "POSTGRES_DB=app",
-        "POSTGRES_HOST_AUTH_METHOD=trust",
+        "POSTGRES_PASSWORD=transactions-pw",
     ];
     let pg_probe = [
         "pg_isready",
@@ -531,7 +531,7 @@ fn transactions_record_replay_and_fix() {
     let mysql = Container::start("my", "3306/tcp", &my_env, "mysql:8", &my_probe);
     let urls = [
         format!(
-            "postgres://reproit@{}:{}/app",
+            "postgres://reproit:transactions-pw@{}:{}/app",
             common::docker::address(),
             postgres.port
         ),

@@ -32,8 +32,9 @@ const DOCKER_ADDRESS = process.env.REPROIT_TEST_DOCKER_ADDRESS ?? "127.0.0.1";
 const IMAGES: Record<Kind, { image: string; port: number; env: string[]; admin: (port: number) => string }> = {
   postgres: {
     image: "postgres:17-alpine", port: 5432,
-    env: ["POSTGRES_USER=reproit", "POSTGRES_DB=reproit", "POSTGRES_HOST_AUTH_METHOD=trust"],
-    admin: (port) => `postgres://reproit@${DOCKER_ADDRESS}:${port}/reproit`,
+    // A password, as a real DATABASE_URL has, which the capture masks (decision 350).
+    env: ["POSTGRES_USER=reproit", "POSTGRES_DB=reproit", "POSTGRES_PASSWORD=reproit-test"],
+    admin: (port) => `postgres://reproit:reproit-test@${DOCKER_ADDRESS}:${port}/reproit`,
   },
   mysql: { image: "mysql:8", port: 3306, env: ["MYSQL_ALLOW_EMPTY_PASSWORD=yes"], admin: (port) => `mysql://root@${DOCKER_ADDRESS}:${port}/` },
   mongodb: { image: "mongo:7", port: 27017, env: [], admin: (port) => `mongodb://${DOCKER_ADDRESS}:${port}` },

@@ -19,6 +19,11 @@ pub(super) const MASK_PREFIX: &str = "redacted-";
 /// The domain of an email mask. `.invalid` is reserved, so no person has it.
 pub(super) const MASK_DOMAIN: &str = "@redacted.invalid";
 pub(super) const MASK_HEX_CHARS: usize = 32;
+// The fake parts of a URL mask (`url_mask`).
+const USER_AND_PASSWORD: &str = "redacted:redacted@";
+const USER: &str = "redacted@";
+const PORT: &str = ":1";
+const PATH: &str = "/redacted";
 /// The start of the salt of a hash mask, which tells it from a real hash.
 const HASH_MARK: &str = "redacted";
 
@@ -29,7 +34,14 @@ pub fn is_masked(text: &str) -> bool {
 /// The hex digest inside a mask. A password hash mask has none.
 pub fn mask_hex(text: &str) -> Option<&str> {
     let body = match text.split_once("://") {
-        Some((scheme, rest)) if !scheme.is_empty() => rest.strip_suffix(".invalid").unwrap_or(""),
+        Some((scheme, rest)) if !scheme.is_empty() => {
+            let rest = (rest.strip_prefix(USER_AND_PASSWORD))
+                .or_else(|| rest.strip_prefix(USER))
+                .unwrap_or(rest);
+            let rest = rest.strip_suffix(PATH).unwrap_or(rest);
+            let rest = rest.strip_suffix(PORT).unwrap_or(rest);
+            rest.strip_suffix(".invalid").unwrap_or("")
+        }
         _ => text.strip_suffix(MASK_DOMAIN).unwrap_or(text),
     };
     body.strip_prefix(MASK_PREFIX)
@@ -150,11 +162,28 @@ impl Redactor {
         }
         let name = format!("{MASK_PREFIX}{}", hex::encode(&mac[..MASK_HEX_CHARS / 2]));
         match scheme {
-            Some(scheme) => format!("{scheme}://{name}.invalid"),
+            Some(scheme) => url_mask(scheme, secret, &name)
+                .unwrap_or_else(|| format!("{scheme}://{name}.invalid")),
             None if email => format!("{name}{MASK_DOMAIN}"),
             None => name,
         }
     }
+}
+
+/// A URL mask keeps the parts that a driver branches on, with fake values: pg reads `PGUSER` for
+/// a URL with no user (decision 350). The host is the mask name, so no real part stays. None when
+/// the text does not parse as a URL.
+fn url_mask(scheme: &str, secret: &str, name: &str) -> Option<String> {
+    let url = url::Url::parse(secret).ok()?;
+    let user = match url.password() {
+        Some(_) => USER_AND_PASSWORD,
+        None if !url.username().is_empty() => USER,
+        None => "",
+    };
+    let port = if url.port().is_some() { PORT } else { "" };
+    let path = url.path().trim_start_matches('/').is_empty() && url.query().is_none();
+    let path = if path { "" } else { PATH };
+    Some(format!("{scheme}://{user}{name}.invalid{port}{path}"))
 }
 
 /// The hash-shaped mask of a bcrypt or argon2 string, from its HMAC `mac`. An app parses a stored
@@ -284,7 +313,7 @@ mod tests {
         let email = redactor.mask("alice@example.com");
         assert!(email.ends_with("@redacted.invalid") && is_masked(&email));
         let url = redactor.mask("postgres://u:p@db/todo");
-        assert!(url.starts_with("postgres://redacted-") && is_masked(&url));
+        assert!(url.starts_with("postgres://redacted:redacted@redacted-") && is_masked(&url));
         let token = redactor.mask("eyJhbGciOi.payload.sig");
         assert!(token.starts_with("redacted-") && is_masked(&token));
         assert_eq!(redactor.mask(&token), token);

@@ -772,6 +772,71 @@ fn a_card_expiry_in_a_form_or_sql_is_masked_next_to_a_card() {
     assert_eq!(params[1], json!(1_735_689_600));
 }
 
+/// Regression (decision 350): a secret URL was masked as a whole, with no
+/// user, so pg read `PGUSER` in replay that it did not read in record. The
+/// mask keeps the user, password, port, and path as fake parts, and holds no
+/// real part of the URL. A secret `DATABASE_URL` gets this mask.
+#[test]
+fn a_secret_url_keeps_its_shape_with_fake_parts() {
+    let real = [
+        "shop",
+        "hunter22",
+        "db.internal",
+        "5432",
+        "orders",
+        "sslmode",
+    ];
+    for (url, shape) in [
+        (
+            "postgres://shop:hunter22@db.internal:5432/orders?sslmode=require",
+            "postgres://redacted:redacted@{}.invalid:1/redacted",
+        ),
+        (
+            "mysql://shop:hunter22@db.internal/orders",
+            "mysql://redacted:redacted@{}.invalid/redacted",
+        ),
+        (
+            "redis://:hunter22@db.internal:5432",
+            "redis://redacted:redacted@{}.invalid:1",
+        ),
+        (
+            "mongodb://shop@db.internal/?authSource=orders",
+            "mongodb://redacted@{}.invalid/redacted",
+        ),
+        (
+            "https://db.internal/orders?token=hunter22",
+            "https://{}.invalid/redacted",
+        ),
+    ] {
+        let got = redactor().mask(url);
+        let hex = mask_hex(&got).unwrap_or_else(|| panic!("{got} is not a mask"));
+        assert_eq!(
+            got,
+            shape.replace("{}", &format!("redacted-{hex}")),
+            "{url}"
+        );
+        assert_eq!(redactor().mask(&got), got, "{got} is masked once");
+        for part in real {
+            assert!(!got.contains(part), "{got} holds {part} of {url}");
+        }
+    }
+    let env = Call::Env {
+        name: "DATABASE_URL".into(),
+    };
+    let url = "postgres://shop:hunter22@db.internal:5432/orders";
+    let effect = effect(0, env, json!({"ok": {"value": url}}));
+    let capture = capture_with(
+        http_input("GET", "/x", Value::Null),
+        vec![effect],
+        Value::Null,
+    );
+    let redacted = redactor().redact(capture);
+    let got = &redacted.target.effects[0].result()["ok"]["value"];
+    assert_eq!(got.as_str(), Some(redactor().mask(url).as_str()));
+    // Not a URL: the whole mask, as before.
+    assert!(mask_hex(&redactor().mask("host=db password=hunter22")).is_some());
+}
+
 /// Regression (trial 16): every environment value was masked, so a price
 /// computed from `TAX_RATE` replayed as `NaN`. Only secret names and values
 /// with a secret shape are masked now.

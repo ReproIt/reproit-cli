@@ -408,7 +408,12 @@ mod tests {
         ] {
             let mask = redactor.mask(value);
             assert!(is_masked(&mask), "{mask}");
-            let hex = mask.split("redacted").nth(1).unwrap();
+            // The part with the hex: a URL mask also has the fake `redacted` user.
+            let hex = mask
+                .split("redacted")
+                .skip(1)
+                .find(|part| part.len() > 24)
+                .unwrap();
             for at in [1, 9, 20] {
                 let secret = &hex[at..at + 4];
                 let pairs = [

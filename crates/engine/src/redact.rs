@@ -673,7 +673,8 @@ fn char_kinds(text: &str) -> usize {
 fn url_password(text: &str) -> Option<&str> {
     let authority = text.split_once("://")?.1.split(['/', '?', '#']).next()?;
     let (userinfo, _) = authority.rsplit_once('@')?;
-    Some(userinfo.split_once(':')?.1)
+    // The fake password of a URL mask is no secret.
+    Some(userinfo.split_once(':')?.1).filter(|password| *password != "redacted")
 }
 
 #[cfg(test)]

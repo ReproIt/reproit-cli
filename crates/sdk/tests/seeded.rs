@@ -510,6 +510,8 @@ fn origins_then_seeded_replay() {
         "-e",
         "POSTGRES_DB=seeded",
         "-e",
+        // Trust, as the seeded server of the CLI: replay does not have the
+        // password that record used, because the capture masks it.
         "POSTGRES_HOST_AUTH_METHOD=trust",
         "-p",
         "127.0.0.1::5432",
@@ -568,7 +570,7 @@ fn record(dir: &Path, pg_port: u16, redis_port: u16) -> Vec<Capture> {
             (
                 "DATABASE_URL",
                 format!(
-                    "postgres://reproit@{}:{pg_port}/seeded",
+                    "postgres://reproit:seeded-pw@{}:{pg_port}/seeded",
                     common::docker::address()
                 ),
             ),
