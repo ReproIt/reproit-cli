@@ -163,3 +163,40 @@ fn a_container_server_answers_through_a_relay() {
     assert!(hello(&mut stream));
     assert_eq!(fault.first(), None);
 }
+
+/// Decision 350: with 8 seeded checks at once on a remote engine, `docker
+/// exec` gave empty output for some `mongosh` scripts, so `ping` gave
+/// nothing. Each check here takes its own shared server, or its own
+/// container when all are busy, and every script gives its whole answer.
+#[test]
+fn seeded_checks_at_once_each_get_a_server_and_whole_answers() {
+    if super::super::reach::container_tool(true).is_err() {
+        eprintln!("skipped: no Docker or Podman");
+        return;
+    }
+    let checks = shared::POOL + 2;
+    let names = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..checks)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mongo = Mongo::start(&capture(), &config::Seeded::default(), None, true);
+                    let mongo = mongo.unwrap();
+                    for _ in 0..10 {
+                        mongo.alive().unwrap();
+                    }
+                    mongo.container.as_ref().unwrap().1.clone()
+                })
+            })
+            .collect();
+        let names: Vec<String> = runs.into_iter().map(|run| run.join().unwrap()).collect();
+        names
+    });
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        checks,
+        "two checks at once shared a server: {names:?}"
+    );
+}

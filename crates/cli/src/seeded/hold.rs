@@ -49,8 +49,9 @@ impl Held {
             let io = |e: std::io::Error| CliError::io("mongosh", &e);
             let mut child = command.spawn().map_err(io)?;
             // The script runs when its input ends.
+            let head = super::shared::head(&command, Some(script.len())).unwrap_or_default();
             let stdin = child.stdin.take();
-            let written = stdin.map(|mut s| s.write_all(script.as_bytes()));
+            let written = stdin.map(|mut s| s.write_all((head + script).as_bytes()));
             self.mongodb = Some(child);
             written.transpose().map_err(io)?;
             granted(|| mongo.script(MONGODB_HELD))?;
@@ -102,8 +103,9 @@ impl Servers {
         command.stdin(Stdio::piped()).stdout(Stdio::null());
         let mut child = command.stderr(Stdio::null()).spawn().map_err(io)?;
         // The open input keeps the session and its locks.
+        let first = super::shared::head(&command, None).unwrap_or_default();
         let stdin = child.stdin.as_mut();
-        let written = stdin.map(|stdin| stdin.write_all(script.as_bytes()));
+        let written = stdin.map(|stdin| stdin.write_all((first + script).as_bytes()));
         let written = written.transpose().map_err(io);
         let result = written.and_then(|_| granted(|| self.sql(Some(database), held)));
         result.inspect_err(|_| drop((child.kill(), child.wait())))?;

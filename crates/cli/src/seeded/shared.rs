@@ -27,6 +27,8 @@ pub const POOL: usize = 8;
 /// Each command of the CLI in a container writes this file, and the watcher
 /// of the server removes it. The watcher counts the checks with no file.
 const USED: &str = "/tmp/reproit-used";
+/// The last output line of a command made by `exec` that succeeded.
+pub const DONE: &str = "reproit-exec-done";
 /// The label of a shared container: the key of its kind.
 pub const LABEL: &str = "reproit.seeded.shared";
 const FOLDER: &str = "reproit-seeded-s-";
@@ -166,11 +168,28 @@ pub fn watched(image: &[&str], idle: Duration) -> Vec<String> {
 }
 
 /// The prefix of a command in `container`, which marks the server as in use.
+/// Its input starts with a line (`head`): `-` streams the rest to the command,
+/// else the byte count of a script that the command reads from a file. Under
+/// load, `docker exec` lost the output of a command whose input had ended
+/// (decision 350), so the CLI keeps the input open until the output ends, and
+/// the output of a command that succeeds ends with `DONE`.
 pub fn exec(tool: &str, container: &str) -> Vec<String> {
-    let mark = format!(": > {USED}; exec \"$@\"");
+    let mark = format!(
+        ": > {USED}; read -r n; [ \"$n\" != - ] || exec \"$@\"; f=$(mktemp) && head -c \"$n\" \
+         > \"$f\" && \"$@\" < \"$f\"; s=$?; rm -f \"$f\"; [ $s -ne 0 ] || echo {DONE}; exit $s"
+    );
     [tool, "exec", "-i", container, "sh", "-c", &mark, "sh"]
         .map(str::to_owned)
         .into()
+}
+
+/// The first input line of a command made by `exec`: the byte count of a
+/// script, or `-` to stream. `None` for another command.
+pub fn head(command: &Command, script: Option<usize>) -> Option<String> {
+    let exec = command
+        .get_args()
+        .any(|arg| arg.to_string_lossy().contains(DONE));
+    exec.then(|| script.map_or_else(|| "-\n".to_owned(), |bytes| format!("{bytes}\n")))
 }
 
 /// A short hash of the kind, the endpoint, the host, the user, and the

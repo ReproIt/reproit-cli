@@ -671,18 +671,35 @@ fn write_stand_ins(path: &Path, stand_ins: &StandIns) -> Result<(), CliError> {
     std::fs::rename(&written, path).map_err(io)
 }
 
-/// Runs `command` with `input` on stdin and returns its stdout.
+/// Runs `command` with `input` on stdin and returns its stdout. A command
+/// made by `shared::exec` keeps its input open until its output ends, and
+/// output that lost its end is an error, never a short answer.
 fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliError> {
+    let head = shared::head(command, Some(input.len()));
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let child = command.stderr(Stdio::piped()).spawn();
     let mut child = child.map_err(|e| CliError::Replay(format!("cannot run {what}: {e}")))?;
     let io = |e: std::io::Error| CliError::io(what, &e);
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(input.as_bytes()).map_err(io)?;
+    let mut stdin = child.stdin.take();
+    if let Some(stdin) = stdin.as_mut() {
+        let head = head.as_deref().unwrap_or_default();
+        let written = stdin.write_all(head.as_bytes());
+        written
+            .and_then(|()| stdin.write_all(input.as_bytes()))
+            .map_err(io)?;
     }
-    let output = child.wait_with_output().map_err(io)?;
+    stdin = stdin.filter(|_| head.is_some());
+    let output = child.wait_with_output().map_err(io);
+    drop(stdin);
+    let output = output?;
     if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let Some(_) = head else { return Ok(text) };
+        let text = text
+            .strip_suffix(&format!("{}\n", shared::DONE))
+            .map(str::to_owned);
+        let cut = format!("{what}: the output of the container ended before the command did");
+        return text.ok_or(CliError::Replay(cut));
     }
     let error = String::from_utf8_lossy(&output.stderr);
     Err(CliError::Replay(format!("{what} failed: {}", error.trim())))

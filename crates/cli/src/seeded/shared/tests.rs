@@ -212,11 +212,13 @@ fn hold(servers: &Servers, database: &str, script: &str) -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let mut child = command.spawn().unwrap();
+    // A session streams its input, as `Servers::hold` does.
+    let first = head(&command, None).unwrap_or_default();
     child
         .stdin
         .as_mut()
         .unwrap()
-        .write_all(script.as_bytes())
+        .write_all((first + script).as_bytes())
         .unwrap();
     child
 }

@@ -1007,3 +1007,28 @@ fn mysql_seeds_typed_stand_ins_that_keep_joins() {
     let people = "SELECT GROUP_CONCAT(email ORDER BY id) FROM people;";
     assert_eq!(ask(people), "reproit-stand-in-1,reproit-stand-in-2");
 }
+
+/// Decision 350: a command made by `shared::exec` reads a script of the
+/// byte count in its first input line while the input stays open, and output
+/// without the end mark is an error, never a short answer.
+#[cfg(unix)]
+#[test]
+fn an_exec_command_reads_its_script_and_its_output_must_end() {
+    let prefix = shared::exec("docker", "c");
+    // The mark of use goes to a folder of this test, not the machine's `/tmp`.
+    let used = tempfile::tempdir().unwrap();
+    let mark = prefix[6].replace("/tmp/", &format!("{}/", used.path().display()));
+    let mark = mark.as_str();
+    let run = |program: &[&str], input: &str| {
+        let mut command = Command::new("sh");
+        command.args(["-c", mark, "sh"]).args(program);
+        output(&mut command, input, "test")
+    };
+    assert_eq!(run(&["cat"], "one\ntwo").unwrap(), "one\ntwo");
+    assert!(run(&["false"], "x").is_err());
+    let mut cut = Command::new("sh");
+    let script = format!("head -n 1 > /dev/null; echo partial # {}", shared::DONE);
+    cut.args(["-c", &script]);
+    let error = output(&mut cut, "x", "test").unwrap_err().to_string();
+    assert!(error.contains("ended before the command did"), "{error}");
+}
