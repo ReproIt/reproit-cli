@@ -12,7 +12,10 @@ dependencies = []
 classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: 3"]
 
 [dependency-groups]
-dev = ["pytest>=8", "fastapi>=0.115", "uvicorn>=0.30", "ruff>=0.8"]
+dev = [
+  "pytest>=8", "fastapi>=0.115", "uvicorn>=0.30", "ruff>=0.8",
+  "psycopg[binary]>=3.2.10", "sqlalchemy>=2.0.41", "greenlet>=3",
+]
 
 [tool.maturin]
 python-source = "python"

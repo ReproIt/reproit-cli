@@ -3,6 +3,7 @@ own process. Needs `cargo build -p reproit-cli`, or REPROIT_CLI."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -142,22 +143,95 @@ def wait_until(what: str, done):
     raise AssertionError(f"timed out: {what}")
 
 
-@pytest.fixture
-def project(tmp_path: Path):
+@contextlib.contextmanager
+def made_project(tmp_path: Path, fixture: str, extra: dict | None = None):
+    """A project with the fixture app `fixture`, its keys, and `init` done."""
     assert CLI.is_file(), f"build the CLI first: {CLI}"
     root = tmp_path / "shop"
     root.mkdir()
-    shutil.copy(HERE / "fixtures" / "shop" / "main.py", root / "main.py")
+    shutil.copy(HERE / "fixtures" / fixture / "main.py", root / "main.py")
     (root / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
     config = tmp_path / "config"
     env = {key: value for key, value in os.environ.items() if not key.startswith("REPROIT_")}
     # The CLI keeps the private keys in the user config folder.
     env.update(HOME=str(config), XDG_CONFIG_HOME=str(config), APPDATA=str(config))
     env.update(REPROIT_REDACT_KEY=os.urandom(32).hex(), REPROIT_JOURNAL_KEY=os.urandom(32).hex())
-    made = Project(root, env)
+    made = Project(root, {**env, **(extra or {})})
     made.cli("init", "--yes", "--dir", str(root))
-    yield made
-    for app in made.apps:
-        if app.process.poll() is None:
-            app.process.kill()
-            app.process.wait(timeout=WAIT_S)
+    try:
+        yield made
+    finally:
+        for app in made.apps:
+            if app.process.poll() is None:
+                app.process.kill()
+                app.process.wait(timeout=WAIT_S)
+
+
+@pytest.fixture
+def project(tmp_path: Path):
+    with made_project(tmp_path, "shop") as made:
+        yield made
+
+
+# Postgres ---------------------------------------------------------------------
+
+PG_IMAGE = "postgres:17-alpine"
+
+
+def _connects(url: str) -> bool:
+    import psycopg
+
+    try:
+        psycopg.connect(url, connect_timeout=2).close()
+    except psycopg.Error:
+        return False
+    return True
+
+
+def _docker(*args: str) -> str:
+    done = subprocess.run(
+        ["docker", *args], capture_output=True, text=True, timeout=300, check=True
+    )
+    return done.stdout.strip()
+
+
+@pytest.fixture(scope="session")
+def postgres_url():
+    """REPROIT_TEST_POSTGRES_URL, or a Postgres 17 in Docker, which the
+    session removes. The tests skip only when neither is there."""
+    given = os.environ.get("REPROIT_TEST_POSTGRES_URL")
+    if given:
+        yield given
+        return
+    if shutil.which("docker") is None:
+        pytest.skip("needs REPROIT_TEST_POSTGRES_URL or Docker")
+    name = f"reproit-pytest-postgres-{os.getpid()}"
+    env = ["-e", "POSTGRES_USER=shop", "-e", "POSTGRES_PASSWORD=pw", "-e", "POSTGRES_DB=shop"]
+    _docker("run", "-d", "--rm", "--name", name, *env, "-p", "127.0.0.1::5432", PG_IMAGE)
+    try:
+        port = _docker("port", name, "5432").splitlines()[0].rsplit(":", 1)[1]
+        url = f"postgresql://shop:pw@127.0.0.1:{port}/shop"
+        wait_until("Postgres accepts connections", lambda: _connects(url))
+        yield url
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60, check=False)
+
+
+@pytest.fixture
+def database_url(postgres_url: str):
+    """A new database for one test, dropped after it."""
+    import psycopg
+
+    name = f"t_{os.urandom(6).hex()}"
+    with psycopg.connect(postgres_url, autocommit=True) as conn:
+        conn.execute(f'CREATE DATABASE "{name}"')
+    yield f"{postgres_url.rsplit('/', 1)[0]}/{name}"
+    with psycopg.connect(postgres_url, autocommit=True) as conn:
+        conn.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
+
+
+@pytest.fixture
+def pg_project(tmp_path: Path, database_url: str):
+    """A project with the Postgres fixture app and its own database."""
+    with made_project(tmp_path, "pgshop", {"DATABASE_URL": database_url}) as made:
+        yield made

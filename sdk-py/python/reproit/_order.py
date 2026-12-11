@@ -18,8 +18,10 @@ each completion at once.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import heapq
 import itertools
+from collections.abc import Iterator
 
 
 def _holds() -> bool:
@@ -41,6 +43,7 @@ class ReplayLoop(asyncio.SelectorEventLoop):
         super().__init__()
         self._held: list[tuple[int, int, asyncio.Future]] = []
         self._arrival = itertools.count()
+        self.busy = 0
 
     def hold(self, position: int) -> asyncio.Future:
         future = self.create_future()
@@ -50,7 +53,7 @@ class ReplayLoop(asyncio.SelectorEventLoop):
     def _run_once(self) -> None:
         # Idle: nothing is ready, so no call in flight can still ask for an
         # earlier result. One completion goes, and its continuation runs first.
-        while self._held and not self._ready:
+        while self._held and not self._ready and not self.busy:
             _, _, future = heapq.heappop(self._held)
             if not future.done():
                 future.set_result(None)
@@ -63,6 +66,23 @@ async def completion(position: int) -> None:
     loop = asyncio.get_running_loop()
     if isinstance(loop, ReplayLoop):
         await loop.hold(position)
+
+
+@contextlib.contextmanager
+def busy() -> Iterator[None]:
+    """Releases no completion while a call that replay already answered
+    still waits on its own I/O: a driver that gives the recorded result
+    through a server in the app. Without it the loop is idle during that
+    I/O, and a later completion would go first."""
+    loop = asyncio.get_running_loop()
+    if not isinstance(loop, ReplayLoop):
+        yield
+        return
+    loop.busy += 1
+    try:
+        yield
+    finally:
+        loop.busy -= 1
 
 
 def new_loop() -> asyncio.AbstractEventLoop:

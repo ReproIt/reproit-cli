@@ -606,6 +606,40 @@ process with code 70.
 (decision 253) and runs a seeded call live, against the seeded server of
 the CLI, through the same `hook.effect`. The phase 2 drivers use it.
 
+**psycopg and SQLAlchemy.** `drivers/psycopg.py` hooks psycopg 3, sync and
+async: `execute`, `executemany` (one effect for each parameter set),
+`commit`, `rollback` (recorded only in a transaction), and `connect`
+(driver work). A call is the SQL in the `$1` form and the parameters as
+JSON. A result has the fields of the Node.js `pg` adapter: `command`
+(the tag without counts), `rowCount`, `rows` by column name, `fields` with
+the type OID, `origins` from the catalog, and `server_version_num`. A cell
+is the JSON that the Rust and Node.js adapters store: a boolean or number
+for those types, parsed JSON, a JSON array, `$bytes` for `bytea`, and the
+server's text for the others. So the masking rules see each field and
+each element, and seeded replay inserts each value in its column.
+
+- **Plain replay (decision 403).** The adapter starts a Postgres wire
+  server in the app (`drivers/psycopg_wire.py`), on a Unix socket in the
+  replay folder (loopback on Windows), and each connection connects to it.
+  For a call, the adapter gives the connection its recorded answers and
+  then runs psycopg's own call. So psycopg's loaders, row factories,
+  cursors, errors, and transaction status make the app's values. A masked
+  value in a typed column is sent as `text`. The server answers the
+  driver's own statements: `BEGIN`, `COMMIT`, `SAVEPOINT`, `SET`, and the
+  first-connect queries of SQLAlchemy.
+- **Seeded replay.** A connection connects to the bridge of the seeded
+  server as `reproit`. A masked parameter gets its stand-in. An answered
+  read becomes a `SELECT` of the recorded rows with their types.
+- **SQLAlchemy (decision 404).** `drivers/sqlalchemy.py` makes
+  `Pool.connect` and statement compilation driver work, so a capture holds
+  only the app's statements. SQLAlchemy over asyncpg uses the asyncpg
+  adapter.
+- **Limits.** The server reports version 17.0. `stream`, `copy`, server
+  cursors, and the app's own pipelines mark a capture `incomplete`. The
+  `DETAIL` of an error is not recorded, because it can hold row values.
+  The key order of a `json` value is the order of the capture, not of the
+  server.
+
 **Size.** `scripts/size.mjs` counts the Python SDK as the Rust crate in
 `sdk-py/src` and the Python package without `drivers/`, against the SDK
 budget of 4,000 lines. Each file in `drivers/` is an adapter, with 1,000

@@ -11473,3 +11473,31 @@ for each.
     adapter of phase 2, not part of the core. In phase 1 an outbound call
     is not recorded, and a capture that needs one diverges in replay.
     `compat.json` lists httpx under `unhooked_io` until then.
+
+403. **psycopg replays through a wire server in the app.** psycopg makes
+    its values with loaders, row factories, and cursor state that depend
+    on the connection. A Python copy of that work would differ from
+    psycopg in many small ways. So in plain replay each connection
+    connects to a Postgres wire server in the app process, on a Unix
+    socket in the replay folder. For each call the adapter gives the
+    connection its recorded answers and then runs psycopg's own call. The
+    server also answers the driver's own statements and keeps the
+    transaction status. A cell is stored as the Rust and Node.js adapters
+    store it: arrays as JSON arrays and `json` as parsed JSON, so the
+    masking rules see each element and seeded replay can insert it. The
+    command is the tag without its counts, as in the Node.js adapter.
+    Default masking masked a tag with a count such as `SELECT 1`, and the
+    masked tag then failed every replay of the call.
+    - **Tests.** `test_psycopg_wire.py`: each type, arrays with bounds,
+      a masked value, an error and the transaction status, executemany in
+      a pipeline, and the async connection. `test_psycopg.py`: strict,
+      fixed, and seeded verdicts against Postgres 17.
+
+404. **SQLAlchemy's pool and compiler are driver work.** The first request
+    of an engine connects, runs the dialect's first-connect queries, and
+    compiles its statements. Later requests take a pooled connection and a
+    cached statement. A replay of one request does not make the earlier
+    state again, so this work is driver work (decision 251), and a capture
+    holds only the app's statements. SQLAlchemy has no adapter of its own
+    for the wire: psycopg's adapter records each statement, and asyncpg's
+    adapter will do the same for `postgresql+asyncpg`.
