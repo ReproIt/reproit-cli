@@ -183,6 +183,23 @@ pub fn exec(tool: &str, container: &str) -> Vec<String> {
         .into()
 }
 
+/// The start lock of the stopped shared server with the label `key`, when no
+/// run holds a slot of it or starts it. The sweep of ended runs removes a
+/// stopped shared server only while it holds this lock: a sweep that removed
+/// one that a lease was starting again took its name from under it (decision 350).
+pub fn idle(key: &str) -> Option<File> {
+    let dir = std::env::temp_dir().join(format!("{FOLDER}{key}"));
+    let start = locked(&dir.join("start"), false).ok().flatten()?;
+    let slots = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path());
+    let mut slots = slots.filter(|path| path.to_string_lossy().contains("slot-"));
+    slots
+        .all(|slot| locked(&slot, false).is_ok_and(|lock| lock.is_some()))
+        .then_some(start)
+}
+
 /// The first input line of a command made by `exec`: the byte count of a
 /// script, or `-` to stream. `None` for another command.
 pub fn head(command: &Command, script: Option<usize>) -> Option<String> {

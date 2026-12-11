@@ -274,3 +274,26 @@ fn a_killed_runs_databases_are_removed_by_the_next_run() {
         "the next run left the database of a killed run"
     );
 }
+
+/// Decision 350: the sweep of ended runs removed a stopped shared server
+/// while a lease started it again, and the new start found its name in use.
+/// The sweep now removes one only while no run holds a slot of it or starts it.
+#[test]
+fn a_stopped_shared_server_is_idle_only_while_no_run_holds_it() {
+    let key = format!("test-{}-0", crate::app::random_token());
+    let dir = std::env::temp_dir().join(format!("{FOLDER}{key}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let slot = locked(&dir.join("slot-0"), false).unwrap().unwrap();
+    assert!(idle(&key).is_none(), "a run holds its slot");
+    drop(slot);
+    let start = locked(&dir.join("start"), false).unwrap().unwrap();
+    assert!(idle(&key).is_none(), "a run starts it");
+    drop(start);
+    let held = idle(&key).expect("no run holds it");
+    assert!(
+        locked(&dir.join("start"), false).unwrap().is_none(),
+        "the sweep holds the start"
+    );
+    drop(held);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

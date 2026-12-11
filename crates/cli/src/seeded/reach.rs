@@ -229,7 +229,10 @@ fn sweep(tool: Option<&str>) {
         return;
     };
     let filter = format!("label={HOST}={host}");
-    let format = format!("{{{{.ID}}}} {{{{.State}}}} {{{{.Label \"{PID}\"}}}}");
+    let format = format!(
+        "{{{{.ID}}}} {{{{.State}}}} {{{{.Label \"{PID}\"}}}} {{{{.Label \"{}\"}}}}",
+        super::shared::LABEL
+    );
     let mut list = Command::new(tool);
     list.args(["ps", "-a", "--filter", &filter, "--format", &format]);
     for line in output(&mut list, "", tool).unwrap_or_default().lines() {
@@ -240,7 +243,14 @@ fn sweep(tool: Option<&str>) {
             fields.next().unwrap_or_default(),
         );
         let stopped = matches!(pid, "" | "<no value>") && matches!(state, Some("exited" | "dead"));
-        if let Some(id) = id.filter(|_| stopped || ended(pid)) {
+        // A stopped shared server, only while no run leases or starts it.
+        let shared = fields
+            .next()
+            .filter(|key| !matches!(*key, "" | "<no value>"));
+        let idle = shared.map(super::shared::idle);
+        if let Some(id) =
+            id.filter(|_| (stopped && idle.as_ref().is_none_or(Option::is_some)) || ended(pid))
+        {
             let _ = output(Command::new(tool).args(["rm", "-f", "-v", id]), "", tool);
         }
     }
