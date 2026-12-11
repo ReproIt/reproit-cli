@@ -3,7 +3,7 @@
 // and reads its `/health` route. Needs `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -29,17 +29,21 @@ async function capturing(port: number): Promise<boolean> {
 
 /** Runs the fixture app with `config` as reproit.toml and `key` as
  * REPROIT_REDACT_KEY. `blocked`: a regular file stands where the journal
- * directory should be, so the journal cannot be made (a full disk). */
+ * or spool directory should be, so it cannot be made (a full disk). */
 async function withApp(
   config: string,
   key: string | undefined,
   check: (port: number, dir: string) => Promise<void>,
-  blocked = false,
+  blocked?: "journal" | "spool",
 ): Promise<void> {
   const dir = projectWithApp([], "linked");
   writeFileSync(join(dir, "reproit.toml"), config);
-  if (blocked) writeFileSync(join(dir, "blocked"), "");
-  const app = await start(dir, join(dir, blocked ? join("blocked", "journal") : "journal"), key);
+  if (blocked === "journal") writeFileSync(join(dir, "blocked"), "");
+  if (blocked === "spool") {
+    mkdirSync(join(dir, "journal"));
+    writeFileSync(join(dir, "journal", "spool"), "");
+  }
+  const app = await start(dir, join(dir, blocked === "journal" ? join("blocked", "journal") : "journal"), key);
   try {
     await check(app.port, dir);
   } finally {
@@ -99,7 +103,7 @@ void test("capturing() is false while the disk is full and true after", async ()
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     },
-    true,
+    "journal",
   );
 });
 
@@ -121,12 +125,11 @@ void test("capturing() is false while the spool cannot be written and the sink i
   const sink = `[sink]\nurl = "s3://caps/p"\nendpoint = "http://127.0.0.1:${closed.port}"\n${sinkKey}`;
   const config = `[app]\nstart = "node app.ts"\n${sink}`;
   try {
+    // A regular file where the spool directory should be, from before the
+    // start: writes fail. The app probes the spool and makes the folder
+    // again by design, so a file put there later races the probe.
     await withApp(config, redactKey, async (port, dir) => {
-      await until(port, true);
-      // A regular file where the spool directory should be: writes fail.
       const spool = join(dir, "journal", "spool");
-      rmSync(spool, { recursive: true, force: true });
-      writeFileSync(spool, "");
       await until(port, false);
       assert.equal((await fetch(`http://127.0.0.1:${port}/boom`)).status, 500);
       // Four refused attempts and their pauses take about 1.4 s (2 s each on Windows).
@@ -135,7 +138,7 @@ void test("capturing() is false while the spool cannot be written and the sink i
       assert.equal(readFileSync(spool, "utf8"), "", "the capture was dropped, not written");
       rmSync(spool);
       await until(port, true);
-    });
+    }, "spool");
   } finally {
     await closed.close();
   }
