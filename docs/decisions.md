@@ -11334,3 +11334,104 @@ for each.
       distributed capture across services. That is a later direction.
     - In docs/design.md: "Why Repro It exists" under "Product", and
       "Incident mode" under "Cloud and business model".
+
+380. **System capsules, version 1 (design).** The owner set the heuristic:
+    when a service makes a failure capture, the related services also
+    collect the past window, and the CLI bundles them into one system
+    capsule. Design only, except the summary ring (decision 381).
+    - **Why.** Decision 363 states that outages from the interaction
+      between machines need distributed capture across services. This is
+      its first step. It shows the effects on the captured services, not
+      the network or DNS between them, and the design says so.
+    - **Trigger.** An unsealed object in the team's sink with only IDs,
+      digests, times, and service names: the trace ID, the failure group,
+      the window, the services of the trace, and the capture ID. An app has
+      no private key, so a sealed trigger could not be read by the other
+      services. Dedupe: one per failure group per 10 minutes, with a
+      conditional create of a key per 10-minute period and a read of the
+      period before.
+    - **Related services.** The trace tree from `traceparent`, a service map
+      learned from trace edges, and `[system] services`. No SDK reads
+      `traceparent` today: both read only `x-request-id`. Version 1 reads
+      the header and never adds one, because the headers of a call are part
+      of its recorded shape.
+    - **Collection.** A LIST every 10 s. On a trigger, each process seals
+      and uploads the linked operations first, then a sample of the others,
+      all summaries, its revision, and its config hash, in at most 16 MiB.
+      The flush runs at the lowest OS priority, with at most 50 ms of CPU
+      per second and 1 MiB per second of upload, and waits while memory
+      pressure is on, while failure captures wait, or while the sink fails.
+    - **Bundle.** The CLI builds the manifest from the trigger and the
+      parts. It corrects clock skew with the trace edges (a child cannot
+      start before its parent call, or end after it) and records the error
+      bound.
+    - **Not chosen.** A server that assembles the bundle: the CLI can do it
+      from the sink, as it does for captures, so no hosted service is
+      needed. Hosted Cloud can push triggers later.
+    - In docs/design.md: "System capsules", after "Sinks and credentials",
+      linked from "Incident mode".
+
+381. **The summary ring.** Each process keeps one summary for each second
+    of the last 15 minutes in the engine, so the shape of an influx stays
+    when the journal rolls over. Both SDKs and the later Python SDK feed the
+    same engine code.
+    - **Each second:** requests, failures, and the largest latency of each
+      route (at most 16 routes, then `other`, and at most 1,024 names in
+      all), a fixed latency histogram of 104 buckets (at most 25% error),
+      the summed latency (the mean requests in flight by Little's law, as
+      queue depth), the peak pool use, and the CPU and resident memory of
+      the process.
+    - **Feed API:** `Summaries::request(route, failed, latency_us)` at each
+      inbound request end, sampled or not. `Summaries::pool(Pool)` from a
+      driver hook. `Summaries::sample()` once a second on the disk thread.
+      `Summaries::seconds()` for the flush and for tests. Node.js and Python
+      reach `request` and `pool` through N-API and PyO3.
+    - **Memory bound:** 0.85 MiB per process (705,600 bytes of slots and
+      182,272 bytes of names). A full ring measured 665,664 bytes.
+    - **Not chosen.** Stored samples for percentiles: their memory grows
+      with load. A per-route histogram: 16 times the memory (open question).
+    - **State.** The module and its tests are written on branch
+      `summary-ring` (`98f3348`), with no SDK feed yet. It is not merged
+      because of the core size (decision 386).
+
+382. **The summary ring is not in the journal.** A crash loses the ring of
+    the process that crashed.
+    - **Cost of the journal.** A summary record each second rolls over with
+      the journal, so it keeps no more history than the operations that the
+      journal already holds, and the ring exists to outlive them. Each
+      record also pays redaction and the seal on the journal thread.
+    - **Cost of a file of its own.** A fixed file of about 0.7 MiB, written
+      each second, with a seal of its own for route names, and more core
+      code.
+    - **Cost of no persistence.** Only the crashed service loses its
+      summaries. The services that collect for a trigger are alive, and the
+      crashed service still gives its crash capture from the journal. A
+      later version can add persistence (open question).
+
+383. **The window of a system capsule.** `[system] window_s`, default 120,
+    from 10 to 900. The journal limits the operations in it. The part that
+    the journal no longer holds has summaries only, and the manifest says
+    so.
+
+384. **The format of a system capsule.** A system capsule has its own
+    `format`, from 1, with the read rule of decision 223. The operations in
+    it keep the capture format. The general model of decision 361 reads a
+    system capsule as one stream of entry events for each process.
+
+385. **`reproit <system id>` is not a seventh command.** A system ID is
+    `y-`, then the trigger time in milliseconds and hex characters. It has
+    the ID form of decision 344, so it never equals a command name.
+    `reproit <system id>` prints the timeline and the causal chain, walks
+    back from the failure, compares each link with its baseline in the
+    seconds before the window, and names the first link that left normal
+    behavior. Each operation replays with `reproit <id>`. `bugs --systems`
+    lists system capsules, and `remove <system id>` deletes one. `keep`
+    takes only a capture ID.
+
+386. **The summary ring waits for the core size decision.** The ring with
+    its process sampling adds 402 lines to core (27,147 of 27,000 on
+    `9396f13`). After the Python SDK merge core is 26,906, so it would be
+    about 27,308. The owner's rule is to stop and report, and not to pack
+    code to fit. No SDK feed is built, so the Node.js CPU gate was not
+    measured with the ring. The owner decides to raise the limit or to move
+    the ring.
