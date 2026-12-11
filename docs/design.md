@@ -26,6 +26,32 @@ Make every software bug reproducible, and give proof for every fix and
 every reported issue (decision 361). Web servers are the first target, not
 the scope. The six commands stay the same as the target grows.
 
+### Why Repro It exists
+
+Long outages destroy trust, and they cost the economy heavily. Repro It,
+with agents, makes outages shorter and prevents them (decision 363). This
+is the direction. Only the replay of a captured failure and the kept check
+are built today.
+
+1. **Prevent.** Before a deploy, replay real traffic and real inputs
+   against every change. Code, config, feature flags, and content or data
+   files are all changes. Example: the CrowdStrike outage of 2024 came from
+   a content file that crashed its parser. A capsule of the new file would
+   have shown the crash before the release.
+2. **Reproduce.** During an incident, the first failing captures reproduce
+   at once with `reproit <id>`.
+3. **Prove.** Before the redeploy, a fix is proven against the real failing
+   inputs and the real successful inputs, so the fix does not cause a
+   second outage.
+4. **Incident mode (Cloud).** A sudden rise in one failure group starts an
+   automatic replay and an agent fix attempt. Then the on-call engineer is
+   paged with the capsule, the proposed fix, and the proof (see "Cloud and
+   business model").
+5. **Stated limit.** Some outages come from the interaction between
+   machines: DNS, network partitions, capacity, retry storms, and
+   cascading failures. They need distributed capture across services.
+   That is a later direction, and nothing in the product claims it now.
+
 ### General model
 
 This is the design direction. Only the web server part is built (see
@@ -2684,6 +2710,25 @@ Migration proof needs many success captures. The current success budget is
 small on purpose, for privacy and cost. A migration product needs its own
 collection mode that the customer turns on.
 
+
+### Incident mode
+
+This is a direction (decision 363). It is not built. It needs the hosted
+sink.
+
+- **Trigger.** A sudden rise in one failure group (one error identity at
+  one place) starts incident mode.
+- **Steps.** The service replays the first failing captures, and an agent
+  attempts a fix. The fix is proven against the real failing captures and
+  against real success captures of the same routes, so it does not cause a
+  second outage.
+- **Page.** Then the service pages the on-call engineer with the capsule,
+  the proposed fix, and the proof. A person decides on the deploy.
+- **Before a deploy** (see "Why Repro It exists"), the same replay runs
+  against every change: code, config, feature flags, and content or data
+  files.
+- **Limit.** Outages that come from the interaction between machines need
+  distributed capture across services. That is a later direction.
 
 ### Proof for review comments
 
