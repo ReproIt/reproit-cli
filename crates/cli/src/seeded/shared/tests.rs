@@ -287,8 +287,28 @@ fn a_killed_runs_databases_are_removed_by_the_next_run() {
 /// Decision 350: the sweep of ended runs removed a stopped shared server
 /// while a lease started it again, and the new start found its name in use.
 /// The sweep now removes one only while no run holds a slot of it or starts it.
+/// A child process shares each open lock of its parent until it runs its
+/// program, so a lock that this process frees can stay held while another
+/// test starts a process. The steps run in a child with one test thread.
 #[test]
 fn a_stopped_shared_server_is_idle_only_while_no_run_holds_it() {
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args(["--ignored", "--exact", "--test-threads=1"]);
+    child.arg("seeded::shared::tests::the_idle_steps_in_one_thread");
+    let output = child.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The child of `a_stopped_shared_server_is_idle_only_while_no_run_holds_it`:
+/// no other test thread of this process starts a process.
+#[test]
+#[ignore = "a child process of another test"]
+fn the_idle_steps_in_one_thread() {
     let key = format!("test-{}-0", crate::app::random_token());
     let dir = std::env::temp_dir().join(format!("{FOLDER}{key}"));
     std::fs::create_dir_all(&dir).unwrap();
