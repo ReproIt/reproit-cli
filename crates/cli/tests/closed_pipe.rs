@@ -91,23 +91,48 @@ fn an_mcp_client_that_closes_stdout_ends_the_session() {
     assert!(stderr.is_empty(), "{stderr}");
 }
 
-/// Linux: `/dev/full` refuses every write with "no space left on device".
-/// Elsewhere a file opened only to read refuses every write.
+/// Unix: a regular file with a file size limit of 0 refuses every write with
+/// EFBIG, which std reports. A file opened only to read gives EBADF, which
+/// std takes as success on stdout, so it fails nothing off Windows.
+/// Windows: a file opened only to read refuses every write.
 #[test]
 fn another_stdout_error_gives_exit_code_2() {
     let dir = project();
-    #[cfg(target_os = "linux")]
-    let refused = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .unwrap();
-    #[cfg(not(target_os = "linux"))]
-    let refused = {
-        let path = dir.path().join("read-only");
-        std::fs::write(&path, "").unwrap();
-        std::fs::File::open(path).unwrap()
-    };
-    let output = reproit(dir.path(), &["bugs"], refused.into());
+    let path = dir.path().join("stdout");
+    std::fs::write(&path, "").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_reproit"));
+    command
+        .arg("bugs")
+        .current_dir(dir.path())
+        .env("REPROIT_PRIVATE_KEY", &KEYS.1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let stdout = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        command.stdout(stdout);
+        // SAFETY: setrlimit and signal are async-signal-safe, and the closure
+        // touches no memory of the parent.
+        #[allow(unsafe_code)]
+        unsafe {
+            command.pre_exec(|| {
+                let none = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const none) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    command.stdout(std::fs::File::open(&path).unwrap());
+    let output = command.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert_eq!(
