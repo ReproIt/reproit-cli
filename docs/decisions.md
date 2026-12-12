@@ -12064,6 +12064,11 @@ for each.
     - **Driver statements.** In strict replay SQLAlchemy's first-connect
       queries, which are driver work, get the answers of the psycopg replay
       server (`driver_answer`), one implementation for both drivers.
+    - **Cache stamps.** The asyncpg dialect stamps its statement and schema
+      caches with `time.time()`. A recording with a warm cache reads no
+      clock there, and a replay with a cold one does, so seeded replay
+      stopped at `clock wall`. The stamps are driver work, as the clock
+      read of `Compiled.__init__` is (decision 404).
     - **Seeding.** `DESCRIBE <sql>` has no parameters and no rows, so it
       seeds nothing and binds no key.
     - **Limits.** A server cursor and `explain` of a prepared statement
