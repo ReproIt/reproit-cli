@@ -80,9 +80,15 @@ fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, S
         .canonicalize()
         .map_err(|e| format!("cannot read {}: {e}", program.display()))?;
     let dirs = outside.chain(real.parent().map(Path::to_path_buf));
-    for dir in dirs.chain(super::packages::python_roots(&real).into_iter().flatten()) {
+    let python = super::packages::python_roots(&real).unwrap_or_default();
+    for dir in dirs.chain(python.iter().cloned()) {
         grant_tree(sid.0, &dir)?;
     }
+    // uv links each package file to its cache, and the file keeps the
+    // protected DACL it has there, so it inherits no grant of its folder.
+    python
+        .first()
+        .map_or(Ok(()), |venv| grant_files(sid.0, venv))?;
     grant_session(&sid)?;
     let job = kill_on_close_job()?;
     let argv = node_without_realpath(argv);
@@ -216,6 +222,24 @@ fn grant_tree(sid: PSID, dir: &Path) -> Result<(), String> {
         return Ok(());
     }
     grant(sid, dir, READ_EXECUTE)
+}
+
+/// Read access, as an own entry, to each file below `dir` that the container
+/// cannot read yet. Links are not followed.
+fn grant_files(sid: PSID, dir: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("cannot list {}: {e}", dir.display());
+    for entry in std::fs::read_dir(dir).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let (path, kind) = (entry.path(), entry.file_type().map_err(failed)?);
+        let unread = |code| format!("cannot read the access of {}: error {code}", path.display());
+        if kind.is_dir() {
+            grant_files(sid, &path)?;
+        } else if kind.is_file() && !acl::allows(&path, sid, READ_EXECUTE).map_err(unread)? {
+            let refused = |code| format!("cannot grant access to {}: error {code}", path.display());
+            acl::grant(&acl::Object::file(&path), sid, READ_EXECUTE, 0).map_err(refused)?;
+        }
+    }
+    Ok(())
 }
 
 /// Node.js resolves the real path of the entry script with `lstat` on every
@@ -474,6 +498,34 @@ mod tests {
             "{}",
             acl(&new)
         );
+    }
+
+    /// uv links a package file to its cache, where it has a protected DACL
+    /// without the entry of the venv. Such a file gets an own entry and stays
+    /// protected, and a second pass leaves its DACL as it is.
+    #[test]
+    fn a_linked_file_that_inherits_nothing_gets_its_own_entry() {
+        let container = ContainerSid::open().unwrap();
+        let sid = container.to_text().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pkg").join("__init__.py");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        grant_tree(container.0, dir.path()).unwrap();
+        let icacls = |args: &[&str]| Command::new("icacls").arg(&file).args(args).status();
+        assert!(icacls(&["/inheritance:r", "/Q"]).unwrap().success());
+        assert!(
+            icacls(&["/grant:r", "*S-1-5-18:F", "/Q"])
+                .unwrap()
+                .success()
+        );
+        assert!(!acl(&file).contains(&sid), "{}", acl(&file));
+        grant_files(container.0, dir.path()).unwrap();
+        let after = acl(&file);
+        assert!(after.contains(&format!("{sid}:(RX)")), "{after}");
+        assert!(!after.contains("(I)"), "the file inherits again: {after}");
+        grant_files(container.0, dir.path()).unwrap();
+        assert_eq!(acl(&file), after);
     }
 
     /// The app reads its packages through a linked `node_modules` (pnpm, a
