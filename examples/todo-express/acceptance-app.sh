@@ -11,7 +11,7 @@ build_app() {
   local native="build:native"
   [ -n "${RELEASE:-}" ] && native="build:native:release"
   (cd "$ROOT/sdk-ts" && npm run --silent "$native" >/dev/null && npm run --silent build)
-  (cd "$DIR" && npm install --silent >/dev/null)
+  (cd "$DIR" && npm ci --silent >/dev/null)
 }
 
 # start_app MODE PORT: starts the app and waits until it serves.
