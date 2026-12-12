@@ -164,6 +164,17 @@ fetch() {
   fi
 }
 
+# clear_old SYSTEM NAME: removes the folder NAME (captures or kept) of an earlier
+# run from the host's matrix folder. A capture of an earlier run has the keys
+# of that run, so no host of this run can open it.
+clear_old() {
+  if [ "$1" = windows ]; then
+    remote "$1" "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '$WIN_DIR\\matrix\\$2'"
+  else
+    remote "$1" "rm -rf $UNIX_DIR/matrix/$2"
+  fi
+}
+
 echo "matrix: work folder $WORK, revision $REVISION"
 (cd "$ROOT" && taskpolicy -b nice -n 10 cargo build -q -p reproit-cli)
 (cd "$ROOT" && node examples/matrix.mjs keys "$WORK/keys.json")
@@ -172,7 +183,10 @@ echo "matrix: work folder $WORK, revision $REVISION"
 pids=()
 for system in "${SYSTEMS[@]}"; do
   (
-    [ "$(host "$system")" = local ] || copy_source "$system"
+    if [ "$(host "$system")" != local ]; then
+      copy_source "$system"
+      clear_old "$system" captures
+    fi
     for app in $APPS; do
       matrix "$system" record "$app" --keys "$(folder "$system")/keys.json" \
         --out "$(folder "$system")/captures" --revision "$REVISION"
@@ -194,15 +208,6 @@ for system in "${SYSTEMS[@]}"; do
   [ "$(host "$system")" = local ] || send "$system" "$WORK/captures" all
 done
 
-# clear_kept SYSTEM: removes the kept checks of an earlier run from the host.
-clear_kept() {
-  if [ "$1" = windows ]; then
-    remote "$1" "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '$WIN_DIR\\matrix\\kept'"
-  else
-    remote "$1" "rm -rf $UNIX_DIR/matrix/kept"
-  fi
-}
-
 # 3. Replay on each host at the same time, on the code with the bugs and on
 # the fixed code, and keep the planted bugs of the host. Each host prints one
 # JSON line a cell.
@@ -211,7 +216,7 @@ for system in "${SYSTEMS[@]}"; do
   (
     all="$(folder "$system")/all"
     [ "$(host "$system")" = local ] && all="$WORK/captures"
-    [ "$(host "$system")" = local ] || clear_kept "$system"
+    [ "$(host "$system")" = local ] || clear_old "$system" kept
     matrix "$system" replay "$all" --keys "$(folder "$system")/keys.json" \
       --kept "$(folder "$system")/kept"
   ) > "$WORK/results/replay-$system.jsonl" 2> "$WORK/results/replay-$system.log" &
