@@ -120,7 +120,7 @@ happens on its own.
 
 | Command | Job |
 |---|---|
-| `reproit init` | Adds the SDK to the code, writes `reproit.toml`, makes the seal key, tests the sink, and runs the coverage check. Prints the secrets to set on the server. `--check` runs only the check and writes nothing. `--rotate-key` makes a new seal key. |
+| `reproit init` | Adds the SDK to the code, writes `reproit.toml` and a GitHub Actions job that runs `reproit check` (no secret), makes the seal key, tests the sink, and runs the coverage check. Prints the secrets to set on the server. `--check` runs only the check and writes nothing. `--rotate-key` makes a new seal key. |
 | `reproit bugs` | Lists failure groups, newest first, with counts and routes. `--captures` lists captures. `--label` selects failures or successes. |
 | `reproit <id>` | Pulls a capture, replays it, and prints the verdict with the differences from the closest successes. Run it again after each edit. |
 | `reproit keep <id>` | Replays, shrinks, masks, and scans a capture, prints the stored fields for review, and writes the check to `reproit/kept/`. |
@@ -1336,6 +1336,13 @@ them:
 - It prints every stored field whole, escaped, for review.
 - It stores the proof of a fix: the system where the failure reproduced
   and the system where the fix passed (see "Proof of a fix").
+
+`init` writes `.github/workflows/reproit-check.yml` when the project has no
+such file (decision 433). The job installs the app as its lockfile says, gets
+the CLI (a Node.js app from its lockfile, a Python or Rust app from npm at
+the version of the CLI that wrote the job), and runs `reproit check`. A kept
+check is masked plain JSON, so the job reads no sink, no key, and no secret.
+Seeded replay uses the Docker of the Ubuntu runner.
 
 ### Deletion
 

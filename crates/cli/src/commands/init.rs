@@ -436,6 +436,7 @@ fn init_rust(dir: &Path, manifest: &str, fields: &[String]) -> Result<Init, CliE
     let start = rust_start(dir, manifest)?;
     let config = config_text(Some("cargo build"), start.as_deref(), fields);
     let mut written = Vec::from_iter(write_new(&dir.join(FILE_NAME), &config)?);
+    written.extend(ci(dir, include_str!("init/ci-rust.yml"))?);
     let clippy = clippy_toml(manifest, rust_edits::uses_mysql_pool(dir));
     written.extend(write_new(&dir.join("clippy.toml"), &clippy)?);
     written.extend(write_new(&dir.join("build.rs"), BUILD_RS)?);
@@ -483,6 +484,7 @@ fn init_node(dir: &Path, package: &str, fields: &[String]) -> Result<Init, CliEr
     let start = node_start(&value);
     let config = config_text(None, start.as_deref(), fields);
     let mut written = Vec::from_iter(write_new(&dir.join(FILE_NAME), &config)?);
+    written.extend(ci(dir, include_str!("init/ci-node.yml"))?);
     let Some(entry) = node_entry(dir, &value, start.as_deref()) else {
         let note = "add import \"@reproit/sdk/register\" as the first line of your entry file";
         return Ok((start, written, vec![note]));
@@ -511,7 +513,8 @@ fn init_node(dir: &Path, package: &str, fields: &[String]) -> Result<Init, CliEr
 fn init_python(dir: &Path, fields: &[String]) -> Result<Init, CliError> {
     let start = python::start(dir);
     let config = config_text(None, start.as_deref(), fields);
-    let written = Vec::from_iter(write_new(&dir.join(FILE_NAME), &config)?);
+    let mut written = Vec::from_iter(write_new(&dir.join(FILE_NAME), &config)?);
+    written.extend(ci(dir, include_str!("init/ci-python.yml"))?);
     let mut notes = python::NOTES.to_vec();
     if !read(&dir.join("pyproject.toml"))?.contains("reproit-sdk") {
         notes.push(python::ADD_SDK);
@@ -714,6 +717,12 @@ fn new_mask_key() -> Result<String, CliError> {
     let mut key = [0_u8; 32];
     getrandom::fill(&mut key).map_err(|e| CliError::Config(format!("no OS randomness: {e}")))?;
     Ok(hex::encode(key))
+}
+
+/// The CI job that runs the kept checks, with the CLI of this version (decision 433).
+fn ci(dir: &Path, template: &str) -> Result<Option<String>, CliError> {
+    let text = template.replace("{version}", env!("REPROIT_BUILD_VERSION"));
+    write_new(&dir.join(".github/workflows/reproit-check.yml"), &text)
 }
 
 /// Writes a new file only, so init never overwrites the user's work.
