@@ -131,22 +131,19 @@ pub fn replay_one(replay: &mut Replay, args: &Args) -> Result<ReplayReport, CliE
     let (end, comparison, seeded) = proof::proven(replay.project, &capture, kept, decided)?;
     let Comparison { verdict, detail } = comparison;
     let set = args.flags.set.iter().map(|value| ("--set", value));
-    let command = answer::repeated(
-        Verb::Replay,
-        &args.id,
-        &args.flags.replay,
-        set.clone(),
-        &args.flags.answers,
-    );
+    let repeated = |verb| {
+        answer::repeated(
+            verb,
+            &args.id,
+            &args.flags.replay,
+            set.clone(),
+            &args.flags.answers,
+        )
+    };
+    let command = repeated(Verb::Replay);
     // A fix that ends in a deliberate error can pin it (decision 269).
     let pin = verdict == Verdict::DifferentFailure && proof::reproduced(replay.project, &capture)?;
-    let keep = answer::repeated(
-        Verb::Keep,
-        &args.id,
-        &args.flags.replay,
-        set,
-        &args.flags.answers,
-    );
+    let keep = repeated(Verb::Keep);
     let step = next_step(&capture, end.as_ref(), verdict, pin);
     // The same flags as this run, so the command replays the same way.
     let step = step.map(|(next, flag)| (next, format!("{keep} {flag}")));

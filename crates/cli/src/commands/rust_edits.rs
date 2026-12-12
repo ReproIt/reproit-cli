@@ -541,8 +541,7 @@ fn cargo(copy: &Path, work: &Path, args: &[&str]) -> Result<bool, CliError> {
     command.stderr(file("cargo.err")?);
     let what = format!("cargo {}", args[0]);
     let mut child = command.spawn().map_err(|e| CliError::io(&what, &e))?;
-    let Some(status) = wait_up_to(&mut child, CARGO_TIME) else {
-        let _ = (child.kill(), child.wait());
+    let Some(status) = wait_up_to(&mut child, CARGO_TIME, true) else {
         let reason = format!("{what} did not finish in {CARGO_TIME:?}");
         return Err(CliError::Usage(reason));
     };

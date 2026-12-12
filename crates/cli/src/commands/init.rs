@@ -188,11 +188,7 @@ fn init(args: &Args, json: bool, prompt: Prompt, keys: &Path) -> Result<ExitCode
     } else if dir.join("pyproject.toml").is_file() {
         init_python(dir, &fields)?
     } else {
-        let reason = format!(
-            "{} has no Cargo.toml, package.json, or pyproject.toml",
-            dir.display()
-        );
-        return Err(CliError::Usage(reason));
+        return Err(coverage::no_project(dir));
     };
     written.extend(ignore_local_store(dir)?);
     let path = dir.join(FILE_NAME);

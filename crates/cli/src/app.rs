@@ -133,9 +133,7 @@ impl Replay<'_> {
                 end
             }
         };
-        if wait_up_to(&mut child, EXIT_GRACE).is_none() {
-            let _ = (child.kill(), child.wait());
-        }
+        let _ = wait_up_to(&mut child, EXIT_GRACE, true);
         if let Some(seeding) = &mut seeding {
             seeding.finish(server.seeded_calls());
             seeding.adopt_masks(&capture.expected, &mut end);
@@ -216,7 +214,7 @@ fn drive_strict(
             end
         }
         Err(error) => {
-            let status = wait_up_to(child, EXIT_GRACE);
+            let status = wait_up_to(child, EXIT_GRACE, false);
             let ran_on = crash::not_reached(capture.crash.as_ref().filter(|_| status.is_none()));
             let reason = format!("target {}: {error}{ran_on}", capture.target.id);
             let kind = status.and_then(crash::kind_of);
@@ -422,13 +420,18 @@ fn with_log(reason: &str, log: &Path) -> String {
     format!("{reason}\n--- app log (last lines) ---\n{tail}")
 }
 
-pub(crate) fn wait_up_to(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+/// The exit status of `child` within `limit`. With `kill`, a child that has
+/// not ended by then is killed.
+pub(crate) fn wait_up_to(child: &mut Child, limit: Duration, kill: bool) -> Option<ExitStatus> {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
             return Some(status);
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+    if kill {
+        let _ = (child.kill(), child.wait());
     }
     None
 }

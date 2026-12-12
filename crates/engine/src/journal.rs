@@ -386,7 +386,7 @@ pub(crate) fn alive_ms(bytes: &[u8]) -> u64 {
 
 /// A new file that only the app user can read: mode 0600 in a 0700
 /// directory on Unix, an owner-only ACL on Windows.
-pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
+pub fn create_private(path: &Path) -> std::io::Result<File> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

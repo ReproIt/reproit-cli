@@ -33,8 +33,7 @@ pub fn start(dir: &Path) -> Option<String> {
 pub fn apps(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for (path, module) in python_files(dir).into_iter().take(FILES) {
-        let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= FILE_BYTES);
-        let Some(text) = std::fs::read_to_string(&path).ok().filter(|_| small) else {
+        let Ok(text) = super::coverage::read(&path, FILE_BYTES) else {
             continue;
         };
         found.extend(

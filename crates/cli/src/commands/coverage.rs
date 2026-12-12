@@ -108,11 +108,7 @@ pub fn check(dir: &Path, json: bool, new_key: Option<&str>) -> Result<(Value, bo
     } else if dir.join("pyproject.toml").is_file() {
         (compat().python, uv_dependencies(&dir)?)
     } else {
-        let reason = format!(
-            "{} has no Cargo.toml, package.json, or pyproject.toml",
-            dir.display()
-        );
-        return Err(CliError::Usage(reason));
+        return Err(no_project(&dir));
     };
     found.sort();
     let dependencies = classify(&sdk, found);
@@ -439,6 +435,15 @@ fn missing_platform_package(dir: &Path, platform: &str) -> Option<String> {
         "@reproit/sdk cannot run on {platform}: the package {spec} is not installed. \
          Fix: run npm install --save-optional {spec}, and install without --omit=optional."
     ))
+}
+
+/// The error for a folder that holds no project manifest.
+pub(crate) fn no_project(dir: &Path) -> CliError {
+    let reason = format!(
+        "{} has no Cargo.toml, package.json, or pyproject.toml",
+        dir.display()
+    );
+    CliError::Usage(reason)
 }
 
 pub(crate) fn read(path: &Path, limit: u64) -> Result<String, CliError> {

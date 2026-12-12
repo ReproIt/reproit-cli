@@ -241,15 +241,10 @@ impl Recorder {
             }
             return None;
         }
-        self.journal_write(|| crate::journal::Record::End {
-            id: id.clone(),
-            status,
-            error: error.clone(),
-            at_us: Some(at_us),
-        });
-        let (name, input) = failed();
-        (self.allow_unsampled(&name, status, error.as_ref())).then_some(())?;
         let outcome = Outcome::new(status, vec![], Body::Empty, error);
+        self.journal_write(|| crate::journal::Record::end(id, &outcome, Some(at_us)));
+        let (name, input) = failed();
+        (self.allow_unsampled(&name, status, outcome.error.as_ref())).then_some(())?;
         let open = crate::journal::Open::new(name, None, Some(input));
         let (target, _) = open.operation(id.clone(), outcome, None)?;
         let (_, startup) = self.startup();

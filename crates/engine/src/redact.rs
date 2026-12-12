@@ -470,9 +470,6 @@ pub fn secret_output(call: &Call) -> bool {
 /// `origins`, `types`): schema, not data. A `$.name` rule that masked the
 /// column `name` made the scrub replace that word in every cached JSON key
 /// (trial 10). An environment value can equal a table name that replay needs.
-/// A crypto call whose output is a secret: a signed token is a credential,
-/// and a password hash can be cracked. Other outputs (verified claims) are
-/// app data, which the field rules mask.
 fn without_schema(call: &Call, result: &mut Value, f: impl FnOnce(&mut Value)) {
     let database = matches!(call.kind(), EffectKind::Database);
     let schema = ["origins", "fields", "types"].map(|key| {
