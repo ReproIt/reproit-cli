@@ -154,8 +154,7 @@ fn picks(
     true
 }
 
-/// The number of groups in the longest card that starts with the first of
-/// `groups`.
+/// The number of groups in the longest card that starts with the first of `groups`.
 fn window(bytes: &[u8], groups: &[Group], pass: Pass) -> Option<usize> {
     let first = groups.first()?;
     let before = first.start.checked_sub(1).map(|i| &bytes[i]);

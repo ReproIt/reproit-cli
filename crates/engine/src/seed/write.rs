@@ -152,9 +152,8 @@ impl Recorded {
     }
 }
 
-/// The `INSERT` of one seeded row: recorded columns, then for each `NOT NULL`
-/// column with no default that no read returned, its stand-in in `filled`
-/// (decision 319) or a typed zero.
+/// The `INSERT` of one seeded row: recorded columns, then for each `NOT NULL` column with no
+/// default that no read returned, its stand-in in `filled` (decision 319) or a typed zero.
 fn insert(table: &Table, recorded: &Row, filled: &Row) -> Result<String, String> {
     let mut values = Map::new();
     for column in table.columns.iter().filter(|c| !c.generated) {

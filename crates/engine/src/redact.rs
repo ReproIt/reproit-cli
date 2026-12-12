@@ -171,8 +171,7 @@ impl Redactor {
         self.mask_parts(&mut expected.headers, &mut expected.body, &mut secrets);
         // Personal data that no rule names, in the text the rules left.
         self.pii_capture(&mut capture, &mut secrets);
-        // A crash capture comes from the journal of a process whose key is
-        // not known here.
+        // A crash capture comes from the journal of a process whose key is not known here.
         capture.mask_key = self.key_id.clone().filter(|_| capture.crash.is_none());
         if self.key_id.is_some() {
             capture.subjects = std::mem::take(&mut secrets.subjects).into_iter().collect();

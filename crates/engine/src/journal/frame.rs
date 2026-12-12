@@ -1,9 +1,8 @@
-//! The clear frame of a sealed record (decision 176), so a start with no
-//! journal key can find the unfinished operations (`sealed_crash`). It holds
-//! no personal data: a fixed kind, a token that is a counter ID (`h12/t3`) or
-//! a keyed digest, and subject masks, which the subject index holds in clear.
-//! Layout: kind (1 byte), token length (1 byte), token, subject count (1
-//! byte), then 16 bytes for each subject.
+//! The clear frame of a sealed record (decision 176), so a start with no journal key can find the
+//! unfinished operations (`sealed_crash`). It holds no personal data: a fixed kind, a token that is
+//! a counter ID (`h12/t3`) or a keyed digest, and subject masks, which the subject index holds in
+//! clear. Layout: kind (1 byte), token length (1 byte), token, subject count (1 byte), then 16
+//! bytes for each subject.
 
 use std::borrow::Cow;
 

@@ -80,9 +80,8 @@ impl Redactor {
         let mut pairs = secrets.into_scrub(self).everywhere;
         pairs.extend(known);
         pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
-        // A JSON number is no card here: a millisecond time passes the Luhn
-        // check one time in ten, and pino writes one in each line. A card
-        // number name still masks its number.
+        // A JSON number is no card here: a millisecond time passes the Luhn check one time in ten,
+        // and pino writes one in each line. A card number name still masks its number.
         self.mask_card_numbers(value);
         each_leaf(value, false, &mut |leaf| match leaf {
             Value::String(text) if text.len() > BODY_BYTES => {

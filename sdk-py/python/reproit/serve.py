@@ -125,7 +125,7 @@ async def _run(app, run: dict, state: dict) -> None:
     kind = run["input"]["kind"]
     if kind == "http":
         status, headers, body, content_type, error = await _http(
-            app, operation, run["input"]["input"], state
+            app, operation, {**run["input"]["input"], "body_bytes": run.get("body_bytes")}, state
         )
     else:
         error = _mode.identity("unsupported_operation", {"frame": ""}, operation.name, "")
@@ -165,6 +165,7 @@ def _receive(request: dict):
     body = b""
     if request.get("body", {}).get("encoding", "empty") != "empty":
         body = _mode.engine().body_bytes(json.dumps(request["body"])) or b""
+    body = body.ljust(request.get("body_bytes") or 0, b" ")  # decision 434
     headers = dict(request.get("headers", []))
     declared = int(headers.get("content-length", "0") or 0) > 0 or "transfer-encoding" in headers
     sent = (

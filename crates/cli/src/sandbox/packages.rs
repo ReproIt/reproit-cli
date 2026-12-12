@@ -3,10 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-/// Each `node_modules` from `root` up to the filesystem root (a workspace app
-/// uses the one at the repository root), and the real folder of each link in
-/// them and in their `@scope` folders (pnpm, npm workspaces). A dangling link
-/// is skipped: nothing can be read through it.
+/// Each `node_modules` from `root` up to the filesystem root (a workspace app uses the one at the
+/// repository root), and the real folder of each link in them and in their `@scope` folders (pnpm,
+/// npm workspaces). A dangling link is skipped: nothing can be read through it.
 pub fn package_roots(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut roots = Vec::new();
     for dir in root.ancestors() {

@@ -43,8 +43,7 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
     // The replay command is the bare ID (decision 344).
-    /// A capture or kept check ID, a unique ID prefix, or an error identity
-    /// from `reproit bugs`.
+    /// A capture or kept check ID, a unique ID prefix, or an error identity from `reproit bugs`.
     #[arg(required = true)]
     id: Option<String>,
     #[command(flatten)]

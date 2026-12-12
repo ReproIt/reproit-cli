@@ -21,9 +21,8 @@ pub enum Source {
     Store,
 }
 
-/// A capture or a kept check that this CLI cannot read: JSON that is not
-/// valid, a format it does not know, a capture that validation refuses, or
-/// a seal that the private key does not open.
+/// A capture or a kept check that this CLI cannot read: JSON that is not valid, a format it does
+/// not know, a capture that validation refuses, or a seal that the private key does not open.
 #[derive(Clone, Debug, Serialize)]
 pub struct Unreadable {
     pub id: String,
@@ -178,9 +177,8 @@ impl Keys {
     }
 }
 
-/// The plain capture in a sealed sink object. The crash of a process whose
-/// journal key was gone comes as its sealed records (decision 176), and
-/// each reader gets the capture.
+/// The plain capture in a sealed sink object. The crash of a process whose journal key was gone
+/// comes as its sealed records (decision 176), and each reader gets the capture.
 fn opened(opener: &Opener, sealed: &[u8]) -> Result<Vec<u8>, String> {
     let plain = opener.open(sealed).map_err(|error| error.to_string())?;
     match sealed_crash::open(&plain, opener)? {

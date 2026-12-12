@@ -12086,3 +12086,84 @@ for each.
       the same code. The CPU and the GPU of the DGX share memory, so a busy
       GPU slows the CPU also when the load is low. The gate result counts
       only from a run with the GPU idle.
+433. **Round 3 is the release gate, and a CI release check runs the job
+    that `init` writes.** The v2 loop ran its 3 rounds (trials 69, 70, and
+    72 in round 3). Trial 70 counted one blocker: no CI job ran its kept
+    check. The trial had no CI workflow, so this was a gap in the trial
+    setup, not a product failure. The owner accepted round 3 as the
+    release gate and asked to close the gap once.
+    - **The job.** `init` gave no CI workflow. It now writes
+      `.github/workflows/reproit-check.yml`, and only when the project has
+      no such file. The job runs on `ubuntu-latest`, installs the app as
+      its lockfile says, and runs `reproit check`. A Node.js app gets the
+      CLI from its lockfile. A Python or Rust app gets it from npm at the
+      version of the CLI that wrote the job. A kept check is masked plain
+      JSON, so the job reads no sink, no key, and no secret. The owner
+      asked for the seal key from a CI secret, but `check` needs no key,
+      and a job with no secret gives the key to fewer places.
+    - **The check.** `examples/ci-check.sh APP_DIR REVERT_PATCH` copies
+      the app into a new repository, runs `reproit init` to write the job,
+      and runs the job with act. The run of the app as kept must pass. The
+      run with one fix reverted must fail with a failing check. Nothing is
+      pushed to GitHub. act runs the job in a container that uses the
+      Docker daemon of the host, so the script mounts `/tmp` at the same
+      path, as the VM of the hosted runner has it.
+    - **Results** on the DGX (act 0.2.99, image
+      `catthehacker/ubuntu:act-latest`, Node.js 22.24.0, the published
+      build `0.1.0-dev.20261212055817` with the CLI of this change for
+      `init`).
+      - FastAPI (trial 70): as kept, `1 checked, 0 failed`, exit 0. With
+        the 404 fix reverted, `still_fails`, exit 1.
+      - Express (trial 72): as kept, `2 checked, 0 failed`, exit 0. With
+        the 502 fix reverted, `still_fails`, exit 1.
+      - Fastify (trial 69): with the 503 fix reverted, that check gives
+        `still_fails`, exit 1. As kept, 2 of 3 checks pass and the job
+        fails. The third check, the lock timeout, diverges at a clock read
+        in CI and on a Mac alike, so it is not a CI fault. Its first cause
+        is decision 434. Its second cause is open (see "Backlog").
+    - **Without the `/tmp` mount**, 2 seeded checks of the Fastify app
+      could not run: the CLI in the job container could not reach the
+      socket of the seeded Postgres, which the daemon of the host made in
+      its own `/tmp`. The error names the socket and the endpoint. A CI
+      job that runs in a container with the Docker socket of its host has
+      the same limit (see "Backlog").
+434. **Replay sends a request body at its declared length.** The Fastify
+    app of trial 69 refused a body of 900,067 bytes from its
+    `content-length` (`bodyLimit`, status 413). The SDK records the bytes
+    that the parser read. A text body with no space is masked as one
+    form value, so the capture held a mask of 41 bytes. Replay sent the
+    41 bytes with a `content-length` of 41, Fastify parsed them, and the
+    operation took the path of invalid JSON (status 400).
+    - **The model.** The size of a request body is input: a limit of the
+      app acts on it. When the body that replay would send is shorter than
+      the declared `content-length`, the CLI gives the SDK that length
+      (`body_bytes` in the run message), and the SDK sends spaces after
+      the body up to it. Trailing spaces change no JSON value, and a body
+      that is one mask holds nothing else, so only those two bodies get
+      spaces. Other text, a form body that the app reads, and a body over
+      64 MiB (`PADDED_BODY_BYTES`) are sent as recorded. The run message
+      is one frame of at most 1 MiB, so the length goes in the message,
+      not the spaces. The TypeScript, Python, and Rust SDKs pad the same
+      way.
+    - **Tests.** `padded_length` has a unit test at and past each limit.
+      `body-limit-prefix.test.ts` records a Fastify app that refuses a
+      large body and then fails, where invalid JSON reads a setting. With
+      the padding, replay ends no operation and gives `still_fails`, then
+      `fixed`, and the kept check passes. With the padding turned off, the
+      same test fails: `a prefix operation diverged and was ended: h1
+      (POST /orders): env JSON_HELP_URL`.
+    - **On the trial 69 check.** With this change, its refused request
+      replays as 413 with 900,067 bytes. The check still diverges later,
+      at the target (see "Backlog").
+435. **A seventh size pass brings core under its limit.** Decisions 433
+    and 434 took core to 27,023 lines of the 27,000 ceiling. This pass
+    takes it to 26,926 with no change in behavior. No output text, error
+    message, help text, file format, mask rule, validation, or limit
+    changed. Doc comments that repeated the code are shorter or wrapped
+    at the 100 column limit, each with its reason and decision number.
+    `?` replaces `let ... else { return None; }` where a function returns
+    an `Option`. Chains that rustfmt had expanded use a named `let`.
+    - **Tests.** Clippy with warnings as errors passes, and the record,
+      engine, and CLI tests pass. One seeded test failed only when
+      `TMPDIR` was long: its socket path passed the Unix limit. With a
+      short `TMPDIR`, as the test expects, it passes.

@@ -135,8 +135,7 @@ pub(super) struct Journaled {
     secrets: HashMap<String, Known>,
     /// Each secret in the order it was found, and if it came from the environment.
     order: VecDeque<(String, bool)>,
-    /// A field rule ends in an index or a wildcard, so no key finds it: every
-    /// HTTP body is parsed.
+    /// A field rule ends in an index or a wildcard, so no key finds it: every HTTP body is parsed.
     blind_fields: bool,
     /// The subject masks this redaction made, at most `JOURNAL_SECRETS`.
     subjects: HashSet<[u8; SUBJECT_BYTES]>,
@@ -383,8 +382,7 @@ impl Journaled {
         }
     }
 
-    /// `mask` runs only for a new secret: an HMAC per record is most of
-    /// the cost of a small record.
+    /// `mask` runs only for a new secret: an HMAC per record is most of the cost of a small record.
     fn add(&mut self, text: &str, mask: impl FnOnce() -> String, env_only: bool, from_env: bool) {
         if let Some(known) = self.secrets.get_mut(text) {
             known.env_only &= env_only;
@@ -521,8 +519,7 @@ enum Found {
     Name,
     /// A field rule's name as a column in SQL text.
     Column,
-    /// A bare name, which is a person's only in some places (`scan`). It is
-    /// not a hit.
+    /// A bare name, which is a person's only in some places (`scan`). It is not a hit.
     Bare,
     /// A known secret or its digest.
     Secret(String),

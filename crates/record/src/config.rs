@@ -1,6 +1,5 @@
-//! `reproit.toml`: how to build and start the app, where captures go, and the
-//! compare, redaction, and check rules. The CLI and the SDKs read the same
-//! file through this one parser.
+//! `reproit.toml`: how to build and start the app, where captures go, and the compare, redaction,
+//! and check rules. The CLI and the SDKs read the same file through this one parser.
 
 use std::io;
 
@@ -154,9 +153,8 @@ impl App {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "SinkKeys")]
 pub struct Sink {
-    /// `s3://bucket/prefix`, `gs://bucket/prefix`, `azure://account/container/prefix`,
-    /// or a path or `dir://` and an absolute path. Without it, captures stay
-    /// in `.reproit/`.
+    /// `s3://bucket/prefix`, `gs://bucket/prefix`, `azure://account/container/prefix`, or a path or
+    /// `dir://` and an absolute path. Without it, captures stay in `.reproit/`.
     pub url: String,
     /// The endpoint of an emulator or an S3-compatible store (`MinIO`).
     pub endpoint: Option<String>,
@@ -301,9 +299,8 @@ pub fn shown_url(url: &str) -> String {
     format!("{scheme}://{rest}{query}")
 }
 
-/// A TOML error with its line number and the key of that line, but without
-/// the value that toml quotes with the line: it can hold a secret, such as a
-/// password in a URL.
+/// A TOML error with its line number and the key of that line, but without the value that toml
+/// quotes with the line: it can hold a secret, such as a password in a URL.
 pub fn toml_error(text: &str, error: &toml::de::Error) -> String {
     let message = error.message().trim_end();
     let Some(start) = error.span().map(|span| span.start.min(text.len())) else {

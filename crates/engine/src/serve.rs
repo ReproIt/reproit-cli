@@ -12,8 +12,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use reproit_record::encode::to_canonical;
-use reproit_record::limits::{CHILD_OPERATIONS, FRAME_BYTES, PREFIX_OPERATIONS, SEEDED_ROWS};
-use reproit_record::{Call, Input, Operation, OperationId, Outcome};
+use reproit_record::limits::{
+    CHILD_OPERATIONS, FRAME_BYTES, PADDED_BODY_BYTES, PREFIX_OPERATIONS, SEEDED_ROWS,
+};
+use reproit_record::{Body, Call, Input, Operation, OperationId, Outcome};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -141,6 +143,26 @@ pub struct RunOperation {
     pub name: String,
     pub parent: Option<OperationId>,
     pub input: Input,
+    /// The SDK sends the body with spaces up to this length (`padded_length`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_bytes: Option<u64>,
+}
+
+/// The declared length of a request body that a mask or a JSON value made shorter, so
+/// that a size limit of the app acts as it did. Spaces change no JSON value, and a
+/// body that is one mask holds nothing else (decision 434).
+pub fn padded_length(input: &Input) -> Option<u64> {
+    let Input::Http { headers, body, .. } = input else {
+        return None;
+    };
+    let opaque = matches!(body, Body::Json { .. })
+        || matches!(body, Body::Text { text } if crate::redact::is_masked(text));
+    let length = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"));
+    let declared = length?.1.trim().parse::<u64>().ok()?;
+    let shorter = declared > body.to_bytes()?.len() as u64;
+    (opaque && shorter && declared <= PADDED_BODY_BYTES).then_some(declared)
 }
 
 /// How an operation ended in the app.
@@ -572,6 +594,7 @@ impl ControlChannel {
             name: operation.name.clone(),
             parent: operation.parent.clone(),
             input: operation.input.clone(),
+            body_bytes: padded_length(&operation.input),
         };
         write_frame(&mut self.0, &CliMessage::Run { operation })
     }
@@ -753,6 +776,54 @@ mod tests {
     use super::*;
     use crate::test_support::{capture_with, http_input};
     use reproit_record::System;
+
+    /// Regression (trial 69, decision 434): Fastify refused a body of 900,067
+    /// bytes from its length (413). The mask of the part it read is 41 bytes,
+    /// and replay sent only those, so Fastify parsed them in place of the
+    /// refusal. The SDK now pads to the declared length.
+    #[test]
+    fn a_body_that_a_mask_or_json_made_shorter_is_sent_at_its_declared_length() {
+        let input = |length: &str, body: Body| Input::Http {
+            method: "POST".into(),
+            path: "/customers".into(),
+            headers: vec![("Content-Length".into(), length.into())],
+            body,
+        };
+        let mask = || Body::Text {
+            text: format!("redacted-{}", "4".repeat(32)),
+        };
+        assert_eq!(padded_length(&input("900067", mask())), Some(900_067));
+        let json = Body::Json {
+            value: json!({"name": "redacted-0"}),
+        };
+        assert_eq!(padded_length(&input("70", json.clone())), Some(70));
+        // Not shorter, over the limit, plain text, or no body: as recorded.
+        assert_eq!(padded_length(&input("41", mask())), None);
+        let over = (PADDED_BODY_BYTES + 1).to_string();
+        assert_eq!(padded_length(&input(&over, mask())), None);
+        let at = PADDED_BODY_BYTES.to_string();
+        assert_eq!(padded_length(&input(&at, mask())), Some(PADDED_BODY_BYTES));
+        let text = Body::Text { text: "a=1".into() };
+        assert_eq!(padded_length(&input("70", text)), None);
+        assert_eq!(padded_length(&input("70", Body::Empty)), None);
+        let job = Input::Job { message: json!({}) };
+        assert_eq!(padded_length(&job), None);
+        // The run message holds the length only when there is one.
+        let frame = |input: Input| {
+            let body_bytes = padded_length(&input);
+            let id = OperationId::try_from("h1".to_owned()).unwrap();
+            let run = RunOperation {
+                id,
+                name: "POST /customers".into(),
+                parent: None,
+                input,
+                body_bytes,
+            };
+            serde_json::to_value(run).unwrap()
+        };
+        assert_eq!(frame(input("900067", mask()))["body_bytes"], json!(900_067));
+        assert!(frame(input("41", mask())).get("body_bytes").is_none());
+    }
 
     /// The stand-in file of decision 325: none before the seed writes it,
     /// and a file that is too large or not JSON is an error.

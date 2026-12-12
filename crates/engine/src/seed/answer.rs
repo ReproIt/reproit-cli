@@ -19,11 +19,10 @@ pub fn answerable_read(call: &Call) -> bool {
 const WRITE: &str = "a write takes no answer: seeded replay runs it against the seeded rows";
 
 /// Checks the answer rows and gives the result to store. The rows get their origins, so
-/// `Recorded::of` seeds them like rows that a read returned. Each row must hold the
-/// primary key, and no two rows may share a key. The seeded database, not this check,
-/// shows that the rows match the query: the read is proven only when its live result
-/// holds each row (decision 293). No row says that no row matches, which the live result
-/// must show too (decision 304).
+/// `Recorded::of` seeds them like rows that a read returned. Each row must hold the primary key,
+/// and no two rows may share a key. The seeded database, not this check, shows that the rows match
+/// the query: the read is proven only when its live result holds each row (decision 293). No row
+/// says that no row matches, which the live result must show too (decision 304).
 pub fn answer_rows(table: &Table, call: &Call, result: &Value) -> Result<Value, String> {
     answerable_read(call).then_some(()).ok_or(WRITE)?;
     let name = &table.name;

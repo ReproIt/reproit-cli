@@ -28,9 +28,8 @@ pub struct Held {
     ends: Option<Instant>,
 }
 
-/// How long the holds that end by themselves last: a Redis pause `hold`, and
-/// a MongoDB lock `hold` plus `grant`, the most time it can take to see the
-/// lock granted (decision 360).
+/// How long the holds that end by themselves last: a Redis pause `hold`, and a MongoDB lock `hold`
+/// plus `grant`, the most time it can take to see the lock granted (decision 360).
 #[derive(Clone, Copy, Debug)]
 pub struct Lasts {
     pub hold: Duration,

@@ -120,7 +120,7 @@ happens on its own.
 
 | Command | Job |
 |---|---|
-| `reproit init` | Adds the SDK to the code, writes `reproit.toml`, makes the seal key, tests the sink, and runs the coverage check. Prints the secrets to set on the server. `--check` runs only the check and writes nothing. `--rotate-key` makes a new seal key. |
+| `reproit init` | Adds the SDK to the code, writes `reproit.toml` and a GitHub Actions job that runs `reproit check` (no secret), makes the seal key, tests the sink, and runs the coverage check. Prints the secrets to set on the server. `--check` runs only the check and writes nothing. `--rotate-key` makes a new seal key. |
 | `reproit bugs` | Lists failure groups, newest first, with counts and routes. `--captures` lists captures. `--label` selects failures or successes. |
 | `reproit <id>` | Pulls a capture, replays it, and prints the verdict with the differences from the closest successes. Run it again after each edit. |
 | `reproit keep <id>` | Replays, shrinks, masks, and scans a capture, prints the stored fields for review, and writes the check to `reproit/kept/`. |
@@ -1336,6 +1336,13 @@ them:
 - It prints every stored field whole, escaped, for review.
 - It stores the proof of a fix: the system where the failure reproduced
   and the system where the fix passed (see "Proof of a fix").
+
+`init` writes `.github/workflows/reproit-check.yml` when the project has no
+such file (decision 433). The job installs the app as its lockfile says, gets
+the CLI (a Node.js app from its lockfile, a Python or Rust app from npm at
+the version of the CLI that wrote the job), and runs `reproit check`. A kept
+check is masked plain JSON, so the job reads no sink, no key, and no secret.
+Seeded replay uses the Docker of the Ubuntu runner.
 
 ### Deletion
 
@@ -3664,3 +3671,19 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 - The p99 gate needs the edge proxy of `examples/services/dev`. On a Linux
   host with SELinux, Traefik needs `label=disable`, and the bench creates
   the captures bucket before Traefik routes MinIO (decision 336).
+- Decision 433, open:
+  - The lock-timeout check of trial 69 diverges at a clock read in the
+    target. Fastify reads `performance.now()` when the response finishes.
+    The raw captures of trial 69 hold no monotonic read in any Fastify
+    operation (`GET /health` holds one wall read), but replay makes those
+    reads in the operation. A recording of the same app shape on the DGX
+    holds them (Node.js 22.23.5: monotonic, wall, wall, monotonic), also
+    for requests on one keep-alive connection. The cause in the trial's
+    environment (a container on strix under load) is not found.
+    Node.js 24 records fewer of these reads (monotonic, wall), so the
+    recorded set also depends on the Node.js version.
+  - Seeded replay in a CI job that runs in a container with the Docker
+    socket of its host cannot reach the socket folder, which the daemon
+    makes in its own file system. Mounting the temporary folder at the
+    same path works. The CLI could pick the `Exec` route of decision 340
+    when the daemon does not see its folder.

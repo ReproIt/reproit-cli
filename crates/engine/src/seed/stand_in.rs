@@ -14,9 +14,8 @@ use crate::redact::is_masked;
 /// The rows of each table by their primary key, as `Plan::seeded` holds them.
 pub(super) type Rows = BTreeMap<String, BTreeMap<Vec<String>, Map<String, Value>>>;
 
-/// The value forms of a stand-in. `Number` holds the largest value of the
-/// type. `Fixed` is a type with no value for each row (a boolean, an enum,
-/// JSON, an array), so the typed zero stays.
+/// The value forms of a stand-in. `Number` holds the largest value of the type. `Fixed` is a type
+/// with no value for each row (a boolean, an enum, JSON, an array), so the typed zero stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Form {
     Text,

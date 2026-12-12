@@ -25,6 +25,8 @@ interface RunOperation {
   id: string;
   name: string;
   parent: string | null;
+  /** Send the body with spaces up to this length (decision 434). */
+  body_bytes?: number;
   // The record format's Input: `{ kind, input }`.
   input: {
     kind: string;
@@ -118,7 +120,9 @@ async function appServer(): Promise<http.Server> {
 async function runHttp(operation: RunOperation): Promise<Replayed> {
   const server = await appServer();
   const { method = "GET", path = "/", headers = [], body = { encoding: "empty" } } = operation.input.input;
-  const bytes = bodyBytes(body) ?? Buffer.alloc(0);
+  let bytes = bodyBytes(body) ?? Buffer.alloc(0);
+  const padding = (operation.body_bytes ?? 0) - bytes.length;
+  if (padding > 0) bytes = Buffer.concat([bytes, Buffer.alloc(padding, " ")]);
   const requestHeaders: Record<string, string> = {};
   for (const [name, value] of headers) {
     if (name !== "content-length" && name !== "transfer-encoding") requestHeaders[name] = value;

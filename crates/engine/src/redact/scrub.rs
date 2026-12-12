@@ -19,9 +19,8 @@ const MESSAGE_CHARS: usize = 1_000;
 #[derive(Default)]
 pub(super) struct Secrets {
     pub(super) everywhere: BTreeSet<String>,
-    /// Environment values. They are replaced only inside dependency calls
-    /// and results, because a short value such as a bucket name can also be a
-    /// word in a request path.
+    /// Environment values. They are replaced only inside dependency calls and results, because a
+    /// short value such as a bucket name can also be a word in a request path.
     pub(super) env: BTreeSet<String>,
     /// The mask hex of each value a field rule hid: the subject index.
     pub(super) subjects: BTreeSet<String>,
@@ -33,9 +32,8 @@ pub(super) struct Secrets {
     /// SQL text, because an environment value can also be a table name.
     /// Each has its mask, so the scrub makes no second HMAC.
     pub(super) pii: BTreeMap<String, String>,
-    /// A secret whose mask is not its own: the URL-encoded form of a value
-    /// (`carol%40corp.io`) has the mask in the same form, and the raw text of
-    /// a subject has the mask of its `subject_form`.
+    /// A secret whose mask is not its own: the URL-encoded form of a value (`carol%40corp.io`) has
+    /// the mask in the same form, and the raw text of a subject has the mask of its `subject_form`.
     pub(super) aliases: BTreeMap<String, String>,
 }
 
@@ -66,8 +64,7 @@ impl Secrets {
             let aliases =
                 (self.aliases.iter().filter(|(s, _)| long(s))).map(|(s, m)| (s.clone(), m.clone()));
             let mut pairs: Vec<(String, String)> = pairs.chain(aliases).collect();
-            // Longer secrets first, so a secret that contains another one is
-            // replaced whole.
+            // Longer secrets first, so a secret that contains another one is replaced whole.
             pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
             pairs
         };
