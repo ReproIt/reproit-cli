@@ -1,8 +1,7 @@
-//! Shared seeded servers (decision 349). A container start is slow on Docker
-//! Desktop (MySQL about 22 s on Windows), so a seeded run leases a server
-//! that runs on instead of starting its own. A shared SQL server holds a slot
-//! of databases for each run at a time. A shared Redis or MongoDB serves one
-//! run at a time, because their holds and names are server-wide. A slot is a
+//! Shared seeded servers (decision 349). A container start is slow on Docker Desktop (MySQL
+//! about 22 s on Windows), so a seeded run leases a server that runs on instead of starting its
+//! own. A shared SQL server holds a slot of databases for each run at a time. A shared Redis or
+//! MongoDB serves one run at a time, because their holds and names are server-wide. A slot is a
 //! file lock, so the system frees the slot of a killed run.
 
 use std::fs::{File, TryLockError};
@@ -61,10 +60,9 @@ impl Lease {
     }
 }
 
-/// A slot of a shared server of `kind`, which is the image, its options, and
-/// the route: a server of another kind is never reused. `start` starts the
-/// server with its name and the lease when none runs. `None` when each slot
-/// of each of `servers` was in use for `wait`.
+/// A slot of a shared server of `kind`, which is the image, its options, and the route: a server of
+/// another kind is never reused. `start` starts the server with its name and the lease when none
+/// runs. `None` when each slot of each of `servers` was in use for `wait`.
 pub fn lease(
     daemon: &Daemon,
     kind: &str,
@@ -117,10 +115,9 @@ pub fn lease(
 /// Starts a container: its name, its socket folder, its labels, and the image.
 pub type Launch<'a> = dyn Fn(&str, &Path, Vec<String>, &[String]) -> Result<(), CliError> + 'a;
 
-/// The name, the socket folder, and the lease of a container of `kind`: a
-/// leased shared server when `share`, which `launch` starts with the idle
-/// watcher, else `own` in `dir`, which the caller starts. A full pool is an
-/// error after `WAIT`.
+/// The name, the socket folder, and the lease of a container of `kind`: a leased shared server when
+/// `share`, which `launch` starts with the idle watcher, else `own` in `dir`, which the caller
+/// starts. A full pool is an error after `WAIT`.
 pub fn place(
     daemon: &Daemon,
     (share, kind, pool): (bool, &str, (usize, usize)),
@@ -175,12 +172,11 @@ pub fn watched(image: &[&str], idle: Duration) -> Vec<String> {
     head.into_iter().chain(strings(&image[1..])).collect()
 }
 
-/// The prefix of a command in `container`, which marks the server as in use.
-/// Its input starts with a line (`head`): `-` streams the rest to the command,
-/// else the byte count of a script that the command reads from a file. Under
-/// load, `docker exec` lost the output of a command whose input had ended
-/// (decision 350), so the CLI keeps the input open until the output ends, and
-/// the output of a command that succeeds ends with `DONE`.
+/// The prefix of a command in `container`, which marks the server as in use. Its input starts with
+/// a line (`head`): `-` streams the rest to the command, else the byte count of a script that the
+/// command reads from a file. Under load, `docker exec` lost the output of a command whose input
+/// had ended (decision 350), so the CLI keeps the input open until the output ends, and the output
+/// of a command that succeeds ends with `DONE`.
 pub fn exec(tool: &str, container: &str) -> Vec<String> {
     let mark = format!(
         ": > {USED}; read -r n; [ \"$n\" != - ] || exec \"$@\"; f=$(mktemp) && head -c \"$n\" \
@@ -247,10 +243,9 @@ fn locked(path: &Path, wait: bool) -> Result<Option<File>, CliError> {
     }
 }
 
-/// What the ready check of a leased server read, so that `clean` needs no
-/// command of its own: the slots that hold databases, and that Redis is
-/// empty. Each `docker exec` costs about 290 ms on Docker Desktop for Windows
-/// (decision 355).
+/// What the ready check of a leased server read, so that `clean` needs no command of its own: the
+/// slots that hold databases, and that Redis is empty. Each `docker exec` costs about 290 ms on
+/// Docker Desktop for Windows (decision 355).
 #[derive(Debug, Default)]
 pub struct Probed {
     slots: Option<String>,

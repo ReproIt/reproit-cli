@@ -1,7 +1,6 @@
 //! `reproit init` for a Python app (`pyproject.toml`). The SDK runner
-//! `python -m reproit.serve MODULE:APP` starts the app in production and in
-//! replay, so init edits no source: it finds the ASGI app and writes the
-//! start command.
+//! `python -m reproit.serve MODULE:APP` starts the app in production and in replay, so init edits
+//! no source: it finds the ASGI app and writes the start command.
 
 use std::path::{Path, PathBuf};
 
@@ -27,9 +26,8 @@ pub fn start(dir: &Path) -> Option<String> {
     }
 }
 
-/// `MODULE:APP` for each top-level `APP = FastAPI(...)` or `Starlette(...)`
-/// in a `.py` file of the project root or of a folder one level below it. A
-/// `src/` folder is not part of the module name.
+/// `MODULE:APP` for each top-level `APP = FastAPI(...)` or `Starlette(...)` in a `.py` file of the
+/// project root or of a folder one level below it. A `src/` folder is not part of the module name.
 pub fn apps(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for (path, module) in python_files(dir).into_iter().take(FILES) {

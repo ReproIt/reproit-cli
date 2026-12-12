@@ -43,9 +43,8 @@ impl Results {
         results
     }
 
-    /// True when `live` is the `nth` call with its key in its operation, a
-    /// `SELECT`, and gives the result that the recording holds there. A
-    /// stand-in reads as its mask (decision 325).
+    /// True when `live` is the `nth` call with its key in its operation, a `SELECT`, and gives the
+    /// result that the recording holds there. A stand-in reads as its mask (decision 325).
     pub fn same_as_recorded(&self, live: &SeededCall, nth: usize, stand_ins: &StandIns) -> bool {
         let key = (live.operation_id.to_string(), live.call.key());
         let Some(recorded) = self.0.get(&key).and_then(|list| list.get(nth)) else {

@@ -1,10 +1,8 @@
-//! macOS: a sandbox profile that denies all network access except Unix
-//! sockets inside the replay directory. The helper applies it with
-//! `sandbox_init`, then replaces itself with the app, which keeps it. Not
-//! `sandbox-exec`: a debugger may not attach to a system binary.
+//! macOS: a sandbox profile that denies all network access except Unix sockets inside the replay
+//! directory. The helper applies it with `sandbox_init`, then replaces itself with the app, which
+//! keeps it. Not `sandbox-exec`: a debugger may not attach to a system binary.
 
-// `sandbox_init` has no Rust wrapper. The one `unsafe` block states its
-// invariants.
+// `sandbox_init` has no Rust wrapper. The one `unsafe` block states its invariants.
 #![allow(unsafe_code)]
 
 use std::ffi::{CStr, CString, c_char, c_int};

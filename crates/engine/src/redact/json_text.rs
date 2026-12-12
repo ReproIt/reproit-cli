@@ -21,8 +21,7 @@ impl Redactor {
         each_text(value, &mut |text| _ = self.mask_json_text(text, secrets));
     }
 
-    /// Applies the rules inside `text` when it is JSON text, and returns
-    /// false when it is not.
+    /// Applies the rules inside `text` when it is JSON text, and returns false when it is not.
     pub(super) fn mask_json_text(&self, text: &mut String, secrets: &mut Secrets) -> bool {
         let hidden = match read(text, &Mode::Rules(&self.fields.names)) {
             Read::NotJson => return false,
@@ -155,8 +154,7 @@ fn read(text: &str, mode: &Mode) -> Read {
         && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok();
     match (readable, quotes_a_field()) {
         (true, _) => {
-            // A card expiry is found at the end of its object, after the
-            // values that follow it.
+            // A card expiry is found at the end of its object, after the values that follow it.
             scanner.hidden.sort_by_key(|hidden| hidden.span.start);
             Read::Hidden(scanner.hidden)
         }

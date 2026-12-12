@@ -1,6 +1,5 @@
-//! Key custody (decisions 236 and 250). `init` never prints a seal private
-//! key or the mask key. It writes them to files in the user config folder
-//! that only the user can read.
+//! Key custody (decisions 236 and 250). `init` never prints a seal private key or the mask key. It
+//! writes them to files in the user config folder that only the user can read.
 
 use std::fs::File;
 use std::io::{Read as _, Write as _};
@@ -97,9 +96,8 @@ pub fn opener(public_key: Option<&str>) -> Result<Opener, CliError> {
     Ok(Opener::parse(Some(&keys))?)
 }
 
-/// Writes `keys` (newest first) to a new key file for `public_key` in
-/// `folder`, named for the folder `dir`. Only the user can read it, from its
-/// creation on. It never replaces a file.
+/// Writes `keys` (newest first) to a new key file for `public_key` in `folder`, named for the
+/// folder `dir`. Only the user can read it, from its creation on. It never replaces a file.
 pub fn save(folder: &Path, dir: &Path, public_key: &str, keys: &str) -> Result<PathBuf, CliError> {
     Opener::parse(Some(keys))?;
     let dir = std::fs::canonicalize(dir).unwrap_or_default();
@@ -124,9 +122,8 @@ pub fn find_mask_key(folder: &Path, public_key: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// Writes the mask key to a new file beside `key_file`, with no line end,
-/// so `gh secret set` and a mounted secret get the same bytes. The folder is
-/// private already: `save` made `key_file` in it.
+/// Writes the mask key to a new file beside `key_file`, with no line end, so `gh secret set` and a
+/// mounted secret get the same bytes. The folder is private already: `save` made `key_file` in it.
 pub fn save_mask_key(key_file: &Path, key: &str) -> Result<PathBuf, CliError> {
     let path = mask_key_path(key_file);
     write_private(&path, key.as_bytes()).map(|()| path)

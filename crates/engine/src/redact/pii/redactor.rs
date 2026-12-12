@@ -1,5 +1,4 @@
-//! Collects the personal data that the detector finds into `Secrets` for the
-//! scrub.
+//! Collects the personal data that the detector finds into `Secrets` for the scrub.
 
 use reproit_record::{Call, Capture, EffectKind, Outcome};
 use serde_json::Value;

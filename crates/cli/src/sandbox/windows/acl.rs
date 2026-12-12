@@ -64,9 +64,8 @@ fn dacl(object: &Object) -> Result<(*mut ACL, Local), WIN32_ERROR> {
     checked(code).map(|()| (dacl, descriptor))
 }
 
-/// Adds an entry that allows `sid` the rights in `mask` with the entry flags
-/// `inheritance`. On a folder the system also applies an inherited entry to
-/// what is below, as `icacls /grant` does.
+/// Adds an entry that allows `sid` the rights in `mask` with the entry flags `inheritance`. On a
+/// folder the system also applies an inherited entry to what is below, as `icacls /grant` does.
 pub fn grant(object: &Object, sid: PSID, mask: u32, inheritance: ACE_FLAGS) -> Result<(), u32> {
     let (old, _descriptor) = dacl(object)?;
     let mut new = null_mut();
@@ -114,10 +113,9 @@ fn entry(path: &Path, sid: PSID, mask: u32, fit: impl Fn(u32) -> bool) -> Result
     if dacl.is_null() {
         return Ok(false);
     }
-    // SAFETY: `dacl` points into the descriptor, which lives to the end of
-    // this function. GetAce gives a pointer into the DACL for each index
-    // below AceCount, and an allowed entry is an ACCESS_ALLOWED_ACE whose SID
-    // starts at SidStart.
+    // SAFETY: `dacl` points into the descriptor, which lives to the end of this function. GetAce
+    // gives a pointer into the DACL for each index below AceCount, and an allowed entry is an
+    // ACCESS_ALLOWED_ACE whose SID starts at SidStart.
     unsafe {
         for index in 0..u32::from((*dacl).AceCount) {
             let mut ace = null_mut();

@@ -18,8 +18,7 @@ pub use card::{card_number, holds_no_card};
 const TEXT_BYTES: usize = BODY_BYTES;
 /// A longer journal record is always parsed, and the parse scans each string.
 const RECORD_BYTES: usize = 4 * BODY_BYTES;
-/// A text with more matches keeps the rest. A value found once is masked in
-/// all its places.
+/// A text with more matches keeps the rest. A value found once is masked in all its places.
 pub(super) const MATCHES_PER_TEXT: usize = 256;
 const LOCAL_BYTES: usize = 64;
 const DOMAIN_BYTES: usize = 253;
@@ -139,8 +138,7 @@ enum Mode {
     Loose,
 }
 
-/// Calls `each` with each match until it returns false. Returns false when
-/// `each` did.
+/// Calls `each` with each match until it returns false. Returns false when `each` did.
 fn scan(bytes: &[u8], mode: Mode, each: &mut dyn FnMut(Found) -> bool) -> bool {
     if !may_match(bytes) {
         return true;
@@ -209,8 +207,7 @@ fn class(byte: u8) -> u8 {
     }
 }
 
-/// The next position from `from` where a match can start, or where the `@`
-/// of an email can be.
+/// The next position from `from` where a match can start, or where the `@` of an email can be.
 fn candidate(bytes: &[u8], from: usize, mode: Mode) -> Option<usize> {
     let mut joined = from > 0 && class(bytes[from - 1]) & JOINED != 0;
     // Where a JSON escape such as `\n` ends: a loose scan sees a word start.

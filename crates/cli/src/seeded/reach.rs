@@ -1,8 +1,7 @@
-//! The container daemon of seeded replay and how the CLI reaches its servers
-//! (decision 340). The CLI reads the endpoint as `docker` does. A local
-//! daemon shares a socket folder or a loopback port. A daemon on another
-//! machine shares neither, so each stream goes through `exec -i` of a relay
-//! in the store's container (`relay`).
+//! The container daemon of seeded replay and how the CLI reaches its servers (decision 340). The
+//! CLI reads the endpoint as `docker` does. A local daemon shares a socket folder or a loopback
+//! port. A daemon on another machine shares neither, so each stream goes through `exec -i` of a
+//! relay in the store's container (`relay`).
 
 use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
@@ -34,9 +33,8 @@ pub(super) enum Route {
     /// A rootful daemon on this Linux machine: Unix sockets in a folder
     /// that the container mounts, with no network.
     Mount,
-    /// A daemon on this machine that cannot share the CLI's folder: Docker
-    /// Desktop, and a rootless daemon, whose server user cannot write the
-    /// folder. Each server publishes a loopback port.
+    /// A daemon on this machine that cannot share the CLI's folder: Docker Desktop, and a rootless
+    /// daemon, whose server user cannot write the folder. Each server publishes a loopback port.
     Publish,
     /// A daemon on another machine: its published ports are on its own
     /// loopback, so each stream runs a relay in the container.
@@ -108,11 +106,10 @@ impl Daemon {
         Ok(Address::Tcp(address))
     }
 
-    /// Whether the container `name` runs: from the `ps` of the check when it
-    /// ran then, else from `inspect`, because another run may have started it
-    /// since. A server is never started again while it runs. A `ps` older
-    /// than `LISTED_FRESH`, as after a wait for a slot, is not used: the
-    /// server may have stopped at its idle time since.
+    /// Whether the container `name` runs: from the `ps` of the check when it ran then, else from
+    /// `inspect`, because another run may have started it since. A server is never started again
+    /// while it runs. A `ps` older than `LISTED_FRESH`, as after a wait for a slot, is not used:
+    /// the server may have stopped at its idle time since.
     pub fn running(&self, name: &str) -> bool {
         let fresh = self.listed_at.elapsed() < LISTED_FRESH;
         let listed = self
@@ -155,8 +152,7 @@ pub(super) fn container_tool(images: bool) -> Result<Daemon, String> {
     if !images {
         return Err(String::new());
     }
-    // `ps` asks the server, so a tool whose endpoint does not answer gives way
-    // to the next.
+    // `ps` asks the server, so a tool whose endpoint does not answer gives way to the next.
     let host = host();
     let mut silent = String::new();
     for tool in ["docker", "podman"] {
@@ -191,9 +187,8 @@ pub(super) fn container_tool(images: bool) -> Result<Daemon, String> {
     Err(silent)
 }
 
-/// The containers of this host, or of any host when its name is unknown.
-/// `Err(None)`: the tool is not installed. `Err(Some(line))`: what it said
-/// when its endpoint did not answer.
+/// The containers of this host, or of any host when its name is unknown. `Err(None)`: the tool is
+/// not installed. `Err(Some(line))`: what it said when its endpoint did not answer.
 fn list(tool: &str, host: Option<&str>) -> Result<Vec<Listed>, Option<String>> {
     let filter = host.map_or(format!("label={HOST}"), |host| {
         format!("label={HOST}={host}")
@@ -236,9 +231,8 @@ fn parse_listed(line: &str) -> Option<Listed> {
     })
 }
 
-/// The endpoint of `tool` as it reads it: `DOCKER_HOST`, else the current
-/// context, for Docker, and `CONTAINER_HOST` for Podman. Empty for the
-/// default local socket.
+/// The endpoint of `tool` as it reads it: `DOCKER_HOST`, else the current context, for Docker, and
+/// `CONTAINER_HOST` for Podman. Empty for the default local socket.
 fn endpoint(tool: &str) -> String {
     let docker = tool == "docker";
     let variable = if docker {
@@ -263,10 +257,9 @@ fn docker_config() -> Option<PathBuf> {
         .or_else(|| std::env::home_dir().map(|home| home.join(".docker")))
 }
 
-/// The endpoint of the current Docker context, read from the files that
-/// `docker context inspect` reads, without a process: `DOCKER_CONTEXT`, else
-/// `currentContext` in `config.json`. Empty for the default context. `None`
-/// when a file is not as expected, so the CLI asks `docker` itself.
+/// The endpoint of the current Docker context, read from the files that `docker context inspect`
+/// reads, without a process: `DOCKER_CONTEXT`, else `currentContext` in `config.json`. Empty for
+/// the default context. `None` when a file is not as expected, so the CLI asks `docker` itself.
 fn context_files(set: Option<OsString>, config: Option<PathBuf>) -> Option<String> {
     let config = config?;
     let name = match set.filter(|name| !name.is_empty()) {
@@ -367,8 +360,7 @@ pub(super) fn refuse(endpoint: &str, image: &str) {
     all.push([endpoint.to_owned(), image.to_owned()]);
 }
 
-/// Lets each user write in `folder`: a server that runs as its own user makes
-/// its socket there.
+/// Lets each user write in `folder`: a server that runs as its own user makes its socket there.
 pub(super) fn open(folder: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -386,11 +378,10 @@ pub(super) fn temp_dir() -> Result<tempfile::TempDir, CliError> {
     dir.map_err(|e| CliError::io("temporary directory", &e))
 }
 
-/// Removes what killed runs left: the temporary folders, and the containers of
-/// this host with their volumes, whose CLI has ended. One whose CLI runs, or
-/// cannot be checked, stays. The host label keeps the containers of other
-/// machines on a shared daemon. A shared server has no PID (decision 349):
-/// it goes only once it stopped, as after its idle time.
+/// Removes what killed runs left: the temporary folders, and the containers of this host with their
+/// volumes, whose CLI has ended. One whose CLI runs, or cannot be checked, stays. The host label
+/// keeps the containers of other machines on a shared daemon. A shared server has no PID
+/// (decision 349): it goes only once it stopped, as after its idle time.
 fn sweep_folders() {
     let temp = std::env::temp_dir();
     for folder in std::fs::read_dir(temp).into_iter().flatten().flatten() {
@@ -426,9 +417,8 @@ fn ended(pid: &str) -> bool {
     pid.parse::<u32>().is_ok() && ps.status().is_ok_and(|status| status.code() == Some(1))
 }
 
-/// True only when `tasklist` ran and listed no process with this PID.
-/// Windows has no `ps`, so before this a killed run's containers and
-/// folders stayed for good.
+/// True only when `tasklist` ran and listed no process with this PID. Windows has no `ps`, so
+/// before this a killed run's containers and folders stayed for good.
 #[cfg(windows)]
 fn ended(pid: &str) -> bool {
     let Ok(number) = pid.parse::<u32>() else {

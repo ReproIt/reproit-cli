@@ -1,9 +1,8 @@
-//! Windows: an `AppContainer` without `internetClient` or
-//! `privateNetworkClientServer` has no network. Loopback reaches only a
-//! listener in the same container, such as a seeded bridge of the app. The
-//! app reaches only files whose ACL grants its SID: the replay directory (the socket), the
-//! project, its package folders, and the program's directory. A job object kills the app when
-//! the helper ends, and the helper exits with the app's exit code.
+//! Windows: an `AppContainer` without `internetClient` or `privateNetworkClientServer` has no
+//! network. Loopback reaches only a listener in the same container, such as a seeded bridge of the
+//! app. The app reaches only files whose ACL grants its SID: the replay directory (the socket), the
+//! project, its package folders, and the program's directory. A job object kills the app when the
+//! helper ends, and the helper exits with the app's exit code.
 
 // Win32 calls have no safe wrapper in the standard library. Each `unsafe`
 // block below states the invariant it relies on.
@@ -186,10 +185,9 @@ impl Drop for ContainerSid {
     }
 }
 
-/// User32 initialization in the app opens the window station and the
-/// desktop. In a session without a console user (SSH, CI services) the
-/// `AppContainer` has no access to them, and every process fails with
-/// `STATUS_DLL_INIT_FAILED`. Granting the SID access to both fixes that.
+/// User32 initialization in the app opens the window station and the desktop. In a session without
+/// a console user (SSH, CI services) the `AppContainer` has no access to them, and every process
+/// fails with `STATUS_DLL_INIT_FAILED`. Granting the SID access to both fixes that.
 fn grant_session(sid: &ContainerSid) -> Result<(), String> {
     // SAFETY: both functions return handles owned by the process and the
     // thread, which must not be closed.
@@ -254,10 +252,9 @@ fn node_without_realpath(argv: &[String]) -> Vec<String> {
     argv
 }
 
-/// The program's path, found once here and passed to `CreateProcessW`, so
-/// the start does not search again. A bare name (`node`) is looked up on
-/// `PATH`, because a user-wide install (`WinGet` puts Node.js under
-/// `AppData`) is not readable by an `AppContainer` until it is granted.
+/// The program's path, found once here and passed to `CreateProcessW`, so the start does not search
+/// again. A bare name (`node`) is looked up on `PATH`, because a user-wide install (`WinGet` puts
+/// Node.js under `AppData`) is not readable by an `AppContainer` until it is granted.
 fn program_path(program: &str) -> Result<PathBuf, String> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let bases: Vec<PathBuf> = if program.contains(['/', '\\']) {

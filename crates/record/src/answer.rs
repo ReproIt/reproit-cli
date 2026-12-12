@@ -1,11 +1,9 @@
-//! A result that a developer writes for a call with no recording
-//! (`reproit port --answer`): `{"ok": ...}` or `{"error": ...}`, in the shape
-//! that the hook of the call kind reads in both SDKs, so a wrong answer never
-//! reaches the app. Http and env calls take one. A database read takes seed
-//! rows of its table where seeded replay stopped, and a MongoDB read the
-//! documents that it returns (decision 268). A cache read takes none
-//! (`refusal`). Ordered kinds match by recorded order, and a crypto result is
-//! computed, so they take none.
+//! A result that a developer writes for a call with no recording (`reproit port --answer`):
+//! `{"ok": ...}` or `{"error": ...}`, in the shape that the hook of the call kind reads in both
+//! SDKs, so a wrong answer never reaches the app. Http and env calls take one. A database read
+//! takes seed rows of its table where seeded replay stopped, and a MongoDB read the documents that
+//! it returns (decision 268). A cache read takes none (`refusal`). Ordered kinds match by recorded
+//! order, and a crypto result is computed, so they take none.
 
 use serde::Deserialize;
 use serde_json::{Map, Value};

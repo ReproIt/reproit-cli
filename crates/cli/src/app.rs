@@ -1,6 +1,5 @@
-//! Builds the user app and replays one capture: the app starts in the sandbox,
-//! the engine serves its startup effects, then the CLI runs the prefix and the
-//! target over the control channel.
+//! Builds the user app and replays one capture: the app starts in the sandbox, the engine serves
+//! its startup effects, then the CLI runs the prefix and the target over the control channel.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
