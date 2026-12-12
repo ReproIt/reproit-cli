@@ -3671,3 +3671,19 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 - The p99 gate needs the edge proxy of `examples/services/dev`. On a Linux
   host with SELinux, Traefik needs `label=disable`, and the bench creates
   the captures bucket before Traefik routes MinIO (decision 336).
+- Decision 433, open:
+  - The lock-timeout check of trial 69 diverges at a clock read in the
+    target. Fastify reads `performance.now()` when the response finishes.
+    The raw captures of trial 69 hold no monotonic read in any Fastify
+    operation (`GET /health` holds one wall read), but replay makes those
+    reads in the operation. A recording of the same app shape on the DGX
+    holds them (Node.js 22.23.5: monotonic, wall, wall, monotonic), also
+    for requests on one keep-alive connection. The cause in the trial's
+    environment (a container on strix under load) is not found.
+    Node.js 24 records fewer of these reads (monotonic, wall), so the
+    recorded set also depends on the Node.js version.
+  - Seeded replay in a CI job that runs in a container with the Docker
+    socket of its host cannot reach the socket folder, which the daemon
+    makes in its own file system. Mounting the temporary folder at the
+    same path works. The CLI could pick the `Exec` route of decision 340
+    when the daemon does not see its folder.
