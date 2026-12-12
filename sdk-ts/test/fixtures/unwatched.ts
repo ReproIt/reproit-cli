@@ -2,6 +2,7 @@
 // HTTP server that `listen` never starts. A socket handoff gives it each
 // connection, so the SDK cannot watch the request bodies (decision 264).
 import "../../src/register.ts";
+import { native } from "../../src/engine.ts";
 import * as reproit from "../../src/index.ts";
 import express from "express";
 import { renameSync, writeFileSync } from "node:fs";
@@ -15,7 +16,11 @@ app.post("/fail", (req, res) => {
   res.status(500).json(req.body);
 });
 app.get("/quit", (_req, res) => {
-  res.on("finish", () => setTimeout(() => process.exit(0), 500));
+  // The exit waits for the uploads, as the drain on SIGTERM does. On exit the
+  // SDK spools a capture that is still queued, so a slow machine found no
+  // capture of this request in the sink after a fixed wait alone.
+  const exit = (): void => process.exit(0);
+  res.on("finish", () => setTimeout(() => void native.drain().then(exit, exit), 500));
   res.json({ ok: true });
 });
 const server = http.createServer(app);
