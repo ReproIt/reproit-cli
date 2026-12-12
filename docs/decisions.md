@@ -12077,3 +12077,12 @@ for each.
       CLI runs with `uv run` without saying where it comes from. Both misled
       the trial. The README now lists the hooked libraries and says that the
       CLI comes from npm.
+    - **Gates on `56f431c`.** On the DGX, the Node.js CPU gate adds 140 us
+      a request (gate 150) and loses 26.5% of throughput at concurrency 24
+      (gate 30%). The p99 gate adds 2.77% (160 us, target 5%). Two earlier
+      runs failed while a GPU job of another user ran on the DGX (225 us
+      and 183 us, 30.5% and 32.1%). In those runs the CPU of a request with
+      record mode off was 662 us and 462 us, and here it is 400 us, with
+      the same code. The CPU and the GPU of the DGX share memory, so a busy
+      GPU slows the CPU also when the load is low. The gate result counts
+      only from a run with the GPU idle.
