@@ -525,8 +525,12 @@ fn a_clean_end_deletes_the_journal_only_when_nothing_is_left() {
             recorder.end(&id("h1"), Outcome::new(200, vec![], Body::Empty, None));
         }
         if spooled {
-            std::fs::create_dir_all(dir.path().join("journal/spool")).unwrap();
-            std::fs::write(dir.path().join("journal/spool/1-1-1.capture"), b"k\n{}").unwrap();
+            // Written and renamed, as the spool writes: the spool retry deletes
+            // a capture file that it reads before its key line is there.
+            let spool = dir.path().join("journal/spool");
+            std::fs::create_dir_all(&spool).unwrap();
+            std::fs::write(spool.join("1-1-1.tmp"), b"k\n{}").unwrap();
+            std::fs::rename(spool.join("1-1-1.tmp"), spool.join("1-1-1.capture")).unwrap();
         }
         recorder.finish_clean(keep);
         journal_files(dir.path())
