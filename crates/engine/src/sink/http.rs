@@ -245,7 +245,7 @@ pub(super) fn xml_values(xml: &str, tag: &str) -> Vec<String> {
     values.map(unescape).collect()
 }
 
-pub(super) fn encode(text: &str, keep_slash: bool) -> String {
+pub fn encode(text: &str, keep_slash: bool) -> String {
     let keep = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b) || keep_slash && b == b'/';
     let (kept, escaped) = (|b| char::from(b).to_string(), |b| format!("%{b:02X}"));
     let byte = |b| if keep(b) { kept(b) } else { escaped(b) };

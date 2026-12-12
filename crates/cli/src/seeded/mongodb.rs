@@ -343,18 +343,10 @@ fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
 /// The URL of a server at `at`, also `MONGODB_URL` for `[seeded] migrate`.
 pub(super) fn url(at: &Local) -> String {
     let host = match at {
-        Local::Unix(socket) => encoded(socket),
+        Local::Unix(socket) => reproit_engine::sink::encode(&socket.to_string_lossy(), false),
         Local::Tcp(address) => address.clone(),
     };
     format!("mongodb://{host}/?{OPTIONS}")
-}
-
-/// A socket path as the host of a MongoDB URL: percent-encoded.
-fn encoded(path: &Path) -> String {
-    let keep = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte);
-    let plain = |byte: u8| keep(byte).then(|| char::from(byte).to_string());
-    let byte = |byte: u8| plain(byte).unwrap_or_else(|| format!("%{byte:02X}"));
-    path.to_string_lossy().bytes().map(byte).collect()
 }
 
 #[cfg(test)]

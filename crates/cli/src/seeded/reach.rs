@@ -71,27 +71,20 @@ struct Listed {
 }
 
 impl Daemon {
-    /// The `run` arguments that let the CLI reach the `store` server of a
-    /// container on a route other than `Mount`.
-    pub fn expose(&self, run: &mut Command, store: Store) {
+    /// The `run` arguments that let the CLI reach the `store` server: on the
+    /// `Mount` route the socket folder `sockets` at `mount`, with no network.
+    pub fn reachable(&self, run: &mut Command, store: Store, sockets: &Path, mount: &str) {
         match self.route {
             Route::Publish => drop(run.args(["-p", &format!("127.0.0.1::{}", port(store))])),
             // The relay connects inside the container, so it needs no network.
             Route::Exec => drop(run.args(["--network", "none"])),
-            Route::Mount => {}
+            Route::Mount => {
+                // `z` relabels the directory for SELinux hosts, so the container may
+                // create its socket there. Other hosts ignore it.
+                let volume = format!("{}:{mount}:z", sockets.display());
+                run.args(["--network", "none", "-v", volume.as_str()]);
+            }
         }
-    }
-
-    /// The `run` arguments that let the CLI reach the `store` server: on the
-    /// `Mount` route the socket folder `sockets` at `mount`, with no network.
-    pub fn reachable(&self, run: &mut Command, store: Store, sockets: &Path, mount: &str) {
-        if self.route != Route::Mount {
-            return self.expose(run, store);
-        }
-        // `z` relabels the directory for SELinux hosts, so the container may
-        // create its socket there. Other hosts ignore it.
-        let volume = format!("{}:{mount}:z", sockets.display());
-        run.args(["--network", "none", "-v", volume.as_str()]);
     }
 
     /// Where the CLI reaches the `store` server of a started container on a
@@ -419,11 +412,8 @@ fn sweep(tool: &str, listed: &[Listed]) {
         // A stopped shared server, only while no run leases or starts it.
         let idle = stopped.then(|| super::shared::idle(&one.shared)).flatten();
         if idle.is_some() || ended(pid) {
-            let _ = output(
-                Command::new(tool).args(["rm", "-f", "-v", &one.id]),
-                "",
-                tool,
-            );
+            let rm = ["rm", "-f", "-v", one.id.as_str()];
+            let _ = output(Command::new(tool).args(rm), "", tool);
         }
     }
 }
