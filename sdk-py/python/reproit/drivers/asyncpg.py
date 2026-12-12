@@ -2,11 +2,13 @@
 
 The adapter hooks `fetch`, `fetchrow`, `fetchval`, `fetchmany`, `execute`,
 and `executemany` of `Connection`, which a pool and its connection proxy also
-call. Each call records its SQL, its parameters, and its result: the rows,
-the name and type OID of each column, the table and column that each column
-came from (`origins`), and the server version. A value that JSON has no type
-for is text in the form Postgres reads, and `fields` keeps its Python type,
-so replay gives the same `Record` values. Bytes are `{"$bytes": base64}`.
+call. `prepare` gives a statement whose runs record the same way
+(`asyncpg_prepared`, decision 432). Each call records its SQL, its
+parameters, and its result: the rows, the name and type OID of each column,
+the table and column that each column came from (`origins`), and the server
+version. A value that JSON has no type for is text in the form Postgres
+reads, and `fields` keeps its Python type, so replay gives the same `Record`
+values. Bytes are `{"$bytes": base64}`.
 
 Connecting, a pool's new connection with its `init`, a pool's reset, and a
 type codec are driver work. In strict replay a connection has no server: the
@@ -408,7 +410,8 @@ def _hook_methods(connection_class) -> None:
         connection_class.fetchmany = _method(real["fetchmany"], _ROWS, many=True)
 
 
-async def _call(connection, query, args, run, shape, timeout, many=False):
+async def _call(connection, query, args, run, shape, timeout, many=False, status=None):
+    """`status` gives the status text of a prepared statement after its run."""
     rows_of, value_of, from_recorded = shape
 
     async def live():
@@ -418,6 +421,8 @@ async def _call(connection, query, args, run, shape, timeout, many=False):
             result = await run(values)
             count = len((values[0] if values else ()) if many else values)
             recorded = await _recorded(connection, query, count, rows_of(result), result)
+            if status is not None and isinstance(recorded, dict):
+                recorded["status"] = status()
         finally:
             _STATEMENT.reset(token)
         return recorded, value_of(result)
@@ -633,6 +638,9 @@ def install(asyncpg) -> None:
     for name in ("set_type_codec", "reset_type_codec", "set_builtin_type_codec"):
         # A codec reads values from the server. Strict replay has the values.
         setattr(connection_class, name, _driver_work(getattr(connection_class, name), _nothing))
+    from . import asyncpg_prepared
+
+    connection_class.prepare = asyncpg_prepared.hooked(connection_class.prepare)
     for name in _NOT_RECORDED:
         if hasattr(connection_class, name):
             setattr(connection_class, name, _not_hooked(getattr(connection_class, name), name))
@@ -640,7 +648,7 @@ def install(asyncpg) -> None:
 
 # Calls that the adapter does not record. Each marks its capture incomplete.
 _NOT_RECORDED = (
-    "prepare", "cursor", "copy_from_table", "copy_from_query", "copy_to_table",
+    "cursor", "copy_from_table", "copy_from_query", "copy_to_table",
     "copy_records_to_table",
 )  # fmt: skip
 

@@ -140,3 +140,49 @@ def test_a_fault_of_the_engine_never_changes_a_result(pg_project, fault):
     assert status == 200 and json.loads(body)["types"]["price"] == "Decimal", body
     assert app.request("/customers", {"email": EMAIL, "full_name": NAME})[0] == 200
     assert app.process.poll() is None, app.stderr()
+
+
+def test_sqlalchemy_statements_replay_with_their_columns_and_row_counts(pg_project):
+    """SQLAlchemy reads the columns of a prepared statement before its run
+    and the row count from its status. Strict replay gives both from the
+    recording, so a kept success checks `same` (decision 432)."""
+    project, url = pg_project
+    app = _started(project, url)
+    asyncio.run(
+        run_sql(url, "INSERT INTO customers (email, full_name) VALUES ($1, $2)", EMAIL, NAME)
+    )
+    for name in ("Ann", "Bea"):
+        status, body = app.request(f"/sa/customers/{EMAIL}/rename?name={name}", {})
+        assert status == 200, body
+        assert json.loads(body) == {"rowcount": 1, "keys": ["id", "shown"], "shown": name}
+    app.stop()
+    capture = project.capture_of("POST /sa/customers/{email}/rename")
+    capture_json, _text = kept(project, capture["id"])
+    sqls = [effect["call"]["sql"] for effect in database_effects(capture_json)]
+    assert any(sql.startswith("DESCRIBE UPDATE customers") for sql in sqls), sqls
+    assert any(sql.startswith("SELECT id, full_name") for sql in sqls), sqls
+    rows = json.loads(project.cli("check", capture["id"], "--json", ok=False).stdout)
+    assert [row["verdict"] for row in rows] == ["same"], rows
+
+
+def test_a_statement_that_the_server_refuses_to_prepare_replays_its_error(pg_project):
+    """A wrong column fails at `prepare`. Strict replay raises the same
+    error. The fixed query reads a row that the capture never read, so
+    seeded replay cannot prove it and says why."""
+    project, url = pg_project
+    app = _started(project, url)
+    asyncio.run(
+        run_sql(url, "INSERT INTO customers (email, full_name) VALUES ($1, $2)", EMAIL, NAME)
+    )
+    assert app.request(f"/sa/customers/{EMAIL}")[0] == 500
+    app.stop()
+    failure = next(
+        r for r in project.captures(1, "failure") if r["route"] == "GET /sa/customers/{email}"
+    )
+    # SQLAlchemy wraps asyncpg's UndefinedColumnError in its own class.
+    assert failure["error"].startswith("ProgrammingError in sa_customer"), failure
+    assert project.json(failure["id"])["verdict"] == "still_fails"
+    (project.dir / "fixed").write_text("", encoding="utf-8")
+    replayed = project.json(failure["id"])
+    assert replayed["verdict"] == "incomplete", replayed
+    assert "rows of customers that the capture never read" in replayed["detail"], replayed

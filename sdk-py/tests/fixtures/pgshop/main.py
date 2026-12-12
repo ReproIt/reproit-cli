@@ -172,3 +172,53 @@ async def reset(body: Reset):
     if not fixed():
         raise RuntimeError("the reset failed")
     return {"ok": True}
+
+
+# SQLAlchemy runs every statement as an asyncpg prepared statement (decision 432).
+ENGINE: list = []
+
+
+def _engine():
+    if not ENGINE:
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        url = "postgresql+asyncpg://" + DSN.split("://", 1)[1]
+        ENGINE.append(create_async_engine(url, pool_size=2))
+    return ENGINE[0]
+
+
+@app.post("/sa/customers/{email}/rename")
+async def sa_rename(email: str, name: str):
+    from sqlalchemy import text
+
+    async with _engine().begin() as connection:
+        renamed = await connection.execute(
+            text("UPDATE customers SET full_name = :name WHERE email = :email"),
+            {"name": name, "email": email},
+        )
+        found = await connection.execute(
+            text("SELECT id, full_name AS shown FROM customers WHERE email = :email"),
+            {"email": email},
+        )
+        row = found.mappings().one()
+        # The same text again: SQLAlchemy reuses its prepared statement.
+        again = await connection.execute(
+            text("SELECT id, full_name AS shown FROM customers WHERE email = :email"),
+            {"email": email},
+        )
+        assert again.mappings().one() == row
+    return {"rowcount": renamed.rowcount, "keys": list(row.keys()), "shown": row["shown"]}
+
+
+@app.get("/sa/customers/{email}")
+async def sa_customer(email: str):
+    from sqlalchemy import text
+
+    good = "SELECT full_name FROM customers WHERE email = :email"
+    bad = "SELECT full_name FROM customers WHERE mail = :email"  # BUG: no such column
+    async with _engine().connect() as connection:
+        found = await connection.execute(text(good if fixed() else bad), {"email": email})
+        row = found.first()
+    if row is None:
+        return JSONResponse({"error": "no such customer"}, status_code=404)
+    return {"name": row.full_name}

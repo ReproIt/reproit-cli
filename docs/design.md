@@ -701,6 +701,13 @@ of `pg` in the Node.js SDK.
   its result.
 - An error of the server keeps its SQLSTATE and its fields, and replay
   raises the asyncpg class of that SQLSTATE (`UniqueViolationError`).
+- `prepare` gives a statement of the adapter (`drivers/asyncpg_prepared.py`,
+  decision 432). Each run of it in an operation records two effects: the
+  description, `DESCRIBE <sql>` with the name and type of each column and
+  parameter, and the run, with its status string. In strict replay
+  `prepare` replays the description of the first run, so the app reads
+  the columns before the run, as SQLAlchemy does. A `prepare` that the
+  server refuses records its description as the error.
 - `origins` come from the generic plan of the statement, because asyncpg
   does not give the table OID of a column (decision 401).
 - Driver work: connecting, the `init` of a pool's new connection, a pool's
@@ -740,7 +747,7 @@ each element, and seeded replay inserts each value in its column.
 - **SQLAlchemy (decision 404).** `drivers/sqlalchemy.py` makes
   `Pool.connect` and statement compilation driver work, so a capture holds
   only the app's statements. SQLAlchemy over asyncpg uses the asyncpg
-  adapter.
+  adapter, which records its prepared statements (decision 432).
 - **Limits.** The server reports version 17.0. `stream`, `copy`, server
   cursors, and the app's own pipelines mark a capture `incomplete`. The
   `DETAIL` of an error is not recorded, because it can hold row values.
