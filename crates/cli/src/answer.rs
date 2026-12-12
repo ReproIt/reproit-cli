@@ -280,9 +280,8 @@ pub fn fill(
     let refused = |reason: String| CliError::Usage(format!("--answer {call_key} {file}: {reason}"));
     check(&stop.call, &answer.result).map_err(refused)?;
     refuse_recorded(capture, Some(&stop.operation), &call_key)?;
-    // Rows and documents become seed state, checked against the table or
-    // collection where seeded replay stopped. Strict replay never serves them
-    // (see `Matcher::new`).
+    // Rows and documents become seed state, checked against the table or collection where seeded
+    // replay stopped. Strict replay never serves them (see `Matcher::new`).
     let (call, given) = (&stop.call, &answer.result);
     let result = match &stop.unread {
         _ if !matches!(call, Call::Database { .. }) => given.clone(),

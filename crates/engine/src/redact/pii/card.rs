@@ -130,8 +130,7 @@ impl Run {
         let shaped = || {
             self.kinds & SHAPED == 0 || (self.count <= GROUPS && dotted(&self.groups[..self.count]))
         };
-        // Two groups and one `.` are a decimal number, which `dotted`
-        // already refuses.
+        // Two groups and one `.` are a decimal number, which `dotted` already refuses.
         digits && self.kinds.count_ones() <= 1 && shaped()
     }
 }
@@ -214,8 +213,7 @@ fn long_card(bytes: &[u8], start: usize, end: usize) -> bool {
     while let Some(skip) = bytes[at..end].iter().position(u8::is_ascii_digit) {
         let first = at + skip;
         let run = Run::at(bytes, first);
-        // A number with a fraction can be a card when 13 digits stand
-        // before its `.`.
+        // A number with a fraction can be a card when 13 digits stand before its `.`.
         let dotted = run.kinds & DOT != 0 && run.len > *CARD_DIGITS.start();
         let number = dotted || near_exponent(bytes, first, run.end);
         if raw_card(bytes, first, &run) || (number && number_card(bytes, first)) {
@@ -226,8 +224,7 @@ fn long_card(bytes: &[u8], start: usize, end: usize) -> bool {
     false
 }
 
-/// 1 for a digit, 2 for a byte that a digit can come after in a card or a
-/// JSON number.
+/// 1 for a digit, 2 for a byte that a digit can come after in a card or a JSON number.
 fn near(byte: u8) -> u8 {
     match byte {
         b'0'..=b'9' => 1,
@@ -255,8 +252,7 @@ fn raw_card(bytes: &[u8], start: usize, run: &Run) -> bool {
     }
 }
 
-/// Where a `\u` escape ends that starts at most 5 bytes before `start` and
-/// ends after it.
+/// Where a `\u` escape ends that starts at most 5 bytes before `start` and ends after it.
 fn escape_end(bytes: &[u8], start: usize) -> Option<usize> {
     let hex = |range: Range<usize>| bytes[range].iter().all(u8::is_ascii_hexdigit);
     let escape = |&p: &usize| bytes[p] == b'\\' && bytes[p + 1] == b'u' && hex(p + 2..start);
@@ -271,8 +267,7 @@ fn near_exponent(bytes: &[u8], start: usize, end: usize) -> bool {
     exponent(end) || exponent(start.wrapping_sub(1)) || exponent(start.wrapping_sub(2))
 }
 
-/// True when the JSON number text around `at` is a card, or is too long to
-/// be read here.
+/// True when the JSON number text around `at` is a card, or is too long to be read here.
 fn number_card(bytes: &[u8], at: usize) -> bool {
     let number_byte = |b: u8| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-');
     let mut start = at;

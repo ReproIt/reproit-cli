@@ -1,7 +1,6 @@
-//! Calls in flight, for their pending records (decisions 240 and 246). A call that
-//! starts costs a clone and a map insert. The disk thread writes the pending record,
-//! with the start time, only for a call still in flight at its tick, so most calls
-//! never get one, and none is redacted twice.
+//! Calls in flight, for their pending records (decisions 240 and 246). A call that starts costs a
+//! clone and a map insert. The disk thread writes the pending record, with the start time, only for
+//! a call still in flight at its tick, so most calls never get one, and none is redacted twice.
 
 use std::sync::atomic::Ordering;
 
@@ -69,8 +68,7 @@ impl Recorder {
         }
     }
 
-    /// The disk thread: writes the pending record of each call in flight
-    /// that has none yet.
+    /// The disk thread: writes the pending record of each call in flight that has none yet.
     pub(crate) fn write_pending(&self) {
         if let Some(journal) = self.journal()
             && let Ok(mut in_flight) = self.in_flight.lock()

@@ -59,9 +59,8 @@ pub struct Column {
     pub has_default: bool,
     pub generated: bool,
     pub enum_first: Option<String>,
-    /// The `ALTER TABLE` clause that lifts the length limit of a `CHAR(n)`
-    /// or `VARCHAR(n)` column (decision 296), or makes an enum or a MySQL
-    /// `SET` text (decision 297), so that a mask fits.
+    /// The `ALTER TABLE` clause that lifts the length limit of a `CHAR(n)` or `VARCHAR(n)` column
+    /// (decision 296), or makes an enum or a MySQL `SET` text (decision 297), so that a mask fits.
     #[serde(default)]
     pub widen: Option<String>,
 }

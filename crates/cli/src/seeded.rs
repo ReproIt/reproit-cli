@@ -1,9 +1,8 @@
-//! Seeded replay (decisions 94 to 97): the code runs against real temporary
-//! stores, only those that the capture used (`stores`, decision 320), that
-//! hold what it read. Every other call comes from the recording. The app
-//! reaches the stores only through seeded streams of the replay channel
-//! (decision 338). A capture with overlap runs `SEEDED_RUNS` times, and each
-//! later run moves the calls whose live result differed (`Turns`, decision 178).
+//! Seeded replay (decisions 94 to 97): the code runs against real temporary stores, only those that
+//! the capture used (`stores`, decision 320), that hold what it read. Every other call comes from
+//! the recording. The app reaches the stores only through seeded streams of the replay channel
+//! (decision 338). A capture with overlap runs `SEEDED_RUNS` times, and each later run moves the
+//! calls whose live result differed (`Turns`, decision 178).
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
@@ -308,11 +307,10 @@ fn outage(
     ))
 }
 
-/// An unproven seeded run also names the first call where it left the
-/// recording, when it stopped somewhere else. A stop at a call that the
-/// capture holds is not the cause, so the first call that left becomes the
-/// stop (trial 11). An ended prefix operation left by design, and the detail
-/// names it, so its calls do not count (decision 264).
+/// An unproven seeded run also names the first call where it left the recording, when it stopped
+/// somewhere else. A stop at a call that the capture holds is not the cause, so the first call that
+/// left becomes the stop (trial 11). An ended prefix operation left by design, and the detail names
+/// it, so its calls do not count (decision 264).
 fn name_first_left(
     capture: &Capture,
     calls: &[SeededCall],
@@ -429,9 +427,8 @@ impl Run<'_> {
         seeded.as_ref().map(|_| ()).map_err(Clone::clone)
     }
 
-    /// Before the target starts, holds its calls that were pending at the
-    /// crash, so they wait as in production and a timeout of a fix ends them
-    /// (decisions 240 and 253).
+    /// Before the target starts, holds its calls that were pending at the crash, so they wait as in
+    /// production and a timeout of a fix ends them (decisions 240 and 253).
     pub fn hold(&mut self, capture: &Capture) {
         let Some(Ok((schema, _))) = &self.seeded else {
             return;
@@ -779,10 +776,9 @@ fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliE
     Err(CliError::Replay(format!("{what} failed: {}", error.trim())))
 }
 
-/// Forwards each seeded stream to the server of its store, at most
-/// `CONNECTIONS` at once for each store. A store that does not run, a stream
-/// too many, and a server that the CLI cannot reach close the stream with a
-/// fault (decision 183).
+/// Forwards each seeded stream to the server of its store, at most `CONNECTIONS` at once for each
+/// store. A store that does not run, a stream too many, and a server that the CLI cannot reach
+/// close the stream with a fault (decision 183).
 fn forward(to: Vec<(Store, &'static str, Address)>) -> Forward {
     let limits = std::iter::repeat_with(Limit::default);
     let to: Vec<_> = to.into_iter().zip(limits).collect();

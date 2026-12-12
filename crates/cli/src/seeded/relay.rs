@@ -1,8 +1,7 @@
-//! Seeded streams to a daemon on another machine (decision 340). Its
-//! published ports are on its own loopback, so the CLI runs a relay in the
-//! store's container with `exec -i`. The relay connects to the server's port
-//! there and copies the stream both ways. The endpoint's own credentials
-//! apply, and no port opens on a network.
+//! Seeded streams to a daemon on another machine (decision 340). Its published ports are on its own
+//! loopback, so the CLI runs a relay in the store's container with `exec -i`. The relay connects to
+//! the server's port there and copies the stream both ways. The endpoint's own credentials apply,
+//! and no port opens on a network.
 
 use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
@@ -26,9 +25,8 @@ use crate::app::wait_up_to;
 const BASH: &str = "exec 3<>/dev/tcp/127.0.0.1/\"$0\" || exit 1; exec 4<&0; dd bs=65536 <&3 \
                     2>/dev/null & dd bs=65536 <&4 >&3 2>/dev/null & wait -n; kill %1 %2 \
                     2>/dev/null; wait; exit 0";
-/// The Redis image has no Bash, and busybox `nc` waits for its input after
-/// the server closes. So `nc` only connects and runs `NC_COPY` on the socket.
-/// `$0` is the port and `$1` the copy script.
+/// The Redis image has no Bash, and busybox `nc` waits for its input after the server closes. So
+/// `nc` only connects and runs `NC_COPY` on the socket. `$0` is the port and `$1` the copy script.
 const NC: &str = "exec 4<&0 5>&1; nc 127.0.0.1 \"$0\" -e sh -c \"$1\" || { echo \"no server \
                   at port $0\" >&2; exit 1; }";
 /// Two copies, and the first that ends stops the other. Fd 4 and 5 are the
@@ -39,11 +37,10 @@ const NC_COPY: &str = "exec 6<&0; dd bs=65536 <&6 >&5 2>/dev/null & b=$!; trap \
 const ENDING: Duration = Duration::from_secs(2);
 const MESSAGE_BYTES: u64 = 4096;
 
-/// A program of the image of `store`, with its arguments. With `copy` it is
-/// the relay. Else it connects once to the server and ends, with no input, and
-/// `NC` runs a script that ends at once on the socket.
-/// `postgres:<major>-alpine`, `mysql:8.4`, and `mongo` have Bash. `redis:7-alpine`
-/// has busybox only.
+/// A program of the image of `store`, with its arguments. With `copy` it is the relay. Else it
+/// connects once to the server and ends, with no input, and `NC` runs a script that ends at once on
+/// the socket. `postgres:<major>-alpine`, `mysql:8.4`, and `mongo` have Bash. `redis:7-alpine` has
+/// busybox only.
 pub(super) fn program(store: Store, copy: bool) -> Vec<String> {
     let port = port(store).to_string();
     let (bash, nc) = if copy {
@@ -86,10 +83,9 @@ impl Exec {
         command
     }
 
-    /// Connects once and ends, with success only when it reached the server.
-    /// At most `limit`. The probe is not the relay: under load, Docker 29
-    /// sometimes kept the input of `exec -i` open after the CLI closed it, so
-    /// a relay with no input waited for the server, which sends nothing
+    /// Connects once and ends, with success only when it reached the server. At most `limit`. The
+    /// probe is not the relay: under load, Docker 29 sometimes kept the input of `exec -i` open
+    /// after the CLI closed it, so a relay with no input waited for the server, which sends nothing
     /// first (decision 354).
     pub fn probe(&self, limit: Duration) -> io::Result<()> {
         let mut command = self.command(false);
@@ -209,9 +205,8 @@ fn failure(status: ExitStatus, child: &mut Child) -> String {
     }
 }
 
-/// Where a client on this machine reaches `address`. A relay gets a
-/// loopback port in `kept` that forwards each connection through it, and
-/// records each failure in `fault` as one of `name`.
+/// Where a client on this machine reaches `address`. A relay gets a loopback port in `kept` that
+/// forwards each connection through it, and records each failure in `fault` as one of `name`.
 pub(super) fn local(
     address: &Address,
     name: &'static str,

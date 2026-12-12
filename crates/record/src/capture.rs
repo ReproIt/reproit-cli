@@ -132,10 +132,9 @@ pub struct PortChange {
     pub after: Value,
 }
 
-/// How a process ended during an operation. Signal names are portable
-/// (`SIGSEGV`), so a capture from Linux compares with a replay on Windows.
-/// `Unknown`: the SDK found the operation unfinished at its next start, so
-/// no one saw how the process ended.
+/// How a process ended during an operation. Signal names are portable (`SIGSEGV`), so a capture
+/// from Linux compares with a replay on Windows. `Unknown`: the SDK found the operation unfinished
+/// at its next start, so no one saw how the process ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CrashKind {
@@ -233,12 +232,11 @@ impl Capture {
         head.chain(once(&mut self.target)).chain(&mut self.children)
     }
 
-    /// The time from the start of the target to the crash or the cancel, when
-    /// a call of the target, or a crash target for its missing body (decision
-    /// 328), still waited then. Replay ends as the crash or the cancel after
-    /// it (decisions 240 and 303). Replay counts from the start of the target,
-    /// and a call can start long after it (a retry past the cut of decision
-    /// 306), so its own wait is only a floor (decision 348).
+    /// The time from the start of the target to the crash or the cancel, when a call of the target,
+    /// or a crash target for its missing body (decision 328), still waited then. Replay ends as the
+    /// crash or the cancel after it (decisions 240 and 303). Replay counts from the start of the
+    /// target, and a call can start long after it (a retry past the cut of decision 306), so its
+    /// own wait is only a floor (decision 348).
     pub fn pending_wait_ms(&self) -> Option<u64> {
         let ms = |s: Span| s.end_us.saturating_sub(s.start_us) / 1000;
         let span = self.target.span.map_or(0, ms);

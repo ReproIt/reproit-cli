@@ -1,7 +1,6 @@
-//! One `docker exec` for all SQL scripts of a check (decision 356). Each exec
-//! costs about 290 ms on Docker Desktop for Windows and 150 ms on a remote
-//! engine, and a check ran 6 of them. The session runs each script as its own
-//! client process in the container, so each keeps the exit status, the
+//! One `docker exec` for all SQL scripts of a check (decision 356). Each exec costs about 290 ms on
+//! Docker Desktop for Windows and 150 ms on a remote engine, and a check ran 6 of them. The session
+//! runs each script as its own client process in the container, so each keeps the exit status, the
 //! output, and the error text of a client of its own.
 
 use std::ffi::OsString;
@@ -19,11 +18,10 @@ const ERROR_BYTES: u64 = 4096;
 /// How long a closed session may take to end before the CLI kills it.
 const END_WAIT: Duration = Duration::from_secs(2);
 
-/// The shell loop in the container. Each request is a line with the byte
-/// count of the script and the client's options, then the script. The reply
-/// is a line with the exit status and the byte counts of the output and the
-/// error text, then both. `q` ends the loop, because Docker 29 can keep the
-/// input of `exec -i` open after the CLI closes it (decision 354).
+/// The shell loop in the container. Each request is a line with the byte count of the script and
+/// the client's options, then the script. The reply is a line with the exit status and the byte
+/// counts of the output and the error text, then both. `q` ends the loop, because Docker 29 can
+/// keep the input of `exec -i` open after the CLI closes it (decision 354).
 fn script() -> String {
     format!(
         "while read -r n a && [ \"$n\" != q ]; do : > {used}; f=$(mktemp) o=$(mktemp) \
@@ -77,9 +75,8 @@ impl Session {
         }))
     }
 
-    /// After a session broke: a new one, when a new exec that runs only
-    /// `--version` works, else why it does not, as "container is not running".
-    /// The script that was running is not run again.
+    /// After a session broke: a new one, when a new exec that runs only `--version` works, else why
+    /// it does not, as "container is not running". The script that was running is not run again.
     pub fn reopen(client: &[OsString], what: &str) -> (Option<Session>, Option<String>) {
         match Session::start(client) {
             None => (None, None),

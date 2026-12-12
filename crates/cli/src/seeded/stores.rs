@@ -385,8 +385,7 @@ fn local_postgres(bin: &Path, dir: &Path) -> Result<LocalSql, CliError> {
     postgres.args(POSTGRES_FAST.split(' '));
     postgres.stdout(log_file(dir, "postgres.log")?);
     postgres.stderr(log_file(dir, "postgres.err")?);
-    // `pg_ctl stop`: a killed Postgres keeps its shared memory, and macOS
-    // allows only 32 segments.
+    // `pg_ctl stop`: a killed Postgres keeps its shared memory, and macOS allows only 32 segments.
     let mut stop = Command::new(bin.join("pg_ctl"));
     stop.args(["stop", "-m", "fast", "-w", "-D"]).arg(&data);
     let psql = bin.join("psql");
