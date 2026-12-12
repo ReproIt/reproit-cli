@@ -24,7 +24,7 @@
 #   MATRIX_WORK       the local folder for keys, captures, and results
 #                     (default: a new temporary folder)
 #   MATRIX_APPS       the apps: todo-axum, bench-fastify, todo-fastapi
-#                     (default "todo-axum bench-fastify")
+#                     (default "todo-axum bench-fastify todo-fastapi")
 #
 # Each host needs Docker, Rust, and Node.js, and uv for todo-fastapi. The
 # table exits with 1 when a cell fails. The keys of the run are removed at the end.
@@ -35,7 +35,7 @@ ROOT="$(cd "$EXAMPLES/.." && pwd)"
 ON="${MATRIX_ON:-on}"
 UNIX_DIR="${MATRIX_UNIX_DIR:-~/agent-work/cross-os-matrix}"
 WIN_DIR="${MATRIX_WIN_DIR:-C:\\agent-work\\cross-os-matrix}"
-APPS="${MATRIX_APPS:-todo-axum bench-fastify}"
+APPS="${MATRIX_APPS:-todo-axum bench-fastify todo-fastapi}"
 WORK="${MATRIX_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/reproit-matrix.XXXXXX")}"
 REVISION="$(git -C "$ROOT" rev-parse HEAD)"
 

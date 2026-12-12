@@ -3214,7 +3214,9 @@ All limits are explicit and tested at the boundary.
 - On Windows the AppContainer of replay reads the project, the virtual
   environment of the app, the real folder of its base interpreter (the
   `home` of `pyvenv.cfg`, which uv names by a link), and each folder that a
-  `.pth` file of the environment names (decision 430). A package that
+  `.pth` file of the environment names (decision 430). uv links each
+  package file to its cache with a protected DACL, so a file that inherits
+  no grant gets its own read entry (decision 431). A package that
   Python finds in another way, such as `PYTHONPATH` or a user site folder,
   is not readable in replay.
 - On Windows uvicorn runs the proactor event loop, and the async mode of

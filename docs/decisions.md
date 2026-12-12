@@ -11976,3 +11976,66 @@ for each.
       and on Linux x86_64 in 151 s, with no skip. The core grows by 23
       lines to 27,016, over its limit of 27,000: 11 for the sandbox grants
       and 12 for the turn wait. The owner decides on the limit.
+
+431. **The release checks run on one source, and each defect they found is
+    fixed at its cause.** The release candidate of the hardening goal ran
+    the Linux, macOS, and Windows suites, crash.sh, the p99 gate, the
+    Node.js CPU gate, the cross-OS matrix, the install test, and the
+    stranger check. These defects came out, and each fix is in the release.
+    - **A uv venv on Windows did not replay.** uv links each package file
+      to its cache, and the file keeps the protected DACL that it has
+      there. Such a file inherits no grant of the venv folder, so the
+      sandbox could not import the SDK, and every todo-fastapi cell on
+      Windows failed. The sandbox now gives each file below the venv that
+      the container cannot read its own read entry. The file stays
+      protected, and a second pass changes nothing. Test:
+      `a_linked_file_that_inherits_nothing_gets_its_own_entry`. A real
+      user hits this with the default uv cache on the system drive.
+    - **The core stays under 27,000 lines.** Two passes removed code that
+      repeated a helper of the core, 29 and 38 lines: the socket encoder
+      of MongoDB (`sink::encode`), the wait loop of the relay
+      (`wait_up_to`), which now also kills a child that did not end, two
+      relay programs and two `exec` commands, the private file of a key
+      (`journal::create_private`), and smaller copies. No cut packs lines.
+      The core is at 26,989.
+    - **A bench left the tree changed.** The acceptance scripts ran
+      `npm install`, which wrote a lockfile for bench-fastify and changed
+      the lockfile of todo-express under another npm version. Each build
+      from that tree had the `-dirty` build id, and the stranger check
+      refuses it. bench-fastify keeps its lockfile now, and both scripts
+      run `npm ci`.
+    - **The matrix replayed captures of an earlier run.** The record step
+      kept the captures folder of each remote host. A run of one app
+      replayed the old captures of the other apps too, which have the keys
+      of the old run. The record step now clears the folder.
+    - **Two tests raced.** The clean-end test of the journal wrote its
+      spool file in place, and the spool retry deleted the file when it
+      read it before the key line. The test now writes and renames, as
+      the spool does. The body-order fixture exited 500 ms after its last
+      response, and on a slow machine the SDK spooled that capture at exit
+      (design.md, known limits), so the sink did not have it. The fixture
+      now exits after the drain, as the SDK does on SIGTERM.
+    - **Test setups that gave false results.** A long `TMPDIR` put the
+      Unix socket of a seeded server over the path limit: the CLI fails
+      closed with a clear error. Run the suite with a short `TMPDIR`. A
+      venv that `uv sync` reuses keeps the native extension of the last
+      build: run `uv sync --reinstall-package reproit-sdk` on a new commit.
+      MinIO refuses writes on a disk that is nearly full. Trial 31 bounds
+      the time of `keep`. At background priority on the Mac (`taskpolicy
+      -b`) it took 21 to 33 s against a bound of 22.5 s, and at normal
+      priority 13.7 s.
+    - **Results.** Linux (DGX arm64): Rust 788 of 788, TypeScript 194 of
+      194, Python 69 of 69. macOS, before the two test fixes above: Rust
+      787 of 788 (the clean-end race), TypeScript 192 of 194 (the
+      body-order race, and trial 31 at background priority, which passes
+      at normal priority with the rest of its file, 17 of 17), Python 69
+      of 69. Windows: Rust 790 of 790, TypeScript 190 with 4
+      Unix-only skips, Python 69 of 69. crash.sh passes for todo-axum,
+      todo-express, and todo-fastapi. The p99 gate adds 3.46% (124 us,
+      target 5%). The Node.js CPU gate adds 142 us a request (gate 150)
+      and loses 25.1% of throughput at concurrency 24 (gate 30%).
+    - **The matrix.** On the release source all 108 cells give the expected
+      verdict: todo-axum, bench-fastify, and todo-fastapi, each recorded on
+      Linux, macOS, and Windows and replayed strict and seeded on all
+      three. The Windows cells of todo-fastapi pass, so `MATRIX_APPS`
+      names todo-fastapi by default (decision 421).
