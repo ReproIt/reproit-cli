@@ -28,18 +28,45 @@
       "bcrypt": { "oldest": "5.1.0", "newest": "6.0.0", "test": "test/compat/bcrypt.test.ts", "io": false },
       "express": { "oldest": "5.0.0", "newest": "5.3.0", "test": "test/roundtrip.test.ts", "io": true },
       "fastify": { "oldest": "4.0.0", "newest": "5.12.8", "test": "test/roundtrip.test.ts", "io": true },
-      "ioredis": { "oldest": "5.2.5", "newest": "6.1.0", "test": "test/seeded.test.ts", "io": true },
+      "ioredis": { "oldest": "5.2.5", "newest": "6.1.0", "test": "test/seeded.ts", "io": true },
       "jsonwebtoken": { "oldest": "8.0.0", "newest": "9.0.3", "test": "test/roundtrip.test.ts", "io": false },
-      "mongodb": { "oldest": "6.19.0", "newest": "7.10.0", "test": "test/mongodb.test.ts", "io": true },
+      "mongodb": { "oldest": "6.19.0", "newest": "7.10.0", "test": "test/mongodb.ts", "io": true },
       "mysql2": { "oldest": "3.0.0", "newest": "3.26.1", "test": "test/mysql2.test.ts", "io": true },
-      "pg": { "oldest": "8.0.3", "newest": "8.23.1", "test": "test/seeded.test.ts", "io": true },
+      "pg": { "oldest": "8.0.3", "newest": "8.23.1", "test": "test/seeded.ts", "io": true },
       "pino": { "oldest": "9.0.0", "newest": "10.4.0", "test": "test/log.test.ts", "io": false },
-      "redis": { "oldest": "5.0.0", "newest": "6.4.0", "test": "test/seeded.test.ts", "io": true },
+      "redis": { "oldest": "5.0.0", "newest": "6.4.0", "test": "test/seeded.ts", "io": true },
       "winston": { "oldest": "3.10.0", "newest": "3.19.0", "test": "test/log.test.ts", "io": false }
     },
     "unhooked_io": [
       "@grpc/grpc-js", "@prisma/client", "amqplib", "axios", "better-sqlite3", "got", "kafkajs",
       "mongoose", "node-fetch", "nodemailer", "sqlite3"
+    ]
+  },
+  "python": {
+    "hooked": {
+      "asyncpg": {
+        "oldest": "0.29.0", "newest": "0.32.0",
+        "test": ["tests/test_asyncpg.py", "tests/test_asyncpg_seeded.py"], "io": true
+      },
+      "fastapi": { "oldest": "0.115.0", "newest": "0.167.0", "test": "tests/test_roundtrip.py", "io": true },
+      "httpx": { "oldest": "0.26.0", "newest": "0.29.0", "test": "tests/test_httpx.py", "io": true },
+      "psycopg": {
+        "oldest": "3.2.10",
+        "newest": "3.3.10",
+        "test": ["tests/test_psycopg_wire.py", "tests/test_psycopg.py"],
+        "io": true
+      },
+      "pymongo": {
+        "oldest": "4.18.0", "newest": "4.20.3",
+        "test": ["tests/test_pymongo.py", "tests/test_pymongo_values.py"], "io": true
+      },
+      "sqlalchemy": { "oldest": "2.0.41", "newest": "2.0.59", "test": "tests/test_psycopg.py", "io": true },
+      "starlette": { "oldest": "0.40.0", "newest": "1.10.0", "test": "tests/test_roundtrip.py", "io": true },
+      "uvicorn": { "oldest": "0.30.0", "newest": "0.56.0", "test": "tests/test_roundtrip.py", "io": true },
+      "redis": { "oldest": "5.0.0", "newest": "8.2.0", "test": "tests/test_redis.py", "io": true }
+    },
+    "unhooked_io": [
+      "aiohttp", "requests"
     ]
   }
 }

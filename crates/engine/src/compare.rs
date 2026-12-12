@@ -5,7 +5,7 @@
 use reproit_record::config::IgnoreRule;
 use reproit_record::effect::is_secret_header;
 use reproit_record::{
-    Body, Capture, Crash, CrashKind, Expect, Label, Outcome, Replayability, Verdict,
+    Body, Capture, Crash, CrashKind, ErrorIdentity, Expect, Label, Outcome, Replayability, Verdict,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -111,8 +111,7 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
     let (actual, handled) = match end {
         ReplayEnd::AfterPrefixDivergence { prefix, end } => {
             let reasons: Vec<&str> = prefix.iter().map(|d| d.reason.as_str()).collect();
-            let comparison = compare(capture, end, ignore);
-            return after_prefix_divergence(comparison, &reasons.join("\n"));
+            return after_prefix_divergence(compare(capture, end, ignore), &reasons.join("\n"));
         }
         ReplayEnd::Diverged(d) => return Comparison::new(Verdict::Diverged, &d.reason),
         ReplayEnd::PastCut(detail) => return Comparison::new(Verdict::Incomplete, detail),
@@ -159,14 +158,13 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
 /// A diverged prefix operation leaves state that can differ from the recording, so only
 /// `still_fails`, `same`, and `fixed` stand, else `diverged`. The proof reads a `fixed` (280).
 fn after_prefix_divergence(comparison: Comparison, reason: &str) -> Comparison {
+    use Verdict::{Diverged, Fixed, Incomplete, Same, Stale, StillFails, Unsupported};
     let note = format!("{PREFIX_NOTE}{reason}");
     match comparison.verdict {
-        Verdict::StillFails | Verdict::Same | Verdict::Fixed => {
+        StillFails | Same | Fixed => {
             Comparison::new(comparison.verdict, format!("{}\n{note}", comparison.detail))
         }
-        Verdict::Diverged | Verdict::Stale | Verdict::Incomplete | Verdict::Unsupported => {
-            comparison
-        }
+        Diverged | Stale | Incomplete | Unsupported => comparison,
         other => {
             let gave = other.as_str();
             let detail = format!("{note}\nthe target gave {gave}, which that state can decide");
@@ -207,16 +205,12 @@ fn out_of_memory(crash: Option<&Crash>, peak: Option<u64>) -> Option<String> {
     Some(detail)
 }
 
-/// A stated outcome decides first: replay that gives it passes, with its
-/// error log, as `same` when it is the recorded outcome and else as `fixed`
-/// (decision 305). Then the recorded failure gives `still_fails`, also for a
-/// new status with the same error log (decision 281).
+/// A stated outcome decides first: replay that gives it passes, with its error log, as `same` when
+/// it is the recorded outcome and else as `fixed` (decision 305). Then the recorded failure gives
+/// `still_fails`, also for a new status with the same error log (decision 281).
 fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -> Comparison {
-    let status = format!("status {}", actual.status);
-    let detail = match &actual.error {
-        Some(e) => format!("{status}: {}", e.describe()),
-        None => status,
-    };
+    let error = actual.error.as_ref().map(|e| format!(": {}", e.describe()));
+    let detail = format!("status {}{}", actual.status, error.unwrap_or_default());
     let expected = &capture.expected;
     // Why replay gives the stated outcome, or what differs from a kept success.
     let met = match capture.expect {
@@ -284,13 +278,9 @@ fn same_failure(before: &Outcome, after: &Outcome) -> bool {
 /// A pinned failure as verdicts name it: `status 503`, and an error type
 /// that the status does not name already.
 pub fn failure_text(outcome: &Outcome) -> String {
-    let status = format!("status {}", outcome.status);
-    match &outcome.error {
-        Some(e) if e.error_type != format!("http_{}", outcome.status) => {
-            format!("{status}: {}", e.error_type)
-        }
-        _ => status,
-    }
+    let named = |e: &&ErrorIdentity| e.error_type != format!("http_{}", outcome.status);
+    let error = (outcome.error.as_ref().filter(named)).map(|e| format!(": {}", e.error_type));
+    format!("status {}{}", outcome.status, error.unwrap_or_default())
 }
 
 /// The input is rejected now: no handler takes it, or a success capture's request no
@@ -333,18 +323,16 @@ pub(crate) fn compared(
     masker: Option<&Redactor>,
 ) -> Result<bool, String> {
     let unread = Cell::new(false);
-    let same_value = |mask: &Value, now: &Value| match read_mask(mask, now, masker) {
-        MaskRead::Same => true,
-        MaskRead::Unread => {
-            unread.set(true);
-            true
-        }
-        MaskRead::Differs => false,
+    let same_value = |mask: &Value, now: &Value| {
+        let read = read_mask(mask, now, masker);
+        unread.set(unread.get() || matches!(read, MaskRead::Unread));
+        !matches!(read, MaskRead::Differs)
     };
-    // JSON text in a string can hold masks too (decision 180).
+    // JSON text in a string can hold masks too (decision 180). `\r\n` is `\n` (decision 339).
     let same_text = |before: &str, after: &str| {
-        let text = |value: &str| Value::String(value.to_owned());
-        same_value(&text(before), &text(after)) || masked_text_matches(before, after, &same_value)
+        let [before, after] = [before, after].map(|text| text.replace("\r\n", "\n"));
+        let mask_same = same_value(&before.as_str().into(), &after.as_str().into());
+        before == after || mask_same || masked_text_matches(&before, &after, &same_value)
     };
     let (before, after) = (expected.status, actual.status);
     if before != after {

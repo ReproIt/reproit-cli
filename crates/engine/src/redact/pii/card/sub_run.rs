@@ -1,13 +1,11 @@
-//! Cards inside a run of digits that is not a card as a whole (decision 187):
-//! `4111 1111 1111 1111 12/25`. A sub-run is whole groups of the run with one
-//! kind of separator, or one group. Two passes pick the longest card that each
-//! group starts, left to right with no overlap: first the shaped sub-runs
-//! (4-4-4-4 and its kin), then the others in the gaps, so a short group does
-//! not join a card and leave its last group in clear. In text, two groups
-//! joined by one `.` and no other `.` are a decimal, in no card (decisions
-//! 219, 220): a dotted card has more. A `,` is no decimal mark. Bound: one
-//! read into groups, one pass for decimals, and at most `2 * 19 * n` constant
-//! window steps for `n` groups.
+//! Cards inside a run of digits that is not a card as a whole (decision 187): `4111 1111 1111 1111
+//! 12/25`. A sub-run is whole groups of the run with one kind of separator, or one group. Two
+//! passes pick the longest card that each group starts, left to right with no overlap: first the
+//! shaped sub-runs (4-4-4-4 and its kin), then the others in the gaps, so a short group does not
+//! join a card and leave its last group in clear. In text, two groups joined by one `.` and no
+//! other `.` are a decimal, in no card (decisions 219, 220): a dotted card has more. A `,` is no
+//! decimal mark. Bound: one read into groups, one pass for decimals, and at most `2 * 19 * n`
+//! constant window steps for `n` groups.
 
 use std::ops::Range;
 
@@ -84,8 +82,7 @@ fn with_groups(
     run: &Run,
     body: &mut dyn FnMut(&[Group]) -> bool,
 ) -> bool {
-    let mut stack = [Group::default(); STACK_GROUPS];
-    let mut heap = Vec::new();
+    let (mut stack, mut heap) = ([Group::default(); STACK_GROUPS], Vec::new());
     let (mut at, mut kind, mut count) = (start, 0, 0);
     loop {
         let mut group = Group::default();
@@ -132,8 +129,7 @@ fn mark_decimals(groups: &mut [Group]) {
 }
 
 /// Calls `each` with the group range of the longest card that each group
-/// starts, from left to right, outside the `taken` ranges, until it returns
-/// false.
+/// starts, left to right, outside the `taken` ranges, until it returns false.
 fn picks(
     bytes: &[u8],
     groups: &[Group],
@@ -158,8 +154,7 @@ fn picks(
     true
 }
 
-/// The number of groups in the longest card that starts with the first of
-/// `groups`.
+/// The number of groups in the longest card that starts with the first of `groups`.
 fn window(bytes: &[u8], groups: &[Group], pass: Pass) -> Option<usize> {
     let first = groups.first()?;
     let before = first.start.checked_sub(1).map(|i| &bytes[i]);

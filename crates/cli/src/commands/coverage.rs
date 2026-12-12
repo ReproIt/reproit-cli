@@ -21,7 +21,7 @@ use crate::key_file;
 const COMPAT: &str = include_str!("../../../../compat.json");
 /// The lockfile of a large app is a few MiB.
 const MAX_FILE_BYTES: u64 = 64 << 20;
-const LOCKFILES: &str = "Cargo.lock package-lock.json pnpm-lock.yaml yarn.lock bun.lock";
+const LOCKFILES: &str = "Cargo.lock package-lock.json pnpm-lock.yaml yarn.lock bun.lock uv.lock";
 const UNHOOKED: &str = "does I/O that Repro It does not record";
 const NPM_ONLY: &str = "is not supported: init --check reads package-lock.json from npm";
 
@@ -29,6 +29,7 @@ const NPM_ONLY: &str = "is not supported: init --check reads package-lock.json f
 struct Compat {
     rust: Sdk,
     node: Sdk,
+    python: Sdk,
 }
 
 #[derive(Deserialize)]
@@ -104,15 +105,15 @@ pub fn check(dir: &Path, json: bool, new_key: Option<&str>) -> Result<(Value, bo
     } else if dir.join("package.json").is_file() {
         native = missing_platform_package(&dir, &node_platform());
         (compat().node, npm_dependencies(&dir)?)
+    } else if dir.join("pyproject.toml").is_file() {
+        (compat().python, uv_dependencies(&dir)?)
     } else {
-        let reason = format!("{} has no Cargo.toml or package.json", dir.display());
-        return Err(CliError::Usage(reason));
+        return Err(no_project(&dir));
     };
     found.sort();
     let dependencies = classify(&sdk, found);
     let (store, steps) = test_sink(&dir, new_key);
-    // A file read is a warning, not a failure: a file that the app ships
-    // reads the same in replay.
+    // A file read is a warning, not a failure: a file that the app ships reads the same in replay.
     let file_reads = file_reads::scan(&dir);
     let failed = dependencies.iter().any(|d| d.status == Status::Unhooked)
         || steps.iter().any(|(_, result)| result.is_err())
@@ -236,8 +237,7 @@ fn test_sink(dir: &Path, new_key: Option<&str>) -> (String, Steps) {
     let keys = keys.map_err(|e| e.to_string()).transpose();
     let opened = sealed.as_ref().ok().zip(keys).map(|(sealed, keys)| {
         let plain = Opener::parse(Some(&keys?)).and_then(|keys| keys.open(sealed));
-        let plain = plain.map_err(|e| e.to_string())?;
-        let same = (plain == SEALED_BODY).then_some(());
+        let same = (plain.map_err(|e| e.to_string())? == SEALED_BODY).then_some(());
         same.ok_or_else(|| "the opened object is different".into())
     });
     steps.push(("seal", sealed.map(drop).map_err(|e| e.to_string())));
@@ -364,6 +364,46 @@ fn npm_dependencies(dir: &Path) -> Found {
     Ok((lock_path, found))
 }
 
+/// The `[project] dependencies` of `pyproject.toml`, with their versions in
+/// `uv.lock`. Names compare in their normal form (PEP 503).
+fn uv_dependencies(dir: &Path) -> Found {
+    let project: toml::Value = parsed(&dir.join("pyproject.toml"), toml_value)?;
+    let lock_path = lockfile(dir).filter(|path| path.ends_with("uv.lock"));
+    let no_lock = || CliError::Usage("no uv.lock: run uv lock".into());
+    let lock_path = lock_path.ok_or_else(no_lock)?;
+    let lock: toml::Value = parsed(&lock_path, toml_value)?;
+    let normal = |name: &str| name.to_ascii_lowercase().replace(['_', '.'], "-");
+    let requirements = project.get("project").and_then(|p| p.get("dependencies"));
+    let requirements = requirements
+        .and_then(toml::Value::as_array)
+        .map(Vec::as_slice);
+    let packages = lock.get("package").and_then(toml::Value::as_array);
+    let mut found = Vec::new();
+    for requirement in requirements
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| r.as_str())
+    {
+        let end = requirement.find(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c)));
+        let name = normal(&requirement[..end.unwrap_or(requirement.len())]);
+        let entry = packages
+            .into_iter()
+            .flatten()
+            .find(|p| normal(field(p, "name")) == name);
+        let missing = format!("{name} is not in uv.lock: run uv lock");
+        let entry = entry.ok_or(CliError::Usage(missing))?;
+        // An editable or path package is the app's own code.
+        if entry
+            .get("source")
+            .and_then(|s| s.get("registry"))
+            .is_some()
+        {
+            found.push((name, field(entry, "version").to_owned()));
+        }
+    }
+    Ok((lock_path, found))
+}
+
 /// The npm name of this machine, as `src/platform.ts` of the SDK gives it.
 fn node_platform() -> String {
     use std::env::consts::{ARCH, OS};
@@ -395,6 +435,15 @@ fn missing_platform_package(dir: &Path, platform: &str) -> Option<String> {
         "@reproit/sdk cannot run on {platform}: the package {spec} is not installed. \
          Fix: run npm install --save-optional {spec}, and install without --omit=optional."
     ))
+}
+
+/// The error for a folder that holds no project manifest.
+pub(crate) fn no_project(dir: &Path) -> CliError {
+    let reason = format!(
+        "{} has no Cargo.toml, package.json, or pyproject.toml",
+        dir.display()
+    );
+    CliError::Usage(reason)
 }
 
 pub(crate) fn read(path: &Path, limit: u64) -> Result<String, CliError> {
@@ -431,7 +480,12 @@ mod tests {
     fn compat_json_is_valid_and_names_real_tests() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let value: Value = serde_json::from_str(COMPAT).unwrap();
-        for (sdk, tests) in [("rust", "crates/sdk/tests"), ("node", "sdk-ts")] {
+        let sdks = [
+            ("rust", "crates/sdk/tests"),
+            ("node", "sdk-ts"),
+            ("python", "sdk-py"),
+        ];
+        for (sdk, tests) in sdks {
             for (name, entry) in value[sdk]["hooked"].as_object().unwrap() {
                 let entry: Tested = serde_json::from_value(entry.clone()).unwrap();
                 assert!(in_range(&entry.oldest, &entry), "{sdk} {name}: oldest");
@@ -460,7 +514,7 @@ mod tests {
             }
         }
         let compat = compat();
-        for sdk in [&compat.rust, &compat.node] {
+        for sdk in [&compat.rust, &compat.node, &compat.python] {
             assert!(
                 sdk.unhooked_io
                     .iter()
@@ -599,6 +653,27 @@ mod tests {
     }
 
     #[test]
+    fn python_versions_come_from_uv_lock_by_their_normal_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = "[project]\nname = \"shop\"\n\
+                       dependencies = [\"FastAPI>=0.115\", \"redis_py[hiredis]\", \"shop-core\"]\n";
+        write(dir.path(), "pyproject.toml", project);
+        let error = uv_dependencies(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("no uv.lock"), "{error}");
+        let lock = "[[package]]\nname = \"fastapi\"\nversion = \"0.167.0\"\n\
+                    source = { registry = \"https://pypi.org/simple\" }\n\
+                    [[package]]\nname = \"redis-py\"\nversion = \"5.2.0\"\n\
+                    source = { registry = \"https://pypi.org/simple\" }\n\
+                    [[package]]\nname = \"shop-core\"\nversion = \"0.1.0\"\n\
+                    source = { editable = \"core\" }\n";
+        write(dir.path(), "uv.lock", lock);
+        let (_, found) = uv_dependencies(dir.path()).unwrap();
+        let found: Vec<_> = found.iter().map(|(n, v)| format!("{n} {v}")).collect();
+        // The app's own package is not a library.
+        assert_eq!(found, ["fastapi 0.167.0", "redis-py 5.2.0"]);
+    }
+
+    #[test]
     fn a_node_project_without_its_platform_package_fails_the_check() {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("packages/api");
@@ -732,7 +807,7 @@ mod readme {
         let compat: Value = serde_json::from_str(super::COMPAT).unwrap();
         let mut rows = String::from("| SDK | Library | Oldest tested | Newest tested |\n");
         rows.push_str("|---|---|---|---|\n");
-        for (sdk, title) in [("node", "Node.js"), ("rust", "Rust")] {
+        for (sdk, title) in [("node", "Node.js"), ("python", "Python"), ("rust", "Rust")] {
             for (name, entry) in compat[sdk]["hooked"].as_object().unwrap() {
                 let via = entry["via"]
                     .as_str()

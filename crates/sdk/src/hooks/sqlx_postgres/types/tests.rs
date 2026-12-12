@@ -13,6 +13,12 @@ use sqlx::{Column, Row};
 
 use super::super::{PgPool, field_json, query, raw_sql, replay, rows_json};
 
+/// Where this machine reaches a port that the Docker engine publishes on its
+/// loopback, as `crates/sdk/tests/common/docker.rs` reads it (decision 350).
+fn docker_address() -> String {
+    std::env::var("REPROIT_TEST_DOCKER_ADDRESS").unwrap_or_else(|_| "127.0.0.1".to_owned())
+}
+
 #[allow(dead_code)]
 #[path = "../../../../tests/common/docker.rs"]
 mod docker;
@@ -162,7 +168,7 @@ impl Postgres {
             .next()
             .unwrap()
             .to_owned();
-        format!("postgres://reproit@127.0.0.1:{port}/reproit")
+        format!("postgres://reproit@{}:{port}/reproit", docker_address())
     }
 }
 

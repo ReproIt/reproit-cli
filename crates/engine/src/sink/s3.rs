@@ -82,8 +82,7 @@ impl Remote for S3Store {
         Some((xml_values(&xml, "Key"), next))
     }
 
-    /// `Content-MD5`: S3 asked for it on this call before 2025, and some
-    /// S3-compatible stores still do.
+    /// `Content-MD5`: S3 asked for it on this call before 2025, and some S3-compatible stores do.
     fn lifecycle(&self, rules: Option<&Value>) -> Option<Response> {
         let url = format!("{}?lifecycle", self.bucket_url);
         let Some(rules) = rules else {
@@ -126,9 +125,8 @@ fn lifecycle_xml(rules: &Value) -> String {
     )
 }
 
-/// The AWS default chain, in the order of the AWS SDKs: environment
-/// variables, the shared credentials file, web identity, the ECS container
-/// endpoint, and EC2 `IMDSv2`.
+/// The AWS default chain, in the order of the AWS SDKs: environment variables, the shared
+/// credentials file, web identity, the ECS container endpoint, and EC2 `IMDSv2`.
 fn aws_credentials(env: &Env, region: &str) -> Found {
     if let (Some(id), Some(secret)) = (env("AWS_ACCESS_KEY_ID"), env("AWS_SECRET_ACCESS_KEY")) {
         return issue(id, secret, env("AWS_SESSION_TOKEN"), None);
@@ -163,8 +161,7 @@ fn issue(id: String, secret: String, token: Option<String>, at: Option<&str>) ->
     Ok((credentials, expiry))
 }
 
-/// Static keys from the shared credentials file. Other profile kinds (SSO,
-/// role chains) are not read.
+/// Static keys from the shared credentials file. Other profiles (SSO, role chains) are not read.
 fn profile(env: &Env) -> Result<Option<Expiring<Credentials>>, String> {
     let file = env("AWS_SHARED_CREDENTIALS_FILE").or_else(|| {
         let home = env("HOME").or_else(|| env("USERPROFILE"))?;
@@ -225,10 +222,8 @@ fn ecs_credentials(env: &Env, url: &str) -> Found {
         Some(file) => Some(http::read_small(&file)?.trim().to_owned()),
         None => env("AWS_CONTAINER_AUTHORIZATION_TOKEN"),
     };
-    let mut request = http::client()?.get(url);
-    if let Some(token) = token {
-        request = request.header("authorization", token);
-    }
+    let request = http::client()?.get(url);
+    let request = (token.into_iter()).fold(request, |r, token| r.header("authorization", token));
     json_credentials(&credential(request)?)
 }
 

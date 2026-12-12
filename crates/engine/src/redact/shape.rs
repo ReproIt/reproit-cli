@@ -1,7 +1,6 @@
-//! The parts of a journal record that the recorder writes: the record's own
-//! `name` key, and the column metadata of a database result. Capture redaction
-//! never masks them, so a rule name there must not make the journal parse the
-//! record (trial 12). The scan reads only the JSON structure.
+//! The parts of a journal record that the recorder writes: the record's own `name` key, and the
+//! column metadata of a database result. Capture redaction never masks them, so a rule name there
+//! must not make the journal parse the record (trial 12). The scan reads only the JSON structure.
 
 use std::ops::Range;
 
@@ -30,10 +29,8 @@ struct Member<'a> {
     value: Range<usize>,
 }
 
-/// The members of the JSON object that starts at `at`.
 fn members(json: &[u8], at: usize) -> Option<Vec<Member<'_>>> {
-    let mut members = Vec::new();
-    let mut index = skip_space(json, at);
+    let (mut members, mut index) = (Vec::new(), skip_space(json, at));
     (json.get(index) == Some(&b'{')).then_some(())?;
     index = skip_space(json, index + 1);
     if json.get(index) == Some(&b'}') {
@@ -64,8 +61,7 @@ fn value_end(json: &[u8], at: usize) -> Option<usize> {
     match *json.get(at)? {
         b'"' => string_end(json, at),
         b'{' | b'[' => {
-            let mut depth = 0_usize;
-            let mut index = at;
+            let (mut depth, mut index) = (0_usize, at);
             while let Some(&byte) = json.get(index) {
                 match byte {
                     // `string_end` is after the closing quote: one less for the `+= 1`.

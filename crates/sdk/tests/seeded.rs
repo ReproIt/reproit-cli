@@ -3,27 +3,29 @@
 //! through the real replay server. The test binary is also the app: `app` is
 //! an ignored test that runs only when `SEEDED_APP` is set.
 //!
-//! The app reaches the servers only through Unix sockets in a temporary
-//! directory, as in a seeded replay. Docker Desktop on macOS cannot share a
-//! Unix socket with the host, so the test relays each socket to a port that
-//! the container publishes on `127.0.0.1`. Without Docker the test is skipped.
-#![cfg(unix)]
+//! The app reaches the servers only through the replay channel, as in a
+//! seeded replay (decision 338): it gets the names of the stores and no
+//! address, and its bridges open seeded streams. The replay server forwards
+//! each stream to the port that the container publishes on `127.0.0.1`, as
+//! the CLI does. Without Docker the test is skipped.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::routing::get;
 use reproit::sqlx::{PgRow, Row};
+use reproit_engine::bridge::{Limit, Store, pipe};
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{
-    ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, ENV_SEEDED_STAND_INS,
-    ENV_SOCKET, ENV_TOKEN, ReplayServer,
+    ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_STAND_INS, ENV_SEEDED_STORES, ENV_SOCKET, ENV_TOKEN,
+    ReplayServer,
 };
 use reproit_record::{Call, Capture, Input, Operation, OperationId, Replayability, decode_capture};
 use serde_json::{Value, json};
@@ -326,27 +328,26 @@ fn docker_available() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// Relays each connection to `socket` to the TCP `port` on loopback.
-fn relay(socket: &Path, port: u16) {
-    let listener = UnixListener::bind(socket).unwrap();
-    std::thread::spawn(move || {
-        for client in listener.incoming().filter_map(Result::ok) {
-            let Ok(server) = TcpStream::connect(("127.0.0.1", port)) else {
-                continue;
-            };
-            let (mut client_read, mut server_write) =
-                (client.try_clone().unwrap(), server.try_clone().unwrap());
-            let (mut server_read, mut client_write) = (server, client);
-            std::thread::spawn(move || {
-                let _ = std::io::copy(&mut client_read, &mut server_write);
-                let _ = server_write.shutdown(std::net::Shutdown::Write);
-            });
-            std::thread::spawn(move || {
-                let _ = std::io::copy(&mut server_read, &mut client_write);
-                let _ = client_write.shutdown(std::net::Shutdown::Write);
-            });
+/// Forwards each seeded stream of `server` to the TCP port of its store on
+/// loopback, as the CLI does, and counts the streams.
+fn forward(server: &ReplayServer, pg_port: u16, redis_port: u16) -> Arc<AtomicUsize> {
+    let (streams, counted) = (Arc::new(AtomicUsize::new(0)), Limit::default());
+    let count = Arc::clone(&streams);
+    server.forward_seeded(Box::new(move |store, app, fault| {
+        count.fetch_add(1, Ordering::Relaxed);
+        let port = if store == Store::Postgres {
+            pg_port
+        } else {
+            redis_port
+        };
+        let server = TcpStream::connect((common::docker::address().as_str(), port));
+        let slot = counted.take();
+        match (server, slot) {
+            (Ok(server), Some(slot)) => pipe(app, server, slot, None).unwrap(),
+            _ => fault.record(format!("cannot forward a {} stream", store.name())),
         }
-    });
+    }));
+    streams
 }
 
 fn spawn_app(dir: &Path, env: &[(&str, String)]) -> Child {
@@ -509,6 +510,8 @@ fn origins_then_seeded_replay() {
         "-e",
         "POSTGRES_DB=seeded",
         "-e",
+        // Trust, as the seeded server of the CLI: replay does not have the
+        // password that record used, because the capture masks it.
         "POSTGRES_HOST_AUTH_METHOD=trust",
         "-p",
         "127.0.0.1::5432",
@@ -552,16 +555,11 @@ fn origins_then_seeded_replay() {
         "-c",
         "INSERT INTO todos VALUES (3, 'live', 1)",
     ]));
-    let sockets = dir.path().join("pg");
-    std::fs::create_dir(&sockets).unwrap();
-    relay(&sockets.join(".s.PGSQL.5432"), pg_port);
-    let redis_socket = dir.path().join("redis.sock");
-    relay(&redis_socket, redis_port);
     let list = captures
         .iter()
         .find(|c| c.target.name == "GET /list")
         .unwrap();
-    seeded_replay(dir.path(), list, &sockets, &redis_socket);
+    seeded_replay(dir.path(), list, (pg_port, redis_port));
 }
 
 fn record(dir: &Path, pg_port: u16, redis_port: u16) -> Vec<Capture> {
@@ -571,9 +569,15 @@ fn record(dir: &Path, pg_port: u16, redis_port: u16) -> Vec<Capture> {
             (ENV_MODE, "record".into()),
             (
                 "DATABASE_URL",
-                format!("postgres://reproit@127.0.0.1:{pg_port}/seeded"),
+                format!(
+                    "postgres://reproit:seeded-pw@{}:{pg_port}/seeded",
+                    common::docker::address()
+                ),
             ),
-            ("REDIS_URL", format!("redis://127.0.0.1:{redis_port}")),
+            (
+                "REDIS_URL",
+                format!("redis://{}:{redis_port}", common::docker::address()),
+            ),
         ],
     );
     let port = common::app_port(dir, &mut app);
@@ -588,9 +592,10 @@ fn record(dir: &Path, pg_port: u16, redis_port: u16) -> Vec<Capture> {
 
 /// Replays `/list` in a seeded process, then `/cache`, then two `/wait`
 /// operations started together.
-fn seeded_replay(dir: &Path, list: &Capture, sockets: &Path, redis_socket: &Path) {
+fn seeded_replay(dir: &Path, list: &Capture, (pg_port, redis_port): (u16, u16)) {
     let socket = dir.join("replay.sock");
     let server = ReplayServer::bind(&socket, "token".into(), Matcher::new(list)).unwrap();
+    let streams = forward(&server, pg_port, redis_port);
     // The CLI writes the stand-ins after the seed, so the app starts without them.
     let stand_ins = dir.join("stand-ins.json");
     let mut app = spawn_app(
@@ -599,9 +604,8 @@ fn seeded_replay(dir: &Path, list: &Capture, sockets: &Path, redis_socket: &Path
             (ENV_MODE, "replay".into()),
             (ENV_SOCKET, socket.display().to_string()),
             (ENV_TOKEN, "token".into()),
-            (ENV_SEEDED_POSTGRES, sockets.display().to_string()),
+            (ENV_SEEDED_STORES, "postgres,redis".into()),
             (ENV_SEEDED_DATABASE, "seeded".into()),
-            (ENV_SEEDED_REDIS, redis_socket.display().to_string()),
             (ENV_SEEDED_STAND_INS, stand_ins.display().to_string()),
         ],
     );
@@ -672,6 +676,12 @@ fn seeded_replay(dir: &Path, list: &Capture, sockets: &Path, redis_socket: &Path
         );
     }
     assert_eq!(server.divergence_since(0), None);
+    // Every live call went through the channel.
+    assert!(
+        streams.load(Ordering::Relaxed) >= 2,
+        "the app opened seeded streams"
+    );
+    assert_eq!(server.seeded_calls().fault, None);
     control.shutdown();
     let _ = app.wait();
 }

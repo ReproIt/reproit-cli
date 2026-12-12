@@ -118,7 +118,8 @@ fn every_scope() -> Capture {
         },
     };
     let http_result = json!({"ok": {"status": 200, "headers": [["x-msg", "all good"], ["x-amz-checksum-crc32", "cQ0SKA=="],
-        ["content-type", "text/plain"]], "body": {"encoding": "text", "text": "fine thanks"}}});
+        ["content-type", "text/plain"], ["location", "/v1/people/Jane%20Doe?q=a%20b"]],
+        "body": {"encoding": "text", "text": "fine thanks"}}});
     let insert = Call::Database {
         system: System::Postgres,
         sql: "INSERT INTO todos (title, state) VALUES ($1, $2)".into(),
@@ -241,9 +242,16 @@ fn each_message_scope_masks_its_strings_and_keeps_its_structure() {
         }
     );
     let result = &effects[0].result()["ok"];
+    // A redirect URL gets the masks of the call URL, so a client that
+    // follows it in replay asks for the URL of the next recorded call.
+    let location = format!("/v1/people/{path_mask}?q={}", mask("a b"));
     assert_eq!(
         result["headers"],
-        json!([["x-msg", mask("all good")], ["content-type", "text/plain"]]),
+        json!([
+            ["x-msg", mask("all good")],
+            ["content-type", "text/plain"],
+            ["location", location]
+        ]),
         "a masked checksum of a masked body goes"
     );
     assert_eq!(

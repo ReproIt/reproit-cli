@@ -245,3 +245,59 @@ fn init_writes_no_middleware_without_exactly_one_app_creation() {
     let (entry, notes) = init_entry(&json!({ "koa": "2" }), none);
     assert!(!entry.contains("@reproit/sdk\"") && notes.is_empty());
 }
+
+/// Regression (decision 433): trial 70 kept a check, and no CI job ran it,
+/// because init gave no CI job. Init now writes one for each kind of project,
+/// with no secret, and never overwrites the user's own.
+#[test]
+fn init_writes_a_ci_job_that_runs_the_kept_checks_with_no_secret() {
+    let projects = [
+        ("package.json", r#"{"name": "app"}"#, "npx reproit check"),
+        (
+            "pyproject.toml",
+            "[project]\nname = \"app\"\n",
+            "uv run reproit check",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\n",
+            "\n      - run: reproit check",
+        ),
+    ];
+    for (manifest, text, run) in projects {
+        let (dir, keys) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(dir.path().join(manifest), text).unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}").unwrap();
+        let args = Args {
+            redact: Vec::new(),
+            dir: dir.path().to_owned(),
+            check: false,
+            dry_run: false,
+            yes: true,
+            sdk_path: None,
+            sink: None,
+            rotate_key: false,
+        };
+        // A Rust project first gets its code edits, which need cargo: the job is the same.
+        let run_init = || match manifest {
+            "Cargo.toml" => init_rust(dir.path(), text, &[]).map(drop),
+            _ => init(&args, true, Prompt::Never, keys.path()).map(drop),
+        };
+        run_init().unwrap();
+        let path = dir.path().join(".github/workflows/reproit-check.yml");
+        let job = std::fs::read_to_string(&path).unwrap();
+        assert!(job.contains(run), "{manifest}: {job}");
+        assert!(
+            !job.contains("secrets.") && !job.contains("{version}"),
+            "{job}"
+        );
+        if manifest != "package.json" {
+            let pinned = format!("@reproit/sdk@{}\n", env!("REPROIT_BUILD_VERSION"));
+            assert!(job.contains(&pinned), "{manifest}: {job}");
+        }
+        std::fs::write(&path, "mine").unwrap();
+        run_init().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+    }
+}

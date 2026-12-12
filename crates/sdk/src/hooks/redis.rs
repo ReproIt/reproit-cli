@@ -11,6 +11,7 @@
 use std::any::TypeId;
 use std::time::Duration;
 
+use reproit_engine::bridge::{Address, Store};
 use reproit_record::Call;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -48,19 +49,25 @@ pub struct Client {
 
 impl Client {
     /// Parses the URL. It opens no connection, so it is not an effect. In a
-    /// seeded replay the client goes to the seeded Redis socket, because the
-    /// app's URL is then a mask.
+    /// seeded replay the client goes to the bridge of the seeded Redis,
+    /// because the app's URL is then a mask.
     pub fn open(url: impl AsRef<str>) -> Result<Client, Error> {
         let opened = match (mode::mode(), mode::seeded()) {
             (mode::Mode::Replay, None) => return Ok(Client { inner: None }),
             (mode::Mode::Replay, Some(seeded)) => {
                 // A capture with no Redis call starts no seeded Redis, so its calls
                 // come from the recording.
-                let Some(socket) = &seeded.redis_socket else {
+                if !seeded.redis {
                     return Ok(Client { inner: None });
-                };
-                let address = redis::ConnectionAddr::Unix(socket.clone());
-                redis::Client::open(address)
+                }
+                let address =
+                    mode::seeded_address(Store::Redis).map_err(|message| Error { message })?;
+                redis::Client::open(match address {
+                    #[cfg(unix)]
+                    Address::Unix(socket) => redis::ConnectionAddr::Unix(socket),
+                    #[cfg(windows)]
+                    Address::Tcp(at) => redis::ConnectionAddr::Tcp(at.ip().to_string(), at.port()),
+                })
             }
             _ => redis::Client::open(url.as_ref()),
         };

@@ -9,11 +9,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reproit_record::encode::to_canonical;
-use reproit_record::limits::{CHILD_OPERATIONS, FRAME_BYTES, PREFIX_OPERATIONS, SEEDED_ROWS};
-use reproit_record::{Call, Input, Operation, OperationId, Outcome};
+use reproit_record::limits::{
+    CHILD_OPERATIONS, FRAME_BYTES, PADDED_BODY_BYTES, PREFIX_OPERATIONS, SEEDED_ROWS,
+};
+use reproit_record::{Body, Call, Input, Operation, OperationId, Outcome};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +25,7 @@ pub use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
 pub use uds_windows::{UnixListener, UnixStream};
 
+use crate::bridge::{Fault, Store};
 use crate::compare::ReplayEnd;
 use crate::matcher::Matcher;
 use crate::seed::Unread;
@@ -30,14 +33,11 @@ use crate::seed::Unread;
 pub const ENV_MODE: &str = "REPROIT_MODE";
 pub const ENV_SOCKET: &str = "REPROIT_REPLAY_SOCKET";
 pub const ENV_TOKEN: &str = "REPROIT_REPLAY_TOKEN";
-/// Seeded replay: the directory of the Postgres socket, the database name, and
-/// the Redis socket path. With them set, the SDK runs database and cache calls
-/// live (user `reproit`, no password) and reports each as `SdkMessage::Seeded`.
-pub const ENV_SEEDED_POSTGRES: &str = "REPROIT_SEEDED_POSTGRES";
+/// Seeded replay: the stores that run, as a comma list (`bridge::Store`), and
+/// the database name. With them set, the SDK runs database and cache calls
+/// live through the bridges and reports each as `SdkMessage::Seeded`.
+pub const ENV_SEEDED_STORES: &str = "REPROIT_SEEDED_STORES";
 pub const ENV_SEEDED_DATABASE: &str = "REPROIT_SEEDED_DATABASE";
-pub const ENV_SEEDED_REDIS: &str = "REPROIT_SEEDED_REDIS";
-/// Seeded replay of MySQL: the path of the MySQL socket, in place of the Postgres one.
-pub const ENV_SEEDED_MYSQL: &str = "REPROIT_SEEDED_MYSQL";
 /// Seeded replay: the file of the stand-in of each mask in a typed column,
 /// as one JSON object (decision 325). The CLI writes it after the seed.
 pub const ENV_SEEDED_STAND_INS: &str = "REPROIT_SEEDED_STAND_INS";
@@ -50,9 +50,7 @@ static STAND_INS: OnceLock<HashMap<String, String>> = OnceLock::new();
 /// seed: a read before it finds nothing, and the first read after it keeps the file. A
 /// file that is not valid keeps no stand-in and says so once: the query fails as with the mask.
 pub fn seeded_stand_in(text: &str) -> Option<String> {
-    if !crate::redact::is_masked(text) {
-        return None;
-    }
+    crate::redact::is_masked(text).then_some(())?;
     if STAND_INS.get().is_none() {
         let path = std::env::var_os(ENV_SEEDED_STAND_INS)?;
         let table = read_stand_ins(Path::new(&path)).unwrap_or_else(|error| {
@@ -66,13 +64,12 @@ pub fn seeded_stand_in(text: &str) -> Option<String> {
 
 /// The stand-in file at `path`, or `None` when it is not there yet.
 pub fn read_stand_ins(path: &Path) -> Result<Option<HashMap<String, String>>, String> {
-    let file = match std::fs::File::open(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        file => file.map_err(|e| e.to_string())?,
-    };
     let mut bytes = Vec::new();
-    let read = file.take(STAND_INS_MAX_BYTES + 1).read_to_end(&mut bytes);
-    read.map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(path);
+    match file.and_then(|file| file.take(STAND_INS_MAX_BYTES + 1).read_to_end(&mut bytes)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        read => read.map_err(|e| e.to_string())?,
+    };
     if bytes.len() as u64 > STAND_INS_MAX_BYTES {
         return Err(format!("it has more than {STAND_INS_MAX_BYTES} bytes"));
     }
@@ -84,6 +81,8 @@ pub fn read_stand_ins(path: &Path) -> Result<Option<HashMap<String, String>>, St
 pub enum Channel {
     Effects,
     Control,
+    /// After the hello, the bytes of the store's own protocol (decision 338).
+    Seeded,
 }
 
 /// Messages from the SDK to the CLI.
@@ -95,6 +94,9 @@ pub enum SdkMessage {
         sdk: String,
         version: String,
         channel: Channel,
+        /// The store of a seeded stream, and only of one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        store: Option<Store>,
     },
     Effect {
         id: u64,
@@ -141,6 +143,26 @@ pub struct RunOperation {
     pub name: String,
     pub parent: Option<OperationId>,
     pub input: Input,
+    /// The SDK sends the body with spaces up to this length (`padded_length`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_bytes: Option<u64>,
+}
+
+/// The declared length of a request body that a mask or a JSON value made shorter, so
+/// that a size limit of the app acts as it did. Spaces change no JSON value, and a
+/// body that is one mask holds nothing else (decision 434).
+pub fn padded_length(input: &Input) -> Option<u64> {
+    let Input::Http { headers, body, .. } = input else {
+        return None;
+    };
+    let opaque = matches!(body, Body::Json { .. })
+        || matches!(body, Body::Text { text } if crate::redact::is_masked(text));
+    let length = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"));
+    let declared = length?.1.trim().parse::<u64>().ok()?;
+    let shorter = declared > body.to_bytes()?.len() as u64;
+    (opaque && shorter && declared <= PADDED_BODY_BYTES).then_some(declared)
 }
 
 /// How an operation ended in the app.
@@ -211,6 +233,7 @@ pub struct ReplayServer {
     controls: Receiver<UnixStream>,
 }
 
+#[derive(Default)]
 struct Shared {
     token: String,
     matcher: Mutex<Matcher>,
@@ -218,10 +241,16 @@ struct Shared {
     seeded: Mutex<SeededCalls>,
     order: Mutex<Order>,
     turned: Condvar,
+    forward: OnceLock<Forward>,
+    fault: Fault,
 }
 
-/// How long a live call waits for its turn. A fix that changes how many
-/// calls an operation makes does not wait: see `Order::may_run`.
+/// What the CLI does with a seeded stream after the hello: it forwards it to
+/// the server of its store, or records in the fault why it cannot.
+pub type Forward = Box<dyn Fn(Store, UnixStream, &Fault) + Send + Sync>;
+
+/// How long a live call waits for its turn while no other call moves. A fix that changes how
+/// many calls an operation makes does not wait: see `Order::may_run`.
 pub const TURN_WAIT: Duration = Duration::from_secs(2);
 
 /// Seeded replay: a live state call waits until the calls before it in other operations
@@ -260,6 +289,8 @@ pub struct SeededCalls {
     pub overflow: bool,
     /// The first operation whose turn did not come in `TURN_WAIT`.
     pub stalled: Option<OperationId>,
+    /// The first failure of a seeded stream (decision 183).
+    pub fault: Option<String>,
 }
 
 /// A call that had no recording, and the operation that made it.
@@ -332,10 +363,7 @@ impl ReplayServer {
         let shared = Arc::new(Shared {
             token,
             matcher: Mutex::new(matcher),
-            divergences: Mutex::default(),
-            seeded: Mutex::default(),
-            order: Mutex::default(),
-            turned: Condvar::new(),
+            ..Shared::default()
         });
         let (sender, controls) = channel();
         let accept_shared = Arc::clone(&shared);
@@ -405,23 +433,51 @@ impl ReplayServer {
     }
 
     pub fn seeded_calls(&self) -> SeededCalls {
-        (self.shared.seeded.lock()).map_or_else(|_| SeededCalls::default(), |s| s.clone())
+        let calls = self.shared.seeded.lock();
+        let mut calls = calls.map_or_else(|_| SeededCalls::default(), |s| s.clone());
+        calls.fault = self.shared.fault.first();
+        calls
+    }
+
+    /// Seeded replay: takes each seeded stream after its hello. Set once.
+    pub fn forward_seeded(&self, forward: Forward) {
+        _ = self.shared.forward.set(forward);
     }
 }
 
 fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, controls: &Sender<UnixStream>) {
     for mut stream in listener.incoming().filter_map(Result::ok) {
-        let channel = match read_frame::<SdkMessage>(&mut stream) {
-            Ok(Some(SdkMessage::Hello { token, channel, .. })) if token == shared.token => channel,
-            _ => continue,
+        let Ok(Some(SdkMessage::Hello {
+            token,
+            channel,
+            store,
+            ..
+        })) = read_frame::<SdkMessage>(&mut stream)
+        else {
+            continue;
         };
-        let running = match channel {
-            Channel::Control => controls.send(stream).is_ok(),
-            Channel::Effects => {
+        if token != shared.token {
+            let wrong = store.map(|s| format!("a seeded {} stream had a wrong token", s.name()));
+            _ = wrong.map(|text| shared.fault.record(text));
+            continue;
+        }
+        let running = match (channel, store) {
+            (Channel::Control, None) => controls.send(stream).is_ok(),
+            (Channel::Effects, None) => {
                 let shared = Arc::clone(shared);
                 let thread = std::thread::Builder::new().name("reproit-replay-effects".into());
                 thread.spawn(move || serve_effects(stream, &shared)).is_ok()
             }
+            (Channel::Seeded, Some(store)) => {
+                let name = store.name();
+                let none = || format!("the app opened a seeded {name} stream, but no store runs");
+                match shared.forward.get() {
+                    Some(forward) => forward(store, stream, &shared.fault),
+                    None => shared.fault.record(none()),
+                }
+                true
+            }
+            _ => true,
         };
         if !running {
             return;
@@ -470,23 +526,18 @@ fn answer(shared: &Shared, id: u64, operation: &OperationId, call: &Call) -> Cli
         Err(reason) => reason,
     };
     if !ended && let Ok(mut divergences) = shared.divergences.lock() {
-        divergences.count += 1;
-        divergences.at_state |= call.statement().is_some();
+        let d = &mut *divergences;
+        d.count += 1;
+        d.at_state |= call.statement().is_some();
         let divergence = Divergence::at(reason.clone(), operation, call, None);
-        let of = |d: &Divergence| {
-            d.unrecorded
-                .as_ref()
-                .is_some_and(|u| u.operation == *operation)
-        };
-        if !divergences.firsts.iter().any(of) {
-            divergences.firsts_cut |= divergences.firsts.len() >= KEPT_OPERATIONS;
-            if !divergences.firsts_cut {
-                divergences.firsts.push(divergence.clone());
-            }
+        let mine = |u: &Unrecorded| u.operation == *operation;
+        let of = |first: &Divergence| first.unrecorded.as_ref().is_some_and(mine);
+        if !d.firsts.iter().any(of) {
+            d.firsts_cut |= d.firsts.len() >= KEPT_OPERATIONS;
+            d.firsts.extend((!d.firsts_cut).then(|| divergence.clone()));
         }
-        if divergences.kept.len() < KEPT_DIVERGENCES {
-            divergences.kept.push(divergence);
-        }
+        let room = d.kept.len() < KEPT_DIVERGENCES;
+        d.kept.extend(room.then_some(divergence));
     }
     CliMessage::Diverged { id, reason }
 }
@@ -498,13 +549,25 @@ fn wait_for_turn(shared: &Shared, operation: &OperationId) {
     let index = order.asked.get(operation).copied().unwrap_or(0);
     order.asked.insert(operation.clone(), index + 1);
     shared.turned.notify_all();
-    let waiting = |order: &mut Order| !order.may_run(operation, index);
-    let waited = shared.turned.wait_timeout_while(order, TURN_WAIT, waiting);
-    // The run left the recorded order, so a pass proves nothing (decision 126).
-    if waited.is_ok_and(|w| w.1.timed_out())
-        && let Ok(mut seeded) = shared.seeded.lock()
-    {
-        seeded.stalled.get_or_insert_with(|| operation.clone());
+    // A long chain of turns that each come in time is no stall (decision 430).
+    let moves = |o: &Order| o.asked.values().sum::<usize>() + o.finished.len();
+    let mut last = (moves(&order), Instant::now());
+    while !order.may_run(operation, index) {
+        if moves(&order) != last.0 {
+            last = (moves(&order), Instant::now());
+        }
+        let left = TURN_WAIT.saturating_sub(last.1.elapsed());
+        // The run left the recorded order, so a pass proves nothing (decision 126).
+        if left.is_zero() {
+            if let Ok(mut seeded) = shared.seeded.lock() {
+                seeded.stalled.get_or_insert_with(|| operation.clone());
+            }
+            return;
+        }
+        let Ok((next, _)) = shared.turned.wait_timeout(order, left) else {
+            return;
+        };
+        order = next;
     }
 }
 
@@ -531,6 +594,7 @@ impl ControlChannel {
             name: operation.name.clone(),
             parent: operation.parent.clone(),
             input: operation.input.clone(),
+            body_bytes: padded_length(&operation.input),
         };
         write_frame(&mut self.0, &CliMessage::Run { operation })
     }
@@ -570,7 +634,7 @@ pub struct ReplayClient {
 
 impl ReplayClient {
     pub fn connect(path: &Path, token: &str, sdk: &str, version: &str) -> Result<Self, ServeError> {
-        let stream = connect(path, [token, sdk, version], Channel::Effects)?;
+        let stream = connect(path, [token, sdk, version], Channel::Effects, None)?;
         Ok(ReplayClient {
             stream: Mutex::new(stream),
             next_id: AtomicU64::new(0),
@@ -581,8 +645,8 @@ impl ReplayClient {
     /// Seeded replay: waits until the next database or cache call of `operation` may run.
     /// It blocks, so it uses its own connection, and other operations go on meanwhile.
     pub fn turn(&self, operation: &OperationId) -> Result<(), ServeError> {
-        let (path, hello) = &self.hello;
-        let mut stream = connect(path, hello.each_ref().map(String::as_str), Channel::Effects)?;
+        let hello = self.hello.1.each_ref().map(String::as_str);
+        let mut stream = connect(&self.hello.0, hello, Channel::Effects, None)?;
         let operation_id = operation.clone();
         write_frame(&mut stream, &SdkMessage::Turn { operation_id })?;
         match read_frame::<CliMessage>(&mut stream)? {
@@ -616,9 +680,9 @@ impl ReplayClient {
         seq: u32,
         call: &Call,
     ) -> Result<(u32, Value), ReplayError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let asked = self.next_id.fetch_add(1, Ordering::Relaxed);
         let message = SdkMessage::Effect {
-            id,
+            id: asked,
             operation_id: operation.clone(),
             seq,
             call_key: call.key(),
@@ -627,11 +691,7 @@ impl ReplayClient {
         let mut stream = self.lock()?;
         write_frame(&mut *stream, &message)?;
         match read_frame::<CliMessage>(&mut *stream)? {
-            Some(CliMessage::Result {
-                id: got,
-                seq,
-                result,
-            }) if got == id => Ok((seq, result)),
+            Some(CliMessage::Result { id, seq, result }) if id == asked => Ok((seq, result)),
             Some(CliMessage::Diverged { reason, .. }) => Err(ReplayError::Diverged(reason)),
             Some(other) => Err(ServeError::Message(format!("unexpected reply {other:?}")).into()),
             None => Err(ServeError::Closed.into()),
@@ -648,7 +708,7 @@ pub struct ControlClient(UnixStream);
 
 impl ControlClient {
     pub fn connect(path: &Path, token: &str, sdk: &str, version: &str) -> Result<Self, ServeError> {
-        let stream = connect(path, [token, sdk, version], Channel::Control)?;
+        let stream = connect(path, [token, sdk, version], Channel::Control, None)?;
         Ok(ControlClient(stream))
     }
 
@@ -689,7 +749,12 @@ impl ControlClient {
 }
 
 /// Connects and says hello with the token, the SDK name, and its version.
-fn connect(path: &Path, hello: [&str; 3], channel: Channel) -> Result<UnixStream, ServeError> {
+pub(crate) fn connect(
+    path: &Path,
+    hello: [&str; 3],
+    channel: Channel,
+    store: Option<Store>,
+) -> Result<UnixStream, ServeError> {
     let mut stream = UnixStream::connect(path)?;
     let [token, sdk, version] = hello.map(str::to_owned);
     let hello = SdkMessage::Hello {
@@ -697,6 +762,7 @@ fn connect(path: &Path, hello: [&str; 3], channel: Channel) -> Result<UnixStream
         sdk,
         version,
         channel,
+        store,
     };
     write_frame(&mut stream, &hello)?;
     Ok(stream)
@@ -710,6 +776,54 @@ mod tests {
     use super::*;
     use crate::test_support::{capture_with, http_input};
     use reproit_record::System;
+
+    /// Regression (trial 69, decision 434): Fastify refused a body of 900,067
+    /// bytes from its length (413). The mask of the part it read is 41 bytes,
+    /// and replay sent only those, so Fastify parsed them in place of the
+    /// refusal. The SDK now pads to the declared length.
+    #[test]
+    fn a_body_that_a_mask_or_json_made_shorter_is_sent_at_its_declared_length() {
+        let input = |length: &str, body: Body| Input::Http {
+            method: "POST".into(),
+            path: "/customers".into(),
+            headers: vec![("Content-Length".into(), length.into())],
+            body,
+        };
+        let mask = || Body::Text {
+            text: format!("redacted-{}", "4".repeat(32)),
+        };
+        assert_eq!(padded_length(&input("900067", mask())), Some(900_067));
+        let json = Body::Json {
+            value: json!({"name": "redacted-0"}),
+        };
+        assert_eq!(padded_length(&input("70", json.clone())), Some(70));
+        // Not shorter, over the limit, plain text, or no body: as recorded.
+        assert_eq!(padded_length(&input("41", mask())), None);
+        let over = (PADDED_BODY_BYTES + 1).to_string();
+        assert_eq!(padded_length(&input(&over, mask())), None);
+        let at = PADDED_BODY_BYTES.to_string();
+        assert_eq!(padded_length(&input(&at, mask())), Some(PADDED_BODY_BYTES));
+        let text = Body::Text { text: "a=1".into() };
+        assert_eq!(padded_length(&input("70", text)), None);
+        assert_eq!(padded_length(&input("70", Body::Empty)), None);
+        let job = Input::Job { message: json!({}) };
+        assert_eq!(padded_length(&job), None);
+        // The run message holds the length only when there is one.
+        let frame = |input: Input| {
+            let body_bytes = padded_length(&input);
+            let id = OperationId::try_from("h1".to_owned()).unwrap();
+            let run = RunOperation {
+                id,
+                name: "POST /customers".into(),
+                parent: None,
+                input,
+                body_bytes,
+            };
+            serde_json::to_value(run).unwrap()
+        };
+        assert_eq!(frame(input("900067", mask()))["body_bytes"], json!(900_067));
+        assert!(frame(input("41", mask())).get("body_bytes").is_none());
+    }
 
     /// The stand-in file of decision 325: none before the seed writes it,
     /// and a file that is too large or not JSON is an error.
@@ -944,6 +1058,117 @@ mod tests {
         // first, because B neither asked again nor ended.
         let stalled = server.seeded_calls().stalled.map(|id| id.to_string());
         assert_eq!(stalled, Some("ha".into()));
+    }
+
+    /// Regression (decision 430): a turn that waits behind a chain of turns
+    /// that each come in time is no stall, also when the chain takes longer
+    /// than `TURN_WAIT` in all. On the Windows test VM, 39 turns of a Python
+    /// app came one by one in more than 2 s, and the fix gave `diverged`.
+    #[test]
+    fn a_chain_of_turns_that_each_come_in_time_is_no_stall() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replay.sock");
+        let call = Call::Database {
+            system: System::Postgres,
+            sql: "SELECT 1".into(),
+            params: vec![],
+        };
+        let operation = |id: &str, at: u64| {
+            let mut capture =
+                capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+            capture.target.id = OperationId::try_from(id.to_owned()).unwrap();
+            let mut effect = reproit_record::Effect::new(0, call.clone(), json!({"ok": 1}));
+            effect.at_us = Some(at);
+            capture.target.effects.push(effect);
+            capture.target
+        };
+        let chain = [operation("ha", 1), operation("hb", 2), operation("hc", 3)];
+        let capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        let server = ReplayServer::bind(&path, "t".into(), Matcher::new(&capture)).unwrap();
+        server.keep_order(crate::turns::Turns::of(&chain.iter().collect::<Vec<_>>()).order());
+        let client = Arc::new(ReplayClient::connect(&path, "t", "test", "0").unwrap());
+        let last = chain[2].id.clone();
+        let waiting = {
+            let client = Arc::clone(&client);
+            std::thread::spawn(move || client.turn(&last).unwrap())
+        };
+        let started = Instant::now();
+        // Each turn before the last comes and ends within `TURN_WAIT`, and the two together take
+        // longer than `TURN_WAIT`.
+        let gap = TURN_WAIT * 3 / 4;
+        for earlier in &chain[..2] {
+            client.turn(&earlier.id).unwrap();
+            std::thread::sleep(gap);
+            server.finished(&earlier.id);
+        }
+        waiting.join().unwrap();
+        assert!(started.elapsed() > TURN_WAIT);
+        assert_eq!(server.seeded_calls().stalled, None, "no turn stalled");
+    }
+
+    /// Decision 338: a seeded hello with the token hands the stream, after
+    /// the hello, to the forward. A wrong token, or no store that runs,
+    /// closes it, and the run reports the fault.
+    #[test]
+    fn a_seeded_hello_hands_its_stream_to_the_forward() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replay.sock");
+        let capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        let server = ReplayServer::bind(&path, "t".into(), Matcher::new(&capture)).unwrap();
+        let hello = |token: &str| {
+            let stream = connect(
+                &path,
+                [token, "test", "0"],
+                Channel::Seeded,
+                Some(Store::Mysql),
+            );
+            let mut stream = stream.unwrap();
+            stream.write_all(b"after the hello").unwrap();
+            stream
+        };
+        let fault_after = |mut stream: UnixStream| {
+            let mut rest = Vec::new();
+            _ = stream.read_to_end(&mut rest);
+            assert!(rest.is_empty(), "the stream is closed");
+            server.seeded_calls().fault
+        };
+        let fault = fault_after(hello("t")).unwrap();
+        assert!(
+            fault.contains("seeded mysql stream, but no store runs"),
+            "{fault}"
+        );
+        let (sent, got) = channel();
+        let sent = Mutex::new(sent);
+        server.forward_seeded(Box::new(move |store, mut stream, _| {
+            let mut first = [0_u8; 15];
+            stream.read_exact(&mut first).unwrap();
+            _ = sent.lock().unwrap().send((store, first));
+        }));
+        let _kept = hello("t");
+        let (store, first) = got.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((store, &first), (Store::Mysql, b"after the hello"));
+        let wrong = ReplayServer::bind(
+            &dir.path().join("w.sock"),
+            "t".into(),
+            Matcher::new(&capture),
+        );
+        let wrong = wrong.unwrap();
+        wrong.forward_seeded(Box::new(|_, _, _| {
+            panic!("a wrong token is never forwarded")
+        }));
+        let mut stream = connect(
+            &dir.path().join("w.sock"),
+            ["x", "test", "0"],
+            Channel::Seeded,
+            Some(Store::Redis),
+        )
+        .unwrap();
+        _ = stream.read_to_end(&mut Vec::new());
+        let fault = wrong.seeded_calls().fault.unwrap();
+        assert!(
+            fault.contains("seeded redis stream had a wrong token"),
+            "{fault}"
+        );
     }
 
     #[test]

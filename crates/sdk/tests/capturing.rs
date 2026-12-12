@@ -6,7 +6,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,8 @@ use axum::http::StatusCode;
 use axum::routing::get;
 
 mod common;
+
+use common::Killed;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
@@ -78,7 +80,7 @@ fn get_path(port: u16, path: &str) -> (u16, String) {
 /// Starts the app in `dir` with `sink` lines in its `[sink]` table and the
 /// journal in `journal`. `key`: `REPROIT_REDACT_KEY`, or none. Its stderr
 /// goes to `app.log` in `dir`.
-fn start(dir: &Path, sink: &str, journal: &Path, key: Option<&str>) -> (Child, u16) {
+fn start(dir: &Path, sink: &str, journal: &Path, key: Option<&str>) -> (Killed, u16) {
     let config = format!("[app]\nstart = \"x\"\n\n[sink]\n{sink}");
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
@@ -107,8 +109,8 @@ fn start(dir: &Path, sink: &str, journal: &Path, key: Option<&str>) -> (Child, u
     if let Some(key) = key {
         command.env("REPROIT_REDACT_KEY", key);
     }
-    let mut app = command.spawn().unwrap();
-    let port = common::app_port(dir, &mut app);
+    let mut app = Killed(command.spawn().unwrap());
+    let port = common::app_port(dir, &mut app.0);
     (app, port)
 }
 
@@ -127,18 +129,14 @@ fn wait_for(port: u16, want: &str) {
     }
 }
 
-fn stop(mut app: Child, port: u16) {
+fn stop(mut app: Killed, port: u16) {
     get_path(port, "/quit");
     let deadline = Instant::now() + DEADLINE;
     let status = loop {
-        if let Some(status) = app.try_wait().unwrap() {
+        if let Some(status) = app.0.try_wait().unwrap() {
             break status;
         }
-        if Instant::now() > deadline {
-            let _ = app.kill();
-            let _ = app.wait();
-            panic!("the app did not stop");
-        }
+        assert!(Instant::now() <= deadline, "the app did not stop");
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(status.success(), "the app failed: {status}");
@@ -221,12 +219,8 @@ fn capturing_is_false_while_the_spool_cannot_be_written() {
     let journal = project.path().join("journal");
     let (app, port) = start(project.path(), &sink, &journal, Some(REDACT_KEY));
     wait_for(port, "true");
-    // A regular file where the spool directory should be: writes fail.
     let spool = journal.join("spool");
-    if spool.is_dir() {
-        std::fs::remove_dir_all(&spool).unwrap();
-    }
-    std::fs::write(&spool, "").unwrap();
+    fill(&spool);
     wait_for(port, "false");
     assert_eq!(get_path(port, "/boom").0, 500);
     // Four refused attempts and their pauses take about 1.4 s.
@@ -264,11 +258,32 @@ fn logged(dir: &Path, line: &str) -> usize {
 }
 
 /// The disk fills for the spool: a regular file stands where it should be.
+/// The app's disk probe makes the spool folder again every 200 ms, and it can
+/// do so between the delete here and the new file. Then the file cannot be
+/// made: "Access is denied" on Windows, "Is a directory" on Linux. So the
+/// folder moves away in one rename, which a probe file in it cannot stop, and
+/// `create_new` makes the file only where nothing is. A folder that the app
+/// made in that gap moves away too. Any other error fails the test.
 fn fill(spool: &Path) {
-    if spool.is_dir() {
-        std::fs::remove_dir_all(spool).unwrap();
+    let deadline = Instant::now() + DEADLINE;
+    for moved in 0.. {
+        if spool.is_dir() {
+            let away = spool.with_file_name(format!("spool-away-{moved}"));
+            std::fs::rename(spool, &away).unwrap();
+            std::fs::remove_dir_all(&away).unwrap();
+        }
+        let made = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(spool);
+        match made {
+            Ok(_) => return,
+            Err(_) if spool.is_dir() => {
+                assert!(Instant::now() < deadline, "the app keeps making the spool");
+            }
+            Err(error) => panic!("cannot make the spool a file: {error}"),
+        }
     }
-    std::fs::write(spool, "").unwrap();
 }
 
 /// Trial 30 (decision 290): a full disk after the journal is made stops only
@@ -302,8 +317,7 @@ fn a_full_disk_stops_only_the_spool() {
     wait_for(port, "true");
     assert_eq!(get_path(port, "/fail/503").0, 503);
     until("the spooled failure", || files(&spool, "") > 0);
-    std::fs::remove_file(&sink).unwrap();
-    std::fs::rename(&away, &sink).unwrap();
+    restore(&away, &sink);
     // A failure that uploads makes the worker send the spool.
     assert_eq!(get_path(port, "/fail/504").0, 504);
     until("the spool sent", || {
@@ -312,9 +326,34 @@ fn a_full_disk_stops_only_the_spool() {
     crash_while_full(dir, &key, app, port);
 }
 
+/// Puts the sink folder `away` back at `sink`, in place of the file there.
+/// The worker can make `sink` again between the two steps, with a capture of
+/// the spool in it (one run on the Windows VM), so the files of `away` then
+/// move into it.
+fn restore(away: &Path, sink: &Path) {
+    std::fs::remove_file(sink).unwrap();
+    if std::fs::rename(away, sink).is_err() {
+        move_into(away, sink);
+    }
+}
+
+fn move_into(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            move_into(&entry.path(), &target);
+        } else {
+            std::fs::rename(entry.path(), target).unwrap();
+        }
+    }
+    std::fs::remove_dir(from).unwrap();
+}
+
 /// The disk fills again, and the app is killed in a request. The next start
 /// makes its crash capture from the journal and captures.
-fn crash_while_full(dir: &Path, key: &str, mut app: Child, port: u16) {
+fn crash_while_full(dir: &Path, key: &str, mut app: Killed, port: u16) {
     let (captures, journal) = (dir.join(".reproit/captures"), dir.join("journal"));
     fill(&journal.join("spool"));
     until("the second probe", || {
@@ -322,8 +361,8 @@ fn crash_while_full(dir: &Path, key: &str, mut app: Child, port: u16) {
     });
     let hung = std::thread::spawn(move || get_path(port, "/hang"));
     std::thread::sleep(Duration::from_secs(1));
-    app.kill().unwrap();
-    app.wait().unwrap();
+    app.0.kill().unwrap();
+    app.0.wait().unwrap();
     hung.join().unwrap();
     let (next, port) = start(dir, key, &journal, Some(REDACT_KEY));
     until("the crash capture", || failures(&captures) == 4);

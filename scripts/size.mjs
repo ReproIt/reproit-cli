@@ -4,8 +4,8 @@
 //   node scripts/size.mjs     print each budget and exit 1 when one is over
 //
 // A Rust file counts each line before a `#[cfg(test)]` module, and a
-// `tests.rs` file or a file under `tests/` does not count. A TypeScript file
-// counts all its lines. A wire module and a driver adapter count against their
+// `tests.rs` file or a file under `tests/` does not count. A TypeScript or
+// Python file counts all its lines. A wire module and a driver adapter count against their
 // own limit, not against the core or SDK budget that holds them.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -13,8 +13,8 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-// A hard ceiling set by the owner (decisions 247 and 299).
-const CORE_LINES = 25_000;
+// A hard ceiling set by the owner (decisions 247, 299, 342, and 350).
+const CORE_LINES = 27_000;
 const SDK_LINES = 4_000;
 const WIRE_LINES = 1_200;
 const ADAPTER_LINES = 1_000;
@@ -66,10 +66,14 @@ function rustLines(text) {
 function lines(path) {
   const name = path.split("/").at(-1);
   const text = readFileSync(join(root, path), "utf8");
-  if (path.endsWith(".ts")) return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+  if (path.endsWith(".ts") || path.endsWith(".py")) return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
   if (!path.endsWith(".rs") || name === "tests.rs" || path.split("/").includes("tests")) return 0;
   return rustLines(text);
 }
+
+/** Python driver adapters: each file in this folder but its `__init__.py`. */
+const PYTHON_DRIVERS = "sdk-py/python/reproit/drivers";
+ADAPTERS.push(...files(PYTHON_DRIVERS).filter((path) => path.endsWith(".py") && !path.endsWith("__init__.py")).map((path) => [path]));
 
 const owned = new Set([...ADAPTERS.flat(), ...SEED_PARTS.flatMap(([, ...paths]) => paths)].flatMap(files));
 const total = (paths) => paths.flatMap(files).filter((path) => !owned.has(path)).reduce((sum, path) => sum + lines(path), 0);
@@ -78,6 +82,7 @@ const budgets = [
   ["core (record, engine, CLI)", total(["crates/record/src", "crates/engine/src", "crates/cli/src"]), CORE_LINES],
   ["Rust SDK", total(["crates/sdk/src"]), SDK_LINES],
   ["TypeScript SDK", total(["sdk-ts/src"]), SDK_LINES],
+  ["Python SDK", total(["sdk-py/src", "sdk-py/python"]), SDK_LINES],
   ...WIRES.map((path) => [`wire ${relative("crates", dirname(path))}`, total([path]), WIRE_LINES]),
   ...ADAPTERS.map((paths) => {
     const sum = paths.flatMap(files).reduce((count, path) => count + lines(path), 0);

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { localSink, readJournal, readSpooled, sinkKey } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { killApp, tempDir } from "./project.ts";
+import { filesUnder, killApp, tempDir } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TOKEN = "tok-auth-9f8e7d6c";
@@ -46,14 +46,6 @@ function login(port: number, fail: boolean): Promise<Response> {
     method: "POST",
     headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
     body: JSON.stringify({ email: EMAIL, password: PASSWORD, name: NAME, fail }),
-  });
-}
-
-function files(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    return statSync(path).isDirectory() ? files(path) : [path];
   });
 }
 
@@ -91,7 +83,7 @@ async function run(config: string, work: (port: number, dir: string) => Promise<
     await work(port, dir);
     await fetch(`http://127.0.0.1:${port}/quit`);
     assert.equal(await exited, 0);
-    return new Map(files(join(dir, "journal")).map((path) => [path, readFileSync(path)]));
+    return new Map(filesUnder(join(dir, "journal")).map((path) => [path, readFileSync(path)]));
   } finally {
     await killApp(child);
     stub.close();
@@ -128,7 +120,7 @@ void test("an exit with code 0 and nothing left deletes the journal", async () =
     assert.equal((await login(port, false)).status, 200);
     // The success is uploaded before the exit, so the spool stays empty.
     const captures = join(dir, ".reproit", "captures");
-    for (let attempt = 0; attempt < 100 && files(captures).length === 0; attempt += 1) {
+    for (let attempt = 0; attempt < 100 && filesUnder(captures).length === 0; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   });

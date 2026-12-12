@@ -1,7 +1,6 @@
-//! Column names for positional SQL parameters, which the name rules miss,
-//! read from the SQL text. Only two forms give names: `INSERT INTO t (a, b)
-//! VALUES ($1, $2), ...` and `a = $1` (in `SET` and `WHERE`). Postgres
-//! numbers its parameters (`$1`). MySQL binds `?` in order, and `??` (an
+//! Column names for positional SQL parameters, which the name rules miss, read from the SQL text.
+//! Only two forms give names: `INSERT INTO t (a, b) VALUES ($1, $2), ...` and `a = $1` (in `SET`
+//! and `WHERE`). Postgres numbers its parameters (`$1`). MySQL binds `?` in order, and `??` (an
 //! identifier) takes a value too.
 
 use reproit_record::System;
@@ -53,8 +52,7 @@ fn tokens(sql: &str, system: System) -> Option<Vec<Token<'_>>> {
     let bytes = sql.as_bytes();
     (bytes.len() <= MAX_SQL_BYTES).then_some(())?;
     let mysql = system == System::Mysql;
-    let mut tokens = Vec::new();
-    let (mut at, mut next_param) = (0, 0);
+    let (mut tokens, mut at, mut next_param) = (Vec::new(), 0, 0);
     while let Some(&byte) = bytes.get(at) {
         let start = at;
         at += 1;
@@ -139,9 +137,8 @@ fn insert_names<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
 const NOT_CONJUNCTIVE: &str = "or join union intersect except using between case";
 const CONDITION_END: &str = "group having window order limit offset fetch for returning";
 
-/// The filter of a one-table `SELECT`, `UPDATE`, or `DELETE`: its table as
-/// written (`users` or `public.users`), and the `column = $n` terms that
-/// every row that it reads meets.
+/// The filter of a one-table `SELECT`, `UPDATE`, or `DELETE`: its table as written (`users` or
+/// `public.users`), and the `column = $n` terms that every row that it reads meets.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Filter<'a> {
     /// Without the alias.
@@ -239,8 +236,7 @@ fn conjunct_bindings<'a>(tokens: &[Token<'a>], start: usize, end: usize) -> Vec<
         next.is_none_or(|t| *t == Token::Punct(b')') || keyword(Some(t), "and"))
     };
     // The open parentheses before each token, and whether each one groups.
-    let mut open: Vec<bool> = Vec::new();
-    let mut names = Vec::new();
+    let (mut open, mut names) = (Vec::<bool>::new(), Vec::new());
     for at in start + 1..end {
         match tokens[at] {
             Token::Punct(b'(') => open.push(joins(at - 1)),

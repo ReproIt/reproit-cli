@@ -53,9 +53,8 @@ impl Ended {
     }
 }
 
-/// Turns journals into crash captures and uploads them through the sink of
-/// `reproit.toml`. The start owns the recorder, and the pressure watch
-/// borrows it.
+/// Turns journals into crash captures and uploads them through the sink of `reproit.toml`. The
+/// start owns the recorder, and the pressure watch borrows it.
 pub struct CrashReporter<R: Borrow<Recorder> = Recorder> {
     pub(crate) dir: PathBuf,
     pub(crate) recorder: R,
@@ -83,12 +82,11 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
     pub fn report_ended(&self) -> Ended {
         let (mut ended, recorder) = (Ended::default(), self.recorder.borrow());
         let mut sealed_away = |bytes: &[u8]| {
-            let Some(found) = super::sealed_crash::found(bytes, recorder) else {
+            let Some((objects, reported)) = super::sealed_crash::found(bytes, recorder) else {
                 return false;
             };
-            let objects = found.objects;
             ended.journals += 1;
-            ended.reported += found.reported;
+            ended.reported += reported;
             // A sealed route is one group. A refused journal is still deleted.
             if !objects.is_empty() && !self.admit(SEALED_GROUP) {
                 ended.limited += objects.len();

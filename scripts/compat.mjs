@@ -5,11 +5,15 @@
 //   node scripts/compat.mjs run SDK LIBRARY VERSION  test one library at one version
 //
 // `run` works in a temporary copy, so the checkout keeps its lockfiles. Node.js
-// entries install the version into a copy of sdk-ts and run the test file that
-// exercises the library. They need `npm ci` and `npm run build:native` in
-// sdk-ts first, and `cargo build -p reproit-node --example replay_server` for
-// the seeded test. Rust entries pin the crate with `cargo update --precise`,
-// build the CLI, and run each SDK test that `test` names (one name or a list).
+// entries install the version into a copy of sdk-ts and run the test files
+// that exercise the library, at the same time. They need `npm ci` and `npm
+// run build:native` in sdk-ts first, and `cargo build -p reproit-node
+// --example replay_server` for the seeded test. Rust entries pin the crate
+// with `cargo update --precise`, build the CLI, and run each SDK test that
+// `test` names (one name or a list). Python entries pin the library with
+// `uv add` in a copy of the checkout, which builds the engine with maturin,
+// and run the pytest files that `test` names. They need the CLI at
+// target/debug (`cargo build -p reproit-cli`).
 // The tests start Postgres, Redis, and MySQL in Docker, and they skip
 // those tests without Docker, so `run` fails when Docker is absent or a test
 // was skipped: a skipped test proves nothing about the version.
@@ -63,7 +67,7 @@ function runNode(library, version, test) {
     const installed = JSON.parse(readFileSync(join(sdk, "node_modules", library, "package.json"), "utf8")).version;
     if (installed !== version) fail(`npm installed ${library} ${installed}, not ${version}`);
     const env = { ...process.env, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? join(repo, "target") };
-    const args = ["--test", "--test-concurrency=1", "--test-reporter=tap", test];
+    const args = ["--test", "--test-reporter=tap", test];
     const output = sh(process.execPath, args, { cwd: sdk, env });
     const count = (name) => Number(output.match(new RegExp(`^# ${name} (\\d+)$`, "m"))?.[1] ?? NaN);
     const [pass, failed, cancelled, skipped] = ["pass", "fail", "cancelled", "skipped"].map(count);
@@ -102,6 +106,28 @@ function runRust(krate, version, tests) {
   }
 }
 
+function runPython(library, version, tests) {
+  const work = mkdtempSync(join(tmpdir(), "reproit-compat-"));
+  try {
+    // The engine crate builds in the workspace, so the copy is the whole checkout.
+    const files = sh("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: repo });
+    for (const file of files.split("\0").filter(Boolean)) {
+      cpSync(join(repo, file), join(work, file), { recursive: true });
+    }
+    const sdk = join(work, "sdk-py");
+    const env = { ...process.env, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? join(repo, "target") };
+    sh("uv", ["add", "--dev", `${library}==${version}`], { cwd: sdk, env });
+    const script = `import importlib.metadata as m; print(m.version("${library}"))`;
+    const installed = sh("uv", ["run", "--no-sync", "python", "-c", script], { cwd: sdk, env }).trim();
+    if (installed !== version) fail(`uv installed ${library} ${installed}, not ${version}`);
+    const output = sh("uv", ["run", "--no-sync", "pytest", "-rs", ...[tests].flat()], { cwd: sdk, env });
+    // A skipped test proves nothing about the version.
+    if (/\d+ skipped/.test(output) || !/\d+ passed/.test(output)) fail(`${tests}: some tests did not pass`);
+  } finally {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 const [command, sdk, library, version] = process.argv.slice(2);
 if (command === "matrix") {
   console.log(JSON.stringify(matrix()));
@@ -110,6 +136,7 @@ if (command === "matrix") {
   if (!tested) fail(`compat.json has no hooked ${sdk} library ${library}`);
   if (spawnSync("docker", ["info"], { stdio: "ignore" }).status !== 0) fail("Docker is not running");
   if (sdk === "node") runNode(library, version, tested.test);
+  else if (sdk === "python") runPython(library, version, tested.test);
   else runRust(library, version, tested.test);
   console.log(`compat: ${sdk} ${library} ${version} passed`);
 } else {

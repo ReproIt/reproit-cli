@@ -108,7 +108,8 @@ impl ErrorIdentity {
     pub fn same_identity(&self, other: &ErrorIdentity) -> bool {
         let [mine_fn, their_fn] = [&self.function, &other.function];
         let functions = mine_fn.is_empty() || their_fn.is_empty() || mine_fn == their_fn;
-        let [mine, theirs] = [self, other].map(|e| (&e.error_type, e.file(), &e.route));
+        let file = |e: &ErrorIdentity| e.file().replace('\\', "/"); // One path form (339).
+        let [mine, theirs] = [self, other].map(|e| (&e.error_type, file(e), &e.route));
         mine == theirs && functions
     }
 
@@ -123,11 +124,8 @@ impl ErrorIdentity {
 
     /// One line for people. A crash with no fatal error shows only its kind, never an empty place.
     pub fn describe(&self) -> String {
-        let parts = [
-            (" in ", &self.function),
-            (" at ", &self.frame),
-            (": ", &self.message),
-        ];
+        let (function, frame, message) = (&self.function, &self.frame, &self.message);
+        let parts = [(" in ", function), (" at ", frame), (": ", message)];
         let shown = parts.into_iter().filter(|(_, part)| !part.is_empty());
         let shown = shown.flat_map(|(prefix, part)| [prefix, part.as_str()]);
         let head = std::iter::once(self.error_type.as_str());
@@ -194,6 +192,21 @@ mod tests {
             assert_ne!(before.key(), other.key());
             assert!(!before.same_identity(&other));
         }
+    }
+
+    /// Decision 339: one path form, so a frame from Windows is the same file.
+    #[test]
+    fn a_windows_frame_is_the_same_file() {
+        let windows = ErrorIdentity {
+            frame: "src\\main.rs:12".into(),
+            ..identity("a")
+        };
+        assert!(windows.same_identity(&identity("a")));
+        let other = ErrorIdentity {
+            frame: "src\\lib.rs:12".into(),
+            ..identity("a")
+        };
+        assert!(!other.same_identity(&identity("a")));
     }
 
     #[test]

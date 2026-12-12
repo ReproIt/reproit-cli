@@ -1,7 +1,6 @@
-//! One hooked call and its result. Replay finds the recorded result for a live
-//! call by its call key: the digest of the kind and the fields that identify
-//! the call. For clock, randomness, timers, and spawns the key is the kind
-//! only, so recorded order decides.
+//! One hooked call and its result. Replay finds the recorded result for a live call by its call
+//! key: the digest of the kind and the fields that identify the call. For clock, randomness,
+//! timers, and spawns the key is the kind only, so recorded order decides.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -97,10 +96,9 @@ pub const PERSON_WORDS: &[&str] = &[
 /// email address, which the email rule masks.
 pub const PERSON_ENDS: &[&str] = &["address", "street"];
 
-/// A JSON key, form field, or column that holds a person's name, address, or
-/// birth date (decision 221), in any case, with or without `-`, `_`, or `.`.
-/// A bare `name` or `city` is not. The check compares bytes in place, with no
-/// allocation: redaction asks about every key.
+/// A JSON key, form field, or column that holds a person's name, address, or birth date
+/// (decision 221), in any case, with or without `-`, `_`, or `.`. A bare `name` or `city` is not.
+/// The check compares bytes in place, with no allocation: redaction asks about every key.
 pub fn is_person_field(name: &str) -> bool {
     let ends = |word: &str| {
         let mut back = folded(name).rev();
@@ -149,10 +147,9 @@ pub fn is_person_table(name: &str) -> bool {
     (PERSON_TABLES.iter()).any(|t| t.eq_ignore_ascii_case(name) || t.eq_ignore_ascii_case(one))
 }
 
-/// A card field by its name (decision 197). A CVC is always secret. An
-/// expiry is secret only in a JSON object, query, or form body that also
-/// holds a card number or a CVC, so a JWT `exp` claim and `cache_expiry`
-/// stay. Under a CVC or expiry name a number is masked too, in place.
+/// A card field by its name (decision 197). A CVC is always secret. An expiry is secret only in a
+/// JSON object, query, or form body that also holds a card number or a CVC, so a JWT `exp` claim
+/// and `cache_expiry` stay. Under a CVC or expiry name a number is masked too, in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardField {
     Number,
@@ -310,10 +307,9 @@ impl Call {
                 }
                 fields
             }
-            Call::Cache { command, args } => json!({
-                "command": command.to_ascii_uppercase(),
-                "args": args,
-            }),
+            Call::Cache { command, args } => {
+                json!({ "command": command.to_ascii_uppercase(), "args": args })
+            }
             Call::Env { name } => json!({ "name": name }),
             Call::Crypto {
                 op,
@@ -327,10 +323,9 @@ impl Call {
         digest_json(&json!({ "kind": self.kind().as_str(), "fields": fields }))
     }
 
-    /// The call without its values: SQL without parameters, a URL without
-    /// its query and with each path segment that holds a digit as `*`, a
-    /// cache command without arguments. The path of an operation is the
-    /// sequence of its shapes, and `diff` aligns effects by shape.
+    /// The call without its values: SQL without parameters, a URL without its query and with each
+    /// path segment that holds a digit as `*`, a cache command without arguments. The path of an
+    /// operation is the sequence of its shapes, and `diff` aligns effects by shape.
     pub fn shape(&self) -> String {
         match self {
             Call::Http { method, url, .. } => {
@@ -476,10 +471,10 @@ impl Effect {
 
     /// The time from the start of a call with no end to the crash.
     pub fn waited_ms(&self) -> Option<u64> {
-        match self.end {
-            End::Missing { waited_ms } => Some(waited_ms),
-            _ => None,
-        }
+        let End::Missing { waited_ms } = self.end else {
+            return None;
+        };
+        Some(waited_ms)
     }
 
     pub fn is_answer(&self) -> bool {

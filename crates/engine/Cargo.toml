@@ -27,6 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+url = "2.5.9"
 webpki-root-certs = "1.0.12"
 
 [target.'cfg(unix)'.dependencies]
@@ -43,6 +44,10 @@ argon2 = { version = "0.5.3", features = ["std"] }
 rand_core = { version = "0.6.4", features = ["getrandom"] }
 rsa = "0.9.10"
 tempfile = "3.27.0"
+
+# The allocation size of a file in the memory tests.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [lints]
 workspace = true

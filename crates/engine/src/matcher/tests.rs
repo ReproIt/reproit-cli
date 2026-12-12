@@ -215,7 +215,7 @@ fn a_new_startup_read_takes_a_stand_in() {
         (token.clone(), new),
         "the same in each replay"
     );
-    capture.id = reproit_record::CaptureId::try_from("other".to_owned()).unwrap();
+    capture.id = reproit_record::CaptureId::try_from("s-2-other".to_owned()).unwrap();
     assert_ne!(
         replay(&capture).0,
         token,
@@ -317,6 +317,59 @@ fn a_new_env_read_takes_the_value_recorded_elsewhere_in_the_process() {
     let mut matcher = Matcher::new(&capture);
     let error = matcher.answer(&target, &env("ENRICH_URL")).unwrap_err();
     assert_eq!(error, "env ENRICH_URL", "two values: no answer");
+}
+
+/// Regression (the cross-system matrix): `pg` reads `USER` on Unix and
+/// `USERNAME` on Windows when it loads, so a capture of one system diverged at
+/// startup on the other. The read takes the value of the recorded name, masked
+/// as recorded, in both directions. Another name still diverges (decision 351).
+#[test]
+fn an_env_read_takes_the_name_of_the_same_fact_on_the_recorded_system() {
+    let env = |name: &str| Call::Env { name: name.into() };
+    let mask = json!({ "ok": { "value": "env:USER:1a2b3c4d" } });
+    let temp = json!({ "ok": { "value": "C:/Temp" } });
+    let cases = [
+        (Os::Linux, Os::Windows, "USER", "USERNAME", "USERPROFILE"),
+        (Os::Macos, Os::Windows, "HOME", "USERPROFILE", "USERNAME"),
+        (Os::Windows, Os::Macos, "USERNAME", "USER", "HOME"),
+        (Os::Windows, Os::Linux, "TMP", "TMPDIR", "TEMPDIR"),
+    ];
+    for (recorded, replay, name, read, unrelated) in cases {
+        let mut capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        capture.os = Some(recorded);
+        capture.startup.effects = vec![Effect::new(0, env(name), mask.clone())];
+        let startup = capture.startup.id.clone();
+        let mut matcher = Matcher::new(&capture);
+        matcher.systems.1 = Some(replay);
+        assert_eq!(
+            matcher.answer(&startup, &env(read)).unwrap().1,
+            mask,
+            "{name} as {read}"
+        );
+        let other = matcher.answer(&startup, &env(unrelated)).unwrap_err();
+        assert_eq!(other, format!("startup (GET /x): env {unrelated}"));
+        // On the recorded system, or with no recorded system, names stay apart.
+        for systems in [(Some(recorded), Some(recorded)), (None, Some(replay))] {
+            matcher.systems = systems;
+            let same = matcher.answer(&startup, &env(read)).unwrap_err();
+            assert_eq!(same, format!("startup (GET /x): env {read}"));
+        }
+    }
+    // The own name wins, and a Windows capture with both temp names uses TEMP first.
+    let mut capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+    capture.os = Some(Os::Windows);
+    let effect = |seq, name, value: &Value| Effect::new(seq, env(name), value.clone());
+    capture.startup.effects = vec![
+        effect(0, "TMP", &mask),
+        effect(1, "TEMP", &temp),
+        effect(2, "HOME", &mask),
+        effect(3, "USERPROFILE", &temp),
+    ];
+    let startup = capture.startup.id.clone();
+    let mut matcher = Matcher::new(&capture);
+    matcher.systems.1 = Some(Os::Linux);
+    assert_eq!(matcher.answer(&startup, &env("TMPDIR")).unwrap().1, temp);
+    assert_eq!(matcher.answer(&startup, &env("HOME")).unwrap().1, mask);
 }
 
 /// Regression (trial 23): in replay the driver drew a 16-byte session ID
@@ -648,4 +701,39 @@ fn a_crash_target_ends_where_its_recording_ends() {
             .is_err()
     );
     assert!(!ended(&matcher));
+}
+
+/// Decision 348: the update of the Node.js test retried past the cut of
+/// decision 306, and the retry at the kill had waited 300 ms. The crash came
+/// 60 s after the target started, so the 2 s timer of a fix fires first.
+#[test]
+fn a_late_call_with_no_end_leaves_the_time_from_the_start_of_the_target() {
+    let ended = (0..3).map(|seq| Effect::new(seq, query(1), json!({"ok": {"rows": []}})));
+    let mut late = Effect::new(3, query(1), Value::Null);
+    late.end = End::Missing { waited_ms: 300 };
+    let input = http_input("POST", "/customers/1/rename", Value::Null);
+    let mut capture = capture_with(input, ended.chain([late]).collect(), Value::Null);
+    let target = capture.target.id.clone();
+    capture.replayability = reproit_record::Replayability::Incomplete {
+        reason: "more than 1024 effects".into(),
+        cut: vec![target.clone()],
+    };
+    capture.crash = Some(reproit_record::Crash {
+        source: reproit_record::CrashSource::Crashed,
+        kind: reproit_record::CrashKind::Unknown,
+        memory_limit_bytes: None,
+        peak_memory_bytes: None,
+    });
+    capture.target.span = Some(reproit_record::Span {
+        start_us: 250_000,
+        end_us: 60_250_000,
+    });
+    let mut matcher = Matcher::new(&capture);
+    assert!(matcher.answer(&target, &query(1)).is_ok());
+    let fired = (u32::MAX, json!({"ok": {"fired": true, "elapsed": true}}));
+    let timer = Call::Timer { delay_ms: 2_000 };
+    assert_eq!(matcher.answer(&target, &timer).unwrap(), fired);
+    let never = (u32::MAX, json!({"ok": {"fired": false}}));
+    let late = Call::Timer { delay_ms: 59_000 };
+    assert_eq!(matcher.answer(&target, &late).unwrap(), never);
 }

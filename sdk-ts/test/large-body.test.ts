@@ -1,10 +1,10 @@
 // Trial 31 (decision 302): a request body of 1 MiB, above the capture limit
 // of 256 KiB. The SDK wrote a crash object that the CLI made into a
 // `complete` capture with the body as a digest only. Validation refused it,
-// and `bugs`, `fix`, and `remove` stopped for the whole project. Now the
+// and `bugs`, `reproit <id>`, and `remove` stopped for the whole project. Now the
 // failure of the live process and the crash both give an `incomplete`
 // capture that names the body size and the limit. `bugs` lists them, and
-// `fix` says why replay cannot reproduce them. Needs `npm run build:native`.
+// `reproit <id>` says why replay cannot reproduce them. Needs `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -76,7 +76,7 @@ function reproit(dir: string, ...args: string[]): { status: number | null; stdou
 
 void test("a request body above the capture limit gives an incomplete capture that names it", { timeout: 900_000 }, async () => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
-  const dir = projectWithApp();
+  const dir = projectWithApp([], "linked");
   const app = join(dir, "test", "fixtures", "large-body.ts").replaceAll("\\", "/");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
 
@@ -114,7 +114,7 @@ void test("a request body above the capture limit gives an incomplete capture th
   const rows = JSON.parse(listed.stdout) as { id: string; route: string }[];
   for (const id of ids) assert.ok(rows.some((row) => row.id === id), `${id} is not listed: ${listed.out}`);
   for (const id of ids) {
-    const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
+    const fixed = reproit(dir, id, "--no-sandbox", "--json");
     const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string };
     assert.equal(found.verdict, "incomplete", fixed.out);
     assert.equal(found.detail, REASON, fixed.out);

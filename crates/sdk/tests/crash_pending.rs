@@ -1,21 +1,21 @@
 //! Trial 20 (decisions 240 and 241): a request waits for a query on a locked
 //! table, a second one waits for the only pool connection in `begin`, and the
 //! process is killed. The next start makes crash captures in which the query
-//! and the BEGIN are pending, not missing. `fix` gives `still_fails` for the
+//! and the BEGIN are pending, not missing. `reproit <id>` gives `still_fails` for the
 //! app that still waits, `fixed (seeded)` for a fix that sets a lock timeout,
 //! and `fixed` for a fix that adds a query timeout. `keep` and `check` pass.
 //! Trial 22 (decision 253): an insert waits for a MySQL table lock, and the
 //! process is killed. Seeded replay holds the insert on a lock of its own, so
-//! `fix --seeded` gives `still_fails (seeded)` for the app that still waits,
+//! `reproit <id>` gives `still_fails (seeded)` for the app that still waits,
 //! and a fix that sets `lock_wait_timeout` gives `fixed (seeded)`.
 //! Trials 24 and 26 (decision 269): a fix that sets a statement timeout and
 //! answers 503 gives `different_failure`, `keep --expect-failure` pins the
 //! 503, and `check` passes until the fix is reverted.
 //! Decision 265: a Redis `GET` waits for a server that never answers it, and
-//! the process is killed. `fix` gives `still_fails` for the app with no
+//! the process is killed. `reproit <id>` gives `still_fails` for the app with no
 //! response timeout, and `fixed` for a fix that sets one.
 //! The email in the path and in the query parameter is in no journal record,
-//! no capture, and no output of `bugs`, `fix`, `keep`, or `check`, also when
+//! no capture, and no output of `bugs`, `reproit <id>`, `keep`, or `check`, also when
 //! a capture holds it raw and replay stops at a call that sends it.
 //!
 //! Trial 25 (decision 266): a transaction calls a partner, the journal of
@@ -40,7 +40,7 @@ use std::fs::File;
 use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -56,6 +56,8 @@ use sqlx::{Connection, Executor, MySqlConnection, PgConnection};
 use tracing_subscriber::layer::SubscriberExt as _;
 
 mod common;
+
+use common::Killed;
 
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
@@ -375,7 +377,10 @@ impl Server {
             .next()
             .unwrap()
             .trim();
-        let url = format!("postgres://postgres:test@127.0.0.1:{port}/postgres");
+        let url = format!(
+            "postgres://postgres:test@{}:{port}/postgres",
+            common::docker::address()
+        );
         let deadline = Instant::now() + Duration::from_secs(120);
         while !block_on(async { PgConnection::connect(&url).await.is_ok() }) {
             assert!(Instant::now() < deadline, "postgres did not start");
@@ -409,16 +414,6 @@ static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLo
 
 fn block_on<T>(future: impl Future<Output = T>) -> T {
     RUNTIME.block_on(future)
-}
-
-/// A child process that is killed when the test ends, also on a panic.
-struct Killed(Child);
-
-impl Drop for Killed {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 fn cli() -> PathBuf {
@@ -595,11 +590,8 @@ fn project() -> tempfile::TempDir {
 /// then `keep` and `check` pass.
 fn fix_keep_check(dir: &Path, id: &str) {
     std::fs::write(dir.join("fixed"), "").unwrap();
-    assert_eq!(
-        verdict(dir, &["--json", "fix", id, "--no-sandbox"]),
-        "fixed"
-    );
-    reproit(dir, &["fix", id, "--no-sandbox"]);
+    assert_eq!(verdict(dir, &["--json", id, "--no-sandbox"]), "fixed");
+    reproit(dir, &[id, "--no-sandbox"]);
     let (kept, out) = reproit(dir, &["keep", id, "--no-sandbox"]);
     assert!(kept, "{out}");
     for args in [
@@ -697,28 +689,21 @@ fn a_query_pending_at_a_kill_replays_as_the_crash_and_a_timeout_fixes_it() {
         let (_, bugs) = reproit(dir, args);
         assert!(bugs.contains(&crash.target.name), "{bugs}");
     }
-    let fix = |id: &str| verdict(dir, &["--json", "fix", id, "--no-sandbox"]);
-    assert_eq!(fix(&id), "still_fails");
-    assert_eq!(fix(count.id.as_str()), "still_fails");
-    // Seeded replay is Unix only (decision 97). Windows names it.
-    if cfg!(windows) {
-        std::fs::write(dir.join("lock-timeout"), "").unwrap();
-        assert_eq!(fix(&id), "unsupported (seeded)");
-        std::fs::remove_file(dir.join("lock-timeout")).unwrap();
-    } else {
-        std::fs::write(dir.join("lock-timeout"), "").unwrap();
-        assert_eq!(fix(&id), "fixed (seeded)");
-        std::fs::remove_file(dir.join("lock-timeout")).unwrap();
-        // A kept check made before decision 241 holds the email raw. With no
-        // pending call, seeded replay stops at the query that sends it, as in
-        // trial 20, and the output masks the email.
-        let old = raw_kept_check(dir, &crash);
-        for args in [&["fix", &old][..], &["--json", "fix", &old], &["check"]] {
-            let (_, out) = reproit(dir, &[args, &["--no-sandbox"]].concat());
-            assert!(out.contains("incomplete"), "{out}");
-        }
-        std::fs::remove_file(dir.join(format!("reproit/kept/{old}.json"))).unwrap();
+    let replay = |id: &str| verdict(dir, &["--json", id, "--no-sandbox"]);
+    assert_eq!(replay(&id), "still_fails");
+    assert_eq!(replay(count.id.as_str()), "still_fails");
+    std::fs::write(dir.join("lock-timeout"), "").unwrap();
+    assert_eq!(replay(&id), "fixed (seeded)");
+    std::fs::remove_file(dir.join("lock-timeout")).unwrap();
+    // A kept check made before decision 241 holds the email raw. With no
+    // pending call, seeded replay stops at the query that sends it, as in
+    // trial 20, and the output masks the email.
+    let old = raw_kept_check(dir, &crash);
+    for args in [&[old.as_str()][..], &["--json", old.as_str()], &["check"]] {
+        let (_, out) = reproit(dir, &[args, &["--no-sandbox"]].concat());
+        assert!(out.contains("incomplete"), "{out}");
     }
+    std::fs::remove_file(dir.join(format!("reproit/kept/{old}.json"))).unwrap();
     fix_keep_check(dir, &id);
 }
 
@@ -730,10 +715,6 @@ fn a_query_pending_at_a_kill_replays_as_the_crash_and_a_timeout_fixes_it() {
 /// reverted.
 #[test]
 fn a_lock_wait_crash_fixed_with_a_503_is_kept_as_an_expected_failure() {
-    // The new SET runs in seeded replay, which is Unix only (decision 97).
-    if cfg!(windows) {
-        return;
-    }
     let Some((_server, url)) = Server::start() else {
         eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
         return;
@@ -743,21 +724,24 @@ fn a_lock_wait_crash_fixed_with_a_503_is_kept_as_an_expected_failure() {
     let (crash, _) = record_crash(dir, &url, JOURNAL_KEY, || both_crashes(dir));
     let id = crash.id.to_string();
     let keep = || reproit(dir, &["keep", &id, "--expect-failure", "--no-sandbox"]);
-    let fix = || reproit(dir, &["fix", &id, "--no-sandbox"]).1;
+    let replay = || reproit(dir, &[&id, "--no-sandbox"]).1;
     let fixed = dir.join("statement-timeout");
     std::fs::write(&fixed, "").unwrap();
     let rule = "--expect-failure keeps only a different_failure response";
     let (kept, out) = keep();
     assert!(!kept && out.contains("different_failure (seeded)"), "{out}");
     assert!(out.contains(rule), "{out}");
-    assert!(!fix().contains("--expect-failure"), "a hint with no proof");
+    assert!(
+        !replay().contains("--expect-failure"),
+        "a hint with no proof"
+    );
     std::fs::remove_file(&fixed).unwrap();
-    assert!(fix().contains("still_fails (recorded)"));
+    assert!(replay().contains("still_fails (recorded)"));
     let (kept, out) = keep();
     assert!(!kept && out.contains("replay gives still_fails"), "{out}");
     std::fs::write(&fixed, "").unwrap();
     let hint = format!("reproit keep {id} --no-sandbox --expect-failure");
-    let out = fix();
+    let out = replay();
     assert!(out.contains("different_failure (seeded)"), "{out}");
     assert!(out.contains(&hint), "{out}");
     let (kept, out) = keep();
@@ -781,10 +765,6 @@ fn a_lock_wait_crash_fixed_with_a_503_is_kept_as_an_expected_failure() {
 /// keep the new result with `keep --expect <status>`. That fix and keep pass.
 #[test]
 fn a_lock_wait_crash_names_its_fix_and_keep_expect_holds_it() {
-    // The new SET runs in seeded replay, which is Unix only (decision 97).
-    if cfg!(windows) {
-        return;
-    }
     let Some((_server, url)) = Server::start() else {
         eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
         return;
@@ -793,7 +773,7 @@ fn a_lock_wait_crash_names_its_fix_and_keep_expect_holds_it() {
     let dir = project.path();
     let (crash, _) = record_crash(dir, &url, JOURNAL_KEY, || both_crashes(dir));
     let id = crash.id.to_string();
-    let out = reproit(dir, &["fix", &id, "--no-sandbox"]).1;
+    let out = reproit(dir, &[&id, "--no-sandbox"]).1;
     assert!(out.contains("still_fails (recorded)"), "{out}");
     let next = format!(
         "a fix bounds this wait (a timeout on the call or on the database server). Then \
@@ -828,8 +808,8 @@ fn a_sealed_crash_object_replays_its_prefix_and_a_timeout_fixes_it() {
         objects.map(|(id, _)| id).next()
     };
     let id = record_crash(dir, &url, &other, sealed);
-    let fix = verdict(dir, &["--json", "fix", &id, "--no-sandbox"]);
-    assert_eq!(fix, "still_fails");
+    let replay = verdict(dir, &["--json", &id, "--no-sandbox"]);
+    assert_eq!(replay, "still_fails");
     fix_keep_check(dir, &id);
 }
 
@@ -878,7 +858,11 @@ impl Mysql {
         assert!(started, "docker run: {out}");
         let (_, out) = run(Command::new("docker").args(["port", &name, "3306"]));
         let port = out.lines().next().unwrap().rsplit(':').next().unwrap();
-        let url = format!("mysql://root@127.0.0.1:{}/{database}", port.trim());
+        let url = format!(
+            "mysql://root@{}:{}/{database}",
+            common::docker::address(),
+            port.trim()
+        );
         // The image runs its init scripts on a server with no TCP, then
         // starts it again. A connection over TCP works only after that.
         let deadline = Instant::now() + Duration::from_secs(180);
@@ -958,19 +942,14 @@ fn a_mysql_insert_pending_at_a_kill_is_held_in_seeded_replay_and_a_lock_timeout_
         .is_some_and(|(_, sql, _)| sql == MYSQL_INSERT);
     assert!(insert, "{call:?}");
     let id = crash.id.to_string();
-    let fix = || verdict(dir, &["--json", "fix", "--no-sandbox", &id]);
+    let replay = || verdict(dir, &["--json", "--no-sandbox", &id]);
     // `check --seeded` runs seeded replay of the unchanged app.
     let seeded = || verdict(dir, &["--json", "check", "--seeded", "--no-sandbox", &id]);
-    assert_eq!(fix(), "still_fails");
-    // Seeded replay is Unix only (decision 97).
-    if cfg!(windows) {
-        assert_eq!(seeded(), "unsupported (seeded)");
-        return;
-    }
+    assert_eq!(replay(), "still_fails");
     // The unchanged app waits on the lock of seeded replay until the crash.
     assert_eq!(seeded(), "still_fails (seeded)");
     std::fs::write(dir.join("lock-timeout"), "").unwrap();
-    assert_eq!(fix(), "fixed (seeded)");
+    assert_eq!(replay(), "fixed (seeded)");
     let (kept, out) = reproit(dir, &["keep", &id, "--no-sandbox"]);
     assert!(kept, "{out}");
     for args in [
@@ -1025,10 +1004,6 @@ fn record_cancelled_insert(dir: &Path, url: &str) -> Capture {
 
 #[test]
 fn a_request_cancelled_in_a_lock_wait_replays_to_the_cancel_and_a_server_timeout_fixes_it() {
-    // The new SET runs in seeded replay, which is Unix only (decision 97).
-    if cfg!(windows) {
-        return;
-    }
     let Some((_server, url)) = Mysql::start() else {
         eprintln!("skipped: no REPROIT_TEST_MYSQL_URL and no Docker");
         return;
@@ -1047,7 +1022,7 @@ fn a_request_cancelled_in_a_lock_wait_replays_to_the_cancel_and_a_server_timeout
     let (call, waited) = pending(&capture);
     assert!(waited >= 1_500, "dropped after {waited} ms: {call:?}");
     let id = capture.id.to_string();
-    let out = reproit(dir, &["fix", &id, "--no-sandbox"]).1;
+    let out = reproit(dir, &[&id, "--no-sandbox"]).1;
     assert!(out.contains("still_fails (recorded)"), "{out}");
     assert!(out.contains(": replay reached the cancel: after"), "{out}");
     assert!(
@@ -1057,7 +1032,7 @@ fn a_request_cancelled_in_a_lock_wait_replays_to_the_cancel_and_a_server_timeout
     let seeded = verdict(dir, &["--json", "check", "--seeded", "--no-sandbox", &id]);
     assert_eq!(seeded, "still_fails (seeded)");
     std::fs::write(dir.join("innodb-timeout"), "").unwrap();
-    let fixed = verdict(dir, &["--json", "fix", &id, "--no-sandbox"]);
+    let fixed = verdict(dir, &["--json", &id, "--no-sandbox"]);
     assert_eq!(fixed, "different_failure (seeded)");
     let started = Instant::now();
     let keep = ["keep", &id, "--expect", "503", "--no-sandbox"];
@@ -1155,7 +1130,7 @@ fn a_redis_command_pending_at_a_kill_ends_with_the_response_timeout_of_a_fix() {
     let id = crash.id.to_string();
     // With no response timeout the GET waits until the crash.
     assert_eq!(
-        verdict(dir, &["--json", "fix", &id, "--no-sandbox"]),
+        verdict(dir, &["--json", &id, "--no-sandbox"]),
         "still_fails"
     );
     // The 500 ms timeout of the fix ends before the crash: `fixed`.
@@ -1295,25 +1270,16 @@ fn a_crash_recording_that_ends_after_begin_ends_there_and_a_moved_call_fixes_it(
         eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
         return;
     };
-    // Seeded replay is Unix only (decision 97), and the INSERT needs it.
-    if cfg!(windows) {
-        return;
-    }
     let project = project();
     let dir = project.path();
     let id = record_cut_crash(dir, &url, false);
-    let fix = |args: &[&str]| {
-        reproit(
-            dir,
-            &[&["--json", "fix", &id, "--no-sandbox"], args].concat(),
-        )
-    };
+    let replay = |args: &[&str]| reproit(dir, &[&["--json", &id, "--no-sandbox"], args].concat());
     let json = |out: &str| -> serde_json::Value {
         serde_json::from_str(&out[out.find('{').unwrap()..=out.rfind('}').unwrap()]).unwrap()
     };
     // The unchanged app runs the INSERT in seeded replay and ends at the
     // partner call, past the end of the recording.
-    let unchanged = json(&fix(&[]).1);
+    let unchanged = json(&replay(&[]).1);
     assert_eq!(
         (&unchanged["verdict"], &unchanged["seeded"]),
         (&"still_fails".into(), &true.into())
@@ -1322,7 +1288,7 @@ fn a_crash_recording_that_ends_after_begin_ends_there_and_a_moved_call_fixes_it(
     assert!(detail.contains("ends before http GET"), "{detail}");
     // The fix calls the partner first, before the recorded BEGIN: a new call.
     std::fs::write(dir.join("moved"), "").unwrap();
-    let moved = json(&fix(&[]).1);
+    let moved = json(&replay(&[]).1);
     assert_eq!(moved["verdict"], "diverged", "{moved}");
     let key = moved["stopped_at"]["call_key"].as_str().unwrap().to_owned();
     let answer = dir.join("partner.json");
@@ -1331,7 +1297,7 @@ fn a_crash_recording_that_ends_after_begin_ends_there_and_a_moved_call_fixes_it(
     let answer = ["--answer", &key, answer.to_str().unwrap()];
     // The answer cannot fill in the partner call of the unchanged app.
     std::fs::remove_file(dir.join("moved")).unwrap();
-    let (answered, out) = fix(&answer);
+    let (answered, out) = replay(&answer);
     assert!(
         !answered && out.contains("replay did not stop at this call"),
         "{out}"
@@ -1340,7 +1306,7 @@ fn a_crash_recording_that_ends_after_begin_ends_there_and_a_moved_call_fixes_it(
     assert_eq!(
         verdict(
             dir,
-            &[&["--json", "fix", &id, "--no-sandbox"][..], &answer].concat()
+            &[&["--json", &id, "--no-sandbox"][..], &answer].concat()
         ),
         "fixed (seeded)"
     );
@@ -1357,6 +1323,6 @@ fn a_crash_recording_that_ends_after_begin_ends_there_and_a_moved_call_fixes_it(
     let project = self::project();
     let dir = project.path();
     let id = record_cut_crash(dir, &url, true);
-    let fix = verdict(dir, &["--json", "fix", &id, "--no-sandbox"]);
-    assert_eq!(fix, "still_fails (seeded)");
+    let replay = verdict(dir, &["--json", &id, "--no-sandbox"]);
+    assert_eq!(replay, "still_fails (seeded)");
 }

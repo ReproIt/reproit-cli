@@ -45,9 +45,8 @@ pub struct Args {
     /// capture on the code with the bug must have given `still_fails`.
     #[arg(long)]
     pub expect_failure: bool,
-    /// The status that replay must give, when the recorded outcome is a bug
-    /// that was not a failure, such as a wrong 404. The check fails until a
-    /// fix gives the status (decision 281).
+    /// The status that replay must give, when the recorded outcome is a bug that was not a failure,
+    /// such as a wrong 404. The check fails until a fix gives the status (decision 281).
     #[arg(long, value_name = "STATUS")]
     pub expect: Option<u16>,
     #[command(flatten)]
@@ -119,10 +118,12 @@ pub fn keep_one(
     }
     let decided = check::decide(replay, &capture, false)?;
     let decided = proof::proven(replay.project, &capture, !is_new, decided)?;
+    let reproduced = proof::reproduced_on(replay.project, &capture, !is_new)?;
     let prefix_before = capture.prefix.len();
-    let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
+    let command = answer::command(answer::Verb::Keep, capture.id.as_str(), replay.sandbox);
     let verb = ("kept", command.as_str());
     let holds = expect(replay.project, &mut capture, &decided, verb, stated)?;
+    capture.proof = proof::of_fix(reproduced, holds);
     let (capture, path) = finish(replay, &capture, holds, decided.2, shrink, is_new)?;
     let recorded = (stated == Expect::Recorded).then_some(decided.1.verdict);
     Ok(KeepReport {
@@ -146,7 +147,7 @@ pub enum Shrink {
 
 /// How `--expect-failure` refuses (decision 269).
 const PIN_RULE: &str = ". --expect-failure keeps only a different_failure response, and only \
-    after a replay of this capture on the code with the bug gave still_fails: run `reproit fix` \
+    after a replay of this capture on the code with the bug gave still_fails: run `reproit <id>` \
     with this ID on that code first";
 
 /// A status that the user stated holds before replay, so replay of the code
@@ -199,7 +200,7 @@ pub fn expect(
             let detail = super::masked(&comparison.detail);
             let verdict = answer::verdict_text(verdict, *seeded, &answer::answered(capture), None);
             let only = if pin { PIN_RULE } else { "" };
-            let next = super::fix::next_step(capture, Some(end), comparison.verdict, false);
+            let next = super::replay::next_step(capture, Some(end), comparison.verdict, false);
             let next = next.map(|(next, flag)| format!(". {next}: {command} {flag}"));
             let next = next.unwrap_or_default();
             let reason = format!("not {verb}: replay gives {verdict}: {detail}{only}{next}{stop}");
@@ -524,7 +525,9 @@ fn allowed(kind: &str, found: &str) -> bool {
     let token = found.split_whitespace().last().unwrap_or(found);
     let domain = found.rsplit_once('@').map(|(_, domain)| domain);
     let reserved = kind == "email" && domain.is_some_and(pii::is_reserved_domain);
-    is_masked(token) || found.contains("redacted-") || reserved
+    // The user and password of a URL mask are fake (decision 350).
+    let url_mask = found.ends_with("://redacted:redacted@");
+    is_masked(token) || found.contains("redacted-") || reserved || url_mask
 }
 
 /// The kept success with the same corpus key (route, status, and effect

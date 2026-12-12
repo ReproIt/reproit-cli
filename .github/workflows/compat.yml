@@ -57,6 +57,12 @@ jobs:
           npm ci
           npm run build:native
           cargo build -p reproit-node --example replay_server
+      - name: Install uv
+        if: matrix.sdk == 'python'
+        uses: astral-sh/setup-uv@v6
+      - name: Build the CLI for the Python tests
+        if: matrix.sdk == 'python'
+        run: cargo build -p reproit-cli
       - name: Test ${{ matrix.library }} ${{ matrix.version }}
         env:
           SDK: ${{ matrix.sdk }}

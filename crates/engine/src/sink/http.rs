@@ -25,8 +25,7 @@ const REFRESH_BEFORE: Duration = Duration::from_secs(300);
 /// The instance metadata service of EC2 and Azure.
 pub(super) const IMDS: &str = "http://169.254.169.254";
 
-/// Reads an environment variable. Tests give a fixed map instead of the
-/// process environment.
+/// Reads an environment variable. Tests give a fixed map instead of the process environment.
 pub(super) type Env = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 pub(super) fn process_env() -> Env {
@@ -246,7 +245,7 @@ pub(super) fn xml_values(xml: &str, tag: &str) -> Vec<String> {
     values.map(unescape).collect()
 }
 
-pub(super) fn encode(text: &str, keep_slash: bool) -> String {
+pub fn encode(text: &str, keep_slash: bool) -> String {
     let keep = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b) || keep_slash && b == b'/';
     let (kept, escaped) = (|b| char::from(b).to_string(), |b| format!("%{b:02X}"));
     let byte = |b| if keep(b) { kept(b) } else { escaped(b) };

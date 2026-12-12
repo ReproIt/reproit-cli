@@ -135,11 +135,9 @@ fn on_route(route: &str, name: &str) -> bool {
         if part.starts_with('*') || part.starts_with("{*") {
             return segments.next().is_some_and(|segment| !segment.is_empty());
         }
-        let Some(segment) = segments.next() else {
-            return false;
-        };
         let parameter = part.starts_with(':') || (part.starts_with('{') && part.ends_with('}'));
-        if !(part == segment || (parameter && !segment.is_empty())) {
+        let fits = |segment: &str| part == segment || (parameter && !segment.is_empty());
+        if !segments.next().is_some_and(fits) {
             return false;
         }
     }
@@ -202,8 +200,7 @@ impl Recorder {
     }
 
     pub(crate) fn end_boost(&self, sampler: &mut Sampler, route: &str) {
-        let count = sampler.end_boost(route);
-        self.sampling.boosted.store(count, Ordering::Relaxed);
+        (self.sampling.boosted).store(sampler.end_boost(route), Ordering::Relaxed);
     }
 
     /// The record holds only the ID and the method, which hold no personal
@@ -244,17 +241,10 @@ impl Recorder {
             }
             return None;
         }
-        self.journal_write(|| crate::journal::Record::End {
-            id: id.clone(),
-            status,
-            error: error.clone(),
-            at_us: Some(at_us),
-        });
-        let (name, input) = failed();
-        if !self.allow_unsampled(&name, status, error.as_ref()) {
-            return None;
-        }
         let outcome = Outcome::new(status, vec![], Body::Empty, error);
+        self.journal_write(|| crate::journal::Record::end(id, &outcome, Some(at_us)));
+        let (name, input) = failed();
+        (self.allow_unsampled(&name, status, outcome.error.as_ref())).then_some(())?;
         let open = crate::journal::Open::new(name, None, Some(input));
         let (target, _) = open.operation(id.clone(), outcome, None)?;
         let (_, startup) = self.startup();
@@ -276,8 +266,7 @@ impl Recorder {
         if !sampler.allow(&key, now, Captured::NotSampled) {
             return false;
         }
-        let count = sampler.boost(name, now);
-        self.sampling.boosted.store(count, Ordering::Relaxed);
+        (self.sampling.boosted).store(sampler.boost(name, now), Ordering::Relaxed);
         true
     }
 }

@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { localSink, readCapture } from "./keys.ts";
 import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
-import { CLI_SEEDED_SKIP, serversMissing, startServer, type TestServer } from "./servers.ts";
+import { serversMissing, startServer, type TestServer } from "./servers.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const target = process.env.CARGO_TARGET_DIR ?? join(here, "..", "..", "target");
@@ -123,15 +123,15 @@ async function seededQueryFix(env: Record<string, string>): Promise<void> {
   const fixedSql = join(dir, "fixed-sql");
   // With no baseline, the change cannot be proven.
   writeFileSync(fixedSql, "");
-  let out = reproit(dir, "fix", id);
+  let out = reproit(dir, id);
   assert.match(out, /diverged \(seeded\)/, out);
   assert.match(out, /the target gave fixed/, out);
   assert.match(out, /on the code before the fix/, out);
   rmSync(fixedSql);
-  out = reproit(dir, "fix", id);
+  out = reproit(dir, id);
   assert.match(out, /still_fails \(seeded\)/, out);
   writeFileSync(fixedSql, "");
-  out = reproit(dir, "fix", id);
+  out = reproit(dir, id);
   assert.match(out, /fixed \(seeded\)/, out);
   assert.match(out, /h\d+ \(POST \/customers\)/, out);
   assert.match(out, /the same replay gave still_fails before the change, so the change fixed it/, out);
@@ -141,11 +141,11 @@ async function seededQueryFix(env: Record<string, string>): Promise<void> {
   assert.match(out, /ok {3}fixed \(seeded\)/, out);
 }
 
-void test("pg: a masked prefix branch does not hide a query fix", { skip: SKIP || CLI_SEEDED_SKIP, timeout: TEST_MS }, async () => {
+void test("pg: a masked prefix branch does not hide a query fix", { skip: SKIP, timeout: TEST_MS }, async () => {
   await seededQueryFix({ DATABASE_URL: postgres!.url });
 });
 
-void test("mysql2: a masked prefix branch does not hide a query fix", { skip: SKIP || CLI_SEEDED_SKIP, timeout: TEST_MS }, async () => {
+void test("mysql2: a masked prefix branch does not hide a query fix", { skip: SKIP, timeout: TEST_MS }, async () => {
   await seededQueryFix({ MYSQL_URL: mysql!.url });
 });
 
@@ -156,11 +156,11 @@ void test("strict replay: a prefix op that diverges at its webhook call does not
     ["POST", "/pings", logBug, 200],
     ["GET", "/customers/latest", null, 500],
   ]);
-  let out = reproit(dir, "fix", id);
+  let out = reproit(dir, id);
   assert.match(out, /still_fails \(recorded\)/, out);
   assert.match(out, /h\d+ \(POST \/pings\)/, out);
   writeFileSync(join(dir, "fixed-code"), "");
-  out = reproit(dir, "fix", id);
+  out = reproit(dir, id);
   assert.match(out, /fixed \(recorded\)/, out);
   assert.match(out, /h\d+ \(POST \/pings\)/, out);
   out = reproit(dir, "keep", id);

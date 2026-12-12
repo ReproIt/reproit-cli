@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use reproit_record::{System, limits::SEEDED_ROWS};
 use serde_json::{Map, Value, json};
 
-use super::keys::KeyIndex;
+use super::keys::{KeyIndex, Row, with_bound};
 use super::stand_in::{self, StandIns};
 use super::{Column, Plan, Read, Recorded, Schema, Table, mysql, reach};
 
@@ -101,9 +101,8 @@ impl Recorded {
         for (table, columns) in &self.created {
             plan.made.add(schema, table, columns);
         }
-        let reads: Vec<(&Read, Map<String, Value>)> = (self.rows.iter())
-            .map(|read| (read, read.keyed(schema.tables.get(&read.table))))
-            .collect();
+        let keyed = |r: &Read| with_bound(schema.tables.get(&r.table), r.columns.clone(), &r.bound);
+        let reads: Vec<_> = self.rows.iter().map(|r| (r, keyed(r))).collect();
         for (read, row) in &reads {
             plan.known.add(schema, &read.table, row);
         }
@@ -153,14 +152,9 @@ impl Recorded {
     }
 }
 
-/// The `INSERT` of one seeded row: recorded columns, then for each `NOT NULL`
-/// column with no default that no read returned, its stand-in in `filled`
-/// (decision 319) or a typed zero.
-fn insert(
-    table: &Table,
-    recorded: &Map<String, Value>,
-    filled: &Map<String, Value>,
-) -> Result<String, String> {
+/// The `INSERT` of one seeded row: recorded columns, then for each `NOT NULL` column with no
+/// default that no read returned, its stand-in in `filled` (decision 319) or a typed zero.
+fn insert(table: &Table, recorded: &Row, filled: &Row) -> Result<String, String> {
     let mut values = Map::new();
     for column in table.columns.iter().filter(|c| !c.generated) {
         let value = match recorded.get(&column.name) {
@@ -198,13 +192,11 @@ fn insert(
 fn zero(column: &Column) -> Option<Value> {
     let kind = column.type_name.as_str();
     let starts = |prefixes: &[&str]| prefixes.iter().any(|p| kind.starts_with(p));
-    let numbers = [
-        "smallint", "integer", "bigint", "numeric", "real", "double", "money",
-    ];
     Some(match kind {
         _ if column.enum_first.is_some() => json!(column.enum_first),
         _ if kind.ends_with("[]") => json!([]),
-        _ if starts(&numbers) => json!(0),
+        _ if starts(&["smallint", "integer", "bigint", "numeric"]) => json!(0),
+        _ if starts(&["real", "double", "money"]) => json!(0),
         _ if starts(&["text", "character", "citext", "name"]) => json!(""),
         "boolean" => json!(false),
         "date" => json!("1970-01-01"),

@@ -114,14 +114,10 @@ pub fn owner_only(file: &File) -> std::io::Result<()> {
 
 #[cfg(unix)]
 pub fn peak_bytes() -> Option<u64> {
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `rusage` holds only integers, so zero bytes are a valid value.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: `getrusage` writes one `rusage` into the given pointer.
-    let usage = unsafe {
-        if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
-            return None;
-        }
-        usage.assume_init()
-    };
+    (unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) } == 0).then_some(())?;
     let max = u64::try_from(usage.ru_maxrss).ok()?;
     // Linux gives KiB, macOS gives bytes.
     let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
@@ -183,8 +179,7 @@ impl Cgroup {
     }
 }
 
-/// The cgroup2 mount point (else `/sys/fs/cgroup`) joined with the group
-/// path relative to the mount root.
+/// The cgroup2 mount point (else `/sys/fs/cgroup`) joined with the group path below the mount root.
 fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
     fn cgroup2(line: &str) -> Option<(&str, &str)> {
         let (fields, rest) = line.split_once(" - ")?;
@@ -198,8 +193,7 @@ fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
     Some(Path::new(mount_point).join(relative.trim_start_matches('/')))
 }
 
-/// An episode starts when use reaches the threshold. The next can start only
-/// after use falls below it again.
+/// An episode starts when use reaches the threshold. The next starts only after use falls below it.
 pub struct Pressure {
     limit_bytes: u64,
     above: bool,
@@ -359,10 +353,8 @@ mod tests {
         assert!(peak > 1024 * 1024, "peak {peak}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn allocated_files_have_their_blocks() {
-        use std::os::unix::fs::MetadataExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("allocated");
         let mut options = File::options();
@@ -374,13 +366,34 @@ mod tests {
             .unwrap();
         let bytes = 8 << 20;
         allocate(&file, bytes).unwrap();
-        let metadata = file.metadata().unwrap();
-        assert_eq!(metadata.len(), bytes);
-        assert!(
-            metadata.blocks() * 512 >= bytes,
-            "{} blocks",
-            metadata.blocks()
-        );
+        assert_eq!(file.metadata().unwrap().len(), bytes);
+        let allocated = allocated_bytes(&file);
+        assert!(allocated >= bytes, "{allocated} bytes allocated");
+    }
+
+    #[cfg(unix)]
+    fn allocated_bytes(file: &File) -> u64 {
+        std::os::unix::fs::MetadataExt::blocks(&file.metadata().unwrap()) * 512
+    }
+
+    /// The allocation size that NTFS keeps for the file.
+    #[cfg(windows)]
+    fn allocated_bytes(file: &File) -> u64 {
+        use std::os::windows::io::AsRawHandle as _;
+
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx,
+        };
+        // SAFETY: plain data, which the call fills.
+        let mut info: FILE_STANDARD_INFO = unsafe { std::mem::zeroed() };
+        let size = u32::try_from(std::mem::size_of::<FILE_STANDARD_INFO>()).unwrap();
+        let info_ptr = (&raw mut info).cast();
+        // SAFETY: the handle stays open in `file`, and the buffer has `size` bytes.
+        let done = unsafe {
+            GetFileInformationByHandleEx(file.as_raw_handle(), FileStandardInfo, info_ptr, size)
+        };
+        assert_ne!(done, 0, "{}", std::io::Error::last_os_error());
+        u64::try_from(info.AllocationSize).unwrap()
     }
 
     #[test]
@@ -418,10 +431,9 @@ mod tests {
     /// `kill` delivers the signal later, so the watch thread could reach
     /// `abort` first. The app then ended with SIGABRT, and replay of an
     /// out-of-memory crash gave `different_failure` about one time in ten.
-    #[cfg(unix)]
+    /// `TerminateProcess` on Windows is asynchronous too.
     #[test]
-    fn the_replay_limit_ends_the_app_as_sigkill() {
-        use std::os::unix::process::ExitStatusExt;
+    fn the_replay_limit_ends_the_app_as_an_out_of_memory_kill() {
         // Set in the child run, which ends itself.
         const ENV_END_CHILD: &str = "REPROIT_TEST_END_OUT_OF_MEMORY";
         if std::env::var_os(ENV_END_CHILD).is_some() {
@@ -430,7 +442,7 @@ mod tests {
             let _ = watch.join();
             unreachable!("the process must end");
         }
-        let test = "memory::tests::the_replay_limit_ends_the_app_as_sigkill";
+        let test = "memory::tests::the_replay_limit_ends_the_app_as_an_out_of_memory_kill";
         let exe = std::env::current_exe().unwrap();
         for run in 0..100 {
             let mut child = std::process::Command::new(&exe);
@@ -438,7 +450,13 @@ mod tests {
                 .args(["--exact", test, "--test-threads=1"])
                 .env(ENV_END_CHILD, "1");
             let status = child.stdout(std::process::Stdio::null()).status().unwrap();
-            assert_eq!(status.signal(), Some(libc::SIGKILL), "run {run}: {status}");
+            #[cfg(unix)]
+            let killed =
+                std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGKILL);
+            // The out-of-memory status of `end_out_of_memory`.
+            #[cfg(windows)]
+            let killed = status.code().map(i32::cast_unsigned) == Some(0xC000_0017);
+            assert!(killed, "run {run}: {status}");
         }
     }
 }

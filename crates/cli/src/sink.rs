@@ -21,9 +21,8 @@ pub enum Source {
     Store,
 }
 
-/// A capture or a kept check that this CLI cannot read: JSON that is not
-/// valid, a format it does not know, a capture that validation refuses, or
-/// a seal that the private key does not open.
+/// A capture or a kept check that this CLI cannot read: JSON that is not valid, a format it does
+/// not know, a capture that validation refuses, or a seal that the private key does not open.
 #[derive(Clone, Debug, Serialize)]
 pub struct Unreadable {
     pub id: String,
@@ -41,10 +40,6 @@ impl Unreadable {
         let remove = format!("reproit remove {id}{why}");
         format!("{what} {id} cannot be read: {reason}. To delete it, run `{remove}`")
     }
-
-    pub fn error(&self) -> CliError {
-        CliError::Usage(self.line())
-    }
 }
 
 /// A capture, or why the object of the ID cannot be read.
@@ -53,7 +48,7 @@ type Decoded = Result<Capture, Unreadable>;
 
 /// Finds a capture by ID, or by a unique ID prefix. Kept checks win.
 pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> {
-    find(project, id)?.map_err(|unreadable| unreadable.error())
+    find(project, id)?.map_err(|unreadable| CliError::Usage(unreadable.line()))
 }
 
 /// As `load`, with an object that cannot be read as `Err` inside.
@@ -182,9 +177,8 @@ impl Keys {
     }
 }
 
-/// The plain capture in a sealed sink object. The crash of a process whose
-/// journal key was gone comes as its sealed records (decision 176), and
-/// each reader gets the capture.
+/// The plain capture in a sealed sink object. The crash of a process whose journal key was gone
+/// comes as its sealed records (decision 176), and each reader gets the capture.
 fn opened(opener: &Opener, sealed: &[u8]) -> Result<Vec<u8>, String> {
     let plain = opener.open(sealed).map_err(|error| error.to_string())?;
     match sealed_crash::open(&plain, opener)? {
@@ -230,8 +224,7 @@ fn id_of(key: &str) -> Option<&str> {
 }
 
 fn read_file(path: &Path, id: &str) -> Decoded {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string());
-    decode(bytes, id, true)
+    decode(std::fs::read(path).map_err(|e| e.to_string()), id, true)
 }
 
 fn decode(bytes: Result<Vec<u8>, String>, id: &str, kept: bool) -> Decoded {

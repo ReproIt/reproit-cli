@@ -37,6 +37,9 @@ interface Native {
   sessionDeadline(system: string, sql: string, sessionJson: string): string | null;
   holdsStatement(operation: string, callJson: string): boolean;
   seeded(operation: string, seq: number, callJson: string, resultJson: string): void;
+  /** The address of the seeded bridge of `store`: a socket path, or
+   * `127.0.0.1:<port>` on Windows (decision 338). */
+  seededAddress(store: string, version: string): string;
   connectControl(version: string): void;
   nextOperation(): Promise<string | null>;
   sendOutcome(operation: string, outcomeJson: string, handled: boolean): void;
@@ -161,7 +164,8 @@ export interface RawOutcome {
 
 // The engine's masks (`redact::is_masked`): plain, email, URL, bcrypt, and argon2.
 const MASK = new RegExp(
-  "^(?:[a-z][a-z0-9+]*://redacted-[0-9a-f]{32}\\.invalid|redacted-[0-9a-f]{32}(?:@redacted\\.invalid)?" +
+  "^(?:[a-z][a-z0-9+]*://(?:redacted(?::redacted)?@)?redacted-[0-9a-f]{32}\\.invalid(?::1)?(?:/redacted|/0)?" +
+    "|redacted-[0-9a-f]{32}(?:@redacted\\.invalid)?" +
     "|\\$2[abxy]?\\$[0-9]{2}\\$redacted[0-9a-fA-F]{13}\\.[0-9a-fA-F]{30}\\." +
     "|\\$argon2(?:id|i|d)\\$[a-z0-9=,$]{0,120}\\$redacted[A-Za-z0-9+/]{14}\\$[A-Za-z0-9+/]{43})$",
 );

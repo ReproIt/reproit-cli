@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { localSink, readCapture } from "./keys.ts";
 import { appPort } from "./port.ts";
 import { projectWithApp } from "./project.ts";
-import { CLI_SEEDED_SKIP, serversMissing, startServer, type TestServer } from "./servers.ts";
+import { serversMissing, startServer, type TestServer } from "./servers.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
@@ -119,9 +119,9 @@ void test("a MySQL bug replays, is fixed, kept, and checked", { skip: SKIP }, as
   const { dir, ids } = await record("mysql2-orders.ts", "/ready", [{ path: "/orders/MUG-1", status: 500 }]);
   const failure = ids.find((id) => id.startsWith("f-"));
   assert.ok(failure, `no failure capture in ${ids.join(", ")}`);
-  assert.match(run(dir, "fix", failure).out, /still_fails/);
+  assert.match(run(dir, failure).out, /still_fails/);
   writeFileSync(join(dir, "fixed"), "");
-  assert.match(run(dir, "fix", failure).out, /\bfixed\b/);
+  assert.match(run(dir, failure).out, /\bfixed\b/);
   const kept = run(dir, "keep", failure);
   assert.equal(kept.status, 0, kept.out);
   const checked = run(dir, "check");
@@ -129,7 +129,7 @@ void test("a MySQL bug replays, is fixed, kept, and checked", { skip: SKIP }, as
   assert.match(checked.out, /ok +fixed/, checked.out);
   // Seeded replay: the order still fails in a new MySQL before the fix, and
   // a fix that changes the query is fixed there and kept.
-  await t.test("seeded replay proves a fix that changes the query", { skip: CLI_SEEDED_SKIP }, () => {
+  await t.test("seeded replay proves a fix that changes the query", () => {
     rmSync(join(dir, "fixed"));
     assert.match(run(dir, "check", "--seeded", failure).out, /still_fails \(seeded\)/);
     writeFileSync(join(dir, "fixed-sql"), "");

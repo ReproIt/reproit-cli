@@ -7,16 +7,16 @@ real request.
 The SDK in your server records each request with every input from outside the
 process: database rows, cache replies, HTTP responses, the clock, randomness,
 and secret crypto results. A failure becomes a redacted, encrypted capture in
-your own bucket. `reproit fix` replays it against your current code with no
+your own bucket. `reproit <id>` replays it against your current code with no
 network, database, or secrets, and tells you `still_fails` or `fixed`.
 
-You learn six commands: `init`, `bugs`, `fix`, `keep`, `check`, and `remove`.
+You learn six commands: `init`, `bugs`, `<id>`, `keep`, `check`, and `remove`.
 
 ## Install
 
 ```sh
 npm install @reproit/sdk      # Node.js 22.18+ app (Express, Fastify)
-npm install -g @reproit/sdk   # Rust app (Axum) or the quickstart: `reproit`
+npm install -g @reproit/sdk   # Python or Rust app, or the quickstart: `reproit`
 ```
 
 In a Node.js app, run the CLI as `npx -p @reproit/sdk reproit <command>`.
@@ -39,6 +39,10 @@ index = "sparse+https://<registry>/api/v1/crates/"
 [patch.crates-io]
 reproit = { version = "<version>", registry = "reproit" }
 ```
+
+`reproit init` also sets `AWS_LC_SYS_NO_JITTER_ENTROPY = "1"` in the `[env]`
+table of that file. Without it, the crypto library of the crate aborts the app
+now and then on some machines, such as a Windows VM, at its first random bytes.
 
 ## Quickstart
 
@@ -67,14 +71,14 @@ curl -sSw "\n" --json '{"code":"LEGACY","amount":100}' localhost:8080/price   # 
 kill $! && wait $!
 ```
 
-`reproit bugs` lists the failure groups. `reproit fix` replays a capture
+`reproit bugs` lists the failure groups. `reproit <id>` replays a capture
 against your current code, with no database. It prints `still_fails (recorded)`,
 and the field that separates the failure from the success: `discount` is `null`.
 
 ```sh
 reproit bugs
 id="$(reproit bugs --captures --label failure | awk 'NR == 1 { print $1 }')"
-reproit fix "$id"
+reproit "$id"
 ```
 <!-- quickstart-expect still_fails -->
 
@@ -82,11 +86,14 @@ Fix the bug in one line, and replay until it prints `fixed (recorded)`. `keep`
 masks the capture again, shrinks it, scans it for secrets, and writes
 `reproit/kept/<id>.json` to commit with the fix. `check` replays the kept
 checks with no sink and no key, also in CI. It exits with 1 when a verdict
-fails, and with 2 when a check cannot run or there is no kept check.
+fails, and with 2 when a check cannot run or there is no kept check. In your
+own app, `reproit init` writes `.github/workflows/reproit-check.yml`, a GitHub
+Actions job that runs `check` on each push and pull request. It needs no
+secret.
 
 ```sh
 perl -pi -e 's/discount\.unwrap\(\)/discount.unwrap_or(0)/' src/main.rs
-reproit fix "$id"
+reproit "$id"
 reproit keep "$id"
 reproit check
 docker compose down
@@ -134,6 +141,19 @@ await app.register(reproit.fastify);   // Express: app.use(reproit.express());
 Prisma must use the `pg` driver adapter (`@prisma/adapter-pg`). When a hooked
 library changes so that the SDK cannot patch it, the app runs unchanged, the
 SDK logs one warning, and the captures are marked `incomplete`.
+
+**Python (FastAPI, Starlette).** Add the SDK with `uv add reproit-sdk`, and
+start the app through the SDK runner. It takes the uvicorn options:
+
+```sh
+python -m reproit.serve main:app --host 0.0.0.0 --port 8000
+```
+
+`init` finds the app and writes this command as `[app] start`. The wheel has
+no CLI: install it from npm (see Install). Run the CLI in the environment of
+the app (`uv run reproit <id>`), so that replay finds the SDK. The SDK hooks
+asyncpg, psycopg, SQLAlchemy, redis-py, httpx, and PyMongo. See
+`examples/todo-fastapi`.
 
 **Rust.** Every call that leaves the process goes through a `reproit`
 wrapper with the same name as the raw crate. `init` adds the dependency,
@@ -198,6 +218,15 @@ CI tests each library at these versions. `reproit init` warns outside them.
 | Node.js | `pino` | 9.0.0 | 10.4.0 |
 | Node.js | `redis` | 5.0.0 | 6.4.0 |
 | Node.js | `winston` | 3.10.0 | 3.19.0 |
+| Python | `asyncpg` | 0.29.0 | 0.32.0 |
+| Python | `fastapi` | 0.115.0 | 0.167.0 |
+| Python | `httpx` | 0.26.0 | 0.29.0 |
+| Python | `psycopg` | 3.2.10 | 3.3.10 |
+| Python | `pymongo` | 4.18.0 | 4.20.3 |
+| Python | `redis` | 5.0.0 | 8.2.0 |
+| Python | `sqlalchemy` | 2.0.41 | 2.0.59 |
+| Python | `starlette` | 0.40.0 | 1.10.0 |
+| Python | `uvicorn` | 0.30.0 | 0.56.0 |
 | Rust | `argon2` | 0.5.3 | 0.5.3 |
 | Rust | `axum` | 0.8.9 | 0.8.9 |
 | Rust | `chrono` | 0.4.45 | 0.4.45 |
@@ -386,14 +415,14 @@ request and 65 to 76 us per call. `sample = 0.1` cuts this to a third to a
 half on Node.js, and to a fifth or less on Rust. A failure is always
 captured, and its route then records in full for 10 minutes.
 
-## More about fix
+## More about replay
 
 When your fix makes a call that the capture does not have, replay stops with
 `diverged` and prints the call, its `call_key`, and the command that gives it
 a result from a file:
 
 ```sh
-reproit fix <id> --answer <call_key> paid.json   # {"ok": {"status": 200, ...}}
+reproit <id> --answer <call_key> paid.json   # {"ok": {"status": 200, ...}}
 reproit keep <id> --answer <call_key> paid.json  # save the check with the answer
 reproit keep <id> --expect 404                   # keep the status that replay must give
 reproit keep <id> --expect-failure               # keep a deliberate error, such as a 503
@@ -401,13 +430,13 @@ reproit keep <id> --expect-failure               # keep a deliberate error, such
 
 An answer never replaces a recorded call. Each verdict says how it was
 proven: `fixed (recorded)`, `fixed (seeded)`, or `fixed (2 answered calls)`.
-`reproit fix <id> --set /target/effects/12/result=<json>` changes one value
+`reproit <id> --set /target/effects/12/result=<json>` changes one value
 before replay, with the JSON pointer of `keep --set`. `--debugger` starts
 replay under a debugger, and `--rr` records it.
 
 Some fixes end in a deliberate error, for example a 503 when a lock wait
-times out. `fix` then gives `different_failure`. When the code with the bug
-gave `still_fails` first, `fix` prints the `keep --expect-failure` command.
+times out. `reproit <id>` then gives `different_failure`. When the code with the bug
+gave `still_fails` first, `reproit <id>` prints the `keep --expect-failure` command.
 The kept check passes only while replay gives the same new failure, and
 `check` marks it as `fixed (expected failure: status 503, recorded)`. The
 recorded failure, or any other end, fails it.
@@ -417,12 +446,12 @@ request gave a wrong 200 for a missing record, and the fix gives 404:
 `reproit keep <id> --expect 404`. The check passes only while replay gives
 404. `--expect-failure` is the same rule: it keeps the new failure that the
 fix gives. A stated outcome includes its error log. When the fix answers 503
-and still logs the error on purpose, `fix` says: "the status is now 503 and
+and still logs the error on purpose, `reproit <id>` says: "the status is now 503 and
 the error log stayed. If both are now correct: reproit keep <id> --expect
 503". The kept check then passes with the log, and a revert to the old
 status fails it. `--expect 201` on a 201 with an error log that is correct
 keeps it as `same`. When a crash came while a call waited with no end, such
-as a lock wait, `fix` says that a fix bounds the wait: a timeout on the call,
+as a lock wait, `reproit <id>` says that a fix bounds the wait: a timeout on the call,
 or on the database server, such as Postgres `statement_timeout` or
 `lock_timeout`, or MySQL `innodb_lock_wait_timeout`. Replay ends the call at
 that deadline with the error of the server. Then keep the new result with

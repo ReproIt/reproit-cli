@@ -6,8 +6,9 @@
 #
 #   examples/crash.sh todo-axum
 #   examples/crash.sh todo-express
+#   examples/crash.sh todo-fastapi
 #
-# 1. A fatal panic or throw, a segfault, and an allocation past the memory
+# 1. A fatal panic, throw, or exception, a segfault, and an allocation past the memory
 #    limit. The SDK uploads each capture at the next start from the journal
 #    on the volume, or before the kill for memory pressure.
 # 2. `docker kill -s KILL` during a request: a `crashed:unknown` capture and
@@ -16,16 +17,25 @@
 #    next start.
 set -euo pipefail
 
-APP="${1:?usage: crash.sh todo-axum|todo-express}"
+APP="${1:?usage: crash.sh todo-axum|todo-express|todo-fastapi}"
 EXAMPLES="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$EXAMPLES/.." && pwd)"
 DIR="$EXAMPLES/$APP"
 REPROIT="$ROOT/target/debug/reproit"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/reproit-crash.XXXXXX")"
 COMPOSE=(docker compose -f "$EXAMPLES/crash/compose.yml")
+# SOURCE is the source that the test copies and puts back. CRASH_FILE holds
+# the `CRASH` lines that fix_route edits.
 case "$APP" in
-  todo-axum) SERVICE=axum FATAL=panic APP_COMMAND="todo-axum" ;;
-  todo-express) SERVICE=express FATAL=throw APP_COMMAND="node src/server.ts" ;;
+  todo-axum)
+    SERVICE=axum FATAL=panic SOURCE=src CRASH_FILE=src/crash.rs APP_COMMAND="todo-axum" ;;
+  todo-express)
+    SERVICE=express FATAL=throw SOURCE=src CRASH_FILE=src/crash.ts
+    APP_COMMAND="node src/server.ts" ;;
+  todo-fastapi)
+    # An exception in a worker thread, and a hook that then ends the process.
+    SERVICE=fastapi FATAL=exception SOURCE=crash.py CRASH_FILE=crash.py
+    APP_COMMAND="python -m reproit.serve main:app --host 0.0.0.0 --port 8080" ;;
   *) echo "unknown app $APP" >&2; exit 2 ;;
 esac
 URL="http://$SERVICE.reproit.localhost"
@@ -42,9 +52,18 @@ cleanup() {
   "${COMPOSE[@]}" down -v >/dev/null 2>&1 || true
   [ -f "$WORK/reproit.toml.saved" ] && cp "$WORK/reproit.toml.saved" "$DIR/reproit.toml"
   restore_configs
-  if [ -d "$WORK/src" ]; then
-    rm -rf "${DIR:?}/src"
-    cp -R "$WORK/src" "$DIR/src"
+  if [ -f "$WORK/reproit.toml.committed" ]; then
+    cp "$WORK/reproit.toml.committed" "$DIR/reproit.toml"
+  fi
+  if [ -e "$WORK/$SOURCE" ]; then
+    rm -rf "${DIR:?}/${SOURCE:?}"
+    cp -R "$WORK/$SOURCE" "$DIR/$SOURCE"
+  fi
+  # On a Linux host the container writes the files of the mounted sink as
+  # root, so only a container can remove them.
+  if [ -d "$WORK/mounted" ]; then
+    docker run --rm -v "$WORK/mounted:/mounted" "reproit-crash-$SERVICE" \
+      sh -c 'rm -rf /mounted/*' >/dev/null
   fi
   rm -rf "${WORK:?}"
 }
@@ -52,10 +71,17 @@ trap cleanup EXIT
 
 cd "$ROOT"
 cargo build -q -p reproit-cli
+# An app with no sink of its own (todo-fastapi) reads the captures of its
+# image from the same bucket on the host.
+if ! grep -q '^\[sink\]' "$DIR/reproit.toml"; then
+  cp "$DIR/reproit.toml" "$WORK/reproit.toml.committed"
+  printf '\n[sink]\nurl = "s3://captures/%s"\nendpoint = "%s"\nregion = "us-east-1"\n' \
+    "$APP" "http://minio.reproit.localhost" >> "$DIR/reproit.toml"
+fi
 # The image holds examples/crash/reproit-$SERVICE.toml, so it gets the key too.
 seal_config "$DIR/reproit.toml"
 seal_config "$EXAMPLES/crash/reproit-$SERVICE.toml"
-cp -R "$DIR/src" "$WORK/src"
+cp -R "$DIR/$SOURCE" "$WORK/$SOURCE"
 "$EXAMPLES/services/dev" >/dev/null
 eval "$("$EXAMPLES/services/dev" env)"
 # The proxy answers 502 until it routes to a new MinIO, so retry.
@@ -118,12 +144,13 @@ verdict() { # id
   "$REPROIT" check --json "$1" | jq -r '.[0].verdict' || true
 }
 
-fix_route() { # route: the edit that fixes it
+fix_route() { # route: the edit that fixes it. A comment starts with // or #.
   if [ "$1" = memory ]; then
-    perl -pi -e 's/ALLOCATION_BYTES; \/\/ CRASH memory/CHUNK_BYTES; \/\/ fixed/' src/crash.*
+    perl -pi -e 's/ALLOCATION_BYTES(;? +)(\/\/|#) CRASH memory/CHUNK_BYTES$1$2 fixed/' "$CRASH_FILE"
   else
-    perl -pi -e "s/^(\\s*).*\\/\\/ CRASH $1\$/\$1\\/\\/ fixed/" src/crash.*
+    perl -pi -e "s/^(\\s*).*(\\/\\/|#) CRASH $1\$/\$1\$2 fixed/" "$CRASH_FILE"
   fi
+  ! grep -q "CRASH $1\$" "$CRASH_FILE" || fail "no edit fixed /crash/$1 in $CRASH_FILE"
 }
 
 start() {

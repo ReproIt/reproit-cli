@@ -1,10 +1,9 @@
-//! Card numbers (decisions 177, 179, 187): 13 to 19 digits, in a string or a
-//! JSON number, that pass the Luhn check, with no brand check. One kind of
-//! separator: one space or `-` with free groups, or `.`, `/`, 2 or 3 spaces,
-//! or a tab with the groups of a card (`dotted`), so dates, versions, and IP
-//! addresses do not match. A maximal run that an ASCII letter or `_` touches
-//! (a hex digest) is no card. In text, a decimal number (`12.5`) or an
-//! exponent (`1.5e-17`) is no card (decisions 219, 220): a price stays raw.
+//! Card numbers (decisions 177, 179, 187): 13 to 19 digits, in a string or a JSON number, that pass
+//! the Luhn check, with no brand check. One kind of separator: one space or `-` with free groups,
+//! or `.`, `/`, 2 or 3 spaces, or a tab with the groups of a card (`dotted`), so dates, versions,
+//! and IP addresses do not match. A maximal run that an ASCII letter or `_` touches (a hex digest)
+//! is no card. In text, a decimal number (`12.5`) or an exponent (`1.5e-17`) is no card (decisions
+//! 219, 220): a price stays raw.
 
 use std::ops::{Range, RangeInclusive};
 
@@ -13,28 +12,14 @@ use super::{Found, Kind};
 mod sub_run;
 
 const CARD_DIGITS: RangeInclusive<usize> = 13..=19;
-/// The typed JSON values of types that hold no card (decision 249): a date or
-/// time (`$date_ms`, `$date`, `$timestamp`), bytes (`$bytes`, `$binary`), and
-/// an ID (`$oid`, `$uuid`). A mask of their digits would not decode.
-const NO_CARD_TYPES: [&str; 7] = [
-    "$date_ms",
-    "$date",
-    "$timestamp",
-    "$bytes",
-    "$binary",
-    "$oid",
-    "$uuid",
-];
+/// The typed JSON values of types that hold no card (decision 249): a date or time, bytes, and an
+/// ID. A mask of their digits would not decode.
+const NO_CARD_TYPES: &str = "$date_ms $date $timestamp $bytes $binary $oid $uuid";
 /// The longest JSON number text that the journal prefilter reads: 19
 /// digits, a sign, a fraction, and an exponent fit.
 const NUMBER_BYTES: usize = 40;
 /// The longest run of spaces that is one separator.
 const SPACES: usize = 3;
-
-/// A separator byte, also of a tab as a JSON escape (`\t`).
-fn is_separator(byte: u8) -> bool {
-    matches!(byte, b' ' | b'.' | b'-' | b'/' | b'\t' | b'\\' | b't')
-}
 
 /// The kinds of separator, as bits, so a run can tell when it mixes them.
 const ONE_SPACE: u8 = 1;
@@ -145,8 +130,7 @@ impl Run {
         let shaped = || {
             self.kinds & SHAPED == 0 || (self.count <= GROUPS && dotted(&self.groups[..self.count]))
         };
-        // Two groups and one `.` are a decimal number, which `dotted`
-        // already refuses.
+        // Two groups and one `.` are a decimal number, which `dotted` already refuses.
         digits && self.kinds.count_ones() <= 1 && shaped()
     }
 }
@@ -184,13 +168,13 @@ pub(super) fn find(bytes: &[u8], each: &mut dyn FnMut(Found) -> bool) {
     }
 }
 
-/// True when raw JSON bytes can hold a card that `find` or `card_number`
-/// finds. A false hit costs a parse. The loop reads every fourth byte: each 4
-/// bytes of a card or a number hold a digit, a separator, `.`, `e`, or a sign
-/// with a digit within two bytes after it. With wide separators (2 or 3
-/// spaces, an escaped tab), each group of 4 digits holds such a byte.
+/// True when raw JSON bytes can hold a card that `find` or `card_number` finds. A false hit costs a
+/// parse. The loop reads every fourth byte: each 4 bytes of a card or a number hold a digit, a
+/// separator, `.`, `e`, or a sign with a digit within two bytes after it. With wide separators (2
+/// or 3 spaces, an escaped tab), each group of 4 digits holds such a byte.
 pub(super) fn has_card(bytes: &[u8]) -> bool {
-    let run_byte = |b: u8| b.is_ascii_digit() || is_separator(b);
+    // A digit or a separator, also of a tab as a JSON escape (`\t`).
+    let run_byte = |b: u8| b.is_ascii_digit() || b" .-/\t\\t".contains(&b);
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
     let mut at = 0;
     while at < bytes.len() {
@@ -229,8 +213,7 @@ fn long_card(bytes: &[u8], start: usize, end: usize) -> bool {
     while let Some(skip) = bytes[at..end].iter().position(u8::is_ascii_digit) {
         let first = at + skip;
         let run = Run::at(bytes, first);
-        // A number with a fraction can be a card when 13 digits stand
-        // before its `.`.
+        // A number with a fraction can be a card when 13 digits stand before its `.`.
         let dotted = run.kinds & DOT != 0 && run.len > *CARD_DIGITS.start();
         let number = dotted || near_exponent(bytes, first, run.end);
         if raw_card(bytes, first, &run) || (number && number_card(bytes, first)) {
@@ -241,8 +224,7 @@ fn long_card(bytes: &[u8], start: usize, end: usize) -> bool {
     false
 }
 
-/// 1 for a digit, 2 for a byte that a digit can come after in a card or a
-/// JSON number.
+/// 1 for a digit, 2 for a byte that a digit can come after in a card or a JSON number.
 fn near(byte: u8) -> u8 {
     match byte {
         b'0'..=b'9' => 1,
@@ -270,8 +252,7 @@ fn raw_card(bytes: &[u8], start: usize, run: &Run) -> bool {
     }
 }
 
-/// Where a `\u` escape ends that starts at most 5 bytes before `start` and
-/// ends after it.
+/// Where a `\u` escape ends that starts at most 5 bytes before `start` and ends after it.
 fn escape_end(bytes: &[u8], start: usize) -> Option<usize> {
     let hex = |range: Range<usize>| bytes[range].iter().all(u8::is_ascii_hexdigit);
     let escape = |&p: &usize| bytes[p] == b'\\' && bytes[p + 1] == b'u' && hex(p + 2..start);
@@ -286,8 +267,7 @@ fn near_exponent(bytes: &[u8], start: usize, end: usize) -> bool {
     exponent(end) || exponent(start.wrapping_sub(1)) || exponent(start.wrapping_sub(2))
 }
 
-/// True when the JSON number text around `at` is a card, or is too long to
-/// be read here.
+/// True when the JSON number text around `at` is a card, or is too long to be read here.
 fn number_card(bytes: &[u8], at: usize) -> bool {
     let number_byte = |b: u8| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-');
     let mut start = at;
@@ -311,7 +291,7 @@ fn number_card(bytes: &[u8], at: usize) -> bool {
 /// object with one key of `NO_CARD_TYPES`. A number wrapper (`$bigint`,
 /// `$numberLong`, `$numberDecimal`) can hold a card, so the card rule reads it.
 pub fn holds_no_card(value: &serde_json::Value) -> bool {
-    let no_card = |key: &String| NO_CARD_TYPES.contains(&key.as_str());
+    let no_card = |key: &String| NO_CARD_TYPES.split_whitespace().any(|t| t == key);
     let map = value.as_object();
     map.is_some_and(|map| map.len() == 1 && map.keys().all(no_card))
 }

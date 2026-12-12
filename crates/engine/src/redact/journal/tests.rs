@@ -668,3 +668,83 @@ fn only_a_signed_or_hashed_crypto_output_is_secret() {
         assert!(!super::super::secret_output(&crypto(op)), "{op}");
     }
 }
+
+/// The same call as a pending, a settled, and an effect record.
+fn call_records(call: &Value) -> [(&'static str, String); 3] {
+    let pending = json!({"t": "pending", "id": "h1", "call": call, "at_ms": 1});
+    let settled = json!({"t": "settled", "id": "h1", "call": call});
+    let effect = json!({"t": "effect", "id": "h1", "call": call, "result": {"ok": {"rows": []}}});
+    [
+        ("pending", pending),
+        ("settled", settled),
+        ("effect", effect),
+    ]
+    .map(|(t, r)| (t, r.to_string()))
+}
+
+/// Each record, scanned, gives what its parse gives, and holds no `clear` text.
+fn assert_scan_masks_as_parse(redactor: &Redactor, call: &Value, clear: &str) {
+    for (t, record) in call_records(call) {
+        let quick = redactor.journal(record.as_bytes(), false).unwrap();
+        let parsed = redactor.journal(record.as_bytes(), true).unwrap();
+        let value = |out: &[u8]| -> Value { serde_json::from_slice(out).unwrap() };
+        assert!(
+            !String::from_utf8_lossy(&quick).contains(clear),
+            "{t}: {clear} in clear"
+        );
+        assert_eq!(value(&quick), value(&parsed), "{t}");
+    }
+}
+
+/// Regression (Node.js redaction test on a loaded Windows machine): the
+/// pending record of an INSERT that held known secrets took the
+/// substitution, which reads a column rule only in an effect record. The
+/// positional `reset_code` was journaled in clear. The parse redacts a
+/// pending or settled call as an effect, so the scan must too.
+#[test]
+fn a_pending_call_masks_a_rule_column_as_its_parse_does() {
+    let fields = ["$.email", "$.password", "$.reset_code"]
+        .map(|path| JsonPath::try_from(path.to_owned()).unwrap())
+        .to_vec();
+    let redactor = Redactor::with_test_key([7; 32], fields);
+    // With no known secret the column hit alone took the substitution.
+    let alone = json!({"kind": "database", "call": {
+        "sql": "SELECT id FROM accounts WHERE reset_code = $1", "params": ["qa7xk2mf"]}});
+    assert_scan_masks_as_parse(&redactor, &alone, "qa7xk2mf");
+    let (email, password) = ("carol@corp.io", "hunter22-pw");
+    let hash = "$2b$04$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234";
+    let input = json!({"t": "input", "id": "h1", "name": "POST /signup", "input": {"kind": "http",
+        "input": {"method": "POST", "path": "/signup", "headers": [],
+        "body": {"encoding": "json", "value": {"email": email, "password": password}}}}});
+    redactor
+        .journal(input.to_string().as_bytes(), false)
+        .unwrap();
+    let crypto = effect(
+        "crypto",
+        json!({"op": "bcrypt_hash", "input_digest": digest(password.as_bytes()),
+            "key_digest": digest(b"")}),
+        json!({"ok": {"output": hash}}),
+    );
+    redactor.journal(crypto.as_bytes(), true).unwrap();
+    let sql = "INSERT INTO accounts (email, password_hash, reset_code) VALUES ($1, $2, $3)";
+    let call = json!({"kind": "database",
+        "call": {"sql": sql, "params": [email, hash, "yzcoe2nz"]}});
+    assert_scan_masks_as_parse(&redactor, &call, "yzcoe2nz");
+}
+
+/// An environment secret is masked inside each call, as decision 10 says.
+/// A pending or settled call kept it in a scan, but not in a parse.
+#[test]
+fn a_pending_call_masks_an_environment_secret_as_its_parse_does() {
+    let redactor = redactor();
+    let key = "sk-live-4f9a2c7e1b";
+    let env = effect(
+        "env",
+        json!({"name": "PAYMENT_SECRET"}),
+        json!({"ok": {"value": key}}),
+    );
+    redactor.journal(env.as_bytes(), true).unwrap();
+    let call = json!({"kind": "database",
+        "call": {"sql": "SELECT id FROM merchants WHERE api = $1", "params": [key]}});
+    assert_scan_masks_as_parse(&redactor, &call, key);
+}

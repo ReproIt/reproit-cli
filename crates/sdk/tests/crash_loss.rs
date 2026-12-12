@@ -2,7 +2,7 @@
 //!
 //! - A kill while the request body arrives. The begin record came after the
 //!   body, so the next start said that no operation was in flight. Now it
-//!   makes a crash capture. The body never came, so `fix` sends the head,
+//!   makes a crash capture. The body never came, so `reproit <id>` sends the head,
 //!   holds the body open as production did, and gives `still_fails`
 //!   (decision 328).
 //! - A kill soon after a failure while the sink is down. The capture waited
@@ -15,7 +15,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -25,6 +25,8 @@ use reproit_record::{Capture, Replayability, decode_capture};
 use serde_json::Value;
 
 mod common;
+
+use common::Killed;
 
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
@@ -59,16 +61,6 @@ fn app() {
             .await
             .unwrap();
     });
-}
-
-/// A child process that is killed when the test ends, also on a panic.
-struct Killed(Child);
-
-impl Drop for Killed {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 /// A project whose sink is the folder `sink`, and the stderr file of the app.
@@ -173,7 +165,7 @@ fn a_kill_while_the_request_body_arrives_gives_a_crash_capture() {
     );
     let id = capture.id.to_string();
     let output = Command::new(cli())
-        .args(["--json", "fix", &id, "--no-sandbox"])
+        .args(["--json", &id, "--no-sandbox"])
         .current_dir(dir)
         .env("REPROIT_PRIVATE_KEY", &SEAL.1)
         .output()

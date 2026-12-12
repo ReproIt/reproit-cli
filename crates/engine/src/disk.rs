@@ -1,6 +1,5 @@
-//! Disk full: the journal has its blocks, so only the spool needs new space.
-//! When it cannot be written, the spool stops and says so once. `watch_disk`
-//! tries again every `DISK_RETRY` on its own thread.
+//! Disk full: the journal has its blocks, so only the spool needs new space. When it is not
+//! writable, the spool stops and warns once. `watch_disk` retries every `DISK_RETRY` on a thread.
 
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -25,8 +24,7 @@ pub fn retry_interval(setting: Option<&str>) -> Duration {
     given.filter(valid).unwrap_or(DISK_RETRY)
 }
 
-/// The directory that could not be written, and what comes back when it can
-/// be, while the spool is stopped.
+/// The directory that could not be written, and what comes back when it can, while the spool stops.
 #[derive(Default)]
 pub struct Disk(Mutex<Option<(PathBuf, &'static str)>>);
 
@@ -301,6 +299,20 @@ mod tests {
         }
     }
 
+    /// Moves each file under `from` to the same place under `to`, which may exist.
+    fn move_into(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                move_into(&entry.path(), &target);
+            } else {
+                std::fs::rename(entry.path(), target).unwrap();
+            }
+        }
+    }
+
     /// A failure on its own route, so the failure sampler takes each one.
     fn fail(recorder: &Recorder, name: &str) {
         let input = http_input("GET", &format!("/{name}"), Value::Null);
@@ -349,7 +361,9 @@ mod tests {
         fail(&app, "r3");
         wait(|| uploader.spooled() == 1);
         std::fs::remove_file(&sink).unwrap();
-        std::fs::rename(&away, &sink).unwrap();
+        // The worker's spool retry can make `sink` again at once, and Windows
+        // cannot rename a folder onto another. So the sink returns file by file.
+        move_into(&away, &sink);
         wait(|| captures() == 2 && uploader.spool_empty());
         // The disk fills again, and the app crashes in a request.
         std::fs::remove_dir_all(&spool).unwrap();

@@ -225,6 +225,22 @@ function installCopy(name: Logger, entry: string, hooks: LogHooks): void {
   guarded(() => LOGGERS[name](createRequire(entry), entry, hooks));
 }
 
+/** True while the SDK finds where a library is, to hook it when it loads.
+ * From Node.js 26, `require.resolve` also runs the resolve hooks, and that
+ * resolve is not a load by the app: it must not load the logger
+ * (decision 359). */
+let sdkResolving = false;
+
+/** Runs `find`, a resolve of the SDK's own, with no logger hooked by it. */
+export function sdkResolve<T>(find: () => T): T {
+  sdkResolving = true;
+  try {
+    return find();
+  } finally {
+    sdkResolving = false;
+  }
+}
+
 /** npm puts a second version of a logger in the folder of the package that
  * needs it, such as node_modules/fastify/node_modules/pino. The app's
  * `require` does not see that copy, so the SDK hooks each copy as `require`
@@ -233,7 +249,7 @@ function watchCopies(hooks: LogHooks): void {
   registerHooks({
     resolve(specifier, context, next) {
       const resolved = next(specifier, context);
-      if (isLogger(specifier) && resolved.url.startsWith("file:")) {
+      if (!sdkResolving && isLogger(specifier) && resolved.url.startsWith("file:")) {
         guarded(() => installCopy(specifier, fileURLToPath(resolved.url), hooks));
       }
       return resolved;
@@ -241,13 +257,21 @@ function watchCopies(hooks: LogHooks): void {
   });
 }
 
-export function install(require: NodeJS.Require, hooks: LogHooks): void {
+export function install(hooks: LogHooks): void {
   if (active || (!hooks.notes && !hooks.masks)) return;
   active = hooks;
   guarded(() => installConsole(hooks));
-  for (const name of Object.keys(LOGGERS) as Logger[]) {
-    const entry = probe(() => require.resolve(name));
-    if (entry) installCopy(name, entry, hooks);
-  }
   guarded(() => watchCopies(hooks));
 }
+
+/** The copy of each logger that the app's `require` finds, hooked when the
+ * app loads it, as the drivers are (decision 357). */
+export const LIBRARIES: [specifiers: string[], install: (require: NodeJS.Require) => void][] = (
+  Object.keys(LOGGERS) as Logger[]
+).map((name) => [
+  [name],
+  (require) => {
+    const entry = probe(() => require.resolve(name));
+    if (entry && active) installCopy(name, entry, active);
+  },
+]);

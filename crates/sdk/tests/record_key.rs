@@ -182,7 +182,7 @@ fn a_private_key_in_the_app_gives_one_warning_and_still_records() {
     let (stderr, left) = run(Some(REDACT_KEY), Some(&private_key));
     let warning = "reproit: REPROIT_PRIVATE_KEY is set, but the app must not hold it: it opens \
                    every capture. Remove it from the app environment, and keep it only where \
-                   you run `reproit fix`. Recording continues.";
+                   you run `reproit <id>`. Recording continues.";
     let lines: Vec<&str> = stderr
         .lines()
         .filter(|l| l.contains("PRIVATE_KEY"))

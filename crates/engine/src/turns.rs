@@ -182,15 +182,12 @@ impl Turns {
     fn moves(&self, at: usize) -> Vec<(usize, usize)> {
         let turn = |position: usize| &self.calls[self.order[position]];
         let this = turn(at);
-        let mut earlier = Vec::new();
-        for to in (at.saturating_sub(MOVE_SPAN)..at).rev() {
+        let earlier = (at.saturating_sub(MOVE_SPAN)..at).rev().take_while(|&to| {
             let other = turn(to);
             // It cannot pass its own operation, nor a call done before it was sent.
-            if other.operation == this.operation || this.sent_us >= other.at_us {
-                break;
-            }
-            earlier.push((at, to));
-        }
+            other.operation != this.operation && this.sent_us < other.at_us
+        });
+        let earlier: Vec<_> = earlier.map(|to| (at, to)).collect();
         let mut later = Vec::new();
         let (mut passed, mut done_us) = (HashSet::from([&this.operation]), this.at_us);
         for from in at + 1..self.order.len().min(at + 1 + MOVE_SPAN) {

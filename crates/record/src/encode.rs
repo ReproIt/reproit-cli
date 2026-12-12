@@ -236,10 +236,11 @@ pub(crate) mod tests {
         );
         Capture {
             format: Format::CURRENT,
-            id: CaptureId::try_from("c1".to_owned()).unwrap(),
+            id: CaptureId::try_from("f-1".to_owned()).unwrap(),
             label: Label::Success,
             revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
             runtime: "rust".into(),
+            os: None,
             sdk_version: "0.1.0".into(),
             request_id: None,
             captured_at_ms: 1,
@@ -254,6 +255,7 @@ pub(crate) mod tests {
             crash: None,
             mask_key: None,
             subjects: vec![],
+            proof: None,
         }
     }
 

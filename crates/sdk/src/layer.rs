@@ -527,6 +527,9 @@ async fn run_operation(
     let id = operation.id.clone();
     let context = OpContext::new(operation.id, operation.name.clone(), true);
     let missing = operation.input.body_missing();
+    let padded = operation
+        .body_bytes
+        .and_then(|bytes| usize::try_from(bytes).ok());
     let outcome = match operation.input {
         Input::Http {
             method,
@@ -534,7 +537,8 @@ async fn run_operation(
             headers,
             body,
         } => {
-            let Some(request) = build_request(&method, &path, &headers, &body, missing) else {
+            let sent = (&body, missing, padded.unwrap_or(0));
+            let Some(request) = build_request(&method, &path, &headers, sent) else {
                 return (id, failed_outcome(&context, "replay_request"), false);
             };
             let call = AssertUnwindSafe(router.oneshot(request)).catch_unwind();
@@ -562,8 +566,7 @@ fn build_request(
     method: &str,
     path: &str,
     headers: &[(String, String)],
-    body: &Body,
-    missing: bool,
+    (body, missing, padded): (&Body, bool, usize),
 ) -> Option<Request<AxumBody>> {
     let mut builder = Request::builder().method(method).uri(path);
     for (name, value) in headers {
@@ -575,6 +578,8 @@ fn build_request(
         let never = futures_util::stream::pending::<Result<Vec<u8>, std::io::Error>>();
         return builder.body(AxumBody::from_stream(never)).ok();
     }
-    let bytes = body.to_bytes().unwrap_or_default();
+    let mut bytes = body.to_bytes().unwrap_or_default();
+    // Spaces up to the declared length, so a body limit acts as it did (decision 434).
+    bytes.resize(bytes.len().max(padded), b' ');
     builder.body(AxumBody::from(bytes)).ok()
 }

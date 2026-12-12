@@ -1,8 +1,7 @@
-//! Redaction before a capture is written or sent. The rules mask values in
-//! place and collect each secret: credential headers, secret names, `[redact]
-//! fields`, environment values, and signed tokens. The detector (`pii`) adds
-//! personal data, and the scrub replaces each secret in the rest of the
-//! capture. Effect results have the SDK shape `{"ok": ...}` or `{"error": ...}`.
+//! Redaction before a capture is written or sent. The rules mask values in place and collect each
+//! secret: credential headers, secret names, `[redact] fields`, environment values, and signed
+//! tokens. The detector (`pii`) adds personal data, and the scrub replaces each secret in the rest
+//! of the capture. Effect results have the SDK shape `{"ok": ...}` or `{"error": ...}`.
 
 use std::collections::BTreeSet;
 use std::sync::RwLock;
@@ -57,9 +56,8 @@ pub struct Redactor {
     journaled: RwLock<Journaled>,
 }
 
-/// The paths of `[redact] fields` or `[redact] keep`. The last name of each
-/// applies at any depth in a dependency result, a query, and JSON text, and
-/// names an SQL column.
+/// The paths of `[redact] fields` or `[redact] keep`. The last name of each applies at any depth in
+/// a dependency result, a query, and JSON text, and names an SQL column.
 #[derive(Default)]
 struct Paths {
     /// The paths from the root of a body or a job message.
@@ -131,7 +129,7 @@ impl Redactor {
     /// output it is a time or a count, and record already masked cards.
     pub fn mask_output(&self, value: &mut Value) {
         let mut mask = |leaf: &mut Value| _ = leaf.is_string().then(|| self.mask_pii(leaf));
-        each_leaf(value, &mut mask);
+        each_leaf(value, false, &mut mask);
     }
 
     /// The input digest of a crypto call over JSON (JWT claims) after redaction,
@@ -141,11 +139,8 @@ impl Redactor {
         let Ok(mut value) = serde_json::from_str::<Value>(json) else {
             return crypto_digest(json.as_bytes());
         };
-        let mut hide = |found: &mut Value| {
-            if !found.is_null() {
-                *found = Value::String("redacted".into());
-            }
-        };
+        let mut hide =
+            |found: &mut Value| _ = (!found.is_null()).then(|| *found = "redacted".into());
         (self.fields.any_depth.iter()).for_each(|path| path.visit_mut(&mut value, &mut hide));
         secret_strings(&mut value, None, false, &mut |_, found| hide(found));
         if let Ok(journaled) = self.journaled.read() {
@@ -155,7 +150,7 @@ impl Redactor {
         // Record holds a value where replay holds its default mask (decision
         // 244), so each string that is not plain counts as one word.
         let word = |leaf: &Value| leaf.as_str().is_some_and(|text| !is_plain(text));
-        each_leaf(&mut value, &mut |leaf| _ = word(leaf).then(|| hide(leaf)));
+        each_leaf(&mut value, false, &mut |l| _ = word(l).then(|| hide(l)));
         digest(to_canonical(&value).unwrap_or_default().as_bytes())
     }
 
@@ -176,8 +171,7 @@ impl Redactor {
         self.mask_parts(&mut expected.headers, &mut expected.body, &mut secrets);
         // Personal data that no rule names, in the text the rules left.
         self.pii_capture(&mut capture, &mut secrets);
-        // A crash capture comes from the journal of a process whose key is
-        // not known here.
+        // A crash capture comes from the journal of a process whose key is not known here.
         capture.mask_key = self.key_id.clone().filter(|_| capture.crash.is_none());
         if self.key_id.is_some() {
             capture.subjects = std::mem::take(&mut secrets.subjects).into_iter().collect();
@@ -249,8 +243,7 @@ impl Redactor {
                     // fields of a driver error: `$.name` masked each Postgres error
                     // name `error` (trial 14). The scrub still masks rule values.
                     let app = rows.get("error").is_none();
-                    let all = self.fields.any_depth.as_slice();
-                    let paths = if app { all } else { &[] };
+                    let paths = if app { &self.fields.any_depth[..] } else { &[] };
                     self.mask_json(rows, paths, people && app, secrets);
                 });
             }
@@ -296,7 +289,7 @@ impl Redactor {
         let mut named = |name: &str, found: &mut Value| self.mask_named(name, found, secrets);
         secret_strings(param, None, false, &mut named);
         let mut leaves =
-            |found: &mut Value| each_leaf(found, &mut |l| self.mask_subject(l, secrets));
+            |found: &mut Value| each_leaf(found, false, &mut |l| self.mask_subject(l, secrets));
         (self.fields.any_depth.iter()).for_each(|path| path.visit_mut(param, &mut leaves));
     }
 
@@ -406,9 +399,8 @@ impl Redactor {
         }
     }
 
-    /// Masks a value that a `[redact] fields` rule or a person field hides:
-    /// an identity, such as an email or a name. Secret names (tokens) are not
-    /// identities.
+    /// Masks a value that a `[redact] fields` rule or a person field hides: an identity, such as an
+    /// email or a name. Secret names (tokens) are not identities.
     fn mask_subject(&self, value: &mut Value, secrets: &mut Secrets) {
         match value {
             Value::String(text) if secrets.random.contains(text.as_str()) => {}
@@ -422,9 +414,8 @@ impl Redactor {
         }
     }
 
-    /// The mask of a subject's text in its `subject_form`, which the scrub
-    /// also gives the raw text: `Jane Doe` in a response gets the mask that
-    /// replay sends in the request.
+    /// The mask of a subject's text in its `subject_form`, which the scrub also gives the raw text:
+    /// `Jane Doe` in a response gets the mask that replay sends in the request.
     fn subject_mask(&self, text: &str, secrets: &mut Secrets) -> String {
         let normal = subject_form(text);
         let masked = self.mask(&normal);
@@ -468,17 +459,16 @@ impl Redactor {
     }
 }
 
-/// Runs `f` on a database result without its column metadata (`fields`,
-/// `origins`, `types`): schema, not data. A `$.name` rule that masked the
-/// column `name` made the scrub replace that word in every cached JSON key
-/// (trial 10). An environment value can equal a table name that replay needs.
-/// A crypto call whose output is a secret: a signed token is a credential,
-/// and a password hash can be cracked. Other outputs (verified claims) are
-/// app data, which the field rules mask.
+/// A crypto call whose output is a secret: a signed token is a credential, and a password hash can
+/// be cracked. Other outputs (verified claims) are app data, which the field rules mask.
 pub fn secret_output(call: &Call) -> bool {
     matches!(call, Call::Crypto { op, .. } if op.ends_with("_sign") || op.ends_with("_hash"))
 }
 
+/// Runs `f` on a database result without its column metadata (`fields`,
+/// `origins`, `types`): schema, not data. A `$.name` rule that masked the
+/// column `name` made the scrub replace that word in every cached JSON key
+/// (trial 10). An environment value can equal a table name that replay needs.
 fn without_schema(call: &Call, result: &mut Value, f: impl FnOnce(&mut Value)) {
     let database = matches!(call.kind(), EffectKind::Database);
     let schema = ["origins", "fields", "types"].map(|key| {
@@ -522,17 +512,13 @@ pub fn is_secret(name: &str, card: bool) -> bool {
     is_secret_name(name) || (card && card_field(name) == Some(CardField::Expiry))
 }
 
-/// True when the members of one object hold a card, which makes a card
-/// expiry secret (decision 197): a CVC name, a card number name with a value,
-/// or a value that the card rule matches, read before any member is masked.
-/// With `masked`, a mask under a name that is not secret counts too: a masked
-/// card looks like a phone number or SSN mask.
-pub fn holds_card<'a>(
-    members: impl IntoIterator<Item = (&'a str, &'a Value)>,
-    masked: bool,
-) -> bool {
-    let mut members = members.into_iter();
-    members.any(|(name, value)| match card_field(name) {
+/// True when the members of one object hold a card, which makes a card expiry secret (decision
+/// 197): a CVC name, a card number name with a value, or a value that the card rule matches, read
+/// before any member is masked. With `masked`, a mask under a name that is not secret counts too,
+/// as a masked card looks like a phone or SSN mask.
+pub fn holds_card<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a Value)>, masked: bool) -> bool {
+    let mut pairs = pairs.into_iter();
+    pairs.any(|(name, value)| match card_field(name) {
         Some(CardField::Cvc) => true,
         Some(CardField::Number) => !value.is_null(),
         _ => is_card_value(value) || (masked && !is_secret_name(name) && is_bare_mask(value)),
@@ -586,42 +572,29 @@ fn secret_strings(
         Value::Array(items) => items
             .iter_mut()
             .for_each(|item| secret_strings(item, inside, people, visit)),
-        leaf => match inside {
-            Some(name) if hides(name, leaf) => visit(name, leaf),
-            _ => {}
-        },
+        leaf => _ = inside.filter(|n| hides(n, leaf)).map(|n| visit(n, leaf)),
     }
 }
 
-fn each_leaf(value: &mut Value, f: &mut dyn FnMut(&mut Value)) {
+/// Calls `f` with each string and number. With `cards` (the card rule and the scrub), a typed value
+/// that holds no card and the `\x` hex bytes of the Rust SDK stay whole (decision 249).
+fn each_leaf(value: &mut Value, cards: bool, f: &mut dyn FnMut(&mut Value)) {
     match value {
-        Value::Array(items) => items.iter_mut().for_each(|item| each_leaf(item, f)),
-        Value::Object(map) => map.values_mut().for_each(|item| each_leaf(item, f)),
+        Value::Object(_) if cards && pii::holds_no_card(value) => {}
+        Value::String(text) if cards && defaults::is_hex_bytes(text) => {}
+        Value::Array(items) => items.iter_mut().for_each(|item| each_leaf(item, cards, f)),
+        Value::Object(map) => map.values_mut().for_each(|item| each_leaf(item, cards, f)),
         Value::Null | Value::Bool(_) => {}
         Value::String(_) | Value::Number(_) => f(value),
     }
 }
 
 fn each_text(value: &mut Value, f: &mut dyn FnMut(&mut String)) {
-    each_leaf(value, &mut |leaf| {
+    each_leaf(value, false, &mut |leaf| {
         if let Value::String(text) = leaf {
             f(text);
         }
     });
-}
-
-/// `each_leaf` for the card rule and the scrub: a typed value that holds no
-/// card (`pii::holds_no_card`) and the `\x` hex bytes of the Rust SDK are
-/// not visited, so they stay whole (decision 249).
-fn each_card_leaf(value: &mut Value, f: &mut dyn FnMut(&mut Value)) {
-    match value {
-        Value::Object(_) if pii::holds_no_card(value) => {}
-        Value::String(text) if defaults::is_hex_bytes(text) => {}
-        Value::Array(items) => items.iter_mut().for_each(|item| each_card_leaf(item, f)),
-        Value::Object(map) => map.values_mut().for_each(|item| each_card_leaf(item, f)),
-        Value::Null | Value::Bool(_) => {}
-        Value::String(_) | Value::Number(_) => f(value),
-    }
 }
 
 /// The hex form of each random result of `capture`, and the version 4 UUID
@@ -667,9 +640,8 @@ fn is_secret_env(name: &str, value: &Value) -> bool {
         || value.as_str().is_some_and(shape)
 }
 
-/// Base64, hex, or token characters, at least two of lower case, upper case,
-/// and digits, and at least 3 bits of entropy per character. A number, a word
-/// list such as `eu-west-1`, or a path stays plain.
+/// Base64, hex, or token characters, at least two of lower case, upper case, and digits, and 3 or
+/// more bits of entropy per character. A number, a word list (`eu-west-1`), or a path stays plain.
 fn high_entropy(part: &str) -> bool {
     let mut counts = [0_u32; 128];
     part.bytes().for_each(|b| counts[usize::from(b & 127)] += 1);
@@ -697,7 +669,8 @@ fn char_kinds(text: &str) -> usize {
 fn url_password(text: &str) -> Option<&str> {
     let authority = text.split_once("://")?.1.split(['/', '?', '#']).next()?;
     let (userinfo, _) = authority.rsplit_once('@')?;
-    Some(userinfo.split_once(':')?.1)
+    // The fake password of a URL mask is no secret.
+    Some(userinfo.split_once(':')?.1).filter(|password| *password != "redacted")
 }
 
 #[cfg(test)]

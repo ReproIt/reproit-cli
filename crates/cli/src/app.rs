@@ -1,6 +1,5 @@
-//! Builds the user app and replays one capture: the app starts in the sandbox,
-//! the engine serves its startup effects, then the CLI runs the prefix and the
-//! target over the control channel.
+//! Builds the user app and replays one capture: the app starts in the sandbox, the engine serves
+//! its startup effects, then the CLI runs the prefix and the target over the control channel.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -83,7 +82,7 @@ pub fn is_node(program: &str) -> bool {
 pub struct Replay<'a> {
     pub project: &'a Project,
     pub sandbox: bool,
-    /// The debugger command that starts the sandboxed app, for `reproit fix --debugger`.
+    /// The debugger command that starts the sandboxed app, for `reproit <id> --debugger`.
     pub wrapper: Vec<String>,
     /// A command inside the sandbox that starts the app: `rr record`.
     pub launcher: Vec<String>,
@@ -108,8 +107,8 @@ impl Replay<'_> {
         matcher.seeded = seeding.is_some();
         let server = ReplayServer::bind(&dir.path().join("r.sock"), token.clone(), matcher)
             .map_err(|e| CliError::Replay(e.to_string()))?;
-        let seeded_env = seeding.as_mut().map(|seeding| seeding.prepare(dir.path()));
-        let mut seeded_env = seeded_env.unwrap_or(Ok(vec![])).map_err(CliError::Replay)?;
+        let prepared = seeding.as_mut().map(|s| s.prepare(&server, dir.path()));
+        let mut seeded_env = prepared.unwrap_or_default();
         seeded_env.extend(crash::replay_env(capture.crash.as_ref()));
         let held = Held::of(capture).filter(|_| seeding.is_some());
         let held = held.map(|held| serde_json::to_string(&held).unwrap_or_default());
@@ -121,7 +120,7 @@ impl Replay<'_> {
         let log = &dir.path().join("app.log");
         let day = Duration::from_hours(24);
         let limit = |normal: Duration| if self.interactive { day } else { normal };
-        let end = match accept(&server, &mut child, limit(STARTUP_TIMEOUT)) {
+        let mut end = match accept(&server, &mut child, limit(STARTUP_TIMEOUT)) {
             Err(reason) => crashed(&server, 0, &reason, log),
             Ok(mut control) => {
                 let limit = limit(OPERATION_TIMEOUT);
@@ -133,10 +132,7 @@ impl Replay<'_> {
                 end
             }
         };
-        if wait_up_to(&mut child, EXIT_GRACE).is_none() {
-            let _ = (child.kill(), child.wait());
-        }
-        let mut end = end;
+        let _ = wait_up_to(&mut child, EXIT_GRACE, true);
         if let Some(seeding) = &mut seeding {
             seeding.finish(server.seeded_calls());
             seeding.adopt_masks(&capture.expected, &mut end);
@@ -217,7 +213,7 @@ fn drive_strict(
             end
         }
         Err(error) => {
-            let status = wait_up_to(child, EXIT_GRACE);
+            let status = wait_up_to(child, EXIT_GRACE, false);
             let ran_on = crash::not_reached(capture.crash.as_ref().filter(|_| status.is_none()));
             let reason = format!("target {}: {error}{ran_on}", capture.target.id);
             let kind = status.and_then(crash::kind_of);
@@ -283,6 +279,7 @@ fn drive_seeded(
     server.keep_order(seeding.order.clone());
     let mut running: Vec<&Operation> = Vec::new();
     let (mut target, mut result, mut waits_until) = (None, Ok(()), None);
+    let mut decided = None;
     // Before the next operation starts, the running ones that do not overlap
     // it end. After the last, all of them end.
     for next in operations.into_iter().map(Some).chain([None]) {
@@ -302,6 +299,7 @@ fn drive_seeded(
                 running.retain(|op| op.id != id);
                 if id == capture.target.id {
                     target = Some(outcome(ran));
+                    decided = Some(Instant::now());
                 }
             });
         }
@@ -314,8 +312,11 @@ fn drive_seeded(
             running.push(next);
         }
     }
-    let timed_out = |e: &ServeError| matches!(e, ServeError::Io(e) if matches!(e.kind(), WouldBlock | TimedOut));
-    let waits = matches!(&result, Err(e) if timed_out(e)) && target.is_none();
+    // With no outcome, the end of the wait decides the target.
+    seeding.decided(decided.unwrap_or_else(Instant::now));
+    let waits =
+        matches!(&result, Err(ServeError::Io(e)) if matches!(e.kind(), WouldBlock | TimedOut));
+    let waits = waits && target.is_none();
     // A call without a recording decides first, also over an outcome.
     let at = at_crash(server, capture, waits && waits_until.is_some());
     let at = at.or_else(|| server.past_cut());
@@ -418,13 +419,18 @@ fn with_log(reason: &str, log: &Path) -> String {
     format!("{reason}\n--- app log (last lines) ---\n{tail}")
 }
 
-pub(crate) fn wait_up_to(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+/// The exit status of `child` within `limit`. With `kill`, a child that has
+/// not ended by then is killed.
+pub(crate) fn wait_up_to(child: &mut Child, limit: Duration, kill: bool) -> Option<ExitStatus> {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
             return Some(status);
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+    if kill {
+        let _ = (child.kill(), child.wait());
     }
     None
 }

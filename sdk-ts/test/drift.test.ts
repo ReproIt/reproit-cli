@@ -33,6 +33,26 @@ interface Run {
   captures: Record<string, unknown>[];
 }
 
+const CAPTURE_WAIT_MS = 30_000;
+
+/** The opened captures in the project's local sink. */
+async function storedCaptures(dir: string): Promise<Record<string, unknown>[]> {
+  const store = join(dir, ".reproit", "captures");
+  const names = existsSync(store) ? readdirSync(store).filter((name) => name.endsWith(".json")) : [];
+  const opened = await Promise.all(names.map((name) => readCapture(join(store, name))));
+  return opened.map((text) => JSON.parse(text) as Record<string, unknown>);
+}
+
+/** Waits until the sink holds a capture of `route`, at most `CAPTURE_WAIT_MS`. */
+async function waitForCapture(dir: string, route: string): Promise<void> {
+  const deadline = Date.now() + CAPTURE_WAIT_MS;
+  const has = (captures: Record<string, unknown>[]): boolean => captures.some((capture) => JSON.stringify(capture).includes(`"name":"${route}"`));
+  while (!has(await storedCaptures(dir))) {
+    if (Date.now() > deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 /** Starts the fixture in `mode`, sends each path, and ends it with `/quit`. */
 async function run(dir: string, mode: string): Promise<Run> {
   const listen = appPort(dir);
@@ -55,20 +75,20 @@ async function run(dir: string, mode: string): Promise<Run> {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
+    // A capture still queued at exit goes to the spool, not the sink. On a
+    // loaded machine the upload can take longer than the fixture's exit delay.
+    if (mode === "record") await waitForCapture(dir, "GET /fail");
     await fetch(`http://127.0.0.1:${port}/quit`);
     assert.equal(await exited, 0, stderr);
   } finally {
     await killApp(child);
   }
-  const store = join(dir, ".reproit", "captures");
-  const names = existsSync(store) ? readdirSync(store).filter((name) => name.endsWith(".json")) : [];
-  const opened = await Promise.all(names.map((name) => readCapture(join(store, name))));
-  const captures = opened.map((text) => JSON.parse(text) as Record<string, unknown>);
-  return { answers, stderr, captures };
+  return { answers, stderr, captures: await storedCaptures(dir) };
 }
 
 function project(method: string): string {
-  const dir = projectWithApp();
+  // Its own copy, because the test writes a package there.
+  const dir = projectWithApp([], "copied");
   mkdirSync(join(dir, "node_modules", "pg"), { recursive: true });
   writeFileSync(join(dir, "node_modules", "pg", "package.json"), JSON.stringify({ name: "pg", version: "99.0.0", main: "index.js" }));
   writeFileSync(join(dir, "node_modules", "pg", "index.js"), fakePg(method));

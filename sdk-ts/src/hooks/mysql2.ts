@@ -18,7 +18,7 @@ import { fits } from "../drift.ts";
 import type { Call } from "../engine.ts";
 import {
   bindCaller, current, currentMode, driverWork, effect, type Expired, HookError, markIncomplete, passThrough, poolCallback, quietly,
-  type SeededSql, seededSql, seededValues, serverDeadline, sessionAfter, waitForPool,
+  seededAddress, type SeededAddress, type SeededSql, seededSql, seededValues, serverDeadline, sessionAfter, waitForPool,
 } from "../mode.ts";
 import { decodeValue, encodeValue, inColumnOrder } from "./pg.ts";
 import { owner } from "./redis.ts";
@@ -299,14 +299,21 @@ function socketToNowhere(config: { prototype: object }): void {
   Object.defineProperty(config.prototype, "stream", { configurable: true, get: () => nowhere, set: () => {} });
 }
 
-/** Seeded replay: every config goes to the seeded MySQL socket as `root`
- * with no password and no TLS, whatever the app set, because in replay the
- * app's settings are a mask. mysql2 writes these fields in the config
- * constructor, so the prototype holds them and ignores the writes. */
+/** Seeded replay: every config goes to the bridge of the seeded MySQL
+ * (decision 338) as `root` with no password and no TLS, whatever the app
+ * set, because in replay the app's settings are a mask. mysql2 writes these
+ * fields in the config constructor, so the prototype holds them and ignores
+ * the writes. The bridge starts when the first config reads its address. */
 function useSeeded(config: { prototype: object }, target: SeededSql): void {
-  const fixed = { socketPath: target.sqlPath, user: "root", password: "", database: target.database, ssl: undefined };
-  for (const [name, value] of Object.entries(fixed)) {
-    Object.defineProperty(config.prototype, name, { configurable: true, get: () => value, set: () => {} });
+  let address: SeededAddress | undefined;
+  const at = (): SeededAddress => (address ??= seededAddress("mysql"));
+  const part = (key: string) => (): unknown => (at() as Record<string, unknown>)[key];
+  const fixed: Record<string, () => unknown> = {
+    socketPath: part("path"), host: part("host"), port: part("port"),
+    user: () => "root", password: () => "", database: () => target.database, ssl: () => undefined,
+  };
+  for (const [name, get] of Object.entries(fixed)) {
+    Object.defineProperty(config.prototype, name, { configurable: true, get, set: () => {} });
   }
 }
 

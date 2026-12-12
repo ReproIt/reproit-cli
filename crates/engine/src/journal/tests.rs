@@ -56,6 +56,7 @@ fn meta() -> Meta {
         pid: 7,
         started_at_ms: 1,
         memory_limit_bytes: Some(256 << 20),
+        os: Some(reproit_record::Os::Windows),
     }
 }
 
@@ -173,6 +174,8 @@ fn unfinished_operations_survive_and_become_crash_captures() {
     assert_eq!(captures[0].revision.as_str(), "abcdef0");
     assert_eq!(captures[0].runtime, "rust");
     assert_eq!(captures[0].sdk_version, "0");
+    // Regression (decision 339): the system that wrote the journal, not the reader's.
+    assert_eq!(captures[0].os, Some(reproit_record::Os::Windows));
     assert!(incomplete(&captures[0]).is_none());
     journal.mark_clean();
     assert!(
@@ -755,7 +758,12 @@ fn a_call_with_no_result_at_the_crash_is_pending() {
     );
     let waited = effects[2].waited_ms().unwrap();
     assert!((2_000..2_500).contains(&waited), "{waited}");
-    assert_eq!(captures[0].pending_wait_ms(), Some(waited));
+    // Replay waits from the start of the target to the last alive time,
+    // which holds the wait of the call (decision 348).
+    let span = captures[0].target.span.unwrap();
+    let to_crash_ms = (span.end_us - span.start_us) / 1000;
+    assert!(to_crash_ms >= waited, "{to_crash_ms} {waited}");
+    assert_eq!(captures[0].pending_wait_ms(), Some(to_crash_ms));
     assert!(incomplete(&captures[0]).is_none());
 }
 

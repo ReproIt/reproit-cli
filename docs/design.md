@@ -15,10 +15,71 @@ The loop:
 
 1. The SDK records each request with everything it got from outside the
    process. A failure is sealed and uploaded to the team's own storage.
-2. `reproit bugs` lists the failures. `reproit fix <id>` replays one with no
+2. `reproit bugs` lists the failures. `reproit <id>` replays one with no
    network, database, or secrets, and gives `still_fails` or `fixed`.
 3. `reproit keep <id>` saves the replay as a check in git.
    `reproit check` runs every kept check in CI.
+
+### Mission
+
+Make every software bug reproducible, and give proof for every fix and
+every reported issue (decision 361). Web servers are the first target, not
+the scope. The six commands stay the same as the target grows.
+
+### Why Repro It exists
+
+Long outages destroy trust, and they cost the economy heavily. Repro It,
+with agents, makes outages shorter and prevents them (decision 363). This
+is the direction. Only the replay of a captured failure and the kept check
+are built today.
+
+1. **Prevent.** Before a deploy, replay real traffic and real inputs
+   against every change. Code, config, feature flags, and content or data
+   files are all changes. Example: the CrowdStrike outage of 2024 came from
+   a content file that crashed its parser. A capsule of the new file would
+   have shown the crash before the release.
+2. **Reproduce.** During an incident, the first failing captures reproduce
+   at once with `reproit <id>`.
+3. **Prove.** Before the redeploy, a fix is proven against the real failing
+   inputs and the real successful inputs, so the fix does not cause a
+   second outage.
+4. **Incident mode (Cloud).** A sudden rise in one failure group starts an
+   automatic replay and an agent fix attempt. Then the on-call engineer is
+   paged with the capsule, the proposed fix, and the proof (see "Cloud and
+   business model").
+5. **Stated limit.** Some outages come from the interaction between
+   machines: DNS, network partitions, capacity, retry storms, and
+   cascading failures. They need distributed capture across services.
+   That is a later direction, and nothing in the product claims it now.
+
+### General model
+
+This is the design direction. Only the web server part is built (see
+"Scope").
+
+A capsule is code, plus the ordered stream of every input that the code
+received at its boundary, plus the expected outcome.
+
+- **Entry events.** An entry event can be of any kind: an HTTP request, a
+  queue message, a scheduled tick, argv and stdin, terminal keystrokes, GUI
+  and touch events (taps, clicks, keys, scrolls, resizes), and sensor
+  readings. Each event has its time.
+- **Outside answers.** Below the entry events, every outside answer is
+  recorded and served back, as today: network, database, files, clock, and
+  randomness.
+- **A web request** is a stream of one entry event. Today's captures read as
+  that stream, with no change to the captures (see "Record format").
+- **Failure and proof.** A capsule proves a failure or a fix with crashes,
+  errors, error logs, the expected value or status, and effects. For a user
+  interface it also uses the UI state, as the accessibility tree or the
+  view state. It never compares pixels.
+- **Files.** The capsule holds the input files that the program read,
+  masked. Replay puts them in a temporary folder inside the sandbox.
+- **Known hard parts:**
+  - A thread race gives `diverged`, as in Rust today.
+  - Rendering and GPU output are compared as state, not as pixels.
+  - Each platform needs its own hooks: a browser, a desktop toolkit, and
+    each mobile system.
 
 ## Scope
 
@@ -26,17 +87,24 @@ The loop:
 |---|---|---|
 | Rust | Axum and other `tower` servers | `sqlx` Postgres, `redis`, `reqwest` |
 | TypeScript (Node.js 22.18 and later) | Express 5, Fastify | `pg` (also under Prisma driver adapters, Drizzle, Knex), `redis`, `ioredis`, `undici` and `fetch`, `http`, `https` |
+| Python (3.10 and later) | FastAPI, Starlette, other ASGI apps on uvicorn | none yet: drivers come in phase 2 (see "Python SDK") |
 
 `compat.json` is the one list of supported libraries and their tested
 versions. The README table is made from it.
 
 The engine and the CLI are Rust. Replay runs on macOS, Linux, and Windows.
 
+Not built yet (see "General model", decision 361):
+
+- Browser frontends. Today a frontend only sends a request ID header.
+- Desktop apps.
+- Mobile apps.
+
 Out of scope:
 
-- Browser frontends. A frontend only sends a request ID header.
 - WebSockets and server-sent events. Their captures are `unsupported`.
 - Native addons and worker threads in Node.js.
+- The order of calls across threads in Python (see "Python SDK").
 - Thread races in Rust. A mismatch is reported as `diverged`.
 - Serverless functions (AWS Lambda, Vercel functions). They freeze or stop
   the process after the response, so uploads and the journal are not
@@ -52,15 +120,27 @@ happens on its own.
 
 | Command | Job |
 |---|---|
-| `reproit init` | Adds the SDK to the code, writes `reproit.toml`, makes the seal key, tests the sink, and runs the coverage check. Prints the secrets to set on the server. `--check` runs only the check and writes nothing. `--rotate-key` makes a new seal key. |
+| `reproit init` | Adds the SDK to the code, writes `reproit.toml` and a GitHub Actions job that runs `reproit check` (no secret), makes the seal key, tests the sink, and runs the coverage check. Prints the secrets to set on the server. `--check` runs only the check and writes nothing. `--rotate-key` makes a new seal key. |
 | `reproit bugs` | Lists failure groups, newest first, with counts and routes. `--captures` lists captures. `--label` selects failures or successes. |
-| `reproit fix <id>` | Pulls a capture, replays it, and prints the verdict with the differences from the closest successes. Run it again after each edit. |
+| `reproit <id>` | Pulls a capture, replays it, and prints the verdict with the differences from the closest successes. Run it again after each edit. |
 | `reproit keep <id>` | Replays, shrinks, masks, and scans a capture, prints the stored fields for review, and writes the check to `reproit/kept/`. |
 | `reproit check` | Runs the kept checks. Used in CI. |
 | `reproit remove` | Deletes a capture, a kept check (`--reason`), or every capture of one person (`--subject`). |
 
 `reproit mcp` serves the same actions to agents (see "Agent tools").
-`fix`, `keep`, and `check` take `--no-build` and `--json`.
+`<id>`, `keep`, and `check` take `--no-build` and `--json`.
+
+The replay command is the capture ID itself (decision 344). There is no
+`fix` command and no alias. A capture ID is `f-` or `s-`, then the capture
+time in milliseconds and more digits and hex characters. Every ID starts
+with one letter, a dash, and a digit, and no command name holds a dash, so
+an ID never equals a command name. A system capsule ID (`y-`, see "System
+capsules") has the same form, so it needs no seventh command. A first word that is a command name
+runs that command. Any other first word must be an ID, a unique ID prefix,
+or an error identity, else the CLI stops with exit code 2 and lists the
+commands, as for `reproit fxi`. A replay flag before a command name, as in
+`reproit --no-sandbox keep <id>`, stops with exit code 2 and names the flag.
+`--json` is a flag of every command.
 
 A reader that closes stdout early, as `reproit bugs | head` does, ends
 no command with an error (decision 324). The lines after that are dropped,
@@ -78,7 +158,7 @@ its reason:
 - `bugs` lists the other captures. It prints one line on stderr for each
   object that cannot be read, with the reason and the exact `reproit remove
   <id>` command, and exits with code 2. The JSON on stdout keeps its shape.
-- `fix <id>` and `keep <id>` of such an object fail with the same line.
+- `<id>` and `keep <id>` of such an object fail with the same line.
 - `check` runs the other checks. Each one that cannot be read gets its
   line and counts as a check that could not run (exit code 2).
 - `remove <id>` deletes the object by its ID without reading it as a
@@ -113,6 +193,7 @@ build cannot load the memory of an old build.
 | Engine | `reproit-engine` | Capture buffer, journal, redaction, sealing, sinks, matching, replay serving, timers, compare, seeding rules, minimize |
 | Rust SDK | `reproit` | Hooks and the `tower` layer |
 | TypeScript SDK | `@reproit/sdk` | Patches and middleware. Uses the engine through N-API |
+| Python SDK | `reproit-sdk` (import `reproit`) | Hooks, ASGI middleware, and the runner. Uses the engine through PyO3 |
 | CLI | `reproit-cli` (binary `reproit`) | The commands, app start, sandbox, seeded servers |
 
 The engine is the one implementation of every rule. The SDKs only hook calls
@@ -123,7 +204,7 @@ and give them to the engine.
 | Mode | Set by | On an SDK fault |
 |---|---|---|
 | `record` | Production default | Fail open: the app continues, the capture is dropped and counted |
-| `replay` | The CLI, for `fix`, `keep`, and `check` | Fail closed: replay stops with a clear result |
+| `replay` | The CLI, for `reproit <id>`, `keep`, and `check` | Fail closed: replay stops with a clear result |
 | `off` | `REPROIT_MODE=off` | The SDK does nothing |
 
 The SDK never changes app behavior in `record` mode. This includes return
@@ -281,7 +362,7 @@ app code can name `E: Executor<'e, Database = Postgres>` as in `sqlx`.
   error of the call (decision 240). In replay a connection has no live part.
 - In a seeded replay the Postgres statements of a transaction run live on
   one connection of the seeded server. The rollback of a drop waits for its
-  turn on the thread of the drop, for at most `TURN_WAIT`.
+  turn on the thread of the drop, until no other call moves for `TURN_WAIT`.
 - The catalog queries of a Postgres result (`types` and `origins`) run on
   the connection of the statement, also in a transaction, as the type
   queries of `sqlx` do.
@@ -361,6 +442,339 @@ Journal records (decision 232):
 - When the runtime does not allow external memory, the SDK sends each
   record in its own addon call.
 
+### Python SDK
+
+The Python SDK (decisions 364 to 373) is a thin layer over the engine, as
+the Node.js SDK is. The engine keeps every rule: the journal, redaction,
+sampling, sealing, the sink, the replay channel, and seeded replay. The
+Python part has the hooks, the ASGI middleware, and the shape of each
+library result in replay.
+
+**Package.** One distribution, `reproit-sdk`, with the import name
+`reproit`. `sdk-py/` holds the PyO3 crate `reproit-python` (the module
+`reproit._engine`) and the Python package in `sdk-py/python/reproit/`.
+maturin builds it, and uv runs every build and test. The crate uses the
+stable ABI (`abi3-py310`), so one wheel for each platform serves Python 3.10
+and later. The CLI comes from npm, as for a Rust app.
+
+**Start.** `python -m reproit.serve MODULE:APP [uvicorn options]` is the
+start command in production and in `[app] start`. It imports
+`reproit.register` before the app, loads the app, and adds the middleware
+when the app has none. In record and off mode uvicorn serves it with the
+given options. In replay mode nothing listens. An app that starts its own
+server imports `reproit.register` first and adds
+`reproit.asgi.Middleware`. The runner does not support uvicorn workers or
+reload, because each worker is its own process with its own journal.
+Gunicorn waits for phase 3. `reproit init` finds the one top-level
+`APP = FastAPI(...)` or `Starlette(...)` and writes the start command. The
+CLI runs in the environment of the app (`uv run reproit <id>`), so the
+`python` of the start command finds the SDK.
+
+**Register.** `import reproit.register` chooses the mode, opens the startup
+operation, and installs the hooks: the clock and timers, randomness, logs,
+the driver adapters, and the environment, which is last because the other
+hooks read it as they install. An engine that does not load gives a warning
+and capture off, or exit 78 under `[capture] required` (decision 267).
+Replay fails closed with exit 70. Importing `reproit` alone starts nothing.
+
+**ASGI hook.** `reproit.asgi.Middleware` turns each HTTP request into an
+`http` operation.
+
+- The route is the template of the Starlette route that takes the request,
+  found with `route.matches(scope)` before the app runs: `GET
+  /todos/{todo_id}`. A request that no route takes keeps its path.
+- The begin record comes before the body, so a kill while the body arrives
+  still finds the request (decision 327). The body is read up to 256 KiB,
+  then given to the app.
+- uvicorn's own `receive` and `send` are server work, not app calls.
+- The end of the lifespan startup ends the startup operation. A server that
+  runs no lifespan ends it at the first request. The lifespan shutdown
+  drains the uploads for at most 5 s.
+- An exception from the app is the error of the operation, at the
+  innermost frame of the app. A 5xx with no exception is `http_5xx`. A
+  dropped request is cancelled (decision 283).
+- `text/event-stream` responses and WebSockets pass through. Their captures
+  are `unsupported`, as in the other SDKs.
+
+**asyncio and completion order.** One event loop runs the app, and replay
+gives each awaited call its result in the recorded order.
+
+- Each effect has a position in its operation. In replay
+  `reproit.serve` runs the loop `ReplayLoop`, a `SelectorEventLoop`. A
+  replayed result waits in a heap by its position. The loop releases the
+  next one only when no other callback is ready. So a `gather` of three
+  timers or three queries completes in the order of the recording, also
+  when replay answers all of them at once.
+- The loop itself keeps the real clock: `asyncio.base_events.time` is
+  bound to the real `time.monotonic`. The app's clock is the hooked one.
+- **Not supported:** the order of threads. A sync handler that FastAPI runs
+  in its thread pool, `asyncio.to_thread`, and `run_in_executor` keep their
+  results, but replay does not order calls across threads. A mismatch is
+  `diverged`. `asyncio.wait_for` and other real-time timeouts are not
+  virtual. Trio and the anyio Trio backend are not supported.
+
+**Time and randomness.**
+
+- Clock: `time.time`, `time_ns`, `monotonic`, `monotonic_ns`,
+  `perf_counter`, `perf_counter_ns`, and `datetime.now`, `utcnow`, and
+  `date.today`. The types `datetime.datetime` and `datetime.date` stay the
+  same. The engine gives the C method entries of `now` and `utcnow` a
+  function that calls the Python hook (`sdk-py/src/clock.rs`), and
+  `date.today` reads the hooked `time.time`.
+- Timers: `asyncio.sleep` is a `timer` effect, released by its position in
+  replay. `time.sleep` is a timer too.
+- Randomness: `os.urandom`, which `uuid.uuid4` and `secrets` use, and the
+  functions of `random`. The hooked `random.Random` takes its bits from the
+  real generator in record mode, so `random.seed` still works. A
+  `random.Random` that the app makes is not hooked (see "Known limits").
+
+**Environment.** `os.environ` reads in an operation are `env` effects. A
+read from the standard library or uvicorn is runtime work and is not
+recorded.
+
+**Driver hook point.** Each library is one module in
+`sdk-py/python/reproit/drivers/`, found by its file, so a new adapter edits
+no shared file. A module defines `LIBRARIES` (the import names) and
+`install(module)`. The SDK runs `install` when the app first imports the
+library, or at once when it is loaded, as driver work, and loads no library
+that the app has not loaded (decision 357). A hook that does not install
+gives one warning and marks every capture `incomplete`. The adapter wraps
+each library call in `reproit.hook.effect` (async) or `effect_sync`:
+
+```python
+from reproit import hook
+
+LIBRARIES = ("asyncpg",)
+
+def install(asyncpg):
+    real = asyncpg.Connection.fetch
+
+    async def fetch(self, query, *args, timeout=None):
+        return await hook.effect(
+            lambda: {"kind": "database", "call": {"sql": query, "params": list(args)}},
+            lambda: _live(real(self, query, *args, timeout=timeout)),
+            _records_from,
+            error_of=_error_json,
+            error_from=_error_from,
+        )
+
+    asyncpg.Connection.fetch = fetch
+```
+
+`live` gives the pair (the recorded value, the value for the app).
+`from_recorded` and `error_from` make the library's own result and
+exception in replay. The hook does the rest: the pending ticket of a call
+that waits (decision 240), quiet driver work, the replay lookup, the
+completion order, `diverged`, and seeded replay through `reproit._seeded`.
+`hook.driver_work()` marks a pool's own work (decision 251). Seeded replay
+uses `hook.seeded_address(system)` for the bridge address.
+
+**Outbound HTTP (httpx).** `drivers/httpx.py` (decision 409) hooks
+`Client` and `AsyncClient`, and so the top-level functions too. It wraps
+the transport that the client picks for each request, so the client's own
+work (auth, redirects, cookies, event hooks) runs in both modes.
+
+- Each request that goes to the network is one `http` call: the method,
+  the URL, the headers, and the body, as the Node.js fetch hook records
+  it. A redirect is one call for each step.
+- The response is read in full when it arrives. The capture stores the
+  status, the headers, and the decoded body. The app gets a response that
+  holds the same bytes, also from `client.stream`. A body above its limit
+  marks the capture `incomplete`.
+- Replay sends nothing. The transport gives the recorded response, an
+  `httpx.Response` with the recorded headers (`content-encoding` too) and
+  the decoded body, which the client does not decode again. A recorded
+  error is the httpx exception of the same name (`ConnectError`,
+  `ReadTimeout`), and the client adds the request to it.
+- A request that was pending at the crash never answers. Its read timeout
+  ends it with `ReadTimeout`, on the real clock of the event loop, so a
+  fix that sets a timeout gives `fixed`.
+- The library's own work is driver work (decision 251): making a client
+  (the proxy and certificate settings), the cookie jar, and the timer of
+  `Response.elapsed`. So a fix that adds a request stops at that request,
+  and `keep --answer` can answer it.
+- In seeded replay an outbound call still comes from the recording.
+
+**PyMongo** (decisions 412 and 413, `drivers/pymongo.py`) supports
+PyMongo 4.18 and later, the sync and the async client. From 4.18 every
+command goes through `send_message` and `receive_message` of the
+connection classes, so the adapter hooks the wire.
+
+- One call is one OP_MSG request and its reply. The statement and the
+  value form are those of the Node.js `mongodb` adapter: `{"collection",
+  "db", "op"}`, the command document as the one parameter, and the reply as
+  `{"reply": ...}` without `$clusterTime` and `operationTime`. The command
+  leaves out the fields that the session, the topology, and the clock add
+  at the send (`lsid`, `txnNumber`, `$clusterTime`, `autocommit`,
+  `startTransaction`, `$readPreference`, the server API fields,
+  `readConcern.afterClusterTime`, and `maxTimeMS` under a client timeout).
+- The send waits for the reply, so a call is one effect with its result. A
+  write with no acknowledgement is one effect with no result.
+- Replay gives the recorded reply to the driver as its own reply message.
+  The driver then makes its cursors, result types, `OperationFailure`,
+  and `DuplicateKeyError`, and the session and transaction state move as
+  in production. A recorded connection error comes back as the PyMongo
+  error of the same class.
+- `ObjectId()` is one random draw of 12 bytes.
+- Driver work: the client, the topology, the pool and its connections,
+  the handshake, authentication, server sessions, the monitors, SRV
+  lookups, and `close`. The modules of PyMongo get the real `time`,
+  `random`, and `asyncio.sleep`, so a request ID, a retry jitter, or a wait
+  in server selection is not a call of the app.
+- In replay each connection is one end of a local socket pair, and the
+  topology is one direct server. A command of the driver's own work gets a
+  stand-in reply: a writable primary of a replica set for `hello`, and
+  `{"ok": 1}` for the others. An SRV name resolves to a stand-in host.
+- In seeded replay the client connects to the bridge of the seeded
+  MongoDB, with no TLS, no credentials, and a direct connection, whatever
+  the app's URL says. The seed part is the one of the Node.js adapter
+  (decision 228).
+
+**Outbound HTTP.** httpx is the first client, in phase 2, as a driver
+adapter. Until then an outbound call is not recorded, and a capture that
+needs one diverges in replay.
+
+**Masking.** The engine masks each capture with the default rules and
+`[redact]`, as for every SDK. The `logging` hook masks each record before a
+handler formats it: the message with its arguments, and the exception text
+(decision 257). An error-level record from the app's own code in an
+operation is a failure (`error_log`). `[capture] error_logs = false` turns
+this off.
+
+**Journal and crash capture.** The engine writes the journal, so a kill
+(`SIGKILL`, the OOM killer) leaves every unfinished operation, and the next
+start makes its crash capture. An exception that ends the process goes
+through `sys.excepthook` or `threading.excepthook`, which write its error
+identity as a fatal record of its operation before the exit. A thread
+belongs to the operation that started it, because its hook runs outside
+the context of its work. The Python SDK has no signal handler of its own,
+so a fatal signal (`SIGSEGV`) is a kill for the journal. A crash in the
+startup operation gives no capture, as in the other SDKs: the journal has
+no finished startup to replay. A clean exit deletes a journal with nothing
+unfinished.
+
+**Fail open.** Every engine call in record mode goes through one guard: a
+fault or a panic of the engine (`REPROIT_FAULT=begin`, `effect`, `end`,
+`sink`) never changes a response, and the call goes on live.
+
+**Replay channel.** The CLI starts `[app] start` with `REPROIT_MODE=replay`
+and the socket of the one replay channel (decision 355). `reproit.serve`
+runs the lifespan startup, connects the control channel, and runs each
+operation that the CLI sends as its own task, in a copy of the startup
+context. The middleware reports the outcome. A fault of the runner ends the
+process with code 70.
+
+**Seeded replay.** `reproit._seeded` reads the held and served statements
+(decision 253) and runs a seeded call live, against the seeded server of
+the CLI, through the same `hook.effect`. The phase 2 drivers use it.
+Each wait for a seeded turn, and the wait for the next operation, runs on
+its own thread, as in the Node.js SDK. The default executor of asyncio has
+at most 32 threads, so more overlapping operations than that stalled.
+
+**redis-py** (`drivers/redis.py`, decisions 406 to 408) hooks the sync and
+the asyncio client of redis-py 5.0 and later. It records each reply that
+the client reads, as `Call::Cache`, the same call and masks as the Node.js
+adapter. In strict replay the real client runs on the recorded replies, so
+the library builds its own types, its pipeline results, and its own error
+classes. A `MULTI` and `EXEC` transaction records each command, as the
+Node.js adapter does. A hash keeps the field order of the reply in `$keys`.
+In seeded replay each pool connects to the seeded Redis through its bridge,
+with database 0 and no credentials. Pub/sub, `MONITOR`, the cluster client,
+Sentinel, and client-side caching are not recorded: a capture that reads
+there is `incomplete`.
+
+**asyncpg** (decisions 400 and 401, `drivers/asyncpg.py`) has the behavior
+of `pg` in the Node.js SDK.
+
+- It hooks `fetch`, `fetchrow`, `fetchval`, `fetchmany`, `execute`, and
+  `executemany` of `Connection`. A pool, its connection proxy, and a
+  transaction call them. Each call is `Call::Database` with the SQL and the
+  parameters. `fetchval` records the row that it reads.
+- A result holds the rows by column name, `fields` (the name and type OID
+  of each column), `origins`, and `server_version_num`. `execute` holds its
+  status string. A value that JSON has no type for is text in the form
+  that Postgres reads: `Decimal`, `UUID`, a date, a time, an address, and an
+  interval as its seconds. `fields` keeps the Python type of such a column,
+  and bytes are `{"$bytes": base64}`. So replay gives `Record` objects with
+  the same types, in the column order. A value of another type (`Point`, a
+  range, a composite) marks the capture `incomplete`, and the app keeps
+  its result.
+- An error of the server keeps its SQLSTATE and its fields, and replay
+  raises the asyncpg class of that SQLSTATE (`UniqueViolationError`).
+- `prepare` gives a statement of the adapter (`drivers/asyncpg_prepared.py`,
+  decision 432). Each run of it in an operation records two effects: the
+  description, `DESCRIBE <sql>` with the name and type of each column and
+  parameter, and the run, with its status string. In strict replay
+  `prepare` replays the description of the first run, so the app reads
+  the columns before the run, as SQLAlchemy does. A `prepare` that the
+  server refuses records its description as the error.
+- `origins` come from the generic plan of the statement, because asyncpg
+  does not give the table OID of a column (decision 401).
+- Driver work: connecting, the `init` of a pool's new connection, a pool's
+  reset on release, and a type codec.
+- In strict replay a connection has no server. The startup and the
+  driver's own simple queries get an answer in the process. A type codec
+  does nothing, because the recorded values are already decoded.
+- In seeded replay every connection goes to the Postgres bridge of the
+  channel as `reproit` with no TLS, whatever the app's URL says, and a
+  masked parameter goes as its stand-in (decision 325).
+- `prepare`, cursors, and the `copy_*` calls are not recorded. They mark
+  the capture `incomplete`.
+**psycopg and SQLAlchemy.** `drivers/psycopg.py` hooks psycopg 3, sync and
+async: `execute`, `executemany` (one effect for each parameter set),
+`commit`, `rollback` (recorded only in a transaction), and `connect`
+(driver work). A call is the SQL in the `$1` form and the parameters as
+JSON. A result has the fields of the Node.js `pg` adapter: `command`
+(the tag without counts), `rowCount`, `rows` by column name, `fields` with
+the type OID, `origins` from the catalog, and `server_version_num`. A cell
+is the JSON that the Rust and Node.js adapters store: a boolean or number
+for those types, parsed JSON, a JSON array, `$bytes` for `bytea`, and the
+server's text for the others. So the masking rules see each field and
+each element, and seeded replay inserts each value in its column.
+
+- **Plain replay (decision 403).** The adapter starts a Postgres wire
+  server in the app (`drivers/psycopg_wire.py`), on a Unix socket in the
+  replay folder (loopback on Windows), and each connection connects to it.
+  For a call, the adapter gives the connection its recorded answers and
+  then runs psycopg's own call. So psycopg's loaders, row factories,
+  cursors, errors, and transaction status make the app's values. A masked
+  value in a typed column is sent as `text`. The server answers the
+  driver's own statements: `BEGIN`, `COMMIT`, `SAVEPOINT`, `SET`, and the
+  first-connect queries of SQLAlchemy.
+- **Seeded replay.** A connection connects to the bridge of the seeded
+  server as `reproit`. A masked parameter gets its stand-in. An answered
+  read becomes a `SELECT` of the recorded rows with their types.
+- **SQLAlchemy (decision 404).** `drivers/sqlalchemy.py` makes
+  `Pool.connect` and statement compilation driver work, so a capture holds
+  only the app's statements. SQLAlchemy over asyncpg uses the asyncpg
+  adapter, which records its prepared statements (decision 432).
+- **Limits.** The server reports version 17.0. `stream`, `copy`, server
+  cursors, and the app's own pipelines mark a capture `incomplete`. The
+  `DETAIL` of an error is not recorded, because it can hold row values.
+  The key order of a `json` value is the order of the capture, not of the
+  server.
+
+**Size.** `scripts/size.mjs` counts the Python SDK as the Rust crate in
+`sdk-py/src` and the Python package without `drivers/`, against the SDK
+budget of 4,000 lines. Each file in `drivers/` is an adapter, with 1,000
+lines.
+
+**Flask and Django** come later. They are WSGI and run each request in a
+thread. Replay cannot order calls across threads, so their captures replay
+only the calls of one request in order. Overlapping requests that share
+state can diverge. The design states this limit before their adapters.
+
+**Platform wheels.** One abi3 wheel for each of Linux x86_64 and arm64
+(manylinux2014), macOS arm64, and Windows x86_64.
+`sdk-py/scripts/wheels.sh` builds them with maturin (decision 414). zig
+links both Linux wheels against glibc 2.17 on one arm64 host. A wheel has
+the build version of the npm packages and the crates in the form of
+PEP 440: `0.1.0-dev.N` becomes `0.1.0.devN`. `examples/registry/pypi.sh`
+runs a local registry (pypiserver), and `registry.sh publish` with a third
+URL puts the wheels there in the same run as the npm packages and the
+crates. An app installs the SDK with `uv pip install --index-url
+URL/simple/ reproit-sdk==0.1.0.devN`.
+
 ### Driver adapters
 
 A new database or queue is a small adapter, not a change across the engine.
@@ -399,7 +813,7 @@ A new database or queue is a small adapter, not a change across the engine.
   constructor, so in replay each connection gets a socket that goes
   nowhere, and each protocol command (handshake, ping, reset, quit) ends at
   once. In seeded replay of MySQL every connection config goes to the
-  seeded socket as `root` with no password and no TLS. Its seed part is
+  MySQL bridge of the channel as `root` with no password and no TLS. Its seed part is
   the MySQL seed part (decision 227).
 - The `sqlx` adapters run a statement on a pool or on one connection. The
   facade (`hooks/sqlx.rs`) gives each adapter a `Target`: a pool, a
@@ -409,7 +823,7 @@ A new database or queue is a small adapter, not a change across the engine.
 - `sqlx` MySQL (decision 215, `hooks/sqlx_mysql.rs` in the Rust SDK): each
   call is `Call::Database` with system `mysql` and the SQL with its `?`
   placeholders, and `CONNECT` for a pool. In seeded replay of MySQL the
-  pool connects to the seeded socket as `root`, whatever the app's URL
+  pool connects to the MySQL bridge of the channel as `root`, whatever the app's URL
   says. Its seed part is the MySQL seed part (decision 227). `init` bans the MySQL pool types when the manifest turns on
   the `mysql` feature of `sqlx`, or when the source names `MySqlPool`.
 - `mongodb` (decision 214) replaces the driver's `executeOperation`, which
@@ -452,7 +866,7 @@ An operation is one unit of work with its own capture.
 Capture
   format: u32                   // capture format version, starts at 1
   id, label: Failure | Success
-  revision, runtime, sdk_version, request_id, captured_at_ms
+  revision, runtime, os, sdk_version, request_id, captured_at_ms
   startup: Operation
   prefix: [Operation]           // earlier operations in this process
   target: Operation             // the operation under test
@@ -463,6 +877,7 @@ Capture
   mask_key: Option<digest>      // which redaction key made the masks
   subjects: [mask]              // for remove --subject
   ported: Option<Port>          // flags of a ported check, old values masked
+  proof: Option<KeptProof>      // reproduced and fixed: the systems of a kept fix
 
 Operation
   id, kind, name, parent: Option<OperationId>, span
@@ -491,6 +906,15 @@ the user to upgrade the CLI, also when it has fields that the reader does
 not know. A capture with no `format`, or with a value that is not a whole
 number from 1 up, is invalid. A format change that old readers cannot read
 gets the next number (decision 223).
+
+The general model (see "Product") reads a capture as a stream of entry
+events. Format 2 has one entry event, `target.input`, so a format 2 capture
+is a stream of one event. A capture with more than one entry event needs a
+new field, and that is a change that old readers cannot read, so it gets
+format 3. A format 3 build must read a format 2 capture as a stream of one
+event, with no step by the user. This is the one exception to "a build reads
+no other format", and the change that adds format 3 also adds a test of it
+(decision 361).
 
 ## Capture
 
@@ -581,7 +1005,9 @@ code.
   - Header values get masks, but protocol headers (`content-type`, `accept`,
     `cache-control`, `user-agent`, `access-control-*`, `sec-*`, `if-*`, and
     others in `PROTOCOL_HEADERS`) stay, because replay needs them. A
-    credential header keeps its own rule.
+    credential header keeps its own rule. A `location` header gets the
+    masks of a URL, part by part, so a client that follows a redirect in
+    replay asks for the URL of the next recorded call (decision 410).
   - A cache key and a hash field stay, so seeded replay writes the keys
     that the app reads. Column metadata (`origins`, `fields`, `types`) and
     the key order of a MongoDB document (`$keys`) stay. Binary data stays,
@@ -857,7 +1283,7 @@ not through Repro It. The SDKs mask them too (decision 257, trial 21).
   newest first. A reader of sealed data tries each one. When neither has a
   key, the error names both places.
 - The app never needs `REPROIT_PRIVATE_KEY`: it only seals. The key opens
-  every capture, so only the people who run `reproit fix` and CI hold it.
+  every capture, so only the people who run `reproit <id>` and CI hold it.
   When it is set and not empty in `record` mode, the engine logs one
   warning at start, in both SDKs, and the app keeps recording (decision
   231).
@@ -908,6 +1334,15 @@ them:
 - It refuses to write unmasked emails, tokens, keys, card numbers, or values
   under secret names.
 - It prints every stored field whole, escaped, for review.
+- It stores the proof of a fix: the system where the failure reproduced
+  and the system where the fix passed (see "Proof of a fix").
+
+`init` writes `.github/workflows/reproit-check.yml` when the project has no
+such file (decision 433). The job installs the app as its lockfile says, gets
+the CLI (a Node.js app from its lockfile, a Python or Rust app from npm at
+the version of the CLI that wrote the job), and runs `reproit check`. A kept
+check is masked plain JSON, so the job reads no sink, no key, and no secret.
+Seeded replay uses the Docker of the Ubuntu runner.
 
 ### Deletion
 
@@ -969,7 +1404,11 @@ systemd or Docker.
   secret words, in any case, and is parsed only on a hit or with personal
   data. Personal data that is all known secrets, outside SQL text, is
   replaced in the bytes with no parse (decision 246). Only environment and
-  crypto records are always parsed (decision 209).
+  crypto records are always parsed (decision 209). A record skips the parse
+  only when the parse can mask nothing more than the known secrets. The
+  parse redacts the call of a pending or settled record as an effect, so the
+  substitution does too: a rule column in SQL text parses the record, and an
+  environment secret is replaced (decision 347).
 - An HTTP operation begins when the head of its request arrives, before the
   SDK reads the body. Each SDK journals the begin record with the headers,
   then a record with the body when it has the body. The body record has no
@@ -1182,6 +1621,205 @@ platform gives an identity.
 - Layout: `captures/<id>`, `subjects/<subject>/<id>`, and `check/` for the
   `init` test object.
 
+## System capsules
+
+This is a design (decisions 380 to 386). Only the summary ring is written,
+and it is not merged (see "Summary ring"). A system capsule is the first
+step toward distributed capture across services (decision 363, "Why Repro
+It exists"). It does not capture DNS, network partitions, or the network
+between services. It shows their effects on the services that it
+captures, and nothing in the product claims more.
+
+Heuristic, version 1: when a service makes a failure capture, the related
+services also collect the past `window_s` seconds, and the CLI bundles them
+into one system capsule.
+
+### Trigger
+
+- The failing service writes one trigger object to the team's sink after
+  it queues the failure capture. The trigger holds:
+  - the trace ID of the failing operation (W3C `traceparent`),
+  - the failure group (the digest of the error identity key),
+  - the window: its end is the end of the failing operation, its length is
+    `window_s`,
+  - the services in the trace that this service knows,
+  - the capture ID of the failure, and the service name and revision.
+- The trigger is not sealed, because each related service must read it, and
+  an app has no private key. So it holds only IDs, digests, times, and
+  service names. It holds no message, route, or value from a request.
+- **Dedupe.** At most one system capsule per failure group per 10 minutes.
+  The key is `system/triggers/<group>/<start of the 10-minute period>`. The
+  service writes it only when no object has the key (S3 `If-None-Match: *`,
+  GCS `ifGenerationMatch=0`, Azure `If-None-Match: *`, `create_new` for
+  `dir`). The first writer wins, and the others write nothing. It also reads
+  the key of the period before. When that trigger is less than 10 minutes
+  old, it writes nothing. The system ID is the time of the trigger, as
+  `y-<ms>-<hex>`.
+- Hosted Cloud can push triggers later, in place of the poll.
+
+### Related services
+
+A service is named by `[system] service` in `reproit.toml`. The default is
+the package name (`package.json` `name`, or the crate name).
+
+1. **The trace tree.** Each SDK reads the W3C `traceparent` header of each
+   inbound request and keeps the trace ID and the parent span ID in the
+   operation. Today no SDK reads it: the Rust and Node.js SDKs read only
+   `x-request-id`. Version 1 only reads the header. It never adds one to an
+   outbound call, because the headers of a call are part of its recorded
+   shape.
+2. **The service map.** Each service learns the edges of the traces that it
+   sees: the caller service from the inbound `traceparent`, and the called
+   host of each outbound call that carries one. It keeps at most 256 edges,
+   and writes them to `system/map/<service>` at most once an hour.
+3. **The list.** `[system] services` in `reproit.toml` names more services.
+
+The trigger names the services of 1. A service also collects when 2 or 3
+links it to a service of the trigger.
+
+### Window
+
+- `[system] window_s`, default 120, from 10 to 900. The journal limits it:
+  the operations in the window are only those that the journal still holds
+  (about 4 minutes at the default size and 100 operations per second). The
+  part of the window that the journal does not hold has summaries only, and
+  the manifest says so.
+- The summary ring (below) holds 15 minutes, so the shape of an influx
+  stays when the journal rolls over.
+
+### Summary ring
+
+The engine keeps one summary for each second of the last 15 minutes
+(decision 381). Both SDKs and the later Python SDK feed the same engine
+code.
+
+- **Each second holds:**
+  - the requests and failures (a 5xx or a failure) and the largest latency
+    of each route, for at most 16 routes in a second. More go to `other`.
+    The ring keeps at most 1,024 route names, cut at 128 bytes. A new name
+    after that goes to `other`.
+  - a latency histogram of 104 buckets: exact below 4 us, then 4 buckets
+    for each power of two, up to about 67 s. A percentile is the top of its
+    bucket, at most 25% above the true value. Seconds merge by sum.
+  - the summed latency. Over one second it is the mean number of requests
+    in flight (Little's law). This is the queue depth of the service.
+  - the peak pool use (in use, size, waiting), when a driver hook knows it.
+  - the CPU time of the process in the second, and its resident memory.
+- **Feed API** (`reproit_engine::summary::Summaries`, from
+  `Recorder::summaries()`):
+  - `request(route, failed, latency_us)`: each SDK calls it at the end of
+    each inbound request, sampled or not. The route is the operation name.
+  - `pool(Pool { in_use, max, waiting })`: a driver hook calls it when it
+    sees its pool.
+  - `sample()`: the disk thread calls it once a second. It reads the CPU
+    time and the resident memory of the process (`getrusage` and
+    `/proc/self/statm` on Linux, `proc_pidinfo` on macOS,
+    `GetProcessTimes` and `GetProcessMemoryInfo` on Windows).
+  - `seconds()`: the seconds of the last 15 minutes, oldest first, for the
+    flush and for tests.
+  - The Node.js SDK reaches `request` and `pool` through two N-API
+    functions. The Python SDK reaches them through PyO3 in the same way.
+- **Memory bound:** 0.85 MiB per process: 900 slots of 784 bytes with full
+  route lists (705,600 bytes), and 1,024 names of 128 bytes with their table
+  entries (182,272 bytes). A test fills every slot and every name and
+  checks it.
+- **No persistence.** The ring stays in memory, and a crash loses it
+  (decision 382). The services that collect for a trigger are alive. Only
+  the ring of a service that crashed is lost, and its crash capture still
+  comes from the journal.
+- **Overhead:** one mutex and one hash lookup in the engine per request.
+  The Node.js SDK adds one N-API call per request. It must stay inside the
+  Node.js CPU gate.
+
+### Collection
+
+- Each process polls `system/triggers/` every 10 s with one LIST call that
+  starts after the last key it saw. A process reads a trigger when the
+  trigger names its service, or when its map or `[system] services` links
+  it to a service of the trigger.
+- On a trigger, the process seals and uploads one part, in this order:
+  1. every operation in the journal that holds the trace ID,
+  2. a sample of the other operations in the window, evenly spread in
+     time,
+  3. all summaries of the ring,
+  4. its service name, revision, SDK version, and the SHA-256 of its
+     `reproit.toml` text (the config hash).
+- **Size.** A part is at most 16 MiB. Linked operations go first. When
+  they fill the part, the sample is left out and the manifest says so.
+- **Never more load on a failing system.** The flush runs on its own
+  thread at the lowest OS priority. It uses at most 50 ms of CPU in each
+  second and uploads at most 1 MiB per second. It waits while memory
+  pressure is on, while the upload queue holds failure captures, or while
+  the sink fails. A part that is not done 10 minutes after its trigger is
+  dropped and counted.
+- The part goes to `system/<system id>/<service>/<pid>`, sealed to
+  `[sink] public_key`, as every capture.
+
+### Bundle
+
+- `reproit <system id>` builds the manifest from the trigger and the parts.
+  The manifest holds the services, their revisions and config hashes, the
+  window, the trace tree, and one timeline for each process.
+- **Clock skew.** Each part gives its times on its own wall clock. A trace
+  edge gives a limit: a child cannot start before its parent call starts,
+  and it cannot end after the parent call ends. The CLI takes, for each
+  process, the offset in the middle of the interval that all its edges
+  allow, and records half of that interval as the error bound. A process
+  with no edge keeps its own clock, and the manifest says that its bound is
+  unknown. Edges that allow no offset are named in the output.
+- **Format.** A system capsule has its own `format`, from 1, with the read
+  rule of a capture (decision 223). Each operation in it keeps the capture
+  format (format 2 today). The general model reads it as one stream of
+  entry events for each process (decision 361).
+
+### The `reproit <system id>` command
+
+There is no seventh command (decision 385). A system ID is `y-`, then
+digits and hex characters, so it has the ID form of "Commands" and never
+equals a command name.
+
+- `reproit <system id>` prints the cross-service timeline and the causal
+  chain of the trace tree.
+- It walks back from the failure along the chain. It compares each link
+  (one service and route) with its baseline: the same route in the seconds
+  of the ring before the window. It names the first link in time that left
+  normal behavior: its p99 latency, its failure rate, or its pool waits.
+- Each operation in the bundle has a capture ID and replays with
+  `reproit <id>`. The output prints that command for each link.
+- `reproit bugs --systems` lists system capsules. `reproit remove <system
+  id>` deletes the trigger, the parts, and their subject index entries.
+  `keep` takes only a capture ID. `reproit mcp` serves the same actions.
+
+### Privacy
+
+Every part has the masking and sealing of every capture (see "Privacy").
+The route names in the summaries are masked as request paths. The trigger
+holds only the fields above. Each part indexes its subjects, so `remove
+--subject` deletes it.
+
+### Open questions
+
+These are not decisions.
+
+1. Should an SDK add `traceparent` to outbound calls when the app has no
+   tracing? It would change the recorded shape of each call.
+2. Should the trigger dedupe across two periods with one rule that has no
+   race between two writers at the period border?
+3. Must each replica poll, or can one process per host or per service hold
+   a lease? Each LIST costs, and 10 s is 8,640 calls per process per day.
+4. What is "normal behavior" for a link: which latency and failure rate
+   thresholds, and how many seconds of baseline?
+5. Should the ring keep per-route latency histograms? Today it keeps only
+   the largest latency per route and one histogram for the process.
+6. Express names a route only at the end of a request, so an unsampled
+   Express request may carry its raw path. Should the ring turn digit
+   segments into `*`, as the success path does?
+7. Should a crashed process keep its ring, through a sealed record in the
+   journal or a small file of its own?
+8. Should queue depth also count a message broker queue, for job workers?
+9. Who writes the service map in hosted Cloud, and how long is it kept?
+10. Can the core size limit hold the ring (decision 386)?
+
 ## Storage and retention
 
 - Raw captures stay in the sink, or in `.reproit/captures/` (ignored by git)
@@ -1233,6 +1871,7 @@ Other keys:
 | `[compare]` | `ignore` |
 | `[check]` | `block` |
 | `[seeded]` | `migrate`, `postgres`, `redis`, `mongodb` |
+| `[system]` | `service`, `services`, `window_s` (design only, see "System capsules") |
 
 For Node.js, `init` reads the start command from `package.json`
 (`scripts.start`, then `main`). It never guesses a path.
@@ -1248,7 +1887,7 @@ Environment variables:
 | `REPROIT_MODE` | Server | `off` turns the SDK off, also with `[capture] required` |
 | `REPROIT_JOURNAL_DIR` | Server | Journal and spool directory |
 | `REPROIT_CONFIG` | Any | Path of `reproit.toml` |
-| `REPROIT_DEBUGGER` | Developer | Debugger command for `fix --debugger` |
+| `REPROIT_DEBUGGER` | Developer | Debugger command for `reproit <id> --debugger` |
 | `REPROIT_SEEDED_POSTGRES_BIN`, `REPROIT_SEEDED_REDIS_SERVER`, `REPROIT_SEEDED_MONGODB_BIN` | Developer, CI | Seeded servers without Docker |
 | `REPROIT_MEMORY_CGROUP` | Tests only | A cgroup directory to watch. Production finds its own cgroup |
 | `REPROIT_REPLAY_MEMORY_LIMIT` | Replay, set by the CLI | The recorded memory limit of a crash capture, in bytes |
@@ -1304,7 +1943,7 @@ Environment variables:
 ### Answers
 
 A fix can make a call that the capture never recorded, such as a new
-payment call. `fix` and `keep` take `--answer <call_key> <file>` to give its
+payment call. `reproit <id>` and `keep` take `--answer <call_key> <file>` to give its
 result.
 
 - The file is `{"ok": ...}` or `{"error": ...}`. HTTP needs a status from
@@ -1314,10 +1953,11 @@ result.
   documents that it returns, each with its `_id` (decision 268). Values are
   in the form that the capture shows, and a masked value stays masked.
   Each field of a document keeps the BSON type class that the capture
-  recorded for it in that collection, else `fix` refuses the answer
+  recorded for it in that collection, else `reproit <id>` refuses the answer
   (decision 311).
-- When seeded replay stops at a read that found rows or documents, `fix`
-  and `keep` write them to `.reproit/answers/<capture>/<call key>.json`. The
+- When seeded replay stops at a read that found rows or documents, `reproit <id>`
+  and `keep` write them to `.reproit/answers/<capture>/sha256-<hex>.json`, the
+  call key with a dash, because NTFS reads a colon as a data stream. The
   stop prints the command with that file and says what it assumes: the
   rows that the capture saw and that match the read. Production may have
   had more (decision 293). An SQL read that found no row gets a file with
@@ -1355,7 +1995,8 @@ result.
   none, the read diverges and takes an answer. When the recorded reads of
   the name give different values, the read diverges and takes no answer:
   an answer for a name that any operation recorded is refused (decision
-  272).
+  272). On another system, the same rule also finds the name of the same
+  fact on the recorded system (see "Any system").
 - Every verdict lists the answered calls.
 - An answer never hides the recorded failure. A `fixed` with answers needs
   the proof of "Proof of a fix" too (decision 259).
@@ -1363,7 +2004,23 @@ result.
 ### Transport
 
 - The socket is AF_UNIX on all three systems (Windows 10 1803 and later).
+  It is the one channel of the app (decision 338).
 - Frames are a 4-byte big-endian length, then canonical JSON, at most 1 MiB.
+- A seeded stream starts with `hello {token, channel: "seeded", store, sdk,
+  version}`, where `store` is `postgres`, `mysql`, `redis`, or `mongodb`.
+  Then the connection carries the bytes of the store's own protocol in
+  both directions, and the CLI forwards them to the seeded server of that
+  store. The CLI writes nothing first. A wrong token, or a store that does
+  not run, closes the connection, and the run reports the fault (decision
+  183).
+- A driver cannot write the hello, so the engine runs one bridge for each
+  store in the app process. The driver connects to the bridge as to its
+  server: a Unix socket in the replay directory on Linux and macOS (a
+  folder with `.s.PGSQL.5432` for Postgres), or a loopback port inside the
+  AppContainer on Windows. The bridge opens one channel connection for
+  each driver connection, writes the hello, and copies the bytes. Both
+  SDKs use the one engine bridge, the Node.js SDK through the addon. A
+  bridge serves at most 64 connections at once.
 
 | Direction | Messages |
 |---|---|
@@ -1395,18 +2052,65 @@ call from reaching a real system.
 
 1. **No real secrets.** Every secret environment value is its recorded
    mask. A plain value is its recorded value.
-2. **No network.** The CLI starts the app in a sandbox that allows only the
-   replay socket:
+2. **One channel.** The CLI starts the app in a sandbox. The app reaches
+   the outside only through the replay channel of the CLI: one AF_UNIX
+   socket in the replay directory (decision 338). The effects, the control
+   messages, and in seeded replay each connection of a driver to a seeded
+   store go through it. The three sandboxes differ only in how they enforce
+   this rule:
 
 | Host | Sandbox |
 |---|---|
 | Linux | A seccomp filter: Unix sockets only, no `io_uring` |
-| macOS | A helper applies a `sandbox_init` profile, then starts the app |
-| Windows | AppContainer with no network capability |
+| macOS | A helper applies a `sandbox_init` profile: Unix sockets in the replay directory only |
+| Windows | AppContainer with no network capability: the files of the replay directory, and loopback only inside the container |
+
+   The replay directory holds only the channel and the bridges that the
+   app itself opens (see "Transport").
 
 None needs privileges. If the sandbox cannot start, the command fails.
 `--no-sandbox` is for local debugging, and the result is labeled
 `unsandboxed`. CI always uses the sandbox.
+
+### Any system
+
+A capture replays on Linux, macOS, and Windows, whatever system recorded
+it (decision 339).
+
+- **The recorded system:** the capture stores `os` (`linux`, `macos`, or
+  `windows`), the system of the server that recorded it. A capture with no
+  `os` is from an unknown system.
+- **One path form:** each path that a capture holds (a stack frame, the
+  app frame of a crash, a module) uses `/`. A path in the project is
+  relative to the project root. Replay compares paths in this form.
+- **One line-ending rule:** replay compares text with `\r\n` and `\n`
+  as the same line end. The capture keeps the bytes that the app gave.
+- **One name for each env fact:** some variables hold one fact under
+  another name on Unix and on Windows: `USER` and `USERNAME`, `HOME` and
+  `USERPROFILE`, and `TMPDIR` and `TEMP` or `TMP`. When Windows replays a
+  Unix capture, or Unix replays a Windows capture, an env read that the
+  capture has no recording of takes the value of the other name, masked or
+  not as recorded. The name itself goes first, and `TEMP` before `TMP`. A
+  name that is not in this list diverges as before (decision 351).
+- **One set of crash kinds:** the end of a process on each system maps to
+  the portable kinds of decision 70: a Unix signal name, out of memory, or
+  an exit code. A Linux out-of-memory kill, the macOS memory limit, and
+  the Windows status `0xC0000017` are all `out_of_memory`, so a capture of
+  one replays as the other.
+- **A bug of the recorded system:** replay on another system that ends
+  without the recorded failure never gives `fixed`. It gives
+  `unsupported`, with the reason "the failure did not reproduce on
+  <system>. It was recorded on <os>: replay it there". A replay on this
+  system that gives `still_fails` writes
+  `.reproit/reproduced/<system>/<id>`. After that, the system reproduced
+  the bug, and a fix on it is proven as usual.
+- **A kept fix:** `.reproit/` is not in git, so the marker stays on one
+  machine. A kept check of a fix holds its own proof instead: `proof`,
+  with `reproduced`, the system where `keep` saw the recorded failure,
+  and `fixed`, the system where the fix passed. `check` of an unedited
+  kept check with a proof gives the real verdict on any system, and the
+  detail names both systems (decision 343). A kept check with no proof
+  keeps the rule above. The marker stays for `reproit <id>` before a `keep`.
 
 ### Crashes
 
@@ -1429,10 +2133,13 @@ None needs privileges. If the sandbox cannot start, the command fails.
 - A crash target that runs past the operation timeout names why: the
   recorded limit that replay applied, which the app did not reach, or that
   no limit was recorded.
-- A call with a `missing` end (decision 240) never answers. The CLI waits
-  the longest `waited_ms` of the target plus 1 s from the start of the
-  target. An app that still waits then reached the crash, so it gives
-  `still_fails`. `fix` then names the next step: a fix bounds the wait (a
+- A call with a `missing` end (decision 240) never answers. The time to
+  the crash is the recorded time from the start of the target to the crash
+  or the cancel (its span), and at least the longest `waited_ms`, because a
+  call can start long after the target (decision 348). The CLI waits that
+  time plus 1 s from the start of the target, and seeded replay holds the
+  call as long. An app that still waits then reached the crash, so it gives
+  `still_fails`. `reproit <id>` then names the next step: a fix bounds the wait (a
   timeout on the call or on the database server), and its `hint` is
   `reproit keep <id> --expect <status>` with the flags of the run
   (decisions 282 and 303). An app that answers in
@@ -1515,7 +2222,7 @@ None needs privileges. If the sandbox cannot start, the command fails.
   A call with no end can have started after the cut, so it does not mark
   the cut. Past the cut, no call of the operation gets an answer, also a
   timer or a clock read. In a crash target that is the crash
-  point, `AtCrash`, and `fix` names the next step as for a call with no end
+  point, `AtCrash`, and `reproit <id>` names the next step as for a call with no end
   (decision 282). In any other operation the end is `PastCut`, and the
   verdict is `incomplete`. A replay that ends before the cut has the usual
   verdict, so a fix that bounds a retry loop can be proven.
@@ -1546,15 +2253,15 @@ else as `fixed`. Only then does the recorded failure give `still_fails`
   another response gives `changed`. A `fixed` needs a proof, as a failure
   does. A status that is the recorded outcome (a 201 with an error log
   that the team states is correct) gives `same`, and `keep` stores it.
-- `fix` names the next step when a replay gives `still_fails` with a new
+- `reproit <id>` names the next step when a replay gives `still_fails` with a new
   status and the same error log: "the status is now 503 and the error log
   stayed. If both are now correct", then `reproit keep <id> --expect 503`
   with the flags of the run. A refused `keep` names it too (decision 305).
 
 `diverged` and `incomplete` always fail `check`, because they prove
 nothing. `unsupported` fails `check` only when `[check] block` lists it,
-because a capture that replay cannot run (a stream, seeded replay on
-Windows) says nothing about the fix.
+because a capture that replay cannot run (a stream, or
+a bug of another system) says nothing about the fix.
 
 - Each verdict says how it was proven: `fixed (recorded)`, `fixed (seeded)`,
   or `fixed (2 answered calls: <names>)`, and they combine. `--json` gives
@@ -1576,7 +2283,7 @@ Windows) says nothing about the fix.
   503, recorded)`, and `check --json` has `expected` (`failure: status
   503`). `keep` refuses
   the flag for any other verdict, and before a `still_fails` proof of the
-  same input. `fix` prints the command on a `different_failure` with that
+  same input. `reproit <id>` prints the command on a `different_failure` with that
   proof.
 - A success baseline records current behavior, not correct behavior. A
   success that was always wrong needs an assertion, or `keep --expect
@@ -1597,7 +2304,7 @@ has the bug can replay as `fixed`. A failure is `fixed` only after a replay
 of the same capture gave `still_fails` (decision 259, which joins decisions
 252 and 254).
 
-- **The proof.** `fix`, `keep`, `check`, and a port write a proof for each
+- **The proof.** `reproit <id>`, `keep`, `check`, and a port write a proof for each
   `still_fails` of their deciding replay to `.reproit/proofs/<capture id>`.
   A proof is one line of two SHA-256 digests. The first is the input: the
   capture as replay starts it, after `--set` and `--route` and without the
@@ -1628,6 +2335,18 @@ of the same capture gave `still_fails` (decision 259, which joins decisions
 - **Pinned failures.** `keep --expect-failure` needs a proof of the same
   input, from any replay kind, also for a kept check. The flag never skips
   the proof.
+- **The proof in a kept check.** When `keep` or a port holds a `fixed`,
+  the check stores `proof`: `reproduced` and `fixed` (decision 343).
+  `reproduced` is this system when a proof of the same input is in
+  `.reproit/proofs/` or this system has its `.reproit/reproduced/` marker.
+  Else it is the `reproduced` of the unedited kept check that `keep`
+  replaces. `fixed` is this system. A check that `keep` holds as
+  `still_fails` or `same`, or a fix with no system that reproduced it,
+  stores no proof. The proof is not part of the input digest.
+- **Trust.** The proof is in a committed file, so anyone can edit it.
+  The expected outcome is in the same file, so the proof has the trust
+  of the check. Review sees it with the other stored fields. There is no
+  signature.
 
 ### Stale checks
 
@@ -1651,7 +2370,7 @@ update for a race, a cache invalidation) changes the database calls, so
 strict replay cannot prove it. Seeded replay runs the code against a real
 temporary database that holds the recorded state.
 
-- **When:** `fix`, `keep`, and `check` use seeded replay when a database or
+- **When:** `reproit <id>`, `keep`, and `check` use seeded replay when a database or
   cache call has no recording. `--seeded` forces it. A new call of any
   other kind stays `diverged`.
 - **Stores:** seeded replay starts only the stores that the capture used
@@ -1673,27 +2392,108 @@ temporary database that holds the recorded state.
   Only the binaries of the stores used are necessary, and the error names
   only those. `[seeded] migrate` runs only when a SQL store or MongoDB
   runs. It gets `DATABASE_URL` only when a SQL store runs and
-  `MONGODB_URL` only when MongoDB runs. Each run gets a fresh
-  database, Redis, MongoDB, and app. A container is removed with its
-  anonymous volumes (`rm -f -v`, decision 271). Seeded replay on Windows
-  gives `unsupported`.
-- **Local daemon:** the CLI reaches the servers through socket folders
-  that it mounts and loopback ports that the daemon publishes, so the
-  daemon must run on the CLI's machine. A Docker endpoint on another host
-  (`DOCKER_HOST`, else the current context: `ssh://`, or `tcp://` to a
-  host that is not loopback) stops seeded replay before any container
-  starts. After each server reports ready, the CLI connects to it once
-  (5 s limit for TCP), before `[seeded] migrate` or the app runs. A
-  failure names the server, its address, and the error (decision 278).
+  `MONGODB_URL` only when MongoDB runs. Each run gets fresh databases, an
+  empty Redis and MongoDB, and a fresh app. With containers the servers are
+  shared (see "Shared servers"). A run's own container is removed with its
+  anonymous volumes (`rm -f -v`, decision 271). Each container keeps its
+  data folder in memory (`--tmpfs`, at most 2 GiB), so no seeded value
+  reaches the disk. The first start of MySQL writes a new data folder with
+  many syncs, which made it start in 40 s on the disk of a Docker Desktop
+  VM on Windows. Seeded replay runs on all three systems (decision 338).
+- **Shared servers** (decision 349): a container start is slow (MySQL
+  about 22 s on Windows), so a run leases a server that runs on. A server
+  is shared for one kind: its store, its image and options, the route,
+  the endpoint, this host, the user, and the temporary folder. A server of another kind, such as
+  another Postgres major, is never reused.
+  - **SQL:** one Postgres or MySQL serves at most 32 runs at once. A run
+    holds a slot, and its databases are `s<slot>_seed_template` and
+    `s<slot>_run<n>`. The app gets that name in
+    `REPROIT_SEEDED_DATABASE`, as it got `run<n>` before, whatever its URL
+    says. Each run creates its template, runs `[seeded] migrate` into it,
+    and copies it for each seeded run. The copy of a run drops the copy
+    before it, so a slot holds at most two databases. The holds lock only
+    in the run's database: the Postgres advisory lock and the MySQL user
+    lock `reproit_pending_<database>` are checked in that database only.
+  - **Redis and MongoDB:** their holds (`CLIENT PAUSE`, the global write
+    lock) and their names (the app picks the MongoDB databases and the
+    Redis index) are server-wide. So a Redis or MongoDB serves one run at
+    a time, and up to 8 of each kind run. The lease empties it: Redis
+    loses its keys, scripts, functions, and pause, and MongoDB every
+    database of the app.
+  - **Slots:** a slot is a lock file in `reproit-seeded-s-<key>-<n>` in
+    the temporary folder. The system frees the lock of a run that was
+    killed. A child process shares the open locks of the CLI until it runs
+    its program, so a freed lock can seem in use for a moment, never the
+    reverse. A run that finds every slot in use waits for a free slot, at
+    most 5 minutes, and then fails with an error that names the slots and
+    the wait. It never starts its own container, so the servers on one
+    engine stay within the pool (decision 350). One lock lets one run start
+    a server, and the next run waits for it and then uses that server.
+  - **Leftovers:** when it starts, a run drops the databases of its own
+    slot and of each slot that no run holds, after it ends their sessions
+    (a hold of a killed CLI). At its end it drops its databases, or
+    empties its Redis or MongoDB, and frees its slot.
+  - **Idle stop:** each command of the CLI in the container writes a
+    marker. A watcher in the container stops the server after 15 minutes
+    with no marker, and the server goes with its container. The time
+    counts from the last marker. Before the first marker, the server also
+    has the ready limit (60 s), so a slow first `docker exec` cannot stop a
+    server that no run used yet. A run that finds no running server starts
+    a new one. A Redis or SQL server whose container stops before it is
+    ready fails the run at once with the reason, as MongoDB does.
+  - **Logs:** a shared server keeps its log until it stops. Postgres logs
+    no error (`log_min_messages=log`), whose detail can hold a value, and
+    MongoDB logs no slow query, which holds its filter.
+  - **Routes:** each route of decision 340 uses the same model. On `Mount`
+    the socket folders are in the slot folder and the servers run as the
+    CLI's user. On `Publish` (Docker Desktop, rootless Docker, and Podman)
+    the CLI reads the published port of the shared container. On `Exec` the
+    relay runs in the shared container.
+  - **Not shared:** the `[seeded]` binaries run as child processes of the
+    CLI and start in about a second, so each run starts its own. Strict
+    replay starts no server.
+- **Docker endpoint:** the CLI uses the endpoint of `DOCKER_HOST`, else
+  of the current context, as `docker` does, so rootless Docker, Podman,
+  and a remote daemon work (decision 340). Podman uses `CONTAINER_HOST`,
+  else its local socket. The CLI picks the first of `docker` and `podman`
+  whose `version` reaches its server.
+  - A local endpoint (`unix://`, `npipe://`, or `tcp://` to loopback): on
+    Linux with a rootful daemon, the CLI forwards each stream to the socket
+    folder that it mounts. Elsewhere, and with rootless Docker or Podman,
+    whose server user cannot write the CLI's folder, it forwards to the
+    loopback port that the daemon publishes.
+  - A remote endpoint (`ssh://`, or `tcp://` to another host): a published
+    port is on the loopback of that host. So the CLI forwards each stream
+    through `docker exec -i` of a relay into the container of the store,
+    to the server's port there. The container has no network. The
+    endpoint's own credentials apply, and no port opens on a network. The
+    relay is Bash `/dev/tcp` in `postgres`, `mysql`, and `mongo`, and
+    busybox `nc` in `redis:7-alpine`, with `dd` for each copy. It ends when
+    either side ends. The 64-connection limit and the fault of a stream
+    that cannot reach its server stay.
+  - The SQL, `mongosh`, and `redis-cli` steps of the seed already run
+    through `exec -i` in the container, on each endpoint.
+  - `[seeded] migrate` gets a loopback port on the CLI's machine that
+    forwards in the same way, for the time of migrate.
+  - After each server reports ready, the CLI connects to it once through
+    its forward (5 s limit), before `[seeded] migrate` or the app runs. A
+    failure names the server, its address, the endpoint, and the error.
+    On a remote endpoint this check is not the relay: a program in the
+    container connects and ends, through `exec` with no input, because
+    Docker can keep the input of `exec -i` open (decision 354).
+  - The images are named in full (`docker.io/library/...`), because Podman
+    resolves a short name only where its registries list allows it.
 - **Leftovers:** each seeded container has the labels
   `reproit.seeded.pid` and `reproit.seeded.host`, and each temporary
   folder is named `reproit-seeded-p<pid>-...`. At the start of seeded
   replay the CLI removes the folders, and this host's containers with their
   volumes, whose CLI has ended. One whose CLI runs, or whose PID `ps`
-  cannot check, stays. On Linux the SQL and Redis containers run as the
-  CLI's user (`--user`, Postgres with `PGDATA=/tmp/pgdata`), so the CLI
-  can remove the socket files in its folders when the run ends (decision
-  295).
+  cannot check, stays, and so does the container of another host on a
+  shared daemon. A shared server has no PID label. It stays while it runs,
+  and a stopped one goes. With a mounted socket folder, the SQL and Redis
+  containers run as the CLI's user (`--user`, Postgres with
+  `PGDATA=/tmp/pgdata`), so the CLI can remove the socket files in its
+  folders when the run ends (decision 295).
 - **Schema:** the app's migrations run at startup, or `[seeded] migrate`
   runs once into a template database. A missing table names
   `[seeded] migrate` in the error.
@@ -1711,7 +2511,7 @@ temporary database that holds the recorded state.
 - **MySQL:** a capture seeds one SQL system: the system of the first
   Postgres or MySQL call of the target, else of the capture. Calls of the
   other SQL system come from the recording. The app reaches the MySQL
-  through a relay socket (`REPROIT_SEEDED_MYSQL`) as `root` with no
+  through the channel (its bridge) as `root` with no
   password, whatever its URL says. MySQL has no template databases, so
   each run copies the template with `mysqldump`. The rules read MySQL text
   in the Postgres form: `?` is `$n`, a backtick name is a quoted name,
@@ -1724,9 +2524,10 @@ temporary database that holds the recorded state.
   value, because MySQL compares it as a number. Only a null parameter
   matches no row.
 - **MongoDB:** the server is the one node of a replica set, as a hosted
-  MongoDB is, so transactions run. The app's driver connects to a relay
-  socket, with no TLS and no credentials, whatever its URL says. Before
-  each run the CLI drops every database of the app. The app's own index
+  MongoDB is, so transactions run. The app's driver connects to its bridge
+  of the channel, with no TLS and no credentials, whatever its URL says. Before
+  each run, and when a run leases the server, the CLI drops every database
+  of the app. The app's own index
   setup at startup runs live. `[seeded] migrate` runs once with
   `MONGODB_URL` set to the seeded MongoDB (and `DATABASE_URL` as for
   Postgres). Each run then gets the collections, their options, and the
@@ -1866,7 +2667,13 @@ temporary database that holds the recorded state.
     because a read takes no collection lock. `maxTimeMS` or a client
     timeout ends the wait.
   - A Redis pause and a MongoDB lock end by themselves 4 s after the wait.
-    A read that a timeout ended read no row, so it needs no seed. A
+    The wait starts when the CLI sees the MongoDB lock granted, which can
+    take up to 60 s, so the lock lasts 60 s longer. The CLI ends both at
+    the end of the run, and a reset ends the locks that a killed run left.
+    A run whose target is decided when a hold can have ended is
+    `incomplete`, never `fixed`, because the held call can have run
+    (decision 360). A read that a timeout ended read no row, so it needs
+    no seed. A
     statement of the other SQL system comes from the recording, which never
     answers it.
   - `unsupported`: a pending SQL statement that names no table of the
@@ -1888,20 +2695,20 @@ To prove a fix for a wrong result with no error:
 
 1. Add an assertion that detects the bug.
 2. Capture the bug again, so the capture holds the assertion.
-3. `fix --seeded` must give `still_fails`. This proves the assertion sees
+3. `reproit <id>` must give `still_fails (seeded)`. This proves the assertion sees
    the bug.
-4. Make the fix. `fix` must give `fixed (seeded)`. Keep it.
+4. Make the fix. `reproit <id>` must give `fixed (seeded)`. Keep it.
 
 ## Fixing a bug
 
 ### Root cause
 
-`fix <capture>` replays the capture, then finds the success of the same route
+`reproit <capture>` replays the capture, then finds the success of the same route
 with the closest path, and prints the first differences: input fields, rows,
 and dependency responses. For example: every failure got `discount: null`
 from the coupons query, and the success got a number.
 
-- `fix <error-identity>` (16 hex characters) compares all failures of one
+- `reproit <error-identity>` (16 hex characters) compares all failures of one
   identity with the successes of the route, with no replay.
 - `--no-replay` prints only the differences.
 - Masked values compare by mask, so the output shows that values differ, not
@@ -1911,13 +2718,13 @@ from the coupons query, and the success got a number.
 
 | Tool | Command |
 |---|---|
-| Debugger | `fix <id> --debugger`: `lldb` (macOS), `gdb` (Linux), `cdb` (Windows), or `REPROIT_DEBUGGER`. Node.js uses `node --inspect` and runs with no sandbox |
-| Reverse debugging | `fix <id> --rr`, Linux only |
-| Perturbation | `fix <id> --set <pointer>=<value>` changes one value before replay, such as a row or the clock |
-| Unrecorded call | `fix <id> --answer <call_key> <file>` |
+| Debugger | `reproit <id> --debugger`: `lldb` (macOS), `gdb` (Linux), `cdb` (Windows), or `REPROIT_DEBUGGER`. Node.js uses `node --inspect` and runs with no sandbox |
+| Reverse debugging | `reproit <id> --rr`, Linux only |
+| Perturbation | `reproit <id> --set <pointer>=<value>` changes one value before replay, such as a row or the clock |
+| Unrecorded call | `reproit <id> --answer <call_key> <file>` |
 | Logging | Add prints and rerun. Any change works while the dependency calls stay the same |
 
-The printed `fix` and `keep` commands quote for a POSIX shell.
+The printed `reproit <id>` and `keep` commands quote for a POSIX shell.
 
 ### Keep
 
@@ -2005,9 +2812,9 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   `REPROIT_MODE=off` still runs the app.
 - Every publish has a new version, `0.1.0-dev.<UTC YYYYMMDDHHMMSS>`, chosen
   once per build. A version is never published twice: `registry.sh publish`
-  stops before any upload when one of the npm or cargo versions exists. `reproit
-  --version` prints `reproit <version> (build <commit>)`. npm and cargo give
-  the same build.
+  stops before any upload when one of the npm, cargo, or Python versions
+  exists. `reproit --version` prints `reproit <version> (build <commit>)`.
+  npm, cargo, and the Python registry give the same build.
 - A Node.js image runs `npm ci` from the lockfile, with the host
   `node_modules` out of the build context. The README gives the Dockerfile,
   which builds from empty caches on Linux x64 and arm64 (decision 224).
@@ -2033,7 +2840,7 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   crate with a `[patch.crates-io]` entry in its cargo config.
 - The README is the complete guide for a new user, at most 300 lines. Its
   "Quickstart" runs with no cloud: `examples/quickstart`, a `dir` sink, and
-  one planted bug, through `init`, `bugs`, `fix`, `keep`, and `check`.
+  one planted bug, through `init`, `bugs`, `reproit <id>`, `keep`, and `check`.
   `examples/quickstart-test.sh` runs it as written, twice in one copy. The
   first request waits up to 30 s for the app to listen, with no error for
   each try.
@@ -2043,7 +2850,7 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
 
 ## Agent tools
 
-`reproit mcp` serves `bugs`, `get`, `fix`, `keep`, `check`, and `remove` as
+`reproit mcp` serves `bugs`, `get`, `replay`, `keep`, `check`, and `remove` as
 tools. Every command also has `--json`.
 
 ## Overhead
@@ -2121,6 +2928,7 @@ All limits are explicit and tested at the boundary.
 | Route boost after a failure that was not sampled | 10 minutes, 64 routes |
 | Journal per process | 256 MiB default, 16 MiB to 16 GiB, at most 1/8 of the cgroup limit, at least 16 MiB |
 | Journals read at start | 64 |
+| Summary ring (design, see "System capsules") | 900 seconds, 16 routes per second, 1,024 route names, 0.85 MiB |
 | Captures uploaded from one journal | 16 |
 | Known secrets per journal (`JOURNAL_SECRETS`) | 4,096 |
 | Disk spool per directory | 64 MiB |
@@ -2153,9 +2961,9 @@ All limits are explicit and tested at the boundary.
 | Seeded runs of a capture with overlap | 20 |
 | Seeded server ready, and seeded replay per capture | 60 s, 120 s |
 | Seeded relay connections | 64 |
-| Seeded turn wait | 2 s |
-| Differences listed by `fix` | 20 |
-| Fields `fix` reads from one capture, captures it compares on each side | 4,096, 256 |
+| Seeded turn wait while no other call moves (decision 430) | 2 s |
+| Differences listed by `reproit <id>` | 20 |
+| Fields `reproit <id>` reads from one capture, captures it compares on each side | 4,096, 256 |
 | Files `init --check` scans for file reads | 5,000, 1 MiB each, 50 listed |
 | `init` code edits | 8 clippy passes, 20,000 files, 4 MiB per file, 30 min per cargo run |
 
@@ -2262,7 +3070,7 @@ All limits are explicit and tested at the boundary.
   fails on the code before the fix (decision 259).
 - A failure that only one exact input value causes (a name that the app
   compares with a constant) does not replay when the capture masks that
-  value. Replay takes another path, so `fix` never gives `still_fails`, and
+  value. Replay takes another path, so `reproit <id>` never gives `still_fails`, and
   a `fixed` is `incomplete` (decision 259). Add a `[redact] keep` rule for
   the field and capture the bug again.
 - A fix by a server timeout in the connection settings (a
@@ -2371,27 +3179,106 @@ All limits are explicit and tested at the boundary.
 - Redis Cluster, Sentinel, and `pg-native` are not seeded. A fix that
   makes the first call of the other SQL system diverges, because a capture
   seeds one SQL system.
+- With a remote Docker endpoint, each connection of the app to a seeded
+  store starts one `docker exec`, and over `ssh://` one SSH connection. A
+  pool that opens many connections starts slower. A seeded image that has
+  neither Bash nor busybox `nc` has no relay.
+- A shared SQL server keeps the objects of the whole server, such as a
+  Postgres role or a MySQL user that `[seeded] migrate` makes, so a second
+  run that makes it again fails. A `[seeded] migrate` that runs longer than
+  the idle time with no other command of the CLI loses its server. A run
+  that leases a server in the second when its watcher stops it fails with a
+  server error, never a verdict, and the next run starts a new server. A
+  database of an ended run that Postgres or MySQL cannot drop, such as one
+  with a prepared transaction, makes each later run of that slot fail with
+  an error, until the container goes.
 
 ### Platforms
 
 - Express 4 is not supported.
-- On Windows, seeded replay is `unsupported`, and only a clean exit
-  drains uploads.
+- On Windows, only a clean exit drains uploads.
 - A Docker container on macOS reaches a service on the Mac through
   `host.docker.internal`.
 - A signal sent to a PID 1 process that has no handler is ignored.
 
+### Python
+
+- Calls across threads are not ordered in replay (decision 366).
+- `asyncio.wait_for` and other real-time timeouts are not virtual.
+- A `random.Random` that the app makes is not hooked. Its values change in
+  replay.
+- `time.sleep` in replay with no recorded timer is `diverged`.
+- Outbound HTTP is recorded only through httpx (decision 409). A call of
+  `requests`, `aiohttp`, or `urllib` is not recorded.
+- The httpx hook reads each response in full when it arrives, as the
+  Node.js fetch hook does. A response that never ends (`text/event-stream`)
+  waits forever in record mode.
+- asyncpg in replay: a custom `record_class` gives plain `Record` objects.
+  A query with arguments in a pool `init` fails in strict replay. A
+  statement pending at a crash ends at the call timeout or
+  `command_timeout`, not at a server deadline (`statement_timeout`) of its
+  session. `get_server_version` and `is_in_transaction` do not give the
+  recorded values in strict replay.
+- PyMongo: an exhaust cursor is not recorded. A call that waited at the
+  crash never ends in replay of the async client and is `diverged` with
+  the sync client: the driver's own timeouts are not replayed. BSON
+  symbols, `undefined`, and DBPointers come back as a string, null, and a
+  DBRef.
+- uvicorn workers, reload, and Gunicorn are not supported.
+- On Windows the AppContainer of replay reads the project, the virtual
+  environment of the app, the real folder of its base interpreter (the
+  `home` of `pyvenv.cfg`, which uv names by a link), and each folder that a
+  `.pth` file of the environment names (decision 430). uv links each
+  package file to its cache with a protected DACL, so a file that inherits
+  no grant gets its own read entry (decision 431). A package that
+  Python finds in another way, such as `PYTHONPATH` or a user site folder,
+  is not readable in replay.
+- On Windows uvicorn runs the proactor event loop, and the async mode of
+  psycopg needs a selector loop. Such an app starts with `--loop
+  asyncio:SelectorEventLoop`, with or without Repro It. Replay always runs
+  `ReplayLoop`, a selector loop. On Windows a selector loop has no asyncio
+  subprocesses.
+
+## Market order
+
+The order of languages and frameworks (decisions 345 and 371):
+
+1. **Python with FastAPI now.** Phase 1 is the SDK core, FastAPI and
+   Starlette, and the six commands (see "Python SDK"). Phase 2 adds
+   asyncpg, psycopg with SQLAlchemy, redis-py, httpx, and PyMongo. Phase 3
+   adds Flask and Django, with the thread-order limit, and the platform
+   wheels in a registry. Each library gets `compat.json` entries, real
+   round-trip and seeded tests, and stays inside the adapter budget.
+2. **The TypeScript gaps after Python,** in this order: Express 4, the
+   default Prisma client (not only `@prisma/adapter-pg`), NestJS on Express
+   and on Fastify (tests and a doc page), Mongoose, axios, and Hono.
+3. **Rust stays at Axum and `tower`.** It keeps working, and it gets no new
+   frameworks.
+4. **.NET and Spring are later** (see "Backlog").
+
 ## Cloud and business model
 
-The SDKs and the CLI are free and open source. Captures go to the team's own
-storage, and replay runs in its CI and on developer machines, so Repro It
-never holds user builds or data in the free product.
+Hosted storage is the default, as in Sentry (decision 346).
 
-The paid product is Cloud, built later in the private Cloud repository:
-team triage (grouping, priority, assignment), a pull request bot that posts
-`check` results, and hosted agent fix attempts billed by use. `login` and a
-Cloud sink come with it. Today `[sink] url` with a Cloud scheme fails with a
-clear error.
+- `reproit init` connects to hosted Repro It storage by default. A free
+  tier has limits on volume and retention, and paid plans go above them.
+  The team's own bucket stays an option.
+- Captures stay masked, and they are sealed with the customer's key before
+  the upload, so the hosted service stores data that it cannot read. A
+  hosted agent fix needs the customer to turn it on and to give the key to
+  that feature only.
+- A minimal hosted sink is a launch requirement: upload, object storage,
+  API keys, `reproit login`, and list and pull for `bugs` and `<id>`.
+  Triage, the pull request bot, and agent fixes come later.
+- This repository holds the client and the client and server contract
+  ("Hosted storage contract"). The service is built in the private Cloud
+  repository.
+
+Mission (decision 361): make every software bug reproducible, and give
+proof for every fix and every reported issue. The general capsule model in
+"Product" carries it past web servers. Each new kind of target (queue
+workers, CLIs, frontends, desktop and mobile apps) uses the same captures,
+kept checks, and storage.
 
 Long-term direction: Repro It is a verification company. It uses production
 behavior as evidence that a change is safe. The scope of a change grows in
@@ -2411,6 +3298,71 @@ Migration proof needs many success captures. The current success budget is
 small on purpose, for privacy and cost. A migration product needs its own
 collection mode that the customer turns on.
 
+
+### Incident mode
+
+This is a direction (decision 363). It is not built. It needs the hosted
+sink.
+
+- **Trigger.** A sudden rise in one failure group (one error identity at
+  one place) starts incident mode.
+- **Steps.** The service replays the first failing captures, and an agent
+  attempts a fix. The fix is proven against the real failing captures and
+  against real success captures of the same routes, so it does not cause a
+  second outage.
+- **Page.** Then the service pages the on-call engineer with the capsule,
+  the proposed fix, and the proof. A person decides on the deploy.
+- **Before a deploy** (see "Why Repro It exists"), the same replay runs
+  against every change: code, config, feature flags, and content or data
+  files.
+- **Limit.** Outages that come from the interaction between machines need
+  distributed capture across services. That is a later direction. Its
+  first step is the system capsule (see "System capsules"): when a service
+  makes a failure capture, the related services collect the past window,
+  and the CLI bundles them. Hosted Cloud can push its triggers later.
+
+### Proof for review comments
+
+This is a direction (decision 362). It is not built. It comes after the
+Python SDK.
+
+Every finding that a review tool makes (Claude review, Greptile,
+CodeRabbit) comes with a capsule that proves it. The capsule runs on the
+base build and on the build of the pull request, and the output shows the
+difference.
+
+1. **Authored capsules.** An agent writes a capsule from nothing: the
+   request, the starting store state (rows, documents, keys), the answers
+   for outside calls, the env values, the clock and random seeds, and an
+   expectation.
+   - It replays in seeded replay.
+   - Each call that has no answer stops with `diverged` and prints its
+     `--answer` command, so the agent completes the capsule step by step.
+   - It is labeled authored. It is never shown as a production failure.
+   - The agent makes and runs it through `reproit mcp`. It is not a
+     seventh command.
+2. **Expectations by finding type:**
+   - **Bug:** the expected status or value.
+   - **Security:** an assertion on the response (the status, and data that
+     must not appear) and on the effects (calls that the app must not
+     make, such as one to an internal address, or SQL that must not run).
+   - **Performance:** counts first (database queries, outbound calls,
+     response bytes, peak memory). Then CPU time, as the median of repeated
+     replays with its spread.
+3. **Result.** Base and head side by side, with the difference, for
+   example "queries 2 -> 201", "status 401 -> 200", or "CPU 4.1 ms ->
+   38 ms, spread 0.3 ms". A capsule that confirms a finding can be kept as a
+   check. A capsule that does not confirm a finding disproves it.
+4. **Limits in the output.** The output states them each time:
+   - One request cannot show a concurrency problem, such as contention or
+     pool exhaustion.
+   - Replay timing is approximate.
+5. **Pull request replay of real captures** comes later, after the hosted
+   sink.
+
+Order: after the Python SDK. Authored capsules come first, because they
+need no hosted storage.
+
 ## Code layout
 
 The code follows the life of a capture:
@@ -2429,7 +3381,7 @@ crates/
                  serve, matcher, timers, turns, seed/, compare, diff,
                  minimize
   cli/           main, app (build and start), sandbox/, seeded, answer, proof,
-                 error, commands/ (init, bugs, fix, keep, check, remove,
+                 error, commands/ (init, bugs, replay, keep, check, remove,
                  mcp, and their helpers)
   wire-postgres/ the Postgres wire protocol for replay: value (the codec),
                  types, server
@@ -2441,7 +3393,14 @@ sdk-ts/
   src/           register, engine (N-API), mode, buffer, journal, serve,
                  drift, platform, launch, middleware/, hooks/
   native/        the N-API crate
-examples/        todo-axum, todo-express (acceptance tests), quickstart
+sdk-py/
+  src/           the PyO3 crate (reproit._engine): lib, record, replay
+  python/reproit/ register, serve (the runner), asgi, hook (the driver
+                 hook point), _mode, _order (completion order), _seeded,
+                 hooks/ (clock, rand, env, log), drivers/ (one file each)
+  tests/         pytest with the FastAPI fixture app and the real CLI
+examples/        todo-axum, todo-express (acceptance tests), todo-fastapi,
+                 quickstart
 ```
 
 Rules:
@@ -2461,17 +3420,22 @@ Rules:
   PID and host name of its test process. The first container of a process
   removes the test containers of the host whose process ended (decision
   278). `examples/test-databases.sh`
-  starts the four servers on a host and prints the four variables. On
-  Windows only the parts that need seeded replay skip (decision 238).
+  starts the four servers on a host and prints the four variables. A test
+  that needs a MongoDB replica set takes `REPROIT_TEST_MONGODB_RS_URL` the
+  same way. Windows runs every such test: no test skips for a missing
+  server (decision 341). Only a test of a Unix-only mechanism (a POSIX
+  signal) skips there.
 - Files stay at 1,000 lines or fewer, and functions aim for 70 lines or
   fewer.
 - Size: `reproit-record`, `reproit-engine`, and the CLI together stay at or
-  under 25,000 lines, counting every line of `src` before a `#[cfg(test)]`
-  module and no separate test files. 25,000 is a hard ceiling set by the
-  owner (decision 299). Below it, each round runs one size pass that keeps
-  behavior and does not narrow masking. Default masking is core privacy
+  under 27,000 lines, counting every line of `src` before a `#[cfg(test)]`
+  module and no separate test files. 27,000 is a hard ceiling set by the
+  owner (decisions 299, 342, 350, and 352). Feature work runs no size pass. One size
+  pass runs at release, and it keeps behavior and does not narrow masking.
+  Default masking is core privacy
   and is not cut to fit the ceiling. Each SDK stays at or under 4,000 lines without its
-  driver adapters.
+  driver adapters. The Python SDK counts `sdk-py/src` and the package
+  without `drivers/`, and each file in `drivers/` is an adapter.
 - A driver adapter turns the wire values or the calls of one driver into
   `Call::Database` or `Call::Cache` records, and their seed parts. It is
   its own module or crate, at most 1,000 lines. A wire module holds the
@@ -2491,9 +3455,30 @@ Rules:
 
 A release is ready when all of these pass on the final source:
 
+- The full test suite passes on macOS, Linux, and Windows:
+  `cargo nextest run --workspace`, then in `sdk-ts` `npm run build:native`
+  and `npm test`. Nextest runs the tests of all binaries at once, each in its
+  own process. `.config/nextest.toml` lets at most 4 tests that start
+  database containers or seeded servers run at the same time on a local
+  engine, and 8 on a remote one (decision 350). On Windows, the
+  `remote-docker` profile runs the database tests on a Docker engine on
+  Linux (`DOCKER_HOST`), and the `local-docker` profile runs the tests of
+  the local engine's own routes on Docker Desktop. The two profiles run at
+  the same time, in two `cargo nextest` processes. The
+  `REPROIT_TEST_*_URL` servers of `examples/test-databases.sh` can serve
+  several runs at once, because each run makes its own databases.
+  `cargo test --workspace` runs the same tests, one binary after another, so
+  it takes about twice as long. CI runs only the library matrix of
+  `compat.yml`, so a person runs the full suite on each system.
 - The reference app (Axum and Express, Postgres, Redis, JWT login, argon2
   passwords, a job queue, S3 attachments) replays with no network, database,
   or secrets, on macOS, Linux, and Windows.
+- The cross-OS matrix (`examples/matrix.sh`) passes each cell, for each app
+  recorded on each system and replayed on each system, strict and seeded:
+  the planted bug gives `still_fails`, and `fixed` on the fixed code. Its
+  kept check gives `fixed` on each system, by its proof on another system.
+  A bug of the recorded system gives `unsupported` that names that system
+  on the others (decision 353).
 - A failing capture shrinks and still reproduces. A changed success is
   reported until it is kept.
 - No masked field appears in a capture, the journal, the spool, or a kept
@@ -2503,7 +3488,7 @@ A release is ready when all of these pass on the final source:
   in a container with a memory limit gives a capture that replays as
   `still_fails`.
 - A logged error and a soft assertion each give a failure capture.
-- `fix` names the field that separates the failures from the successes.
+- `reproit <id>` names the field that separates the failures from the successes.
 - A race fixed with an atomic update and a stale cache fixed with an
   invalidation each go from `still_fails (seeded)` to `fixed (seeded)`.
 - A full disk never stops or slows the app.
@@ -2516,7 +3501,7 @@ A release is ready when all of these pass on the final source:
   `sqlx` tuple decoding, plain Express). No step fails or needs a manual
   edit.
 - An independent adoption trial ends with no blocker. A blocker is a
-  common real-world case that leaks data or stops capture, fix, keep, or CI.
+  common real-world case that leaks data or stops capture, replay, keep, or CI.
   A rare case goes to Known limits.
 
 ## Status and next work
@@ -2628,12 +3613,11 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   - A capture that waits for overlapping operations (`CAPTURE_WAIT`, at
     most 5 s) is only in memory until the wait ends.
 - `examples/crash.sh` on a Linux host with SELinux: the bind mounts need
-  `:z`, and the cleanup cannot delete the files of the root container.
+  `:z`.
 - The Postgres and MySQL seeded containers still use `--rm` and read the
   published port at once, so a server that ends at start gives an unclear
   error, as MongoDB did before decision 228.
-- `run_containers` in `crates/cli/src/seeded.rs` is 78 lines, over the aim
-  of 70. The `seed mongodb` adapter is at 996 of 1,000 lines.
+- The `seed mongodb` adapter is at 1,000 of 1,000 lines (decision 349).
 - Node.js record cost: the CPU gate passes at 135 to 145 us against 150 us
   (decisions 209 and 225), a small margin. The `pending` records of the work
   at `a13b9ab` give 152 to 170 us, so the gate fails (decision 243). The
@@ -2642,9 +3626,13 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   hooks (about 18 us each).
 - The forced parse of each crypto journal record (about 9.6 us per request).
 - Replay across platforms for SigV4-signed calls.
-- Express 4.
-- Test `axios`, `node-fetch`, and `got` through the hooked `http` module,
-  then list them as hooked.
+- The TypeScript gaps in the order of "Market order": Express 4, the
+  default Prisma client, NestJS on Express and on Fastify, Mongoose, axios,
+  and Hono. Then test `node-fetch` and `got` through the hooked `http`
+  module, and list them as hooked.
+- The hosted storage contract in this file, and the `reproit login` client
+  (decision 346).
+- .NET and Spring SDKs, after Python (decision 345).
 - Run `.github/workflows/compat.yml` on GitHub.
 - A field rule value of 4 or more characters is also replaced inside other
   words (`Will` in `Willow`).
@@ -2656,7 +3644,7 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   `diverged` until each one is answered.
 - The `keep` review list can run to hundreds of lines (`NODE_V8_COVERAGE`
   reads, a whole Redis `INFO` reply).
-- A field rule hides the clue in `fix` differences, and hosts from the
+- A field rule hides the clue in `reproit <id>` differences, and hosts from the
   environment show as masks.
 - `remove --reason` on a kept check also deletes the raw capture, and
   `--help` does not say so.
@@ -2683,3 +3671,19 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 - The p99 gate needs the edge proxy of `examples/services/dev`. On a Linux
   host with SELinux, Traefik needs `label=disable`, and the bench creates
   the captures bucket before Traefik routes MinIO (decision 336).
+- Decision 433, open:
+  - The lock-timeout check of trial 69 diverges at a clock read in the
+    target. Fastify reads `performance.now()` when the response finishes.
+    The raw captures of trial 69 hold no monotonic read in any Fastify
+    operation (`GET /health` holds one wall read), but replay makes those
+    reads in the operation. A recording of the same app shape on the DGX
+    holds them (Node.js 22.23.5: monotonic, wall, wall, monotonic), also
+    for requests on one keep-alive connection. The cause in the trial's
+    environment (a container on strix under load) is not found.
+    Node.js 24 records fewer of these reads (monotonic, wall), so the
+    recorded set also depends on the Node.js version.
+  - Seeded replay in a CI job that runs in a container with the Docker
+    socket of its host cannot reach the socket folder, which the daemon
+    makes in its own file system. Mounting the temporary folder at the
+    same path works. The CLI could pick the `Exec` route of decision 340
+    when the daemon does not see its folder.

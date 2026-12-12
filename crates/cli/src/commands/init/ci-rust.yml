@@ -1,0 +1,18 @@
+# Written by `reproit init`. Replays the kept checks in reproit/kept/ on each
+# push and pull request, and fails when a fixed bug comes back. `reproit check`
+# reads no sink and no key, so this job needs no secret. Seeded replay starts
+# its databases with Docker, which the Ubuntu runner has. The CLI comes from
+# npm, at the version of the CLI that wrote this file.
+name: reproit check
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g @reproit/sdk@{version}
+      - run: reproit check

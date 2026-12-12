@@ -1,7 +1,6 @@
-//! What a capture is: one target operation, the operations that ran before it
-//! in the same process (`startup`, `prefix`), its child operations, and the
-//! outcome that replay must reproduce. Each operation lists its effects in
-//! completion order.
+//! What a capture is: one target operation, the operations that ran before it in the same process
+//! (`startup`, `prefix`), its child operations, and the outcome that replay must reproduce. Each
+//! operation lists its effects in completion order.
 
 /// A string newtype that is checked when it is made or deserialized, so an
 /// invalid value cannot exist. `$error` gets the rejected value as `{:?}`.
@@ -73,8 +72,8 @@ pub mod outcome;
 
 pub use body::Body;
 pub use capture::{
-    Capture, CaptureId, Crash, CrashKind, CrashSource, FORMAT, Format, Label, PortChange, Ported,
-    Replayability, Revision, newer_format,
+    Capture, CaptureId, Crash, CrashKind, CrashSource, FORMAT, Format, KeptProof, Label, Os,
+    PortChange, Ported, Replayability, Revision, newer_format,
 };
 pub use effect::{Call, Effect, EffectKind, End, System};
 pub use encode::{DecodeError, decode_capture, digest, encode_capture};

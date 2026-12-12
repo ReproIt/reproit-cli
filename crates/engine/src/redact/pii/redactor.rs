@@ -1,12 +1,11 @@
-//! Collects the personal data that the detector finds into `Secrets` for the
-//! scrub.
+//! Collects the personal data that the detector finds into `Secrets` for the scrub.
 
 use reproit_record::{Call, Capture, EffectKind, Outcome};
 use serde_json::Value;
 
 use super::{Kind, card_number, find, holds_no_card, url_text};
 use crate::redact::scrub::{Part, call_parts, input_parts, message_parts};
-use crate::redact::{Redactor, Secrets, each_card_leaf, is_masked, mask_hex};
+use crate::redact::{Redactor, Secrets, each_leaf, is_masked, mask_hex};
 
 impl Redactor {
     pub(in crate::redact) fn pii_capture(&self, capture: &mut Capture, secrets: &mut Secrets) {
@@ -60,9 +59,7 @@ impl Redactor {
             Value::Object(map) => map.values().for_each(|item| self.pii_json(item, secrets)),
             // A card can be a JSON number (trial 11). Its digits are the
             // secret, so the number gets the mask that its text gets.
-            Value::Number(number) => card_number(number)
-                .iter()
-                .for_each(|t| self.pii_value(t, secrets)),
+            Value::Number(n) => _ = card_number(n).map(|t| self.pii_value(&t, secrets)),
             Value::Null | Value::Bool(_) => {}
         }
     }
@@ -71,11 +68,9 @@ impl Redactor {
     /// number or card gets the mask of its value (`normal_form`), and an
     /// encoded email the mask of its value, encoded as the text has it.
     pub(in crate::redact) fn pii_text(&self, text: &str, secrets: &mut Secrets) {
-        for found in find(text) {
-            let Some(raw) = text.get(found.span) else {
-                continue;
-            };
-            match found.kind {
+        let found = find(text).into_iter();
+        for (kind, raw) in found.filter_map(|f| Some((f.kind, text.get(f.span)?))) {
+            match kind {
                 Kind::EncodedEmail => {
                     let value = url_text(raw);
                     if !is_masked(&value) {
@@ -105,13 +100,9 @@ impl Redactor {
     /// Replaces the personal data in each string of `value` with its mask,
     /// as the capture holds it, so record and replay digest the same claims.
     pub(in crate::redact) fn mask_pii(&self, value: &mut Value) {
-        each_card_leaf(value, &mut |leaf| match leaf {
+        each_leaf(value, true, &mut |leaf| match leaf {
             Value::String(text) => _ = self.mask_pii_text(text),
-            Value::Number(number) => {
-                if let Some(text) = card_number(number) {
-                    *leaf = Value::String(self.mask(&text));
-                }
-            }
+            Value::Number(n) => _ = card_number(n).map(|t| *leaf = Value::String(self.mask(&t))),
             _ => {}
         });
     }

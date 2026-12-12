@@ -1,12 +1,12 @@
 // Trial 20 in Node.js (decisions 240 and 241). A request waits for a query
 // on a locked table, and the process is killed. The next start makes a
-// crash capture in which the query is pending, not missing. `fix` gives
+// crash capture in which the query is pending, not missing. `reproit <id>` gives
 // `still_fails` for the app that still waits, and `fixed` for the fix that
 // adds pg's `query_timeout`. `keep` and `check` pass. Trial 21 (decision
 // 255): the same with Fastify and pino, where a log line reads the clock
 // after each response, also from a sealed crash object. The email in the path
 // and in the query parameter is in no journal record, no capture, and no
-// output of `bugs`, `fix`, `keep`, or `check`. Also: a next start that
+// output of `bugs`, `reproit <id>`, `keep`, or `check`. Also: a next start that
 // cannot open the old journal key makes a sealed crash object that replays
 // the same, a statement that waits for a pool client is pending, the client
 // timeouts of fetch, http.request, and mysql2 end a pending call in replay.
@@ -27,7 +27,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { createServer as createHttpServer } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { Redis } from "ioredis";
@@ -35,9 +35,14 @@ import mysql from "mysql2/promise.js";
 import pg from "pg";
 
 import { journalRecords, localSink, readCapture, readJournal } from "./keys.ts";
+import { testsInParts } from "./part.ts";
 import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
-import { CLI_SEEDED_SKIP, pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
+import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
+
+// The parts run at the same time (part.ts). Each pattern holds about as much time as
+// the other parts on the Windows VM.
+const test = testsInParts([/^trial 38:/, /^trial 31:/, /^a mysql2 query pending|^a MongoDB insert/]);
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
@@ -46,7 +51,7 @@ const PG_SKIP = serversMissing("postgres");
 const MYSQL_SKIP = serversMissing("mysql");
 const REDIS_SKIP = serversMissing("redis");
 /** Seeded replay of MongoDB starts its own server, which needs Docker. */
-const MONGO_SKIP = CLI_SEEDED_SKIP || serversMissing("mongodb");
+const MONGO_SKIP = serversMissing("mongodb");
 /** The address trial 20 found in clear, at a reserved test domain. */
 const EMAIL = "capture.20@example.invalid";
 const FORMS = [EMAIL, encodeURIComponent(EMAIL)];
@@ -115,7 +120,7 @@ function assertNoEmail(text: string, where: string): void {
 /** A project with `fixture`, whose captures stay in the local store. */
 function project(fixture: string, packages: string[]): string {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
-  const dir = projectWithApp(packages);
+  const dir = projectWithApp(packages, "linked");
   const app = join(dir, "test", "fixtures", fixture);
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
   return dir;
@@ -242,9 +247,9 @@ interface Verdict {
   seeded: boolean;
 }
 
-/** The verdict of `fix --json`. */
+/** The verdict of `reproit <id> --json`. */
 function fixVerdict(dir: string, id: string): Verdict {
-  const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
+  const fixed = reproit(dir, id, "--no-sandbox", "--json");
   const found = JSON.parse(fixed.stdout || "{}") as Partial<Verdict>;
   assert.ok(found.verdict, `no verdict: ${fixed.out}`);
   return { verdict: found.verdict, detail: found.detail ?? "", seeded: found.seeded === true };
@@ -266,7 +271,7 @@ function assertSeededStillWaits(dir: string, id: string): void {
   assert.match(detail, /still waited for a call with no end/);
 }
 
-/** `fix` gives `fixed (seeded)`, then `keep` and `check` pass. */
+/** `reproit <id>` gives `fixed (seeded)`, then `keep` and `check` pass. */
 function assertFixedSeededAndKept(dir: string, id: string): void {
   const { verdict, detail, seeded } = fixVerdict(dir, id);
   assert.deepEqual([verdict, seeded], ["fixed", true], detail);
@@ -313,9 +318,9 @@ function assertFixed(dir: string, id: string): void {
  * only `fixed` shows that the prefix replays. */
 function assertFixKeepCheck(dir: string, id: string): void {
   assertStillWaits(dir, id);
-  reproit(dir, "fix", id, "--no-sandbox");
+  reproit(dir, id, "--no-sandbox");
   assertFixed(dir, id);
-  reproit(dir, "fix", id, "--no-sandbox");
+  reproit(dir, id, "--no-sandbox");
   const kept = reproit(dir, "keep", id, "--no-sandbox");
   assert.equal(kept.status, 0, kept.out);
   for (const args of [["check", "--no-sandbox"], ["check", "--no-sandbox", "--json"]]) {
@@ -433,7 +438,7 @@ for (const fix of ["statement-timeout", "lock-timeout"]) {
     const ended = fixVerdict(app.dir, id);
     assert.equal(ended.verdict, "different_failure", ended.detail);
     rmSync(join(app.dir, fix));
-    const unchanged = reproit(app.dir, "fix", id, "--no-sandbox");
+    const unchanged = reproit(app.dir, id, "--no-sandbox");
     assert.match(unchanged.out, /still_fails \(recorded\)( \(unsandboxed\))?: replay reached the crash/);
     assert.ok(unchanged.out.includes(`a fix bounds this wait (a timeout on the call or on the database server). Then keep it: reproit keep ${id} --no-sandbox --expect <status>`), unchanged.out);
     // Keep of the unchanged app replays at most three times, each the length
@@ -580,13 +585,11 @@ void test("a mysql2 query pending at a kill replays as the crash, and its timeou
   assert.ok(records.some((json) => json.includes('"t":"pending"') && json.includes(BY_EMAIL)), records.join("\n"));
   const capture = await pendingCapture(app.dir, "GET /customers/by-email/", isQuery(BY_EMAIL));
   assertStillWaits(app.dir, capture.id);
-  if (!CLI_SEEDED_SKIP) {
-    assertSeededStillWaits(app.dir, capture.id);
-    // The fix adds a MAX_EXECUTION_TIME hint, a changed query, so it runs seeded.
-    writeFileSync(join(app.dir, "lock-timeout"), "");
-    assertFixedSeededAndKept(app.dir, capture.id);
-    rmSync(join(app.dir, "lock-timeout"));
-  }
+  assertSeededStillWaits(app.dir, capture.id);
+  // The fix adds a MAX_EXECUTION_TIME hint, a changed query, so it runs seeded.
+  writeFileSync(join(app.dir, "lock-timeout"), "");
+  assertFixedSeededAndKept(app.dir, capture.id);
+  rmSync(join(app.dir, "lock-timeout"));
   assertFixed(app.dir, capture.id);
 });
 
@@ -609,7 +612,6 @@ void test("a Redis BLPOP pending at a kill waits on the empty seeded list, and i
   }
   const capture = await pendingCapture(app.dir, "GET /jobs/next", isCache("BLPOP"));
   assertStillWaits(app.dir, capture.id);
-  if (CLI_SEEDED_SKIP) return;
   assertSeededStillWaits(app.dir, capture.id);
   // The fix gives BLPOP a timeout, a changed call, so it runs seeded.
   writeFileSync(join(app.dir, "fixed"), "");
@@ -626,13 +628,13 @@ void test("a Redis GET to a server that does not answer is held by a paused seed
   await recordCrash(app, waiting, silent.close);
   const capture = await pendingCapture(app.dir, "GET /sessions/", isCache("GET"));
   assertStillWaits(app.dir, capture.id);
-  if (!CLI_SEEDED_SKIP && !REDIS_SKIP) assertSeededStillWaits(app.dir, capture.id);
+  if (!REDIS_SKIP) assertSeededStillWaits(app.dir, capture.id);
   // ioredis's commandTimeout changes no call: replay ends the pending GET
   // with the client's own timer and error.
   writeFileSync(join(app.dir, "fixed"), "");
   const { verdict, detail } = fixVerdict(app.dir, capture.id);
   assert.equal(verdict, "fixed", detail);
-  if (CLI_SEEDED_SKIP || REDIS_SKIP) return;
+  if (REDIS_SKIP) return;
   const seeded = seededVerdict(app.dir, capture.id);
   assert.deepEqual([seeded.verdict, seeded.seeded], ["fixed", true], seeded.detail);
 });
@@ -691,7 +693,7 @@ function endApp(env: Record<string, string>): App {
   return { dir: project("customers-end.ts", ["mongodb"]), fixture: "customers-end.ts", env };
 }
 
-void test("a crash target that holds no MongoDB call ends at the end of its recording", { skip: CLI_SEEDED_SKIP, timeout: TEST_MS }, async () => {
+void test("a crash target that holds no MongoDB call ends at the end of its recording", { timeout: TEST_MS }, async () => {
   const silent = await silentServer();
   const app = endApp({ MONGO_URL: `mongodb://127.0.0.1:${silent.port}/?directConnection=true` });
   const waiting = async (port: number, requests: AbortController): Promise<void> => {
@@ -709,7 +711,7 @@ void test("a crash target that holds no MongoDB call ends at the end of its reco
   assertEndsAtRecordingEnd(app.dir, capture.id, true);
 });
 
-void test("a memory pressure capture that holds no MongoDB call ends at the end of its recording", { skip: CLI_SEEDED_SKIP, timeout: TEST_MS }, async () => {
+void test("a memory pressure capture that holds no MongoDB call ends at the end of its recording", { timeout: TEST_MS }, async () => {
   const silent = await silentServer();
   const dir = project("customers-end.ts", ["mongodb"]);
   const group = join(dir, "cgroup");

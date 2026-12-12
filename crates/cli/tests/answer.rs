@@ -1,4 +1,4 @@
-//! `check`, `fix --answer`, and `keep --answer` against a real app (decision 178). The app
+//! `check`, `reproit <id> --answer`, and `keep --answer` against a real app (decision 178). The app
 //! records a failure, then its fix makes an http call that the capture does
 //! not hold. Without an answer the check is `diverged` and fails. With the
 //! answer that the printed command names, the check is `fixed` and lists the
@@ -31,7 +31,7 @@ const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
 /// Fails before the fix. The fix charges the card first, a call that the
 /// capture never recorded. The fix is a file, so replay of the same binary
 /// runs the new code. A shop named `closed` refuses the order, which lets
-/// `fix --set` change the replayed result.
+/// `reproit <id> --set` change the replayed result.
 async fn order() -> (StatusCode, &'static str) {
     if reproit::env::var("SHOP_NAME").is_ok_and(|name| name == "closed") {
         return (StatusCode::SERVICE_UNAVAILABLE, "closed");
@@ -248,17 +248,19 @@ fn recorded_posts(posts: &[(&str, &str)], config: &str) -> (tempfile::TempDir, V
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let mut app = Command::new(&exe)
-        .args(["--ignored", "--exact", "app", "--nocapture"])
-        .current_dir(dir)
-        .env("REPROIT_MODE", "record")
-        .env("REPROIT_CONFIG", dir.join("reproit.toml"))
-        .env("REPROIT_REDACT_KEY", REDACT_KEY)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let port = common::app_port(dir, &mut app);
+    let mut app = common::App(
+        Command::new(&exe)
+            .args(["--ignored", "--exact", "app", "--nocapture"])
+            .current_dir(dir)
+            .env("REPROIT_MODE", "record")
+            .env("REPROIT_CONFIG", dir.join("reproit.toml"))
+            .env("REPROIT_REDACT_KEY", REDACT_KEY)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let port = common::app_port(dir, &mut app.0);
     for (path, body) in posts {
         send_post(port, path, body);
     }
@@ -278,8 +280,7 @@ fn recorded_posts(posts: &[(&str, &str)], config: &str) -> (tempfile::TempDir, V
         assert!(Instant::now() < deadline, "no failure capture");
         std::thread::sleep(Duration::from_millis(50));
     };
-    let _ = app.kill();
-    let _ = app.wait();
+    drop(app);
     (project, ids)
 }
 
@@ -304,7 +305,7 @@ fn text(output: &Output) -> String {
 /// Replays the bug, which must still fail, and then makes the fix. A failure
 /// is `fixed` only after such a replay (decision 252).
 fn apply_fix(dir: &Path, id: &str) {
-    let replayed = reproit(dir, &["fix", id, "--no-sandbox"]);
+    let replayed = reproit(dir, &[id, "--no-sandbox"]);
     assert!(
         text(&replayed).contains(" still_fails "),
         "{}",
@@ -386,20 +387,20 @@ fn an_unrecorded_call_fails_check_until_it_is_answered() {
     assert_eq!(answered[0].call_key, call_key);
 }
 
-/// `fix` replays with the answers and prints the verdict, the call where
-/// replay stopped with the `fix` flag that answers it, and the diff clues.
+/// `reproit <id>` replays with the answers and prints the verdict, the call where
+/// replay stopped with the `reproit <id>` flag that answers it, and the diff clues.
 /// It keeps nothing.
 #[test]
 fn fix_names_the_stop_and_replays_with_the_answer() {
     let (project, id) = recorded_failure("/orders", "");
     let dir = project.path();
     apply_fix(dir, &id);
-    let stopped = reproit(dir, &["fix", &id, "--no-sandbox", "--json"]);
+    let stopped = reproit(dir, &[&id, "--no-sandbox", "--json"]);
     assert!(stopped.status.success(), "{}", text(&stopped));
     let report: Value = serde_json::from_slice(&stopped.stdout).unwrap();
     assert_eq!(report["verdict"], "diverged", "{report}");
     let call_key = report["stopped_at"]["call_key"].as_str().unwrap();
-    let command = format!("reproit fix {id} --no-sandbox --answer {call_key} <file>");
+    let command = format!("reproit {id} --no-sandbox --answer {call_key} <file>");
     assert_eq!(report["stopped_at"]["command"], command.as_str());
     let route = "no stored success of route POST /orders";
     assert!(
@@ -409,20 +410,17 @@ fn fix_names_the_stop_and_replays_with_the_answer() {
 
     let paid = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
     let paid = write(dir, "paid.json", &paid);
-    let fixed = reproit(
-        dir,
-        &["fix", &id, "--no-sandbox", "--answer", call_key, &paid],
-    );
+    let fixed = reproit(dir, &[&id, "--no-sandbox", "--answer", call_key, &paid]);
     let shown = text(&fixed);
     assert!(fixed.status.success(), "{shown}");
     assert!(
         shown.contains("fixed (1 answered call: POST payments.test/charge)"),
         "{shown}"
     );
-    assert!(!dir.join("reproit/kept").exists(), "fix keeps nothing");
+    assert!(!dir.join("reproit/kept").exists(), "a replay keeps nothing");
 }
 
-/// `fix --set` takes a JSON pointer into the capture, as `keep --set` does,
+/// `reproit <id> --set` takes a JSON pointer into the capture, as `keep --set` does,
 /// and replay returns the new effect result.
 #[test]
 fn fix_set_changes_a_recorded_result() {
@@ -436,20 +434,14 @@ fn fix_set_changes_a_recorded_result() {
         env.unwrap()
     );
     let verdict = |args: &[&str]| {
-        let fixed = reproit(
-            dir,
-            &[&["fix", &id, "--no-sandbox", "--json"], args].concat(),
-        );
+        let fixed = reproit(dir, &[&[&id, "--no-sandbox", "--json"], args].concat());
         assert!(fixed.status.success(), "{}", text(&fixed));
         let report: Value = serde_json::from_slice(&fixed.stdout).unwrap();
         report["verdict"].as_str().unwrap().to_owned()
     };
     assert_eq!(verdict(&[]), "still_fails");
     assert_eq!(verdict(&["--set", &set]), "different_failure");
-    let missing = reproit(
-        dir,
-        &["fix", &id, "--no-sandbox", "--set", "/target/nothing=1"],
-    );
+    let missing = reproit(dir, &[&id, "--no-sandbox", "--set", "/target/nothing=1"]);
     assert_eq!(missing.status.code(), Some(2), "{}", text(&missing));
 }
 
@@ -731,7 +723,7 @@ fn a_crash_target_cut_before_a_call_of_its_prefix_takes_an_answer() {
 
     let paid = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
     let paid = write(dir, "paid.json", &paid);
-    let answered = ["fix", id, "--no-sandbox", "--answer", &call_key, &paid];
+    let answered = [id, "--no-sandbox", "--answer", &call_key, &paid];
     let unused = reproit(dir, &answered);
     let shown = text(&unused);
     assert_eq!(unused.status.code(), Some(2), "{shown}");
@@ -741,7 +733,7 @@ fn a_crash_target_cut_before_a_call_of_its_prefix_takes_an_answer() {
     );
     apply_fix(dir, id);
 
-    let stopped = reproit(dir, &["fix", id, "--no-sandbox", "--json"]);
+    let stopped = reproit(dir, &[id, "--no-sandbox", "--json"]);
     let report: Value = serde_json::from_slice(&stopped.stdout).unwrap();
     assert_eq!(report["verdict"], "diverged", "{report}");
     let stop = &report["stopped_at"];
@@ -877,40 +869,20 @@ fn a_check_that_cannot_run_does_not_stop_the_others() {
     std::fs::write(dir.join("fixed"), "").unwrap();
     // A PATH with no `docker` and no `podman`, and no machine paths.
     let no_tools = tempfile::tempdir().unwrap();
-    let check = |json: bool| {
+    let check_on = |json: bool, path: &Path| {
         let mut args = vec!["check", &ids[0], &ids[1], "--no-sandbox"];
         args.extend(json.then_some("--json"));
         Command::new(env!("CARGO_BIN_EXE_reproit"))
             .args(args)
             .current_dir(dir)
             .env("REPROIT_PRIVATE_KEY", &SEAL.1)
-            .env("PATH", no_tools.path())
+            .env("PATH", path)
             .env_remove("REPROIT_SEEDED_POSTGRES_BIN")
             .env_remove("REPROIT_SEEDED_REDIS_SERVER")
             .output()
             .unwrap()
     };
-    if cfg!(windows) {
-        // Seeded replay does not start on Windows (decision 97), so the
-        // seeded check gets `unsupported` and not an error. The other check
-        // still gets its verdict.
-        let shown = check(false);
-        let shown_text = text(&shown);
-        assert_eq!(shown.status.code(), Some(1), "{shown_text}");
-        assert!(shown_text.contains("FAIL diverged"), "{shown_text}");
-        let windows = "seeded replay does not run on Windows (decision 97)";
-        assert!(shown_text.contains(windows), "{shown_text}");
-        assert!(shown_text.contains("2 checked, 1 failed\n"), "{shown_text}");
-        let json = check(true);
-        assert_eq!(json.status.code(), Some(1), "{}", text(&json));
-        let results: Value = serde_json::from_slice(&json.stdout).unwrap();
-        assert_eq!(results[0]["id"], ids[0].as_str());
-        assert_eq!(results[0]["verdict"], "diverged", "{results}");
-        assert_eq!(results[1]["id"], ids[1].as_str());
-        assert_eq!(results[1]["verdict"], "unsupported", "{results}");
-        assert_eq!(results[1]["detail"], windows, "{results}");
-        return;
-    }
+    let check = |json: bool| check_on(json, no_tools.path());
     let shown = check(false);
     let shown_text = text(&shown);
     assert_eq!(shown.status.code(), Some(2), "{shown_text}");
@@ -935,51 +907,87 @@ fn a_check_that_cannot_run_does_not_stop_the_others() {
     assert!(results[1].get("verdict").is_none(), "{results}");
     let message = results[1]["error"].as_str().unwrap_or_default();
     assert!(message.contains(needs), "{results}");
+
+    // A `docker` that is installed but does not answer, as a stopped Docker
+    // Desktop: the error says so, with the first line of what it said.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let broken = tempfile::tempdir().unwrap();
+        let docker = broken.path().join("docker");
+        let script = "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\necho docker-second-line >&2\nexit 1\n";
+        std::fs::write(&docker, script).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let shown = text(&check_on(false, broken.path()));
+        let silent = "docker was found but did not answer: Cannot connect to the Docker daemon";
+        assert!(shown.contains(needs), "{shown}");
+        assert!(shown.contains(silent), "{shown}");
+        assert!(!shown.contains("docker-second-line"), "{shown}");
+    }
 }
 
-/// Trial 28: with `DOCKER_HOST` on another machine, seeded replay started
-/// its containers there, and `[seeded] migrate` on this machine failed after
-/// 42 s with a pool timeout. Now seeded replay stops at once with a clear
-/// error, and no `docker` command runs. Strict replay needs no Docker, so its
-/// check still gets its verdict (decision 278).
-#[cfg(unix)]
+/// Decision 340: with `DOCKER_HOST` on another machine, seeded replay starts
+/// its containers there with no mount, no published port, and no network,
+/// because the CLI reaches each server through a relay in its container.
+/// Before, seeded replay stopped at once (decision 278, trial 28). A `docker`
+/// stub records each call and refuses `run`. Strict replay needs no Docker, so
+/// its check still gets its verdict.
 #[test]
-fn a_remote_docker_daemon_stops_seeded_replay_at_once() {
-    use std::os::unix::fs::PermissionsExt as _;
+fn a_remote_docker_daemon_runs_seeded_containers_with_no_mount_or_port() {
     let (project, ids) = recorded_failures(&["/orders", "/ship"], "");
     let dir = project.path();
     std::fs::write(dir.join("fixed"), "").unwrap();
-    // A `docker` that notes each call and fails, so no container starts.
     let tools = tempfile::tempdir().unwrap();
-    let (docker, calls) = (tools.path().join("docker"), tools.path().join("calls"));
-    let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", calls.display());
-    std::fs::write(&docker, script).unwrap();
-    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let exe = std::env::consts::EXE_SUFFIX;
+    let docker = tools.path().join(format!("docker{exe}"));
+    let calls = tools.path().join("calls");
+    // The `docker_stub` example, an executable because Windows runs no
+    // script as `docker`. Cargo builds it with all tests, in the `examples`
+    // folder next to the CLI.
+    let cli = Path::new(env!("CARGO_BIN_EXE_reproit"));
+    let stub = cli
+        .with_file_name("examples")
+        .join(format!("docker_stub{exe}"));
+    let copied = std::fs::copy(&stub, &docker);
+    copied.unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}. Build it with --example docker_stub",
+            stub.display()
+        )
+    });
     let check = |id: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_reproit"));
         command.args(["check", id, "--no-sandbox"]).current_dir(dir);
         command.env("REPROIT_PRIVATE_KEY", &SEAL.1);
-        command.env("PATH", tools.path());
+        command.env("REPROIT_TEST_DOCKER_CALLS", &calls);
+        // `ps` and `hostname` for the leftover sweep, and the stub.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::iter::once(tools.path().to_owned()).chain(std::env::split_paths(&path));
+        command.env("PATH", std::env::join_paths(paths).unwrap());
         command.env("DOCKER_HOST", "ssh://nobody@unreachable.invalid");
         for name in ["POSTGRES_BIN", "MYSQL_BIN", "REDIS_SERVER", "MONGODB_BIN"] {
             command.env_remove(format!("REPROIT_SEEDED_{name}"));
         }
         command.output().unwrap()
     };
-    let started = Instant::now();
     let seeded = check(&ids[1]);
-    let waited = started.elapsed();
     let shown = text(&seeded);
     assert_eq!(seeded.status.code(), Some(2), "{shown}");
-    let error = "seeded replay needs a Docker daemon on this machine, but Docker uses \
-                 ssh://nobody@unreachable.invalid. Seeded replay reaches its servers through \
-                 local socket folders and loopback ports";
-    assert!(shown.contains(error), "{shown}");
-    let fix = "Run reproit on the Docker host, or point DOCKER_HOST at a local daemon";
-    assert!(shown.contains(fix), "{shown}");
+    assert!(shown.contains("refused"), "{shown}");
+    assert!(
+        !shown.contains("needs a Docker daemon on this machine"),
+        "{shown}"
+    );
     let ran = std::fs::read_to_string(&calls).unwrap_or_default();
-    assert!(ran.is_empty(), "docker ran: {ran}");
-    assert!(waited < Duration::from_secs(15), "{waited:?}");
+    let run = ran
+        .lines()
+        .find(|line| line.starts_with("run "))
+        .expect(&ran);
+    assert!(run.contains("--network none"), "{run}");
+    assert!(run.contains("docker.io/library/postgres:"), "{run}");
+    for local in [" -v ", " -p ", "--user"] {
+        assert!(!run.contains(local), "{run}");
+    }
 
     let strict = check(&ids[0]);
     let shown = text(&strict);

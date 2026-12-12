@@ -45,7 +45,7 @@ interface App {
 /** Starts the fixture app with `[sink]` lines `sink` and then `tail` in its
  * reproit.toml. The default is a valid start that asks for capture. */
 function start({ sink = sinkKey, tail = REQUIRED, env = {}, blocked = false }: Start): App {
-  const dir = projectWithApp();
+  const dir = projectWithApp([], "linked");
   if (blocked) writeFileSync(join(dir, "blocked"), "");
   const journal = blocked ? join("blocked", "journal") : "journal";
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node app.ts"\n\n[sink]\n${sink}\n${tail}`);
@@ -135,7 +135,7 @@ void test("capture required starts and captures with a valid config", async () =
     assert.equal((await get(app, "/boom"))[0], 500);
     const captures = join(app.dir, ".reproit", "captures");
     const deadline = performance.now() + WAIT_MS;
-    while (!existsSync(captures) || readdirSync(captures).length === 0) {
+    while (!existsSync(captures) || !readdirSync(captures).some((name) => name.endsWith(".json"))) {
       if (performance.now() > deadline) throw new Error(`no capture: ${app.stderr()}`);
       await pause(100);
     }

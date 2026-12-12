@@ -32,7 +32,7 @@ function reproit(dir: string, ...args: string[]): { status: number | null; stdou
 }
 
 function fixVerdict(dir: string, id: string): { verdict: string; detail: string } {
-  const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
+  const fixed = reproit(dir, id, "--no-sandbox", "--json");
   const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string };
   assert.ok(found.verdict, `no verdict: ${fixed.out}`);
   return { verdict: found.verdict, detail: found.detail ?? "" };
@@ -73,26 +73,30 @@ async function recordPressure(dir: string): Promise<string> {
   }
 }
 
-void test("a memory pressure crash replays under its recorded limit and a bounded 503 is kept", { timeout: 900_000 }, async () => {
-  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
-  const dir = projectWithApp();
-  const app = join(dir, "test", "fixtures", "grow.ts").replaceAll("\\", "/");
-  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
-  const id = await recordPressure(dir);
-  const started = Date.now();
-  const unchanged = fixVerdict(dir, id);
-  assert.equal(unchanged.verdict, "still_fails", unchanged.detail);
-  assert.ok(Date.now() - started < REPLAY_BOUND_MS, `${Date.now() - started} ms`);
-  assert.match(unchanged.detail, /memory pressure: peak memory \d+ bytes reached 90% of the recorded limit of 268435456 bytes/);
-  const fixed = join(dir, "fixed");
-  writeFileSync(fixed, "");
-  assert.equal(fixVerdict(dir, id).verdict, "different_failure");
-  const kept = reproit(dir, "keep", id, "--expect-failure", "--no-sandbox");
-  const pinned = "fixed (expected failure: status 503";
-  assert.ok(kept.status === 0 && kept.out.includes(pinned), kept.out);
-  const checked = reproit(dir, "check", "--no-sandbox");
-  assert.ok(checked.status === 0 && checked.out.includes(pinned), checked.out);
-  rmSync(fixed);
-  const reverted = reproit(dir, "check", "--no-sandbox");
-  assert.ok(reverted.status !== 0 && reverted.out.includes("FAIL still_fails"), reverted.out);
-});
+// Linked packages hold every database driver of the SDK. The SDK loads a
+// driver only when the app does, so the verdicts do not depend on them.
+for (const held of ["copied", "linked"] as const) {
+  void test(`a memory pressure crash replays under its recorded limit and a bounded 503 is kept (${held} packages)`, { timeout: 900_000 }, async () => {
+    assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+    const dir = projectWithApp([], held);
+    const app = join(dir, "test", "fixtures", "grow.ts").replaceAll("\\", "/");
+    writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
+    const id = await recordPressure(dir);
+    const started = Date.now();
+    const unchanged = fixVerdict(dir, id);
+    assert.equal(unchanged.verdict, "still_fails", unchanged.detail);
+    assert.ok(Date.now() - started < REPLAY_BOUND_MS, `${Date.now() - started} ms`);
+    assert.match(unchanged.detail, /memory pressure: peak memory \d+ bytes reached 90% of the recorded limit of 268435456 bytes/);
+    const fixed = join(dir, "fixed");
+    writeFileSync(fixed, "");
+    assert.equal(fixVerdict(dir, id).verdict, "different_failure");
+    const kept = reproit(dir, "keep", id, "--expect-failure", "--no-sandbox");
+    const pinned = "fixed (expected failure: status 503";
+    assert.ok(kept.status === 0 && kept.out.includes(pinned), kept.out);
+    const checked = reproit(dir, "check", "--no-sandbox");
+    assert.ok(checked.status === 0 && checked.out.includes(pinned), checked.out);
+    rmSync(fixed);
+    const reverted = reproit(dir, "check", "--no-sandbox");
+    assert.ok(reverted.status !== 0 && reverted.out.includes("FAIL still_fails"), reverted.out);
+  });
+}

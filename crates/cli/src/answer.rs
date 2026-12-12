@@ -19,7 +19,7 @@ use crate::app::ReplayFlags;
 use crate::commands::check::Decided;
 use crate::error::CliError;
 
-/// The call where replay stopped, as `check`, `keep`, and `fix` show it.
+/// The call where replay stopped, as `check`, `keep`, and `reproit <id>` show it.
 #[derive(Clone, Debug, Serialize)]
 pub struct Stop {
     pub kind: EffectKind,
@@ -46,8 +46,7 @@ impl Stop {
         let unproven = matches!(verdict, Verdict::Diverged | Verdict::Incomplete);
         let stop = end.and_then(ReplayEnd::deciding).filter(|_| unproven)?;
         let (operation, call) = (&stop.operation, &stop.call);
-        let (kind, call_key) = (call.kind(), call.key());
-        let summary = call.summary();
+        let (kind, call_key, summary) = (call.kind(), call.key(), call.summary());
         let prefix = format!("{kind} ");
         let target = summary.strip_prefix(&prefix).unwrap_or(&summary);
         let named = capture.operations().find(|op| op.id == *operation);
@@ -73,7 +72,7 @@ impl Stop {
     }
 
     /// Writes what seeded replay found for the read where it stopped to
-    /// `.reproit/answers/<capture>/<call key>.json`, and names the file and
+    /// `.reproit/answers/<capture>/sha256-<hex>.json`, and names the file and
     /// what it assumes (decision 293).
     pub fn write_found(&mut self, end: &ReplayEnd, root: &Path, id: &str) -> Result<(), CliError> {
         let stop = end.deciding().filter(|_| self.command.is_some());
@@ -89,8 +88,11 @@ impl Stop {
         let rows = &found["ok"][format!("{noun}s")];
         let count = rows.as_array().map_or(0, Vec::len);
         let (plural, verb) = [("s", "match"), ("", "matches")][usize::from(count == 1)];
-        let dir = root.join(".reproit/answers").join(id);
-        let file = dir.join(format!("{}.json", self.call_key));
+        // Each part joined alone, so the printed path has one separator on Windows.
+        let dir = root.join(".reproit").join("answers").join(id);
+        // A call key is `sha256:<hex>`, and NTFS reads a colon in a name as a
+        // hidden data stream of a file named `sha256`, so the name uses a dash.
+        let file = dir.join(format!("{}.json", self.call_key.replace(':', "-")));
         std::fs::create_dir_all(&dir).map_err(|e| CliError::io(dir.display(), &e))?;
         crate::commands::init::write(&file, &found.to_string())?;
         let shown = quoted(&file.display().to_string());
@@ -168,26 +170,33 @@ fn result_advice(live: &Value) -> String {
     )
 }
 
-/// The start of a `reproit <verb>` command for a check of `id`: `keep`, which
-/// saves the answered check, or `fix`, which only replays it.
-pub fn command(verb: &str, id: &str, sandboxed: bool) -> String {
+/// The command that a printed next step repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verb {
+    /// `reproit <id>`, which only replays.
+    Replay,
+    /// `reproit keep <id>`, which saves the answered check.
+    Keep,
+}
+
+/// The start of the `verb` command for a check of `id`.
+pub fn command(verb: Verb, id: &str, sandboxed: bool) -> String {
+    let verb = if verb == Verb::Keep { "keep " } else { "" };
     let sandbox = if sandboxed { "" } else { " --no-sandbox" };
-    format!("reproit {verb} {}{sandbox}", quoted(id))
+    format!("reproit {verb}{}{sandbox}", quoted(id))
 }
 
 /// The command as given, with its `flags` and `--answer` pairs, so the
 /// printed one adds only the next answer.
 pub fn repeated<'a>(
-    verb: &str,
+    verb: Verb,
     id: &str,
     replay: &ReplayFlags,
     flags: impl Iterator<Item = (&'a str, &'a String)>,
     answers: &[String],
 ) -> String {
     let mut parts = vec![command(verb, id, !replay.no_sandbox)];
-    for (flag, value) in flags {
-        parts.extend([flag.to_owned(), quoted(value)]);
-    }
+    parts.extend(flags.flat_map(|(flag, value)| [flag.to_owned(), quoted(value)]));
     for pair in answers.chunks(2) {
         parts.push("--answer".into());
         parts.extend(pair.iter().map(|part| quoted(part)));
@@ -271,9 +280,8 @@ pub fn fill(
     let refused = |reason: String| CliError::Usage(format!("--answer {call_key} {file}: {reason}"));
     check(&stop.call, &answer.result).map_err(refused)?;
     refuse_recorded(capture, Some(&stop.operation), &call_key)?;
-    // Rows and documents become seed state, checked against the table or
-    // collection where seeded replay stopped. Strict replay never serves them
-    // (see `Matcher::new`).
+    // Rows and documents become seed state, checked against the table or collection where seeded
+    // replay stopped. Strict replay never serves them (see `Matcher::new`).
     let (call, given) = (&stop.call, &answer.result);
     let result = match &stop.unread {
         _ if !matches!(call, Call::Database { .. }) => given.clone(),
@@ -317,13 +325,12 @@ pub fn refuse_unused(answers: &[Answer], (end, comparison, _): &Decided) -> Resu
 
 /// An answer never replaces or shadows a recorded call.
 fn refuse_recorded(capture: &Capture, at: Option<&OperationId>, key: &str) -> Result<(), CliError> {
-    let Some(operation) = recorded_in(capture, at, key) else {
-        return Ok(());
-    };
-    Err(CliError::Usage(format!(
-        "--answer {key}: operation {operation} already has a recording of this call. An \
-         answer never replaces a recorded call"
-    )))
+    recorded_in(capture, at, key).map_or(Ok(()), |operation| {
+        Err(CliError::Usage(format!(
+            "--answer {key}: operation {operation} already has a recording of this call. An \
+             answer never replaces a recorded call"
+        )))
+    })
 }
 
 /// The operation whose recording an answer in `at` would replace: `at`, or for
@@ -537,7 +544,7 @@ mod tests {
             reason: "http".into(),
             unrecorded: Some(stop.clone()),
         });
-        let port = command("keep", "f-1", true);
+        let port = command(Verb::Keep, "f-1", true);
         let shown = Stop::of(Some(&end), Verdict::Diverged, &capture, &port).unwrap();
         let command = format!("reproit keep f-1 --answer {key} <file>");
         assert_eq!(shown.command.as_deref(), Some(command.as_str()));
@@ -577,7 +584,7 @@ mod tests {
             reason: "http".into(),
             unrecorded: Some(stop.clone()),
         });
-        let port = command("keep", "f-1", true);
+        let port = command(Verb::Keep, "f-1", true);
         let shown = Stop::of(Some(&end), Verdict::Diverged, &capture, &port).unwrap();
         assert!(shown.command.is_some());
         assert!(
@@ -653,9 +660,9 @@ mod tests {
             reason: "computed".into(),
             unrecorded: Some(stop.clone()),
         });
-        let fix = command("fix", "f-1", true);
-        let shown = Stop::of(Some(&end), Verdict::Incomplete, &capture, &fix).unwrap();
-        let printed = format!("reproit fix f-1 --answer {key} <file>");
+        let replay = command(Verb::Replay, "f-1", true);
+        let shown = Stop::of(Some(&end), Verdict::Incomplete, &capture, &replay).unwrap();
+        let printed = format!("reproit f-1 --answer {key} <file>");
         assert_eq!(shown.command.as_deref(), Some(printed.as_str()));
         let rows = r#"{"ok": {"rows": [{"customer_count": <number>}]}}"#;
         assert!(shown.answer.contains(rows), "{}", shown.answer);

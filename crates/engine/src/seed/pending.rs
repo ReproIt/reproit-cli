@@ -12,19 +12,20 @@ use super::incomplete::names_table;
 use super::{Schema, sql_of, words};
 
 /// The user lock that a MySQL hold takes after its table locks, so the CLI
-/// sees when they are granted.
-pub const MYSQL_HELD: &str = "SELECT IS_USED_LOCK('reproit_pending') IS NOT NULL;";
-/// The advisory lock that a Postgres hold takes after its table locks.
+/// sees when they are granted. A user lock is server-wide, and a shared server
+/// holds other runs (decision 349), so its name holds the database.
+pub const MYSQL_HELD: &str =
+    "SELECT IS_USED_LOCK(CONCAT('reproit_pending_', DATABASE())) IS NOT NULL;";
+/// The advisory lock that a Postgres hold takes after its table locks, in this
+/// database only: a shared server holds other runs (decision 349).
 pub const POSTGRES_HELD: &str = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' \
-                                 AND granted AND objid = 253 AND pid <> pg_backend_pid();";
+    AND granted AND objid = 253 AND pid <> pg_backend_pid() AND database = (SELECT oid FROM \
+    pg_database WHERE datname = current_database());";
 /// Redis commands that `CLIENT PAUSE WRITE` holds. Any other command is held
 /// with `ALL`, so a command that is not listed still waits.
-const CACHE_WRITES: &[&str] = &[
-    "SET", "SETEX", "PSETEX", "SETNX", "GETSET", "GETDEL", "GETEX", "DEL", "UNLINK", "INCR",
-    "INCRBY", "DECR", "DECRBY", "APPEND", "EXPIRE", "PEXPIRE", "HSET", "HMSET", "HSETNX", "HDEL",
-    "HINCRBY", "LPUSH", "RPUSH", "LPOP", "RPOP", "LMOVE", "SADD", "SREM", "ZADD", "ZREM",
-    "ZINCRBY", "XADD", "MSET", "PUBLISH", "EVAL", "EVALSHA",
-];
+const CACHE_WRITES: &str = "SET SETEX PSETEX SETNX GETSET GETDEL GETEX DEL UNLINK INCR INCRBY \
+    DECR DECRBY APPEND EXPIRE PEXPIRE HSET HMSET HSETNX HDEL HINCRBY LPUSH RPUSH LPOP RPOP LMOVE \
+    SADD SREM ZADD ZREM ZINCRBY XADD MSET PUBLISH EVAL EVALSHA";
 /// Redis commands that wait for state, such as an item in an empty list.
 const CACHE_BLOCKING: &str = "BLPOP BRPOP BLMOVE BRPOPLPUSH BLMPOP BZPOPMIN BZPOPMAX BZMPOP WAIT";
 /// MongoDB commands that read without a collection lock, so only a global
@@ -46,12 +47,14 @@ pub struct Holds {
 impl Holds {
     /// The holds of `pending` for `hold_ms`. `system` is the SQL system that the run
     /// seeds: a statement of the other one comes from the recording, which never answers
-    /// it. An error says why a call cannot be held, so the run proves nothing.
+    /// it. A MongoDB hold can start up to `grant_ms` before the CLI sees it granted and
+    /// starts the wait, so it lasts that much longer (decision 360). An error says why a
+    /// call cannot be held, so the run proves nothing.
     pub fn of(
         schema: &Schema,
         system: System,
         pending: &[&Call],
-        hold_ms: u64,
+        (hold_ms, grant_ms): (u64, u64),
     ) -> Result<Holds, String> {
         let statements = pending.iter().filter_map(|call| sql_of(call, system));
         let sql: Vec<String> = statements.map(|(sql, _)| sql.into_owned()).collect();
@@ -64,7 +67,7 @@ impl Holds {
         Ok(Holds {
             sql: sql_hold(schema, system, &sql)?,
             redis: redis_hold(&of(System::Redis), hold_ms),
-            mongodb: mongodb_hold(&mongodb, hold_ms),
+            mongodb: mongodb_hold(&mongodb, hold_ms.saturating_add(grant_ms)),
         })
     }
 }
@@ -97,7 +100,9 @@ fn sql_hold(schema: &Schema, system: System, texts: &[String]) -> Result<Option<
         let mode = |read: bool| if read { "WRITE" } else { "READ" };
         let table = |(t, read): (&&str, &bool)| format!("`{t}` {}", mode(*read));
         let tables = reads.iter().map(table).collect::<Vec<_>>().join(", ");
-        format!("LOCK TABLES {tables};\nSELECT GET_LOCK('reproit_pending', 0);\n")
+        format!(
+            "LOCK TABLES {tables};\nSELECT GET_LOCK(CONCAT('reproit_pending_', DATABASE()), 0);\n"
+        )
     } else {
         let locks = [("ACCESS EXCLUSIVE", true), ("EXCLUSIVE", false)].map(|(mode, read)| {
             let tables = reads.iter().filter(move |(_, r)| **r == read);
@@ -123,8 +128,8 @@ fn redis_hold(calls: &[(&str, &[Value])], hold_ms: u64) -> Option<String> {
         CACHE_BLOCKING.split(' ').any(|b| b == upper(c)) || (streams && args.iter().any(block))
     };
     let held: Vec<_> = calls.iter().filter(|call| !blocks(call)).collect();
-    let writes = |call: &&(&str, &[Value])| CACHE_WRITES.contains(&upper(call.0).as_str());
-    let only_writes = held.iter().all(writes);
+    let write = |c: &str| CACHE_WRITES.split(' ').any(|w| w.eq_ignore_ascii_case(c));
+    let only_writes = held.iter().all(|(c, _)| write(c));
     let mode = if only_writes { "WRITE" } else { "ALL" };
     (!held.is_empty()).then(|| format!("CLIENT PAUSE {hold_ms} {mode}\n"))
 }
@@ -207,7 +212,7 @@ mod tests {
             &schema(),
             system,
             &pending.iter().collect::<Vec<_>>(),
-            5_000,
+            (5_000, 0),
         )
     }
 
@@ -217,7 +222,7 @@ mod tests {
         let write = sql(System::Mysql, "INSERT INTO orders (id) VALUES (?)");
         let held = holds(System::Mysql, &[read, write]).unwrap();
         let script = "LOCK TABLES `customers` WRITE, `orders` READ;\n\
-                      SELECT GET_LOCK('reproit_pending', 0);\n";
+                      SELECT GET_LOCK(CONCAT('reproit_pending_', DATABASE()), 0);\n";
         assert_eq!(held.sql.as_deref(), Some(script));
         assert_eq!((held.redis, held.mongodb), (None, None));
     }
@@ -282,6 +287,32 @@ mod tests {
                 Some(format!("{global}\n").as_str())
             );
         }
+        // The wait starts when the CLI sees the lock granted, up to the grant time after
+        // the lock starts, so the lock lasts that much longer (decision 360).
+        let pending = [mongo("insert", "items")];
+        let held = Holds::of(
+            &schema(),
+            System::Postgres,
+            &pending.iter().collect::<Vec<_>>(),
+            (5_000, 60_000),
+        );
+        assert!(
+            held.unwrap()
+                .mongodb
+                .unwrap()
+                .contains(r#""millis": 65000"#)
+        );
+        let pending = [cache("SET", &[])];
+        let held = Holds::of(
+            &schema(),
+            System::Postgres,
+            &pending.iter().collect::<Vec<_>>(),
+            (5_000, 60_000),
+        );
+        assert_eq!(
+            held.unwrap().redis.as_deref(),
+            Some("CLIENT PAUSE 5000 WRITE\n")
+        );
         // No lock holds an abort: the SDK holds it, and the run has no
         // MongoDB hold for it (decision 328).
         let abort = mongo("abortTransaction", "items");

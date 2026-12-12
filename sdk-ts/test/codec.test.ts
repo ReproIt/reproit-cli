@@ -47,6 +47,22 @@ void test("the app frame skips dependencies and runtime frames", () => {
   assert.equal(appPlace(stack).frame, `${handler.replaceAll("\\", "/")}:42`);
 });
 
+// Decision 339: a capture from any system names an app file by one path,
+// relative to the project root, so a replay on another system compares it.
+void test("the app frame is the same project path on Linux, macOS, and Windows", () => {
+  const at = (file: string): string => ["Error: x", `    at handler (${file}:3:5)`].join("\n");
+  const forms: [string, string][] = [
+    ["/srv/proj", "/srv/proj/src/a.ts"],
+    ["/private/var/proj", "/private/var/proj/src/a.ts"],
+    ["C:\\proj", "C:\\proj\\src\\a.ts"],
+    // A Windows working directory can name the drive in another case than the stack.
+    ["c:\\proj", "C:\\proj\\src\\a.ts"],
+  ];
+  for (const [root, file] of forms) assert.equal(appPlace(at(file), root).frame, "src/a.ts:3", root);
+  // A file outside the project keeps its whole path, with `/`.
+  assert.equal(appPlace(at("D:\\lib\\b.js"), "C:\\proj").frame, "D:/lib/b.js:3");
+});
+
 // Trial 10: one bug split into `server.js:93` and `:94` after an unrelated
 // edit above it. The engine keys a group by the file and the function, not
 // the line (decision 178), so the SDK must give the same function.
@@ -65,7 +81,7 @@ void test("a moved line keeps the function of the app frame", () => {
   assert.equal(long.function?.length, 200);
 });
 
-// `reproit fix --debugger` runs the app on a terminal, where Node.js reads FORCE_COLOR
+// `reproit <id> --debugger` runs the app on a terminal, where Node.js reads FORCE_COLOR
 // when it prints. That read is the runtime's, so it never diverges. A read
 // from the app or a library is the app's.
 void test("an env read is the runtime's only when Node.js itself made it", () => {
@@ -84,34 +100,35 @@ void test("the crypto digest matches the engine's for plain values and masks", (
   const bcrypt = `$2b$04$redacted${"0".repeat(13)}.${"a".repeat(30)}.`;
   const argon2 = `$argon2id$v=19$m=19456,t=2,p=1$redacted${"A".repeat(14)}$${"B".repeat(43)}`;
   const hashes = [bcrypt, argon2, bcrypt.replace("redacted", "redactex"), argon2.replace("$redacted", "$redactex")];
-  for (const input of ["hunter22", "", mask, `${mask}@redacted.invalid`, `postgres://${mask}.invalid`, ...hashes]) {
+  for (const input of ["hunter22", "", mask, `${mask}@redacted.invalid`, `postgres://${mask}.invalid`, `postgres://redacted:redacted@${mask}.invalid:1/redacted`, `redis://redacted:redacted@${mask}.invalid:1/0`, ...hashes]) {
     assert.equal(cryptoDigest(input), native.cryptoDigest(Buffer.from(input)), input);
   }
   for (const input of [bcrypt, argon2]) assert.equal(cryptoDigest(input), input);
 });
 
 void test("seeded replay takes each store that the capture used", () => {
-  const base = { REPROIT_SEEDED_DATABASE: "app", REPROIT_SEEDED_REDIS: "/r/redis.sock" };
-  const pg = { sqlSystem: "postgres", sqlPath: "/r/pg", database: "app" };
-  assert.deepEqual(seededFromEnv({ ...base, REPROIT_SEEDED_POSTGRES: "/r/pg" }),
-    { sql: pg, redisPath: "/r/redis.sock", mongodbPath: null });
-  assert.deepEqual(seededFromEnv({ ...base, REPROIT_SEEDED_MYSQL: "/r/mysql.sock" }),
-    { sql: { sqlSystem: "mysql", sqlPath: "/r/mysql.sock", database: "app" }, redisPath: "/r/redis.sock", mongodbPath: null });
+  const pg = { sqlSystem: "postgres", database: "app" };
+  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_STORES: "postgres,redis", REPROIT_SEEDED_DATABASE: "app" }),
+    { sql: pg, redis: true, mongodb: false });
+  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_STORES: "redis,mysql", REPROIT_SEEDED_DATABASE: "app" }),
+    { sql: { sqlSystem: "mysql", database: "app" }, redis: true, mongodb: false });
   assert.equal(seededFromEnv({}), null);
-  // A SQL server needs its database, and the database needs a server.
-  assert.equal(seededFromEnv(base), null);
-  assert.equal(seededFromEnv({ ...base, REPROIT_SEEDED_POSTGRES: "/r/pg", REPROIT_SEEDED_MYSQL: "/r/m.sock" }), null);
-  assert.equal(seededFromEnv({ REPROIT_SEEDED_POSTGRES: "/r/pg" }), null);
+  // A SQL store needs its database, and the database needs a SQL store.
+  assert.equal(seededFromEnv({ REPROIT_SEEDED_STORES: "redis", REPROIT_SEEDED_DATABASE: "app" }), null);
+  assert.equal(seededFromEnv({ REPROIT_SEEDED_STORES: "postgres,mysql", REPROIT_SEEDED_DATABASE: "app" }), null);
+  assert.equal(seededFromEnv({ REPROIT_SEEDED_STORES: "postgres" }), null);
+  // An unknown store is a CLI fault: nothing is seeded.
+  assert.equal(seededFromEnv({ REPROIT_SEEDED_STORES: "redis,sqlite" }), null);
 });
 
+// Decision 338: the app gets the names of the stores and never a path. A
+// path variable of the old relays seeds nothing.
 void test("seeded replay needs no variable of a store that the capture did not use", () => {
-  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_POSTGRES: "/r/pg", REPROIT_SEEDED_DATABASE: "app" }),
-    { sql: { sqlSystem: "postgres", sqlPath: "/r/pg", database: "app" }, redisPath: null, mongodbPath: null });
-  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_REDIS: "/r/redis.sock" }),
-    { sql: null, redisPath: "/r/redis.sock", mongodbPath: null });
-  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_MONGODB: "/r/mongodb.sock" }),
-    { sql: null, redisPath: null, mongodbPath: "/r/mongodb.sock" });
+  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_STORES: "postgres", REPROIT_SEEDED_DATABASE: "app" }),
+    { sql: { sqlSystem: "postgres", database: "app" }, redis: false, mongodb: false });
+  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_STORES: "redis" }), { sql: null, redis: true, mongodb: false });
+  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_STORES: "mongodb" }), { sql: null, redis: false, mongodb: true });
   // Trial 47: an Express app with MongoDB and Redis and no SQL store.
-  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_MONGODB: "/r/mongodb.sock", REPROIT_SEEDED_REDIS: "/r/redis.sock" }),
-    { sql: null, redisPath: "/r/redis.sock", mongodbPath: "/r/mongodb.sock" });
+  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_STORES: "mongodb,redis" }), { sql: null, redis: true, mongodb: true });
+  assert.equal(seededFromEnv({ REPROIT_SEEDED_REDIS: "/r/redis.sock" }), null);
 });

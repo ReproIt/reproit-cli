@@ -7,6 +7,7 @@
 // where record mode cut peak throughput by 31% to 40% (decision 326).
 import "@reproit/sdk/register";
 import * as reproit from "@reproit/sdk";
+import path from "node:path";
 import Fastify from "fastify";
 import { Redis } from "ioredis";
 import pg from "pg";
@@ -69,5 +70,33 @@ app.post("/orders", async (request, reply) => {
   if (result.rowCount === 0) return reply.code(404).send({ error: "no such item" });
   await cache.del("bench:summary");
   return reply.code(201).send({ item, stock: Number(result.rows[0].stock) });
+});
+
+// The planted bug of the cross-OS replay matrix (examples/matrix.mjs). A
+// price reads the item from Postgres and its discount from Redis. An item
+// with no cached discount gives null, and the route reads a field of it, so
+// the request fails with a 500. Fix: use 0 when the discount is null.
+app.get("/price/:item", async (request, reply) => {
+  const item = Number((request.params as { item: string }).item);
+  const { rows } = await db.query("SELECT id, name, price FROM bench_items WHERE id = $1", [item]);
+  if (rows.length === 0) return reply.code(404).send({ error: "no such item" });
+  const cached = await cache.get(`bench:discount:${item}`);
+  const discount = (JSON.parse(cached ?? "null") as { percent: number }).percent; // BUG
+  return { item, price: Number(rows[0].price) * (1 - discount / 100) };
+});
+
+// The OS bug of the cross-OS matrix: the path separator of a client system.
+// Only a client of the server's own system takes the native branch, which has
+// the bug, so a capture fails only on the system that served it.
+const SEPARATORS: Record<string, string> = { linux: "/", macos: "/", windows: "\\" };
+const NATIVE = ({ linux: "linux", darwin: "macos", win32: "windows" } as Record<string, string>)[
+  process.platform
+];
+app.get("/separator/:system", async (request, reply) => {
+  const { system } = request.params as { system: string };
+  if (!Object.hasOwn(SEPARATORS, system)) return reply.code(404).send({ error: "no such system" });
+  // OS BUG: the native separator is the first character, not the second.
+  const separator = system === NATIVE ? path.sep[1].slice(0) : SEPARATORS[system];
+  return { system, separator };
 });
 await app.listen({ port: Number(process.env.PORT ?? "8080"), host: "127.0.0.1" });

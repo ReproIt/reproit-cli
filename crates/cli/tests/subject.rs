@@ -100,8 +100,8 @@ fn record(dir: &Path, logins: &[(&str, &str, bool)]) {
         .env_remove("REPROIT_REDACT_KEY")
         .env("REPROIT_REDACT_KEY_FILE", key_file.path())
         .stdout(Stdio::null());
-    let mut app = command.spawn().unwrap();
-    let port = common::app_port(dir, &mut app);
+    let mut app = common::App(command.spawn().unwrap());
+    let port = common::app_port(dir, &mut app.0);
     for (field, value, fail) in logins {
         let count = stored(dir).len();
         send(port, &login_request(field, value, *fail));
@@ -117,7 +117,7 @@ fn record(dir: &Path, logins: &[(&str, &str, bool)]) {
     );
     let deadline = Instant::now() + DEADLINE;
     let status = loop {
-        if let Some(status) = app.try_wait().unwrap() {
+        if let Some(status) = app.0.try_wait().unwrap() {
             break status;
         }
         assert!(Instant::now() < deadline, "the app did not end");

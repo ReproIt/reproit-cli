@@ -5,6 +5,7 @@
 mod azure;
 mod gcs;
 mod http;
+pub use http::encode;
 mod s3;
 pub mod seal;
 mod upload;
@@ -246,9 +247,7 @@ impl Store {
             let keys = self.list(&dir).unwrap_or_default();
             let expired = keys.iter().filter(old).take(most - deleted);
             deleted += expired.filter(|key| self.delete(key).is_ok()).count();
-            if dir.starts_with("subjects/") {
-                let _ = std::fs::remove_dir(local_path(root, &dir));
-            }
+            _ = (dir.starts_with("subjects/")).then(|| std::fs::remove_dir(local_path(root, &dir)));
             if deleted == most {
                 break;
             }

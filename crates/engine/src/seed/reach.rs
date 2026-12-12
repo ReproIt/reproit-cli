@@ -43,9 +43,8 @@ impl Results {
         results
     }
 
-    /// True when `live` is the `nth` call with its key in its operation, a
-    /// `SELECT`, and gives the result that the recording holds there. A
-    /// stand-in reads as its mask (decision 325).
+    /// True when `live` is the `nth` call with its key in its operation, a `SELECT`, and gives the
+    /// result that the recording holds there. A stand-in reads as its mask (decision 325).
     pub fn same_as_recorded(&self, live: &SeededCall, nth: usize, stand_ins: &StandIns) -> bool {
         let key = (live.operation_id.to_string(), live.call.key());
         let Some(recorded) = self.0.get(&key).and_then(|list| list.get(nth)) else {
@@ -202,10 +201,7 @@ pub(super) fn empty_reads(capture: &Capture, system: System) -> Vec<(String, Vec
     let writes = |op: &&Operation| op.effects.iter().any(removes);
     let start = |op: &Operation| op.span.map_or(0, |span| span.start_us);
     let first_write = driven().filter(writes).map(start).min();
-    let before = |effect: &&Effect| {
-        let at = effect.at_us;
-        at.is_some_and(|at| first_write.is_none_or(|write| at < write))
-    };
+    let before = |e: &&Effect| e.at_us.is_some_and(|at| first_write.is_none_or(|w| at < w));
     let found_nothing =
         |e: &&Effect| (e.result()["ok"]["rows"].as_array()).is_some_and(Vec::is_empty);
     let effects = driven().flat_map(|op| &op.effects).filter(found_nothing);

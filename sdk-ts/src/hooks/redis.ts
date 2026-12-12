@@ -4,11 +4,11 @@
 //
 // Each command records its name, its arguments, and its reply. In replay no
 // socket is opened: connect does nothing and each command returns the
-// recording. In seeded replay the client connects to the seeded Redis socket
-// and each command runs live.
+// recording. In seeded replay the client connects to the bridge of the
+// seeded Redis (decision 338) and each command runs live.
 
 import { fits, probe } from "../drift.ts";
-import { appError, currentMode, driverWork, effect, passThrough, quietly, rethrow, seededRedis } from "../mode.ts";
+import { appError, currentMode, driverWork, effect, passThrough, quietly, rethrow, seededAddress, seededStore } from "../mode.ts";
 import { decodeValue, encodeValue } from "./pg.ts";
 
 type Method = (...args: unknown[]) => unknown;
@@ -36,13 +36,13 @@ export function owner(instance: object, name: string): Record<string, unknown> |
   return undefined;
 }
 
-/** The app's node-redis options with the seeded socket in place of its
+/** The app's node-redis options with the seeded bridge in place of its
  * server, credentials, database, and TLS. The rest (RESP version, modules,
  * scripts) stays, because it changes what commands return. */
-function seededOptions(options: unknown, path: string): Record<string, unknown> {
+function seededOptions(options: unknown): Record<string, unknown> {
   const app = { ...((options ?? {}) as Record<string, unknown>) };
   for (const key of ["url", "username", "password", "credentialsProvider", "database"]) delete app[key];
-  return { ...app, socket: { path } };
+  return { ...app, socket: seededAddress("redis") };
 }
 
 /** `createClient`, `RedisClient.create`, and the client pool all make a
@@ -51,17 +51,17 @@ function seededOptions(options: unknown, path: string): Record<string, unknown> 
  * clients are busy, which depends on other requests. So making a client is
  * quiet (decision 251). Seeded replay also rewrites the options there,
  * because node-redis keeps them in private fields. */
-function hookFactory(proto: Record<string, unknown>, path: string | undefined): void {
+function hookFactory(proto: Record<string, unknown>, seeded: boolean): void {
   type Factory = (config: unknown) => (options: unknown) => unknown;
   const RedisClient = proto.constructor as { factory?: Factory };
   const realFactory = RedisClient.factory as Factory;
   RedisClient.factory = function factory(this: unknown, config: unknown) {
     const make = realFactory.call(this, config);
-    return (options: unknown) => quietly(() => make(path ? seededOptions(options, path) : options));
+    return (options: unknown) => quietly(() => make(seeded ? seededOptions(options) : options));
   };
 }
 
-function installNodeRedis(require: NodeJS.Require): void {
+export function installNodeRedis(require: NodeJS.Require): void {
   let createClient: unknown;
   let TimeoutError: (new () => Error) | undefined;
   try {
@@ -75,7 +75,7 @@ function installNodeRedis(require: NodeJS.Require): void {
   const client = make && probe(() => quietly(make));
   const proto = client ? owner(client, "sendCommand") : undefined;
   const connectOwner = client ? owner(client, "connect") : undefined;
-  const redisPath = seededRedis();
+  const seeded = seededStore("redis");
   const shape = {
     createClient, "RedisClient.factory": (proto?.constructor as { factory?: unknown } | undefined)?.factory,
     "RedisClient.prototype.sendCommand": proto?.sendCommand, "RedisClient.prototype.connect": connectOwner?.connect,
@@ -97,15 +97,15 @@ function installNodeRedis(require: NodeJS.Require): void {
     );
     return currentMode() === "replay" ? run.catch(rethrow) : run;
   };
-  hookFactory(proto, redisPath ?? undefined);
-  if (currentMode() === "record" || redisPath) {
+  hookFactory(proto, seeded);
+  if (currentMode() === "record" || seeded) {
     // The handshake (HELLO, CLIENT SETINFO, timers) is driver work.
     const realConnect = connectOwner.connect as Method;
     connectOwner.connect = function connect(this: unknown, ...args: unknown[]): unknown {
       return driverWork(() => realConnect.apply(this, args));
     };
   }
-  if (currentMode() === "replay" && !redisPath) {
+  if (currentMode() === "replay" && !seeded) {
     connectOwner.connect = function connect(this: unknown): Promise<unknown> {
       return Promise.resolve(this);
     };
@@ -124,7 +124,7 @@ interface IoredisCommand {
   reject(error: unknown): void;
 }
 
-function installIoredis(require: NodeJS.Require): void {
+export function installIoredis(require: NodeJS.Require): void {
   let Redis: { prototype?: Record<string, unknown> };
   try {
     const loaded = require("ioredis") as { default?: typeof Redis } & typeof Redis;
@@ -153,16 +153,14 @@ function installIoredis(require: NodeJS.Require): void {
     );
     return command.promise;
   };
-  const redisPath = seededRedis();
-  if (redisPath) {
+  if (seededStore("redis")) {
     // ioredis keeps its options public, and its connector reads the same
     // object when it connects. A Sentinel or Cluster setup is not seeded.
     const realConnect = proto.connect as Method;
     proto.connect = function connect(this: { options: Record<string, unknown> }, ...args: unknown[]): unknown {
       const options = this.options;
-      for (const key of ["host", "port", "tls", "username", "password"]) delete options[key];
-      options.path = redisPath;
-      options.db = 0;
+      for (const key of ["host", "port", "tls", "username", "password", "path"]) delete options[key];
+      Object.assign(options, seededAddress("redis"), { db: 0 });
       return driverWork(() => realConnect.apply(this, args));
     };
   } else if (currentMode() === "replay") {
@@ -173,9 +171,4 @@ function installIoredis(require: NodeJS.Require): void {
     proto.disconnect = function disconnect(): void {};
     proto.quit = () => Promise.resolve("OK");
   }
-}
-
-export function install(require: NodeJS.Require): void {
-  installNodeRedis(require);
-  installIoredis(require);
 }

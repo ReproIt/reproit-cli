@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::answer;
 use crate::app::{Replay, ReplayFlags};
 use crate::commands::keep::{self, Shrink};
-use crate::commands::{fix, fresh, review};
+use crate::commands::{fresh, replay, review};
 use crate::error::CliError;
 use crate::proof;
 use crate::sink::{self, Source};
@@ -26,17 +26,14 @@ pub struct Edits {
     /// Port: rename a path prefix in every recorded request: `/todos=/tasks`.
     #[arg(long = "route")]
     pub routes: Vec<String>,
-    /// Port: set one value of the capture: `<json pointer>=<json>`, for
-    /// example `/target/input/body/value/title="x"`. `fix --set` takes the
-    /// same form.
+    /// Port: set one value of the capture: `<json pointer>=<json>`, for example
+    /// `/target/input/body/value/title="x"`. `reproit <id> --set` takes the same form.
     #[arg(long = "set")]
     pub set: Vec<String>,
-    /// Answer the call where replay stopped: `--answer <call_key> <file>`.
-    /// The file holds the result as a capture stores it, `{"ok": ...}` or
-    /// `{"error": ...}`. An http call, an env read, and a database read
-    /// where seeded replay stopped (`{"ok": {"rows": [...]}}`) take an
-    /// answer. Give one for each call. An answer never replaces a recorded
-    /// call.
+    /// Answer the call where replay stopped: `--answer <call_key> <file>`. The file holds the
+    /// result as a capture stores it, `{"ok": ...}` or `{"error": ...}`. An http call, an env read,
+    /// and a database read where seeded replay stopped (`{"ok": {"rows": [...]}}`) take an answer.
+    /// Give one for each call. An answer never replaces a recorded call.
     #[arg(long = "answer", num_args = 2, value_names = ["CALL_KEY", "FILE"])]
     #[serde(skip)]
     pub answers: Vec<String>,
@@ -93,12 +90,14 @@ pub fn port_one(
     }
     let is_new = !matches!(source, Source::Kept(_));
     let kept = !is_new && edits.routes.is_empty() && edits.set.is_empty();
-    let decided = fix::replay_answered(replay, &mut ported, &mut answers)?;
+    let decided = replay::replay_answered(replay, &mut ported, &mut answers)?;
     let decided = proof::proven(replay.project, &ported, kept, decided)?;
+    let reproduced = proof::reproduced_on(replay.project, &ported, kept)?;
     // Before `expect` sets a new expected outcome, which the review list shows.
     let changes = changes_of(&before, &ported);
     let verb = ("ported", &*command(id, edits, flags));
     let holds = keep::expect(replay.project, &mut ported, &decided, verb, stated)?;
+    ported.proof = proof::of_fix(reproduced, holds);
     answer::refuse_unused(&answers, &decided)?;
     let from = original.id.clone();
     ported.ported = Some(Ported { from, changes });
@@ -121,7 +120,7 @@ pub fn port_one(
     })
 }
 
-/// `capture` with each `--set` value, for `fix --set`.
+/// `capture` with each `--set` value, for `reproit <id> --set`.
 pub fn with_set(capture: Capture, set: &[String]) -> Result<Capture, CliError> {
     if set.is_empty() {
         return Ok(capture);
@@ -132,7 +131,7 @@ pub fn with_set(capture: Capture, set: &[String]) -> Result<Capture, CliError> {
     rebuild(&value, &id)
 }
 
-/// Each `--set <json pointer>=<json>` of `keep` and `fix`, on the capture as JSON.
+/// Each `--set <json pointer>=<json>` of `keep` and `reproit <id>`, on the capture as JSON.
 fn set_values(capture: &mut Value, set: &[String]) -> Result<(), CliError> {
     for setting in set {
         let error = |why: String| CliError::Usage(format!("--set {setting:?}: {why}"));
@@ -150,7 +149,7 @@ fn set_values(capture: &mut Value, set: &[String]) -> Result<(), CliError> {
 fn command(id: &str, edits: &Edits, flags: &ReplayFlags) -> String {
     let named = (edits.routes.iter().map(|route| ("--route", route)))
         .chain(edits.set.iter().map(|set| ("--set", set)));
-    answer::repeated("keep", id, flags, named, &edits.answers)
+    answer::repeated(answer::Verb::Keep, id, flags, named, &edits.answers)
 }
 
 fn changes_of(before: &Value, ported: &Capture) -> Vec<PortChange> {

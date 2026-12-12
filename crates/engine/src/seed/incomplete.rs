@@ -14,10 +14,9 @@ use crate::serve::{Divergence, SeededCall};
 const READS: &[&str] = &["select", "update", "delete", "with"];
 
 impl Plan {
-    /// The first reason the live calls can depend on unread state, if any.
-    /// A read that can address unread rows names its call and table, so
-    /// `--answer` can give rows of it. A recorded read that gives its recorded
-    /// result at its place depends on no unread row (decision 186).
+    /// The first reason the live calls can depend on unread state, if any. A read that can address
+    /// unread rows names its call and table, so `--answer` can give rows of it. A recorded read
+    /// that gives its recorded result at its place depends on no unread row (decision 186).
     pub fn incomplete(&self, schema: &Schema, calls: &[SeededCall]) -> Option<Divergence> {
         let mut places = reach::Places::default();
         let mut database = (calls.iter()).filter(|c| sql_of(&c.call, self.system).is_some());
@@ -71,9 +70,8 @@ impl Plan {
         let code = error["code"].as_str();
         let timed_out =
             matches!(code, Some("55P03" | "57014")) || matches!(number, Some(1205 | 3024));
-        if timed_out || reach::matches_no_row(schema, sql, params, self.system) {
-            return None;
-        }
+        let no_row = || reach::matches_no_row(schema, sql, params, self.system);
+        (!timed_out && !no_row()).then_some(())?;
         // A long prefix holds requests that have nothing to do with the
         // target, so the reason names the one where the call ran.
         let place = self.places.get(seeded.operation_id.as_str());
@@ -92,9 +90,8 @@ impl Plan {
             if computed {
                 return Some(computed_stop(seeded, &summary, table, &result));
             }
-            // The seeded database checks an answer: the live result holds it.
-            // An answer with no row holds when the read found only rows that
-            // the replay made (decision 304).
+            // The seeded database checks an answer: the live result holds it. An answer with no row
+            // holds when the read found only rows that the replay made (decision 304).
             if let Some(answer) = self.answered.get(&key) {
                 let answer: Vec<_> = answer.iter().filter(|(t, _)| t == table).collect();
                 let made = |row: &Map<String, Value>| {
@@ -141,9 +138,8 @@ impl Plan {
         self.defaulted(schema, seeded, &summary)
     }
 
-    /// A result value from a seeded row that the capture never read holds a
-    /// default or a typed zero. A row that does not return its key is found
-    /// by the key that its query binds.
+    /// A result value from a seeded row that the capture never read holds a default or a typed
+    /// zero. A row that does not return its key is found by the key that its query binds.
     fn defaulted(&self, schema: &Schema, seeded: &SeededCall, summary: &str) -> Option<Divergence> {
         let (sql, params) = sql_of(&seeded.call, self.system)?;
         let result = ok_of(&seeded.call, &seeded.result);

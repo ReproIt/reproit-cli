@@ -47,7 +47,7 @@ async function run(
   privateKey?: string,
   keyFile?: string,
 ): Promise<{ dir: string; stderr: string }> {
-  const dir = projectWithApp();
+  const dir = projectWithApp([], "linked");
   writeFileSync(join(dir, "reproit.toml"), localConfig);
   const listen = appPort(dir);
   const env: NodeJS.ProcessEnv = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0",
@@ -99,7 +99,7 @@ void test("with REPROIT_PRIVATE_KEY in the app, one warning, and the app still r
   const { dir, stderr } = await run(redactKey, captured, privateKey);
   const warning =
     "reproit: REPROIT_PRIVATE_KEY is set, but the app must not hold it: it opens every capture. " +
-    "Remove it from the app environment, and keep it only where you run `reproit fix`. Recording continues.";
+    "Remove it from the app environment, and keep it only where you run `reproit <id>`. Recording continues.";
   assert.deepEqual(stderr.split("\n").filter((line) => line.includes("PRIVATE_KEY")), [warning]);
   assert.ok(!stderr.includes(privateKey), "the warning never shows the key");
   assert.ok(captured(dir), `no capture: ${stderr}`);

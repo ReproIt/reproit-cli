@@ -131,6 +131,14 @@ pub fn fresh(
     };
     let matter = ddmin(draws, budget, &mut matters);
     failure.map_or(Ok(()), Err)?;
+    if matter.is_empty() {
+        // The recorded values changed it too: replay did not repeat its verdict (decision 387).
+        let reason = format!(
+            "not kept: replay gave {changed}, not {holds}, also with the recorded random values, \
+             so its verdict does not repeat. Run keep again"
+        );
+        return Err(CliError::capture(&capture.id, reason));
+    }
     let operations: Vec<_> = capture.operations().collect();
     let lines = matter.iter().map(|Draw { at: (op, at), .. }| {
         let (name, effect) = (&operations[*op].name, &operations[*op].effects[*at]);
@@ -311,6 +319,22 @@ mod tests {
         assert!(message.contains(line), "{message}");
         assert_eq!(message.matches(" effect ").count(), 1, "{message}");
         assert!(budget < 256);
+    }
+
+    /// Regression (Windows under load): replay gave another verdict also with
+    /// the recorded values, and keep blamed random values with an empty list.
+    #[test]
+    fn a_verdict_that_does_not_repeat_blames_no_random_value() {
+        let capture = login();
+        let draws = draws(&capture, filled_with(0xff)).unwrap();
+        let mut budget = 256;
+        let refused = fresh(&capture, &draws, Verdict::Fixed, &mut budget, &mut |_| {
+            Ok(Verdict::StillFails)
+        });
+        let message = refused.unwrap_err().to_string();
+        assert!(!message.contains("random values, and"), "{message}");
+        let reason = "replay gave still_fails, not fixed, also with the recorded random values";
+        assert!(message.contains(reason), "{message}");
     }
 
     #[test]

@@ -70,6 +70,8 @@ pub const KEPT_CHECKS: usize = 10_000;
 pub const MINIMIZER_REPLAYS: usize = 256;
 /// One frame on the replay socket.
 pub const FRAME_BYTES: usize = 1024 * 1024;
+/// The longest request body that replay pads to its declared length (decision 434).
+pub const PADDED_BODY_BYTES: u64 = 64 * 1024 * 1024;
 /// Rows and cache keys that seeded replay writes for one capture.
 pub const SEEDED_ROWS: usize = 10_000;
 /// Seeded replays of a capture whose operations overlapped, and their total time.

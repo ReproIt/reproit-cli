@@ -6,16 +6,8 @@ use serde_json::Value;
 use crate::serve::SeededCall;
 
 /// Node.js system error codes of a connection that failed, and the mysql2 code.
-const SOCKET_CODES: &[&str] = &[
-    "ECONNRESET",
-    "ECONNREFUSED",
-    "ECONNABORTED",
-    "EPIPE",
-    "ETIMEDOUT",
-    "EHOSTUNREACH",
-    "ENETUNREACH",
-    "PROTOCOL_CONNECTION_LOST",
-];
+const SOCKET_CODES: &str = "ECONNRESET ECONNREFUSED ECONNABORTED EPIPE ETIMEDOUT EHOSTUNREACH \
+                            ENETUNREACH PROTOCOL_CONNECTION_LOST";
 
 /// SQLSTATE classes and codes of a server that cannot serve: connection
 /// exception, insufficient resources, system error, and a server shutdown.
@@ -45,7 +37,7 @@ pub fn server_failure(calls: &[SeededCall]) -> Option<String> {
 fn broken(error: &Value) -> bool {
     let code = error.get("code").and_then(Value::as_str).unwrap_or("");
     let message = text(error).to_ascii_lowercase();
-    SOCKET_CODES.contains(&code)
+    SOCKET_CODES.split(' ').any(|c| c == code)
         || (code.len() == 5 && SQLSTATE_PREFIXES.iter().any(|p| code.starts_with(p)))
         || BROKEN_TEXTS.iter().any(|t| message.contains(t))
 }

@@ -62,23 +62,30 @@ let nextHttp = 0;
 /** Why every capture is incomplete: a hooked library that drifted. */
 let drifted: string | null = null;
 
-/** Seeded replay (decision 94): the seeded SQL server. It is Postgres, at
- * the directory of its socket, or MySQL, at its socket (decision 227). */
+/** Seeded replay (decision 94): the seeded SQL server, Postgres or MySQL
+ * (decision 227), and its database. */
 export interface SeededSql {
   sqlSystem: "postgres" | "mysql";
-  sqlPath: string;
   database: string;
 }
 
 /** The seeded stores, read once at startup, because in replay the env hook
  * answers every later read from the recording. The CLI starts only the
- * stores that the capture used, so each part can be null. MongoDB has its
- * relay socket (decision 228). */
+ * stores that the capture used, so each part can be null or false. The app
+ * gets no address: each driver connects to its bridge (decision 338). */
 export interface Seeded {
   sql: SeededSql | null;
-  redisPath: string | null;
-  mongodbPath: string | null;
+  redis: boolean;
+  mongodb: boolean;
 }
+
+type Store = "postgres" | "mysql" | "redis" | "mongodb";
+const STORES: readonly string[] = ["postgres", "mysql", "redis", "mongodb"] satisfies Store[];
+
+/** Where a driver of a seeded store connects: the bridge of the engine in
+ * this process, started on first use. A Unix socket on Linux and macOS (for
+ * Postgres `.s.PGSQL.5432` in its own folder), a loopback port on Windows. */
+export type SeededAddress = { path: string } | { host: string; port: number };
 
 let seededTargets: Seeded | null = null;
 
@@ -152,18 +159,14 @@ export function init(revision: string): Mode {
  * needs its database. A partial or double SQL part is a CLI fault, so then
  * nothing is seeded and every call comes from the recording. */
 export function seededFromEnv(env: NodeJS.ProcessEnv = process.env): Seeded | null {
-  const { REPROIT_SEEDED_POSTGRES: postgres, REPROIT_SEEDED_MYSQL: mysql } = env;
+  const stores = (env.REPROIT_SEEDED_STORES ?? "").split(",").filter(Boolean);
   const database = env.REPROIT_SEEDED_DATABASE || null;
-  const redisPath = env.REPROIT_SEEDED_REDIS || null;
-  const mongodbPath = env.REPROIT_SEEDED_MONGODB || null;
-  if (postgres && mysql) return null;
-  const sqlPath = postgres || mysql || null;
-  if (Boolean(sqlPath) !== Boolean(database)) return null;
-  const sql: SeededSql | null = sqlPath && database
-    ? { sqlSystem: postgres ? "postgres" : "mysql", sqlPath, database }
-    : null;
-  if (!sql && !redisPath && !mongodbPath) return null;
-  return { sql, redisPath, mongodbPath };
+  if (stores.some((store) => !STORES.includes(store))) return null;
+  const sqlSystems = stores.filter((store): store is SeededSql["sqlSystem"] => store === "postgres" || store === "mysql");
+  if (sqlSystems.length > 1 || (sqlSystems.length === 1) !== Boolean(database)) return null;
+  const sql: SeededSql | null = sqlSystems[0] && database ? { sqlSystem: sqlSystems[0], database } : null;
+  const [redis, mongodb] = [stores.includes("redis"), stores.includes("mongodb")];
+  return sql || redis || mongodb ? { sql, redis, mongodb } : null;
 }
 
 /** The seeded SQL server when the CLI seeded the SQL system `system`, else null. */
@@ -192,20 +195,23 @@ export function seededValues<T>(values: T): T {
  * started no server for it. */
 function served(call: Call): boolean {
   const system = call.kind === "database" ? call.call.system : null;
-  if (system === "mongodb") return Boolean(seededTargets?.mongodbPath);
+  if (system === "mongodb") return seededTargets?.mongodb === true;
   if (system === "postgres" || system === "mysql") return system === seededTargets?.sql?.sqlSystem;
-  if (call.kind === "cache") return Boolean(seededTargets?.redisPath);
+  if (call.kind === "cache") return seededTargets?.redis === true;
   return true;
 }
 
-/** The socket of the seeded Redis in seeded replay, else null. */
-export function seededRedis(): string | null {
-  return seededTargets?.redisPath ?? null;
+/** True in seeded replay when the CLI runs the seeded Redis or MongoDB. */
+export function seededStore(store: "redis" | "mongodb"): boolean {
+  return seededTargets?.[store] === true;
 }
 
-/** The socket of the seeded MongoDB in seeded replay, else null. */
-export function seededMongodb(): string | null {
-  return seededTargets?.mongodbPath ?? null;
+/** The address of the bridge of `store`. It throws when the bridge cannot
+ * start, so the driver fails to connect, as with a server that is down. */
+export function seededAddress(store: Store): SeededAddress {
+  const text = native.seededAddress(store, SDK_VERSION);
+  const port = process.platform === "win32" ? /^127\.0\.0\.1:(\d+)$/.exec(text) : null;
+  return port ? { host: "127.0.0.1", port: Number(port[1]) } : { path: text };
 }
 
 /** Record mode: appends one record to the crash journal, at the end of this
@@ -891,15 +897,19 @@ export function rethrow(error: unknown): never {
 }
 
 /** The first stack frame in application code: `frame` is `file:line`,
- * relative to the working directory, with `/` separators, and `function` is
- * the name V8 gives its function. The group key uses the file and the
- * function, not the line, so an edit above the error keeps the group
- * (decision 178). An anonymous function has no name. */
-export function appPlace(stack: string | undefined): { frame: string; function?: string } {
-  const cwd = process.cwd().replaceAll("\\", "/");
+ * relative to the project root (the working directory, where replay runs the
+ * app), with `/` separators, and `function` is the name V8 gives its
+ * function. So a capture from any system names the same frame (decision
+ * 339). The group key uses the file and the function, not the line, so an
+ * edit above the error keeps the group (decision 178). An anonymous function
+ * has no name. */
+export function appPlace(stack: string | undefined, root = process.cwd()): { frame: string; function?: string } {
+  const prefix = `${root.replaceAll("\\", "/")}/`;
+  // A Windows path ignores case: a drive letter can differ between the stack and the root.
+  const fold = (path: string): string => (/^[a-z]:\//i.test(prefix) ? path.toLowerCase() : path);
   for (const { file, line, name } of frames(stack)) {
     if (file.includes("/node_modules/") || file.startsWith("node:") || file.startsWith(SDK_ROOT)) continue;
-    const relative = file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file;
+    const relative = fold(file).startsWith(fold(prefix)) ? file.slice(prefix.length) : file;
     const frame = `${relative}:${line}`;
     return name === "" ? { frame } : { frame, function: name };
   }

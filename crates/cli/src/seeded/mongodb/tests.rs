@@ -56,7 +56,11 @@ fn a_local_mongod_seeds_and_resets() {
     mongo.reset().unwrap();
     let count = format!("print({items}.countDocuments(), {items}.getIndexes().length);");
     assert_eq!(mongo.script(&count).unwrap().trim(), "0 2");
-    assert!(mongo.url().starts_with("mongodb://%2F"), "{}", mongo.url());
+    let Address::Unix(socket) = mongo.address() else {
+        panic!("a local mongod listens on a Unix socket");
+    };
+    let url = url(&Local::Unix(socket.clone()));
+    assert!(url.starts_with("mongodb://%2F"), "{url}");
 }
 
 #[test]
@@ -97,12 +101,103 @@ fn a_container_server_starts_on_this_machine() {
     mongo.reset().unwrap();
     mongo.seed().unwrap();
     mongo.alive().unwrap();
-    // Docker Desktop: the port of the image that started.
-    if !cfg!(target_os = "linux") {
+    // Docker Desktop and a rootless daemon: the port of the image that started.
+    let route = super::super::reach::container_tool(true)
+        .ok()
+        .map(|daemon| daemon.route);
+    if route == Some(Route::Publish) {
+        let address = mongo.address();
         assert!(
-            mongo.url().starts_with("mongodb://127.0.0.1:"),
-            "{}",
-            mongo.url()
+            matches!(address, Address::Tcp(at) if at.starts_with("127.0.0.1:")),
+            "{address:?}"
         );
     }
+}
+
+/// An `OP_MSG` `hello` to `admin`, and whether the reply is an `OP_MSG`.
+fn hello(stream: &mut (impl std::io::Read + std::io::Write)) -> bool {
+    let mut document = vec![0x10];
+    document.extend(b"hello\0\x01\0\0\0\x02$db\0\x06\0\0\0admin\0\0");
+    let size = u32::try_from(document.len() + 4).unwrap().to_le_bytes();
+    let mut message = Vec::from(size);
+    message.extend(document);
+    let length = u32::try_from(message.len() + 21).unwrap().to_le_bytes();
+    let mut frame = Vec::from(length);
+    frame.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+    frame.extend(2013_u32.to_le_bytes());
+    frame.extend([0, 0, 0, 0, 0]);
+    frame.extend(message);
+    stream.write_all(&frame).unwrap();
+    let mut header = [0_u8; 16];
+    stream.read_exact(&mut header).unwrap();
+    header[12..16] == 2013_u32.to_le_bytes()
+}
+
+/// Decision 340: on the `Exec` route of a remote endpoint, the CLI reaches
+/// MongoDB only through a relay in its container, also from the loopback
+/// port of `[seeded] migrate`. A local daemon on that route proves it.
+#[test]
+fn a_container_server_answers_through_a_relay() {
+    let Ok(mut daemon) = super::super::reach::container_tool(true) else {
+        eprintln!("skipped: no Docker or Podman");
+        return;
+    };
+    daemon.route = Route::Exec;
+    let mongo = first_ready(&daemon, false).unwrap();
+    let Address::Exec(exec) = mongo.address() else {
+        panic!("a relay, not {:?}", mongo.address());
+    };
+    exec.probe(super::super::reach::REACH_TIMEOUT).unwrap();
+    mongo.seed().unwrap();
+    let fault = reproit_engine::bridge::Fault::default();
+    let mut kept = Vec::new();
+    let at = super::super::relay::local(mongo.address(), "MongoDB", &fault, &mut kept);
+    let Local::Tcp(at) = at.unwrap() else {
+        panic!("a loopback port");
+    };
+    assert!(url(&Local::Tcp(at.clone())).starts_with("mongodb://127.0.0.1:"));
+    let mut stream = std::net::TcpStream::connect(&at).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    assert!(hello(&mut stream));
+    assert_eq!(fault.first(), None);
+}
+
+/// Decision 350: with 8 seeded checks at once on a remote engine, `docker
+/// exec` gave empty output for some `mongosh` scripts, so `ping` gave
+/// nothing. Each check here takes its own shared server, and every script
+/// gives its whole answer.
+#[test]
+fn seeded_checks_at_once_each_get_a_server_and_whole_answers() {
+    if super::super::reach::container_tool(true).is_err() {
+        eprintln!("skipped: no Docker or Podman");
+        return;
+    }
+    // No more than the pool, so a small engine (8 GB on Docker Desktop) has room.
+    let checks = shared::POOL.min(4);
+    let names = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..checks)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mongo = Mongo::start(&capture(), &config::Seeded::default(), None, true);
+                    let mongo = mongo.unwrap();
+                    for _ in 0..10 {
+                        mongo.alive().unwrap();
+                    }
+                    mongo.container.as_ref().unwrap().1.clone()
+                })
+            })
+            .collect();
+        let names: Vec<String> = runs.into_iter().map(|run| run.join().unwrap()).collect();
+        names
+    });
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        checks,
+        "two checks at once shared a server: {names:?}"
+    );
 }

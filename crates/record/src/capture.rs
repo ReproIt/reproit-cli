@@ -12,12 +12,17 @@ use crate::operation::{Operation, OperationId, Span};
 use crate::outcome::{CANCELLED, Expect, Outcome};
 
 checked_string!(
+    /// `f-` or `s-`, then a digit (decision 344). No command name has a dash, so
+    /// `reproit <id>` never takes the place of a command.
     CaptureId,
     |value| {
         let valid_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-        !value.is_empty() && value.len() <= ID_CHARS && value.chars().all(valid_char)
+        let mut start = value.chars();
+        let tag = matches!(start.next(), Some('f' | 's')) && start.next() == Some('-');
+        let digit = start.next().is_some_and(|c| c.is_ascii_digit());
+        tag && digit && value.len() <= ID_CHARS && value.chars().all(valid_char)
     },
-    "invalid capture id {:?}"
+    "{:?} is not a capture ID: an ID is f- or s-, then digits, as `reproit bugs` lists"
 );
 
 checked_string!(
@@ -61,6 +66,19 @@ pub fn newer_format(subject: &str, found: u64) -> String {
 
 named_enum!(Label { Failure = "failure", Success = "success", });
 
+// The system of the server that recorded a capture (decision 339).
+named_enum!(Os { Linux = "linux", Macos = "macos", Windows = "windows", });
+
+impl Os {
+    /// The system of this build. `None` on a system that the SDKs do not support.
+    pub const HOST: Option<Os> = match std::env::consts::OS.as_bytes() {
+        b"linux" => Some(Os::Linux),
+        b"macos" => Some(Os::Macos),
+        b"windows" => Some(Os::Windows),
+        _ => None,
+    };
+}
+
 /// Whether replay can reproduce the capture.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -90,6 +108,15 @@ impl Replayability {
     }
 }
 
+/// The proof of a fix in a kept check (decision 343): `keep` saw the recorded failure on
+/// `reproduced` and the fix pass on `fixed`. It is in git, so it has the trust of the check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptProof {
+    pub reproduced: Os,
+    pub fixed: Os,
+}
+
 /// The record that `reproit port` adds: where the check came from and each change to the original.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ported {
@@ -105,10 +132,9 @@ pub struct PortChange {
     pub after: Value,
 }
 
-/// How a process ended during an operation. Signal names are portable
-/// (`SIGSEGV`), so a capture from Linux compares with a replay on Windows.
-/// `Unknown`: the SDK found the operation unfinished at its next start, so
-/// no one saw how the process ended.
+/// How a process ended during an operation. Signal names are portable (`SIGSEGV`), so a capture
+/// from Linux compares with a replay on Windows. `Unknown`: the SDK found the operation unfinished
+/// at its next start, so no one saw how the process ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CrashKind {
@@ -158,6 +184,9 @@ pub struct Capture {
     pub revision: Revision,
     /// For example `rust` or `node 22.12.0`.
     pub runtime: String,
+    /// The system that recorded the capture. `None`: an unknown system (before decision 339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<Os>,
     pub sdk_version: String,
     /// The request ID header that links the capture to a frontend session.
     pub request_id: Option<String>,
@@ -185,6 +214,10 @@ pub struct Capture {
     /// `subjects/<hex>/<id>` index that `remove --subject` reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subjects: Vec<String>,
+    /// The proof of the fix that `keep` saw (decision 343). `None`: no proof, as in a check
+    /// that still fails or one kept before decision 343.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<KeptProof>,
 }
 
 impl Capture {
@@ -199,17 +232,17 @@ impl Capture {
         head.chain(once(&mut self.target)).chain(&mut self.children)
     }
 
-    /// The longest time that a call of the target, or a crash target for its
-    /// missing body (decision 328), had waited when the process crashed or the
-    /// caller cancelled the target. Replay ends as the crash or the cancel
-    /// after it (decisions 240 and 303).
+    /// The time from the start of the target to the crash or the cancel, when a call of the target,
+    /// or a crash target for its missing body (decision 328), still waited then. Replay ends as the
+    /// crash or the cancel after it (decisions 240 and 303). Replay counts from the start of the
+    /// target, and a call can start long after it (a retry past the cut of decision 306), so its
+    /// own wait is only a floor (decision 348).
     pub fn pending_wait_ms(&self) -> Option<u64> {
-        let calls = self.target.effects.iter().filter_map(Effect::waited_ms);
         let ms = |s: Span| s.end_us.saturating_sub(s.start_us) / 1000;
         let span = self.target.span.map_or(0, ms);
-        let missing = self.body_missing();
-        let body = self.crash.as_ref().filter(|_| missing).map(|_| span);
-        calls.chain(body).max()
+        let body = (self.crash.is_some() && self.body_missing()).then_some(span);
+        let waits = self.target.effects.iter().filter_map(Effect::waited_ms);
+        waits.max().map(|waited| waited.max(span)).or(body)
     }
 
     /// The process ended before the request body of the target came (`Input::body_missing`).
@@ -239,11 +272,66 @@ mod tests {
         assert!(Revision::try_from("a".repeat(65)).is_err());
     }
 
+    /// Decision 344: an ID starts with `f-` or `s-` and a digit, so no word is an ID.
     #[test]
-    fn capture_id_is_lowercase() {
-        assert!(CaptureId::try_from("f-01".to_owned()).is_ok());
-        assert!(CaptureId::try_from("F-01".to_owned()).is_err());
-        assert!(CaptureId::try_from("../x".to_owned()).is_err());
+    fn capture_id_is_a_tag_a_dash_and_digits() {
+        for id in ["f-01", "s-1796315793721-1a", "f-1-copy"] {
+            assert!(CaptureId::try_from(id.to_owned()).is_ok(), "{id}");
+        }
+        for id in [
+            "F-01", "../x", "f-", "f", "x-1", "f-x1", "f1", "fix", "-1", "",
+        ] {
+            assert!(CaptureId::try_from(id.to_owned()).is_err(), "{id}");
+        }
+    }
+
+    /// Decision 339: a capture stores the system that recorded it, and one
+    /// from before that stores none and still loads, as an unknown system.
+    #[test]
+    fn a_capture_names_its_system() {
+        let mut capture = crate::encode::tests::sample_capture();
+        let json = crate::encode_capture(&capture).unwrap();
+        assert!(!String::from_utf8_lossy(&json).contains("\"os\""));
+        assert_eq!(crate::decode_capture(&json).unwrap().os, None);
+        for (os, name) in [
+            (Os::Linux, "linux"),
+            (Os::Macos, "macos"),
+            (Os::Windows, "windows"),
+        ] {
+            capture.os = Some(os);
+            let json = crate::encode_capture(&capture).unwrap();
+            assert!(String::from_utf8_lossy(&json).contains(&format!("\"os\":\"{name}\"")));
+            assert_eq!(crate::decode_capture(&json).unwrap().os, Some(os));
+        }
+        assert!(
+            Os::HOST.is_some(),
+            "the SDKs run on Linux, macOS, and Windows"
+        );
+    }
+
+    /// Decision 343: a kept check stores the proof of its fix in format 2. A check from
+    /// before it stores none and still loads. A proof with another field is invalid.
+    #[test]
+    fn a_kept_check_holds_the_proof_of_its_fix() {
+        let mut capture = crate::encode::tests::sample_capture();
+        let json = crate::encode_capture(&capture).unwrap();
+        assert!(!String::from_utf8_lossy(&json).contains("\"proof\""));
+        assert_eq!(crate::decode_capture(&json).unwrap().proof, None);
+        let proof = KeptProof {
+            reproduced: Os::Windows,
+            fixed: Os::Linux,
+        };
+        capture.proof = Some(proof);
+        let json = crate::encode_capture(&capture).unwrap();
+        let text = String::from_utf8_lossy(&json).into_owned();
+        let stored = r#""proof":{"fixed":"linux","reproduced":"windows"}"#;
+        assert!(text.contains(stored), "{text}");
+        assert_eq!(crate::decode_capture(&json).unwrap().proof, Some(proof));
+        let extra = text.replace(
+            stored,
+            r#""proof":{"fixed":"linux","reproduced":"windows","x":1}"#,
+        );
+        assert!(crate::decode_capture(extra.as_bytes()).is_err());
     }
 
     /// An OOM kill came after the headers of the target and before its body
@@ -285,5 +373,33 @@ mod tests {
             assert!(!capture.body_missing(), "{bytes:?}");
             assert_eq!(capture.pending_wait_ms(), None);
         }
+    }
+
+    /// A Node.js test failed on a loaded Mac: an update retried for 60 s,
+    /// past the cut of decision 306, and the retry at the kill had waited
+    /// 300 ms. Replay of the fix, which waits 2 s, stopped after 1.3 s as the
+    /// crash (decision 348). The crash comes 60 s after the target starts.
+    #[test]
+    fn a_call_with_no_end_waits_from_the_start_of_the_target() {
+        let mut capture = crate::encode::tests::sample_capture();
+        let mut late = capture.target.effects[0].clone();
+        late.end = crate::End::Missing { waited_ms: 300 };
+        capture.target.effects.push(late);
+        capture.target.span = Some(crate::Span {
+            start_us: 250_000,
+            end_us: 60_250_000,
+        });
+        assert_eq!(capture.pending_wait_ms(), Some(60_000));
+        // An older capture with no span keeps the wait of the call.
+        capture.target.span = None;
+        assert_eq!(capture.pending_wait_ms(), Some(300));
+        // A span that ends before the wait does not cut it short.
+        capture.target.span = Some(crate::Span {
+            start_us: 0,
+            end_us: 100_000,
+        });
+        assert_eq!(capture.pending_wait_ms(), Some(300));
+        capture.target.effects.pop();
+        assert_eq!(capture.pending_wait_ms(), None, "no call waits");
     }
 }

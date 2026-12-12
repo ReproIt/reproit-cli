@@ -16,7 +16,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path as Segment, State};
@@ -28,6 +28,8 @@ use reproit_record::{Capture, Label, decode_capture};
 use serde_json::{Value, json};
 
 mod common;
+
+use common::Killed;
 
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
@@ -175,16 +177,6 @@ fn run(command: &mut Command) -> (bool, String) {
     (status.success(), format!("{}{}", text(&out), text(&err)))
 }
 
-/// A child process, killed by its PID when the test ends.
-struct Killed(Child);
-
-impl Drop for Killed {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// A MySQL 8 container, removed when the test ends.
 struct Mysql {
     name: String,
@@ -330,8 +322,10 @@ fn record(port: u16, requests: &[Request]) -> (tempfile::TempDir, Capture) {
     let dir = project.path();
     let exe = std::env::current_exe().unwrap();
     let start = format!("'{}' --ignored --exact app --nocapture", exe.display());
+    // A TOML basic string reads `\` as an escape, and a Windows path has many.
     let config = format!(
-        "[app]\nstart = \"{start}\"\n\n[sink]\npublic_key = \"{}\"\n",
+        "[app]\nstart = \"{}\"\n\n[sink]\npublic_key = \"{}\"\n",
+        start.replace('\\', "\\\\"),
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
@@ -341,7 +335,10 @@ fn record(port: u16, requests: &[Request]) -> (tempfile::TempDir, Capture) {
     app.env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"));
     app.env("REPROIT_REDACT_KEY", REDACT_KEY);
-    app.env("MYSQL_URL", format!("mysql://root@127.0.0.1:{port}/app"));
+    app.env(
+        "MYSQL_URL",
+        format!("mysql://root@{}:{port}/app", common::docker::address()),
+    );
     app.env("HOOK_URL", webhook())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -404,16 +401,16 @@ fn a_prefix_request_with_a_masked_branch_does_not_hide_a_fix() {
         .unwrap_or_default();
     assert!(name.starts_with("redacted-"), "{input}");
     std::fs::write(dir.join("fixed-sql"), "").unwrap();
-    let out = reproit(dir, &["fix", &id]);
+    let out = reproit(dir, &[&id]);
     assert!(
         out.contains("diverged (seeded)") && out.contains("before the fix"),
         "{out}"
     );
     std::fs::remove_file(dir.join("fixed-sql")).unwrap();
-    let out = reproit(dir, &["fix", &id]);
+    let out = reproit(dir, &[&id]);
     assert!(out.contains("still_fails (seeded)"), "{out}");
     std::fs::write(dir.join("fixed-sql"), "").unwrap();
-    let out = reproit(dir, &["fix", &id]);
+    let out = reproit(dir, &[&id]);
     assert!(
         out.contains("fixed (seeded)") && out.contains("h1 (POST /customers)"),
         "{out}"
@@ -437,13 +434,13 @@ fn a_prefix_request_with_a_masked_branch_does_not_hide_a_fix() {
     ];
     let (project, capture) = record(mysql.port, &requests);
     let (dir, id) = (project.path(), capture.id.to_string());
-    let out = reproit(dir, &["fix", &id]);
+    let out = reproit(dir, &[&id]);
     assert!(
         out.contains("still_fails (recorded)") && out.contains("h2 (POST /pings)"),
         "{out}"
     );
     std::fs::write(dir.join("fixed-code"), "").unwrap();
-    let out = reproit(dir, &["fix", &id]);
+    let out = reproit(dir, &[&id]);
     assert!(
         out.contains("fixed (recorded)") && out.contains("h2 (POST /pings)"),
         "{out}"

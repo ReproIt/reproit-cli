@@ -47,12 +47,16 @@ function operation(id: string, name: string, span: [number, number], status = 20
 
 const seen = new Set<string>();
 
+// The sink writes `<id>.partial` and then renames it to `<id>.json`, so only a
+// `.json` file is a whole capture. A slow machine shows the partial file.
+const isFailure = (file: string): boolean => file.startsWith("f-") && file.endsWith(".json");
+
 /** The next failure capture, while the real event loop runs. */
 async function nextFailure(): Promise<Captured> {
   const captures = join(dir, ".reproit", "captures");
   for (let attempt = 0; attempt < 300; attempt += 1) {
     const files = existsSync(captures) ? readdirSync(captures) : [];
-    const found = files.find((file) => file.startsWith("f-") && !seen.has(file));
+    const found = files.find((file) => isFailure(file) && !seen.has(file));
     if (found) {
       seen.add(found);
       return JSON.parse(await readCapture(join(captures, found))) as Captured;
@@ -65,7 +69,7 @@ async function nextFailure(): Promise<Captured> {
 
 function failures(): number {
   const captures = join(dir, ".reproit", "captures");
-  return existsSync(captures) ? readdirSync(captures).filter((file) => file.startsWith("f-")).length : 0;
+  return existsSync(captures) ? readdirSync(captures).filter(isFailure).length : 0;
 }
 
 finish(operation("startup", "startup", [0, 1]));

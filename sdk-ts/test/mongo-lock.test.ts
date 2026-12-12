@@ -34,11 +34,11 @@ const HELD_MS = 60_000;
 const SEALED = '{"sealed_crash":';
 const DB = `rt_${randomBytes(4).toString("hex")}`;
 
-let server: { url: string; close: () => void } | undefined;
+let server: { url: string; close: () => Promise<void> } | undefined;
 
 before(async () => {
   if (MONGO_RS_SKIP) return;
-  server = await startMongoReplicaSet();
+  server = await startMongoReplicaSet([DB]);
   const client = new MongoClient(server.url);
   try {
     await client.db(DB).collection<{ _id: number; name: string }>("customers").insertOne({ _id: 1, name: "Ann" });
@@ -103,7 +103,7 @@ function journaled(dir: string): Record<string, number> {
 
 void test("a crash while an update retries on a locked document replays to the cut, and a bounded fix is kept", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async (t) => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
-  const dir = projectWithApp(["mongodb"]);
+  const dir = projectWithApp(["mongodb"], "linked");
   const app = join(dir, "test", "fixtures", "locked-mongo.ts").replaceAll("\\", "/");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
   const locker = new MongoClient(server?.url ?? "");
@@ -141,7 +141,7 @@ void test("a crash while an update retries on a locked document replays to the c
   assert.equal(listed.status, 0, listed.out);
   const rows = JSON.parse(listed.stdout) as { id: string }[];
   assert.ok(rows.some((row) => row.id === id), listed.out);
-  const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
+  const fixed = reproit(dir, id, "--no-sandbox", "--json");
   const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; hint?: string };
   assert.equal(found.verdict, "still_fails", fixed.out);
   assert.equal(found.hint, `reproit keep ${id} --no-sandbox --expect <status>`, fixed.out);
@@ -162,7 +162,7 @@ void test("a crash while an update retries on a locked document replays to the c
 void test("a crash while a transaction abort waits replays to the crash, and a bounded fix is kept", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async () => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const fixture = "transaction-mongo.ts";
-  const dir = projectWithApp(["mongodb"]);
+  const dir = projectWithApp(["mongodb"], "linked");
   const app = join(dir, "test", "fixtures", fixture).replaceAll("\\", "/");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
   const admin = new MongoClient(server?.url ?? "");
@@ -194,7 +194,7 @@ void test("a crash while a transaction abort waits replays to the crash, and a b
   const pending = capture.target.effects.filter((effect) => effect.end === "missing").map((effect) => effect.call.sql);
   assert.ok(pending.some((sql) => sql?.includes('"op":"abortTransaction"')), JSON.stringify(capture.target.effects));
 
-  const fixed = reproit(dir, "fix", capture.id, "--no-sandbox", "--json");
+  const fixed = reproit(dir, capture.id, "--no-sandbox", "--json");
   const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string };
   assert.equal(found.verdict, "still_fails", fixed.out);
   assert.match(found.detail ?? "", /still waited for a call with no end/);
@@ -216,7 +216,7 @@ void test("a crash while a transaction abort waits replays to the crash, and a b
 void test("a crash while an insert waits replays to the crash, and a driver timeout is kept", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async () => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const fixture = "timeout-mongo.ts";
-  const dir = projectWithApp(["mongodb"]);
+  const dir = projectWithApp(["mongodb"], "linked");
   const app = join(dir, "test", "fixtures", fixture).replaceAll("\\", "/");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
   const admin = new MongoClient(server?.url ?? "");
@@ -246,7 +246,7 @@ void test("a crash while an insert waits replays to the crash, and a driver time
   assert.ok(pending.some((sql) => sql?.includes('"op":"insert"')), JSON.stringify(capture.target.effects));
 
   const verdict = (): { verdict?: string; detail?: string; out: string } => {
-    const fixed = reproit(dir, "fix", capture.id, "--no-sandbox", "--json");
+    const fixed = reproit(dir, capture.id, "--no-sandbox", "--json");
     return { ...(JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string }), out: fixed.out };
   };
   const unchanged = verdict();

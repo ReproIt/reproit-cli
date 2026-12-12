@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -22,6 +22,8 @@ use axum::routing::get;
 use reproit_record::decode_capture;
 
 mod common;
+
+use common::Killed;
 
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
@@ -80,16 +82,6 @@ fn app() {
     });
 }
 
-/// A child process that is killed when the test ends, also on a panic.
-struct Killed(Child);
-
-impl Drop for Killed {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// Runs the CLI in `dir` with its output in files, and stops it after
 /// `COMMAND_TIME`.
 fn reproit(dir: &Path, args: &[&str]) -> (bool, String) {
@@ -122,7 +114,7 @@ fn reproit(dir: &Path, args: &[&str]) -> (bool, String) {
 }
 
 fn fix_verdict(dir: &Path, id: &str) -> (String, String) {
-    let (_, out) = reproit(dir, &["--json", "fix", id, "--no-sandbox"]);
+    let (_, out) = reproit(dir, &["--json", id, "--no-sandbox"]);
     let object = out.find('{').zip(out.rfind('}')).map(|(a, b)| &out[a..=b]);
     let json: serde_json::Value = serde_json::from_str(object.unwrap_or("{}")).unwrap();
     let verdict = json["verdict"].as_str().unwrap_or_else(|| panic!("{out}"));

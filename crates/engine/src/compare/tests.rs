@@ -576,3 +576,33 @@ fn a_replay_past_the_cut_is_incomplete() {
     assert_eq!(matcher.ended(), Some((&target, summary.as_str())));
     assert_eq!(matcher.past_cut(), None);
 }
+
+/// Decision 339: `\r\n` and `\n` are the same line end, so a Linux capture
+/// replayed on Windows compares the same. Another text still differs.
+#[test]
+fn line_ends_compare_the_same_on_every_system() {
+    let text = |text: &str| Outcome::new(200, vec![], Body::Text { text: text.into() }, None);
+    let mut capture = capture_with(http_input("GET", "/x", Value::Null), vec![], Value::Null);
+    capture.expected = text("a\nb\n");
+    capture.target.outcome = capture.expected.clone();
+    assert_eq!(verdict(&capture, text("a\r\nb\r\n"), &[]), Verdict::Same);
+    assert_eq!(verdict(&capture, text("a\r\nc\r\n"), &[]), Verdict::Changed);
+    capture.expected = outcome(200, json!({"log": "line 1\nline 2"}));
+    let windows = outcome(200, json!({"log": "line 1\r\nline 2"}));
+    assert_eq!(verdict(&capture, windows.clone(), &[]), Verdict::Same);
+    // A kept fixed failure compares its outcome the same way.
+    let mut kept = failure(500, Some("src/a.rs:1"));
+    (kept.expected, kept.expect) = (capture.expected.clone(), Expect::Kept);
+    assert_eq!(verdict(&kept, windows, &[]), Verdict::Fixed);
+}
+
+/// Decision 339: a frame from a Windows server is the same app file as the
+/// replayed frame with `/`, so the failure still fails.
+#[test]
+fn a_windows_frame_still_fails_on_another_system() {
+    let capture = failure(500, Some("src\\a.rs:1"));
+    let mut error = capture.target.outcome.error.clone().unwrap();
+    error.frame = "src/a.rs:4".into();
+    let replayed = Outcome::new(500, vec![], Body::Empty, Some(error));
+    assert_eq!(verdict(&capture, replayed, &[]), Verdict::StillFails);
+}

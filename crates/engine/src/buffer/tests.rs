@@ -94,6 +94,12 @@ fn failure_capture_has_startup_prefix_and_redaction() {
     let bytes = wait_for_file(&dir.path().join(format!("captures/{failure}.json")));
     let capture = opened(&bytes);
     assert_eq!(capture.label, Label::Failure);
+    // Both SDKs record through here, so each capture names its system (decision 339).
+    assert!(
+        capture
+            .os
+            .is_some_and(|os| Some(os) == reproit_record::Os::HOST)
+    );
     assert_eq!(capture.prefix.len(), 3);
     assert_eq!(capture.startup.id.as_str(), "startup");
     assert!(
@@ -102,6 +108,26 @@ fn failure_capture_has_startup_prefix_and_redaction() {
             .windows(6)
             .any(|w| w == b"a@b.io")
     );
+}
+
+/// Decision 344: a made ID starts with `f-` or `s-` and the capture time, so it
+/// parses as a `CaptureId`, which no command name does.
+#[test]
+fn every_made_id_is_a_tag_a_dash_and_digits() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = recorder(dir.path());
+    for (label, tag) in [(Label::Failure, "f-"), (Label::Success, "s-")] {
+        for _ in 0..100 {
+            let id = recorder.capture_id(label).unwrap().to_string();
+            let time = id[2..].split('-').next().unwrap();
+            assert!(id.starts_with(tag), "{id}");
+            assert!(
+                time.len() >= 13 && time.bytes().all(|b| b.is_ascii_digit()),
+                "{id}"
+            );
+            assert!(CaptureId::try_from(id.clone()).is_ok(), "{id}");
+        }
+    }
 }
 
 #[test]
@@ -297,6 +323,7 @@ fn journaled(dir: &std::path::Path, store: Store) -> Recorder {
         pid: 1,
         started_at_ms: 1,
         memory_limit_bytes: None,
+        os: None,
     };
     let key = JournalKey::random().unwrap();
     let journal = Journal::create(&dir.join("journal"), &meta, 32 << 20, &key, None).unwrap();
@@ -498,8 +525,12 @@ fn a_clean_end_deletes_the_journal_only_when_nothing_is_left() {
             recorder.end(&id("h1"), Outcome::new(200, vec![], Body::Empty, None));
         }
         if spooled {
-            std::fs::create_dir_all(dir.path().join("journal/spool")).unwrap();
-            std::fs::write(dir.path().join("journal/spool/1-1-1.capture"), b"k\n{}").unwrap();
+            // Written and renamed, as the spool writes: the spool retry deletes
+            // a capture file that it reads before its key line is there.
+            let spool = dir.path().join("journal/spool");
+            std::fs::create_dir_all(&spool).unwrap();
+            std::fs::write(spool.join("1-1-1.tmp"), b"k\n{}").unwrap();
+            std::fs::rename(spool.join("1-1-1.tmp"), spool.join("1-1-1.capture")).unwrap();
         }
         recorder.finish_clean(keep);
         journal_files(dir.path())

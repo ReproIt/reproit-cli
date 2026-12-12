@@ -1,7 +1,8 @@
 //! Record mode, in the app: `buffer`, `disk`, `journal`, `memory`, `redact`,
 //! `sample`, and `sink`. Replay: `serve`, `matcher`, `timers`, `compare`,
-//! `minimize`, and for seeded replay `seed` and `turns`. Root cause: `diff`.
+//! `minimize`, and for seeded replay `seed`, `turns`, and `bridge`. Root cause: `diff`.
 
+pub mod bridge;
 pub mod buffer;
 pub mod compare;
 mod crash_limit;
@@ -89,10 +90,11 @@ pub(crate) mod test_support {
         };
         Capture {
             format: reproit_record::Format::CURRENT,
-            id: CaptureId::try_from("c-1".to_owned()).unwrap(),
+            id: CaptureId::try_from("f-1".to_owned()).unwrap(),
             label: Label::Success,
             revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
             runtime: "test".into(),
+            os: None,
             sdk_version: "0".into(),
             request_id: None,
             captured_at_ms: 0,
@@ -107,6 +109,7 @@ pub(crate) mod test_support {
             crash: None,
             mask_key: None,
             subjects: vec![],
+            proof: None,
         }
     }
 

@@ -10385,3 +10385,1785 @@ for each.
       `REPROIT_TEST_*_URL`) for a database server. 7 are Unix only by
       design: seeded replay (decision 97), POSIX signals to a child,
       SIGTERM, and the SIGSEGV drain (decision 232).
+
+338. **One replay channel on all three systems. Seeded replay runs on
+    Windows.** This replaces decision 97. Decision 97 made seeded replay
+    `unsupported` on Windows: the app reached each seeded store through its
+    own Unix socket, and Node.js on Windows opens a socket path as a named
+    pipe. The owner set the rule: unify the rule, not the enforcer.
+    - **The rule.** The app reaches the outside only through the replay
+      channel of the CLI. The effects, the control messages, and each
+      connection of a driver to a seeded store go through it. The three
+      sandboxes enforce only this rule.
+    - **Seeded streams.** A seeded stream starts with the hello frame with
+      `channel: "seeded"` and the store. Then the CLI forwards the bytes of
+      the store's protocol to the seeded server. The CLI no longer makes one
+      relay socket for each store, and the app gets no store paths:
+      `REPROIT_SEEDED_STORES` names the stores that run.
+    - **The bridge.** A driver cannot write a hello, so the engine runs one
+      bridge for each store in the app process. The driver connects to it
+      as to its server: a Unix socket in the replay directory on Linux and
+      macOS, or a loopback port in the AppContainer on Windows. The Rust
+      SDK already serves `sqlx` in strict replay from a loopback socket in
+      the same AppContainer (see "sqlx" in the design), so the container
+      allows this. Both SDKs use the one engine bridge, the Node.js SDK
+      through the addon.
+    - **Why AF_UNIX on Windows and not a named pipe.** The owner named a
+      named pipe for Windows. The channel is already AF_UNIX on all three
+      systems (Windows 10 1803 and later), and it works in the
+      AppContainer, because the replay directory's ACL grants the
+      container. A named pipe would add a second transport to the engine
+      and the CLI (a server, a client, overlapped I/O, and a pipe ACL), and
+      the bridge already gives Node.js drivers an address that they can
+      open. So one transport stays.
+339. **A capture replays on any system, and the recorded system decides a
+    fix.** The goal of the owner: any developer on any system replays any
+    capture from any server system.
+    - The capture records `os`, the system of the server.
+    - One path form (`/`, relative to the project root in the project), one
+      line-ending rule (`\r\n` and `\n` compare equal), and one set of
+      crash kinds (decision 70), with each out-of-memory end of each system
+      as `out_of_memory`.
+    - Replay on another system that ends without the recorded failure
+      gives `unsupported` and names the recorded system, never `fixed`.
+      Only a `still_fails` on this system proves that the system reproduces
+      the bug, and `.reproit/reproduced/<system>/<id>` keeps that.
+    - `unsupported` is the existing verdict for "replay cannot say anything
+      about the fix", so `check` and its `[check] block` rule need no new
+      verdict.
+340. **Seeded replay honors `DOCKER_HOST`.** This replaces the remote-host
+    refusal of decision 278. The CLI reads the endpoint as `docker` does.
+    A local endpoint (rootless Docker and Podman included) forwards to the
+    mounted socket folder or the published loopback port. A remote
+    endpoint forwards each stream through `docker exec -i` into the store's
+    container, so the daemon's own credentials apply, and no seeded server
+    listens on a network. `[seeded] migrate` gets a forwarded loopback port
+    on the CLI's machine.
+    - **Routes.** `seeded/reach.rs` gives each daemon one route. `Mount`: a
+      rootful daemon on this Linux machine, with the socket folder and
+      `--user` of decision 295. `Publish`: Docker Desktop, and rootless
+      Docker or Podman, whose server user cannot write the CLI's folder.
+      On the DGX, rootless Podman with `--user` and the mounted folder
+      ended Postgres at once, so rootless uses published loopback ports.
+      `Exec`: `ssh://` and TCP to another host. The containers there have
+      no network.
+    - **The relay** (`seeded/relay.rs`). Bash `/dev/tcp` in `postgres`,
+      `mysql`, and `mongo`, and busybox `nc -e` in `redis:7-alpine`,
+      because busybox `nc` waits for its input after the server closes.
+      Each copy is `dd`: what busybox `cat` copied from a socket reached
+      the CLI only when the relay ended (Docker 29.6, on the DGX), and a
+      seeded test waited for ever. The relay ends when either side ends,
+      and one that fails records the fault of its store. The CLI-side
+      stream keeps the 64-connection limit. `[seeded] migrate` gets a
+      loopback port whose connections go through the relay. The check
+      after ready runs the relay once with no input.
+    - **Podman.** `info --format {{.ServerVersion}}` fails on Podman, so
+      seeded replay never chose it. The CLI now asks `version`, reads
+      `CONTAINER_HOST` for Podman, and names each image in full, because
+      Podman on the DGX resolves no short name.
+    - **Leftovers** keep the host label: a sweep over a shared daemon
+      removes only this host's containers.
+    - **Tests.** `each_endpoint_form_has_its_route`,
+      `each_store_has_its_port_and_relay`, and the unreachable test with a
+      relay. `container_servers_seed_and_forward_through_a_relay` and
+      `a_container_server_answers_through_a_relay` force the `Exec` route
+      on a local daemon: Postgres, Redis, MySQL, and MongoDB through the
+      relay, the migrate port, a server that closes, and a stopped one.
+      `a_remote_docker_daemon_runs_seeded_containers_with_no_mount_or_port`
+      replaces the refusal test of decision 278. The killed-run test also
+      keeps a container of another host. Mac CLI with `DOCKER_HOST` at the
+      DGX over SSH: the CLI seeded tests 32 of 32. The Node.js `seeded`,
+      `mongodb`, `mysql2`, and `crash-pending` suites with the real CLI:
+      60 of 60 with the local daemon, 60 of 60 with an SSH daemon on
+      another host, and with rootless Podman.
+341. **A rebuilt Windows test VM, and no test skips for a missing server.**
+    The old VM could not enable WSL2: its component store was corrupt
+    (DISM error 14098), and `/RestoreHealth` did not repair it. The owner
+    approved a new VM: one 200 GB C: drive, Windows 11, nested
+    virtualization, WSL2, and Docker Desktop. Before, 41 of the 48 skipped
+    Node.js tests on Windows needed a server. The MongoDB replica-set
+    tests also take `REPROIT_TEST_MONGODB_RS_URL` now. On Windows only the
+    tests of a Unix-only mechanism skip.
+342. **The core limit is 26,000 lines, and size passes run only at
+    release.** The replay channel (decision 338) and any-system replay
+    (decision 339) took core to 25,209 lines. The size pass of this round
+    saved 426 lines and kept behavior: core is 24,783. Its five parts found
+    no more to cut without a change of behavior. The owner raised the hard
+    ceiling to 26,000 lines and set the rule: feature work runs no size
+    pass, and one size pass runs at release. The other limits stay.
+343. **A kept fix holds its proof, so `check` on any system gives a real
+    verdict.** Decision 339 keeps the proof that a system reproduced a bug
+    in `.reproit/reproduced/<system>/<id>`, and `.reproit/` is not in git.
+    So a team with Windows servers and Linux CI got `unsupported` for each
+    kept check in CI, and those checks guarded nothing.
+    - **The rule of the owner.** `keep` already proves that the bug fails
+      before the fix and passes after it. The kept check now stores that
+      proof: `proof`, with `reproduced`, the system where the recorded
+      failure gave `still_fails`, and `fixed`, the system where the fix
+      passed. `check` of an unedited kept check with a proof gives the real
+      verdict on any system (`fixed`, `still_fails`, `different_failure`,
+      and so on), and the detail names both systems.
+    - **When `keep` stores it.** Only when `keep` or a port holds `fixed`.
+      `reproduced` is this system when `.reproit/proofs/` has a proof of
+      the same input, or this system has its marker. Else it is the
+      `reproduced` of the unedited kept check that `keep` replaces. With
+      neither, `keep` stores no proof. A check held as `still_fails` or
+      `same` proves no fix and stores none. The proof is not part of the
+      input digest of decision 259.
+    - **No proof.** A kept check with no proof, or an edited one (`--set`,
+      `--route`), keeps the rule of decision 339: `unsupported` with the
+      reason. The marker stays for `fix` before a `keep`.
+    - **Trust.** The proof is in a committed file, so anyone can edit it.
+      The expected outcome is in the same file, and an edit to it changes
+      the check in the same way. So the proof has the trust of the check
+      itself, and review shows it with the other stored fields. No
+      signature.
+    - **Format.** `proof` is an optional field of format 2. A reader that
+      does not know it ignores it, so the format number stays (decision
+      223). A check with no `proof` loads as before.
+    - **Limit.** On another system, the check guards only what replay
+      there can show. A bug that only the recorded system has gives
+      `fixed` there also before the fix. The proof says that the fix was
+      real where it was made.
+344. **The replay command is `reproit <id>`.** The owner approved a change
+    to the six commands: `init`, `bugs`, `<id>`, `keep`, `check`, and
+    `remove`. `fix` goes, with no alias.
+    - A capture ID can never equal a command name. The ID format makes it
+      sure: `f-` or `s-`, then digits (the capture time). Every ID has a
+      dash after its first letter and a digit after the dash, and no
+      command name has a dash. The CLI refuses an ID of another form, and
+      a test holds it.
+    - The CLI, the MCP tool names, the README, setup.txt, the trial
+      prompt (only where it names `fix`), and every test and document
+      change with the code. This is built after the any-system goal.
+345. **Market order: TypeScript first.** Its gaps close before any new
+    language: Express 4, the default Prisma client, NestJS on Express and
+    on Fastify (tests and a doc page), Mongoose, axios, and Hono. Each one
+    gets `compat.json` entries, real round-trip and seeded tests, and stays
+    inside the adapter budget. Python (FastAPI first) is the next SDK,
+    after the first TypeScript users: a thin SDK over the Rust engine
+    through PyO3, as the Node.js SDK uses N-API. Only its design note is
+    written now. Rust stays at Axum and `tower` with no new frameworks.
+    .NET and Spring are later, in the backlog only.
+346. **Hosted storage is the default, as in Sentry.** `reproit init`
+    connects to hosted Repro It storage by default, with a free tier
+    limited by volume and retention, and paid plans above it. The team's
+    own bucket stays an option.
+    - Privacy does not change: captures are masked and sealed with the
+      customer's key before the upload, so the hosted service stores data
+      that it cannot read. A hosted agent fix needs the customer to turn it
+      on and to give the key to that feature only.
+    - A minimal hosted sink is a launch requirement: upload, object
+      storage, API keys, `reproit login`, and list and pull for `bugs` and
+      `<id>`. Triage, the pull request bot, and agent fixes come later.
+    - This repository gets the client and server contract in
+      docs/design.md (endpoints, auth, limits, errors, retention, and
+      deletion with `remove --subject`). The service itself is a separate
+      goal in the Cloud repository.
+347. **The journal fast path redacts a pending or settled call as an
+    effect.** A Node.js redaction test failed once on a loaded Windows VM:
+    the pending record of the signup INSERT held the reset code in clear.
+    The email and the password hash in it were masked, and the effect
+    record of the same INSERT masked the reset code.
+    - **Cause.** `substitute` (decision 337) took a record as a call only
+      when its tag was `effect`. The parse (`rewrite`) redacts the call of
+      a pending or settled record as an effect. So in a pending or settled
+      database record a rule column in SQL text did not parse the record,
+      and the positional parameter that the column rule masks stayed in
+      clear. The same record also kept an environment secret, which the
+      parse masks in each call (decision 10). A pending record is written
+      only for a call that still waits at the tick, so only a slow machine
+      showed it. With no known secret, the column hit alone also gave the
+      record unchanged.
+    - **Other paths.** An effect record already parsed on a column hit. A
+      begin, input, end, fatal, incomplete, or pressure record holds no
+      call: its parse reads no column rule and masks no environment
+      secret, so the fast path gives the same bytes. A secret header goes
+      through `header_secrets` on every path.
+    - **The rule.** A record skips the parse only when the parse can mask
+      nothing more than the known secrets. `holds_call` takes an effect,
+      pending, or settled tag as a call, for the clock and random check,
+      the column check, SQL text, and environment secrets. A tag inside a
+      row only makes more text masked.
+    - **Tests.** `a_pending_call_masks_a_rule_column_as_its_parse_does`
+      and `a_pending_call_masks_an_environment_secret_as_its_parse_does`
+      give each call as a pending, a settled, and an effect record, and
+      compare the scan with the forced parse. Both fail on the old code
+      (`qa7xk2mf in clear`, `sk-live-4f9a2c7e1b in clear`). The Node.js
+      test holds a table lock until Postgres shows the INSERT waiting for
+      it, and 1.5 s more (15 disk ticks), so the record is always written.
+      It fails on the old engine with the reset code in the pending record.
+      The test reads the journal after the app ends. The app holds a lock
+      on its live journal, and on Windows a read by another process then
+      fails with `EBUSY`. A first version of the test polled the live
+      journal, so on Windows it never found the record and failed.
+    - **Cost.** The Node.js CPU gate on strix, 30 rounds of 4,000 requests
+      at concurrency 8 for each mode, 5,000 warmup requests: 195 us added
+      per request on `34ead66` and 193 us with the fix. The fix costs
+      nothing measurable. Both runs fail the 150 us gate and the 30%
+      saturation gate (35.4% and 33.1%) on strix, which had other users
+      (load 4 to 7). The gate counts on the DGX (decision 337). Core is
+      25,449 of 26,000 lines.
+348. **Replay waits for a call with no end from the start of the target to
+    the crash.** The Node.js test of trial 33 (`mongo-lock.test.ts`) gave
+    `keep <id> --expect 503`: `still_fails` on a loaded Mac, and `fixed`
+    when it ran alone. The fix waits 2 s and answers 503.
+    - **Cause.** `Capture::pending_wait_ms` gave the longest `waited_ms` of
+      a call with no end: the time from the start of that call to the
+      crash. The CLI waits that time plus 1 s from the start of the target
+      (decision 240), and the matcher gives new timers the same time. The
+      two times are the same only when the call starts with the target.
+      Here the update retried for 60 s, and the retry at the kill started
+      59 s after the target. When the journal had its pending record, its
+      `waited_ms` was under 1 s, so replay of the fix ended after about
+      1.8 s as the crash. The backoff of `withTransaction` sleeps on
+      `timers/promises`, which is real time, so the fix needs about 2 s.
+      Under load a call lasts longer, so it is more often still in flight
+      at a tick (100 ms) before the kill. With no pending record there is
+      no call with no end, and replay ends only at the cut (decision 306).
+      That is why load changed the verdict.
+    - **Evidence.** On the DGX, the test with the database paused 1 s
+      before the kill gave a capture with a pending update past the cut.
+      The fixed app gave `still_fails: after 1.798s the app still waited
+      for a call with no end`, and the minimizer of `keep` saw the verdict
+      change between replays. With this change the same run gives `fixed
+      (expected failure: status 503` for a pending update that waited
+      871 ms, in a target that spans 60 s.
+    - **The rule.** The time to the crash is the span of the target, from
+      its start to the crash or the cancel, and at least the longest
+      `waited_ms`. A capture with no span keeps `waited_ms`. The CLI wait,
+      the budget of new timers, and the seeded hold all use this time, as
+      the wait for a missing body already did (decision 328). Before the
+      cut, replay of a cut target is true, so a fix that ends before the
+      recorded time to the crash is proven, wherever the cut is.
+    - **Cost.** An unchanged app that waits at a call with no end now waits
+      up to the span of the target, at most the operation limit of 60 s,
+      not only the wait of the call.
+    - **Tests.** Record:
+      `a_call_with_no_end_waits_from_the_start_of_the_target`. Engine:
+      `a_late_call_with_no_end_leaves_the_time_from_the_start_of_the_target`,
+      a cut crash target where a 2 s timer of the fix fires. Both fail on
+      the old code (`Some(300)`, not `Some(60000)`, and the timer does not
+      fire). The journal test `a_call_with_no_result_at_the_crash_is_pending`
+      now expects the span. Core is 25,455 of 26,000 lines.
+349. **Seeded replay leases shared servers.** This changes the per-run
+    servers of decisions 295 and 340. The owner's goal: the Windows suite
+    takes at most 1.5 times the Linux wall time. Each seeded run started its
+    own containers, and one Linux Node.js run started about 247. A start is
+    slow on Docker Desktop (MySQL about 22 s on Windows), and a user pays it
+    for each `reproit <id>` too.
+    - **The model.** One shared server for each kind: the store, the image
+      and its options, the route, the endpoint, the host, the user, and the
+      temporary folder, which holds the locks. A
+      server of another kind, such as another Postgres major, is never
+      reused. A run leases a slot, which is a lock file
+      (`File::try_lock`) in `reproit-seeded-s-<key>-<n>` in the temporary
+      folder. The system frees the lock of a killed run. One more lock lets
+      one run start the server, and the next run waits and then uses it.
+    - **Postgres and MySQL.** One server holds at most 32 runs. A run's
+      databases are `s<slot>_seed_template` and `s<slot>_run<n>`, and the
+      app gets the run name in `REPROIT_SEEDED_DATABASE`, as it got `run<n>`
+      before. The bridge and the SDKs already connect to that name, whatever
+      the app's URL says, so the app sees no other change. Each run copies
+      the template and drops the copy before it, so a slot holds at most two
+      databases. The hold checks were server-wide: the Postgres check counted
+      the advisory lock 253 of every database, and the MySQL lock
+      `reproit_pending` had one name for the server. Now the check reads only
+      the run's database, and the MySQL lock name ends with the database.
+    - **Redis and MongoDB.** Their holds (`CLIENT PAUSE`, the global write
+      lock) and their names (the app picks the MongoDB databases and the
+      Redis index) are server-wide. A rename of the app's MongoDB databases
+      would need a rewrite of the wire protocol. So each serves one run at a
+      time, and up to 8 run for each kind. The lease empties the server.
+      Redis starts fast, but the lease also saves the start on Windows.
+    - **Full.** A run that finds each slot in use starts its own containers,
+      as before. So the bounds are 32 SQL runs on one server, 8 Redis and 8
+      MongoDB servers, and 2 GiB of memory for the data of each container.
+    - **Leftovers.** A run that starts drops the databases of its own slot
+      and of each slot whose lock is free, after it ends their sessions (a
+      hold of a killed CLI keeps its session). It holds the lock of such a
+      slot while it drops, so no other run takes that slot at that time.
+      At its end a run drops its databases, or empties its Redis or MongoDB.
+      The sweep of decision 295 keeps a shared server while it runs, because
+      it has no PID label, and removes one that stopped.
+    - **Idle stop.** The container runs a shell that starts a watcher and
+      then the image's entrypoint with the same arguments. Each command of
+      the CLI in the container writes `/tmp/reproit-used`. The watcher
+      removes it every minute and stops the server after 15 minutes with no
+      marker. The container goes with `--rm`. MongoDB has no `--rm`, so the
+      log of a server that ended stays readable, and the next sweep or lease
+      removes it.
+    - **Endpoints.** Each route of decision 340 uses the same model. `Mount`
+      keeps the socket folders in the slot folder, new at each start.
+      `Publish` (Docker Desktop, rootless Docker, and Podman) reads the port
+      of the shared container. `Exec` runs the relay in it. The `[seeded]`
+      binaries do not change: they are child processes of the CLI, start in
+      about a second, and a shared one would need a process that outlives
+      the CLI. Strict replay starts no server.
+    - **Privacy.** Captures are masked, and the seed writes only what the
+      capture holds. The data of each container is in memory (`--tmpfs`),
+      also Postgres and MongoDB now, so no seeded value reaches the disk. A
+      run drops its databases when it ends, as its container went before.
+      What stays is an empty server in memory for at most 15 minutes after
+      the last run, and empty lock and socket folders on disk. A server
+      keeps its log until it stops, so Postgres logs no error
+      (`log_min_messages=log`), whose detail can hold a key value, and
+      MongoDB logs no slow query (`--slowms`), which holds its filter. The
+      privacy rule is not weaker.
+    - **Not chosen.** One project in the key: each test and each temporary
+      project would start its own servers, and a run's databases already
+      keep it apart. A Redis database index for each run: `CLIENT PAUSE`
+      holds every index, and an app that selects an index would leave its
+      own. A pool of SQL servers with one run each: on the Windows test VM
+      (16 GB, Docker Desktop with 8.3 GB), 8 MySQL servers do not fit.
+    - **Tests** (the DGX). `two_runs_start_one_server_and_another_kind_gets_its_own`,
+      `an_idle_server_stops_itself`, `parallel_runs_on_one_server_are_isolated`
+      (Postgres and MySQL: each run reads only its own rows, and the hold
+      of one is not the hold of the other, which fails on the old hold
+      checks), and `a_killed_runs_databases_are_removed_by_the_next_run`.
+      The tests that stop servers or count containers use the run's own
+      containers.
+    - **Results** (the DGX, with the suite of another agent on the same
+      host). Rust: 764 passed and 0 failed (760 before, and the 4 new
+      tests). `npm test`: 190 of 190. Wall time of `cargo test --workspace`:
+      389 s before and 232 s after. `npm test`: 300 s before and 255 s
+      after. Seeded containers that one run started: 86 in the Rust tests
+      and 140 in `npm test` before, and 18 and 2 after. Of the 18, 11 are
+      the tests that need their own containers. `npm test` used the servers
+      that the Rust tests started. The test servers of decision 238 did not
+      change (16 and 28). Core is 25,908 of 26,000 lines, and the `seed
+      mongodb` part is 1,000 of 1,000.
+
+350. **The Windows suite runs near the Linux time.** The owner's goal (decision
+    349): the full suite on Windows takes at most 1.5 times the Linux wall
+    time, and never more than 2 times. The suite is `cargo nextest run
+    --workspace` and `npm test` in `sdk-ts`. No test is removed, weakened, or
+    skipped for speed.
+    - **The sandbox reads linked and hoisted packages.** The Windows sandbox
+      (an AppContainer) reads only the folders that it grants. Node.js loads
+      packages from each `node_modules` from the project up to the
+      filesystem root (a workspace app uses the one at the repository root),
+      and through links (pnpm, npm workspaces, a junction). The sandbox now
+      grants read access to each such folder and to the real folder of each
+      link, also in `@scope` folders. A dangling link is skipped, because
+      nothing can be read through it. Any other error stops the run. The
+      rule is the same on all systems (`sandbox/packages.rs`), and only
+      Windows uses it, because only its sandbox limits reads. A test runs a
+      real AppContainer in two layouts: a linked `node_modules`, and a
+      hoisted one with the app in a subfolder. Before the fix, the app could
+      not load its packages in both.
+    - **The core limit is 26,050 lines.** The owner raised it from 26,000.
+      The sandbox fix needed 4 lines over 26,000 before the shared seeded
+      code was written in fewer lines with the same behavior. The new limit
+      is not room for growth: the next change still keeps its own lines low.
+    - **Nextest, and the seeded databases of Windows on Linux.** `cargo
+      nextest run` runs the tests of all binaries at once, each in its own
+      process. At most 4 tests that start containers or seeded servers run
+      at once on a local engine. Each container start and `docker exec` in
+      Docker Desktop took about 6.5 times as long as on Linux, so on Windows
+      the `remote-docker` profile runs the database tests on a Docker
+      engine on Linux (`DOCKER_HOST`, with `REPROIT_TEST_DOCKER_ADDRESS` for
+      the published ports), 8 at once: 143 s at 4, 117 s at 8, 113 s at 12,
+      and 112 s with no limit on the 16-vCPU test VM. The `local-docker`
+      profile keeps the tests of the local engine's own routes (the mounted
+      socket, the shared servers) on Docker Desktop.
+    - **Test projects copy less.** A test project copied 3,800 package
+      files, 10 s on the Windows VM and 0.1 s on Linux. The copy skips the
+      files that Node.js never loads, and a test whose app never runs in the
+      sandbox and never changes a package links the SDK's `node_modules`.
+    - **Drivers are hooked when the app loads them**, not at start, so an
+      app pays nothing for drivers that it has but does not use.
+    - **The sandbox grants a folder tree once.** `icacls /grant` wrote the
+      ACL of every file below the project at each replay, about 6 s with
+      `node_modules`. A folder that has the inheritable entry keeps it. The
+      grants now use the Win32 ACL API in one small adapter
+      (`sandbox/windows/acl.rs`), not 3 `icacls` processes of about 35 ms
+      each. It grants the same rights, checks each return code, and a test
+      reads the entries back.
+    - **Fewer docker calls in each seeded check.** No template database
+      without `[seeded] migrate`, one MySQL call for the run database and
+      the template, a MongoDB probe before the container inspect, and a
+      ready mark for a shared SQL server so that later checks do not read
+      its log. Postgres goes from 14 or 15 calls to 12 or 13, MySQL from 17
+      or 18 to 13 or 14, and MongoDB from 14 to 12. A Node test counts the
+      calls of one check through a docker shim and bounds them. A cache of
+      the daemon facts for one CLI process was not kept: the sweep of ended
+      runs must run at each check. No two of the 7 `mongosh` steps can join,
+      because each needs the result of the one before or its own error.
+    - **Shared test database servers.** `examples/test-databases.sh` runs on
+      the DGX and on strix (for the VM), and both runs set the 5
+      `REPROIT_TEST_*_URL` lines. Each run makes its own databases, MongoDB
+      name prefixes, and Redis database, so two runs on one server do not
+      collide. The default, a container for each test file, stays tested.
+      The shared servers found 3 defects:
+      - The URL mask hid the user of a secret URL, so pg read `PGUSER` in
+        replay that it did not read in record, and an app that made its
+        client in a request diverged. The test container had no password, so
+        its URL was not secret. A URL mask now keeps the shape with fixed
+        fake parts: `redacted:redacted@` where the URL had a user and a
+        password, the mask name as the host, `:1` for a port, `/0` for a
+        database number (Redis takes only a number there), and `/redacted`
+        for another path or a query. No real part stays, as with the seeded
+        stand-ins of decision 319. A value that does not parse as a URL keeps
+        the whole mask. The test Postgres servers have passwords now.
+      - The replica set of the script could not read its key file on a host
+        with SELinux. The mount has the `z` label.
+      - A test app killed in a transaction leaves it open on a shared replica
+        set until MongoDB ends it after 60 s, and the drop of the test
+        database waited for it. The clients of a test file now carry their
+        own `appName`, and the cleanup ends the open sessions of that
+        `appName` only (`killSessions`), then drops. A drop that still waits
+        fails after 30 s.
+    - **Not done: the tests on the compiled SDK.** Fixtures that load `dist`
+      in place of the TypeScript source saved 4 to 5% of the time of the two
+      test files that were measured (roundtrip 7.9%, MySQL 2.8%), under the
+      5% bar for a change of 64 files.
+    - **Measured, not changed.** One replay on Windows takes 909 ms against
+      259 ms on Linux: Node.js starts in 69 ms against 22 ms, and the SDK
+      loads in 290 ms against 122 ms, 157 ms of it in type stripping. The
+      native addon costs little, and a compile cache gave no suite gain.
+    - **The test VM.** It has 16 vCPUs and 16 GB. The paging file is 16 to
+      32 GiB, because the build failed with os error 1455. Defender skips the
+      work folders and, since this decision, the processes `node.exe`,
+      `reproit.exe`, `docker.exe`, `cargo.exe`, `rustc.exe`, and
+      `cargo-nextest.exe`: `reproit check` of one capture went from 777 ms
+      to 724 ms, and Node.js start (69 ms) and the SDK load (302 ms) did not
+      change. A virtio disk with `cache=writeback` did not boot, so the disk
+      stays on IDE.
+    - **`docker exec` keeps its input open until its output ends.** With 8
+      seeded checks at once on a remote engine, `docker exec` gave empty
+      output and exit code 0 for some `mongosh` scripts, so `ping` gave
+      nothing. 8 parallel runs of the same script lost the output in 6 of
+      200 runs when the CLI closed the input at its end, and in 0 of 160
+      when it kept the input open. A command made by `shared::exec` now
+      reads a first input line: a byte count, then the script, which the
+      command reads from a file, or `-` to stream the rest, for a session
+      that holds locks. The CLI keeps the input open until the output ends,
+      and the output of a command that succeeds ends with a mark. Output
+      without the mark is an error, never a short answer. `psql`, `mysql`,
+      and `redis-cli` take the same path.
+    - **A sweep and a lease agree through the same locks.** The sweep of
+      ended runs removed each stopped shared server by ID, while a run that
+      leased it removed it by name and started it again. When both ran at
+      once, the new start found its name in use. On macOS, where mongo:8
+      always stops at start, this failed Node tests. The sweep now removes a
+      stopped shared server only while it holds the server's start lock and
+      no run holds a slot of it.
+    - **mongo:8 refused once per process.** Where mongo:8 refuses its
+      kernel (SERVER-121912), a process remembers the engine and starts
+      mongo:7 there at once, not after mongo:8 has ended again. Which
+      images an engine refused, and why a container stopped, are engine
+      facts in `reach.rs`, so the MongoDB seed adapter stays at its 1,000
+      lines.
+    - **An engine short of memory is named.** On Docker Desktop for macOS
+      with 8 GB, the out-of-memory killer ended `mysqld` in seeded and test
+      containers (the kernel log shows it), and a check said only that the
+      seeded MySQL did not start within 60 s. A seeded container that exits
+      with code 137 before it is ready now gives an error that says the
+      engine killed it, most often for memory. The test of checks at once
+      starts at most 4 servers, within the pool.
+    - **A full pool waits, and never grows.** A run that found each slot of
+      a pool of shared servers in use started its own server, so the
+      servers on one engine had no bound. A run now waits for a free slot,
+      at most 5 minutes, then fails with an error that names the slots and
+      the wait. Each store leases through the same function. A test holds
+      the one slot of a pool of 1, and a second run waits, starts no
+      server, and takes the slot when it is free.
+    - **8 Node.js test files at once on every system.** Node's default is
+      `os.availableParallelism() - 1`: 19 on the DGX and on a 20-core Mac,
+      15 on the test VM. Docker Desktop on a Mac with 8 GB could not carry
+      the servers of 19 files at once. `npm test` on the DGX took 230 s at
+      4, 174 s at 8, and 164 s at the default. On the test VM, with strix at
+      a load of 10 to 14 from other work, it took 1,259 s at 4, 1,035 s at
+      8, and 939 s at the default. `npm test` runs 8 at once everywhere.
+    - **Test projects share their packages.** Each test project still
+      copied about 2,400 package files: 6.5 s and 1 s to remove on the VM,
+      24 s and 6 s each with 8 at once, and 0.1 s on Linux. Hard links took
+      8.7 s with 8 at once. A project is now made inside a folder whose
+      `node_modules` holds the packages, copied once for each test process
+      and package set, as an app in a workspace finds hoisted packages. A
+      junction to one copy cost each sandboxed replay 0.8 s more, because
+      the sandbox runs Node.js with `--preserve-symlinks` and each module
+      read crossed the link. `npm test` on the VM went from 572 s to 361 s.
+    - **The fixture app loads one framework.** It imported Express and
+      Fastify and ran one, 697 modules in each replay. One replay of the
+      Fastify app lives about 930 ms on the VM, and 800 ms of it is module
+      loading: Node.js loads a module in about 1 ms there, against 0.25 ms
+      on Linux. The helper of the sandbox takes 40 to 50 ms of a replay:
+      the profile and the SID 20 ms, the grants 10 ms, the start 10 ms. The
+      profile is made once per machine, not at each replay.
+    - **One sandbox helper at a time uses the AppContainer profile.** With
+      8 test files at once, a replay failed now and then with "cannot start
+      node.exe: the system cannot find the file specified" for a `node.exe`
+      that was there, and another next to it with "cannot create the
+      AppContainer profile: 0x8000ffff". The PATH was not the cause: the
+      helper had found and read the program just before. 48 helpers at
+      once failed in 62 of 960 starts, in `CreateAppContainerProfile` (a
+      sharing violation, a missing path, E_UNEXPECTED) and in
+      `CreateProcessW` next to it. A named mutex of the session now covers
+      the profile call and the start, at most 30 s, and 0 of 960 failed. A
+      test starts 48 helpers as separate processes: it failed in 2 of 3
+      runs without the mutex and in 0 of 3 with it. Threads in one process
+      did not fail. The helper also finds the program once, before the
+      grants, and starts it by that path.
+    - **A seeded MongoDB server resets in its ready check.** Each `docker`
+      call from the VM to the engine on strix takes 110 to 190 ms more than
+      a call to the local engine of the DGX (`docker version` 204 ms
+      against 13 ms, `docker exec` of `mongosh` 388 ms against 274 ms). In one seeded check, 48 s of 72 s
+      were `docker` calls, and each run started `mongosh` 5 times. The
+      reset of a run's start now runs in the ready check: 4 times.
+    - **The full-disk test takes away a right, not the folder.** It removed
+      the spool folder, then wrote a file in its place, and the app made
+      the folder again between the two steps (EISDIR on Windows). The
+      folder now stays, and the test takes away the right to add files
+      (`chmod 500`, or an `icacls` deny of WD and AD), then gives it back.
+    - **The two Windows profiles run at once.** `local-docker` (4 tests at
+      once on Docker Desktop) and `remote-docker` (8 at once on the engine
+      on strix) ran one after the other: 263.9 s. They now run at the same
+      time in two `cargo nextest` processes: 190.8 s. One nextest run cannot
+      hold both, because the two sets need a different `DOCKER_HOST`.
+    - **aws-lc takes its entropy from the system.** The abort of decision 80
+      came back once in a full Windows run, in the GCS signing test. Crash
+      dumps show `abort()` in `tree_jitter_initialize_once`: the CPU Jitter
+      self-test made `jent_entropy_collector_alloc` fail, and aws-lc aborts
+      with no retry. A program with only `aws-lc-rs` aborted 20 of 10,000
+      processes on the VM at their first random bytes, also with one thread,
+      so a race of two threads was not the cause. Any process of the engine
+      could abort so: a journal seal, a JWT, or a TLS handshake. With
+      `AWS_LC_SYS_NO_JITTER_ENTROPY=1`, aws-lc takes its entropy from the
+      system, and 0 of 10,000 aborted. The workspace sets it in
+      `.cargo/config.toml`, so the CLI and the Node.js addon get it. `reproit
+      init` writes it for a Rust app, and the README names it. A test reads
+      the entropy source that aws-lc chose, and fails when it is CPU Jitter.
+      aws-lc-sys 0.47.0 is the newest release.
+    - **Result at this decision's last commit.** All tests pass on each
+      system. Linux (the DGX, load 1 to 4): 247.8 s, Rust 74.8 s and Node
+      172.9 s. macOS (20 cores, Docker Desktop with 8 GB, load 19 to 43 from
+      other work, at an earlier commit of this decision): 291.0 s, Rust 98.0
+      s and Node 193.0 s, 1.18 times Linux. Windows (the 16-vCPU test VM,
+      with strix at a load of 8 to 19, also from other work): 542.1 s, Rust
+      174.1 s (both profiles at once) and Node 368.0 s, 2.19 times Linux.
+      Rust is 2.33 times Linux and Node 2.13 times. Before this decision,
+      under the same kind of load, Windows took 1,732 s, and 831.5 s before
+      the shared packages above. The Windows goal of 1.5 times, and of at
+      most 2 times, is not met. A replay still costs about 3.5 times its
+      Linux time on the VM (module loading, above), each `docker` call to
+      the engine on strix costs 110 to 190 ms more, and the VM shares its
+      host with other work.
+    - **Docker that does not answer is not missing Docker.** When `docker`
+      is installed but `docker version` fails, as with a stopped Docker
+      Desktop, the error says that it was found but did not answer, with
+      the first line of what it said.
+    - **Test defects that more files at once showed.** The redaction test
+      listed the captures folder, then ran `stat` on an entry that the app
+      had renamed (it now takes the entry types from the listing). A seeded
+      test ended the app once 6 captures were stored, which can be before
+      the app stored the one that the test wants (it now waits for that
+      one, then ends the app). The capturing test put a file where the
+      spool folder goes while the app ran, but the app's spool probe makes
+      that folder again by design (the file is now there before the start).
+      On macOS, the docker shim of the call count was a hard link of node,
+      which Homebrew's node cannot start from (it is now a symbolic link off
+      Windows), and the stdout error test used a read-only file, whose
+      EBADF std takes as success on stdout (it now uses a file size limit
+      of 0, which gives EFBIG). `examples/test-databases.sh` starts mongo:7
+      where mongo:8 ends at start (Linux 6.19.0 to 7.0.13, as on Docker
+      Desktop for macOS), as seeded replay does.
+
+351. **An env name of the same fact on the recorded system serves the read
+    on another system.** The cross-system matrix (decision 339) replays a
+    capture of each system on each system. `bench-fastify` (Fastify, `pg`,
+    and `ioredis`) diverged in each cell between Unix and Windows. A Linux
+    or macOS capture on Windows gave `diverged: startup: env USERNAME`, and
+    a Windows capture on macOS (strict and seeded) and on Linux (seeded)
+    gave `diverged: startup: env USER`. `todo-axum` and each cell between
+    Linux and macOS passed.
+    - **Cause.** `pg` 8.23.1, `lib/defaults.js` line 5, reads the user name
+      when the module loads: `process.platform === 'win32' ?
+      process.env.USERNAME : process.env.USER`. So the startup of one system
+      records `USER` and the startup of the other reads `USERNAME`. The rule
+      of decision 251 looks only for the same name, so the read diverged.
+      The value is one fact of the process, the name of its user, under the
+      name of each system.
+    - **The rule.** A small table of names that hold one fact under another
+      name on Unix and on Windows: `USER` and `USERNAME`, `HOME` and
+      `USERPROFILE`, `TMPDIR` and `TEMP`, and `TMPDIR` and `TMP`. When the
+      capture's `os` and the replay system are of different families (Unix
+      or Windows), an env read that no operation recorded takes the value
+      that the capture recorded under the name of the recorded system, by
+      the rule of decision 251: all recorded reads of that name must agree.
+      The value is the recorded one, masked or not. The name itself goes
+      first, then the table in order, so `TEMP` before `TMP`. A name that is
+      not in the table, a replay on the recorded family, and a capture with
+      no `os` diverge as before. So the rule hides no real divergence: the
+      read that it serves holds the same fact in the same process.
+    - **Why this model.** Decision 251 already says that the environment
+      belongs to the process. This decision adds only that a fact has one
+      name on each system, which is the same kind of rule as the one path
+      form and the one set of crash kinds of decision 339. The design had
+      no rule for env names.
+    - **Not chosen.** Hooking `process.platform` to give the recorded
+      system: much other code then takes the wrong paths for this system
+      (path separators, the sandbox, native modules). An answer for
+      `USERNAME`: each capture of one system needs one on the other, and a
+      kept check guards nothing until someone gives it. A wider table, such
+      as `APPDATA` against `HOME`: those are not the same fact (`pgpass`
+      reads `APPDATA` for a folder in it, and `HOME` for a file in it), so
+      they stay apart and diverge.
+    - **Limit.** A served value keeps the form of the recorded system, such
+      as a Unix path in `USERPROFILE`. A Windows capture on Linux in strict
+      replay passed before this decision. The matrix log does not show why,
+      and this decision does not depend on it.
+    - **Where.** `SAME_FACT` and `same_fact` in
+      `crates/engine/src/matcher.rs`, and the env branch of
+      `Matcher::find`. Design "Answers" and "Any system" say so.
+    - **Tests.** `matcher::tests::an_env_read_takes_the_name_of_the_same_fact_on_the_recorded_system`:
+      a Linux capture on Windows (`USER` read as `USERNAME`), a macOS
+      capture on Windows (`HOME` as `USERPROFILE`), a Windows capture on
+      macOS (`USERNAME` as `USER`), and a Windows capture on Linux (`TMP`
+      as `TMPDIR`), each with a masked value. In each, a read of an
+      unrelated name diverges, and the same read on the recorded system or
+      with no recorded system diverges. A Windows capture with `TEMP` and
+      `TMP` gives `TEMP` to `TMPDIR`, and a recorded `HOME` wins over
+      `USERPROFILE`. Before the change the first read diverged.
+    - **Checks** (Linux, the DGX): fmt, clippy of the workspace with
+      warnings as errors, and `cargo test --workspace`: 776 passed, 0
+      failed, 21 ignored. Size: core 26,320 of 26,050 (+35 from 26,285).
+
+352. **The core limit is 27,000 lines for this release.** The owner set it.
+    Fixes after decision 350 took core from 26,050 to 26,320. Each one fixes
+    a defect that users would hit: the Windows sandbox read grant and the
+    AppContainer start race, the stand-in URL mask, the end marker of
+    `docker exec` output, the bounded shared-server pool, and the env names
+    of one fact on another system (decision 351).
+    - Work below 27,000 does not stop for size. The one release size pass
+      still runs, keeps behavior, and does not narrow masking.
+    - `scripts/size.mjs` and the Size rule in docs/design.md say 27,000.
+
+353. **The cross-OS matrix proves the fix, the kept check, and a bug of one
+    system.** Before, `examples/matrix.sh` proved only that each capture
+    reproduces: each app recorded on each system, replayed on each system,
+    strict and seeded, gave `still_fails`. The owner wants it to prove the
+    whole loop of decisions 339 and 343 on each system.
+    - **Four kinds of row.** For each app and recorded system the table has
+      `bug` (the planted bug on the code with the bug: `still_fails`), `fix`
+      (the same capture on the fixed code: `fixed`), `kept` (`reproit
+      check` of the kept check on the fixed code: `fixed`), and `os` (the OS
+      bug: `still_fails` on the recorded system, `unsupported` on the
+      others). Each cell runs strict and seeded, and a seeded cell must say
+      `seeded`.
+    - **The fix.** `matrix.mjs` edits the marked line as the acceptance
+      scripts do, and fails when the line is gone. Bug D of `todo-axum`
+      takes 0 for a NULL discount. The `/price` route of `bench-fastify`
+      takes 0 for a null discount. Neither fix makes a new call, so strict
+      replay proves it.
+    - **The kept check.** The recording system keeps its planted bug on the
+      fixed code. The kept check must hold `fixed` and the proof
+      `reproduced` and `fixed` with that system. Every host gets every kept
+      check. Before the check, each host removes `.reproit/proofs` and
+      `.reproit/reproduced` of the app, because its own replay of the bug
+      wrote a marker, and with the marker any kept check gives a real
+      verdict. So on another system only the proof can give one. A real
+      verdict is the verdict of the replay compared with the kept outcome,
+      not `unsupported` (design "Any system", "A kept fix"). For the fixed
+      code that is `fixed`, and on another system the detail must say "the
+      failure reproduced on <system> and the fix passed on <system>".
+    - **The OS bug.** Each app has `GET /separator/<system>`, which gives the
+      path separator of a client system. Only the server's own system takes
+      the native branch, and that branch reads the second character of the
+      one-character native separator, so it fails. The recording host sends
+      its own system name. So the capture fails only on the system that
+      recorded it, and replay on another system answers 200. Design "Any
+      system" says that this gives `unsupported`, never `fixed`, and the
+      detail must say "did not reproduce on <system>. It was recorded on
+      <system>". No other test calls the route. A platform check, and not a
+      real path or file system difference, because Linux and macOS share
+      their path rules, and each of the three systems needs a bug that only
+      it has.
+    - **Not chosen.** A kept check of the OS bug: decision 343 names its
+      limit, a bug that only the recorded system has gives `fixed` on
+      another system also before the fix. A buggy-code `check` of the kept
+      check: it gives `still_fails` on any system with no proof, so it
+      proves nothing about decision 343.
+    - **Result** (macOS, Linux on ARM64, and Windows 11 in a VM, two
+      apps): all 144 cells pass, 0 labels. No product defect was found.
+      `scripts/size.mjs`: core 26,320 of 27,000, no change.
+
+354. **The reach check of a relay gives no input.** On the `Exec` route
+    (decision 340), the check after ready ran the relay through
+    `docker exec -i` with an empty input, and the relay ended at the end of
+    its input. `seeded::mongodb::tests::a_container_server_answers_through_a_relay`
+    failed 1 time in 20 loaded runs of the CLI tests on the DGX with
+    `no answer in 5s`, the 5 s limit (`REACH_TIMEOUT`) of the product check.
+    - **Cause.** Not a slow check: at load average 29 to 65, 570 checks of a
+      ready MongoDB took at most 0.58 s. The check hung. With a 120 s
+      limit, one check in 40 loaded runs ran for the full 120 s. While a
+      check hung, both `dd` copies of the relay still ran in the container:
+      Docker 29 kept the input of `exec -i` open after the CLI closed it,
+      and the server sends nothing first. The same relay script run in the
+      container with no `docker exec` hung 0 times in 3,000. So a larger
+      limit fixes nothing, and the 5 s limit stays.
+    - **The rule.** The check is not the relay. A program in the container
+      connects once and ends: Bash `exec 3<>/dev/tcp/...`, or busybox `nc`
+      with a script that ends at once in `redis:7-alpine`. It runs through
+      `exec` with no `-i`, so its end waits for no input. A port with no
+      server still fails at once with the error of the connect.
+    - **Measured** (the DGX, a MongoDB container, the CLI tests and 20 busy
+      loops at the same time): the old check ran over 10 s 7 times in
+      2,600, the new check 0 times in 2,600.
+    - **Not chosen.** A 60 s limit: the check hangs, it is not slow. A
+      retry: it hides the hang. The streams keep `exec -i`, because they
+      need the input. Their end does not wait for Docker: the CLI stops a
+      relay that still runs `ENDING` (2 s) after its stream ended.
+    - **Where.** `connect` and `Exec::probing` in
+      `crates/cli/src/seeded/relay.rs`. Design "Routes" says so.
+    - **Tests.** `relay::tests::a_probe_waits_for_no_input`: each store's
+      check runs `exec` with no `-i`. `container_servers_seed_and_forward_through_a_relay`
+      checks a ready Postgres and Redis, and gets an error that is not a
+      timeout for a port with no server. The MongoDB test uses
+      `REACH_TIMEOUT`, not its own 5 s.
+    - **Checks.** fmt, and clippy of the workspace with warnings as errors.
+      20 loaded runs of the CLI test binary on the DGX: 0 failed. The relay
+      tests pass on macOS and on the Windows VM. Size: core 26,345 (+25).
+
+355. **A seeded check makes fewer Docker calls.** Each `docker` call costs
+    about 290 ms on Docker Desktop for Windows, against 44 ms on Linux, so
+    repeated calls made seeded replay slow for Windows users.
+    - **One look at the daemon per check.** One `ps` of the containers of
+      this host finds the tool, feeds the sweep of ended runs, says which
+      shared server runs, and gives its published port. It replaces
+      `version`, a second `ps`, `inspect`, and `port`. A `ps` older than
+      5 s is not used to say that a server runs, because a server stops
+      at its idle time. Then `inspect` asks again. MongoDB uses the same
+      daemon, not a look of its own.
+    - **The context from files.** The endpoint of the current context comes
+      from `config.json` and the context meta file, as `docker context
+      inspect` reads them. A file that is not as expected leaves it to
+      `docker`.
+    - **One `info` for the route.** Podman gives rootless in `.Host`,
+      Docker in `.SecurityOptions`. The CLI asks only the one of its tool.
+    - **Merged steps.** On a leased SQL server the ready check is the list
+      of the slots that `clean` drops. On a leased Redis it is the clean
+      itself. The first run of a check does not empty Redis again. The
+      ping of MongoDB after a run also reads its unique indexes.
+    - **Kept.** The sweep removes the same containers. The drop of this
+      run's databases at the end stays: without it, a shared server would
+      keep the seeded data of an ended run until the next lease or the
+      idle stop.
+    - **Counts** (median per seeded check on the DGX, the 9 seeded Node
+      files): Postgres 13 to 8, MongoDB 11 to 8, MySQL 14 to 9, Postgres
+      and Redis 19 to 11. All calls of the run: 1,229 to 782. The bound in
+      `sdk-ts/test/seeded.ts` is 9 calls and 8 execs, from 13 and 9.
+    - **Tests.** `seeded::reach::tests::a_listed_container_gives_its_state_and_published_port`
+      and `the_context_endpoint_is_read_from_the_docker_config`.
+
+356. **One SQL session per seeded check, and 8 local containers on the
+    Windows VM.** After decision 355 the Windows suite was 2.08 times the
+    Linux suite, over the limit of 2. A seeded check on Windows took about
+    3 times as long as on Linux. The largest part that the CLI owns was its
+    SQL scripts: 6 `docker exec` calls of about 290 ms each on Docker Desktop.
+    - **The split.** One seeded subtest of `sdk-ts/test/seeded.ts` (13
+      checks) on Docker Desktop, summed: seed 28.5 s (Linux 5.0 s), app
+      start 29.9 s (7.7 s), the check after a run 12.7 s (2.3 s), and the
+      servers 11.2 s (3.3 s). The `AppContainer` profile is made once per
+      machine already: `CreateAppContainerProfile` gives `ALREADY_EXISTS`,
+      and no run deletes it.
+    - **The session.** `seeded/session.rs` starts one `docker exec` for the
+      SQL client of a check. A shell loop in the container runs each script
+      as its own `psql` or `mysql` process, with its own options, and
+      replies with the exit status and the byte counts of the output and the
+      error text. So each script keeps the status and the error text of a
+      client of its own. Each script marks the server as used, as before.
+      `q` ends the loop, because Docker 29 can keep the input of `exec -i`
+      open (decision 354). A client on this machine (the `[seeded]`
+      binaries) runs one process for each script, as before.
+    - **A broken session.** The script is not run again. One new exec that
+      runs only `--version` says why the session ended, as "container is not
+      running", and serves the next script when it works.
+    - **Not changed.** Holds keep their own session, and `mysqldump` of the
+      template its own call. Redis and MongoDB keep one exec per command.
+    - **Local containers.** The `local-docker` profile of nextest runs 8
+      container tests at once. Alone, its 54 tests took 83 s at 4, 69 s at
+      6, and 66 s at 8 (medians of 3), each with 3 of 3 passes and no
+      out-of-memory event on Docker Desktop with 8.3 GB. The default stays
+      4, because macOS ran out of memory at high counts.
+    - **Measured.** The subtest on Docker Desktop: 99.2 s to 64.5 s. On
+      Linux (strix): 21.9 s to 15.7 s. The bound in `sdk-ts/test/seeded.ts`
+      is 4 calls and 3 execs, from 9 and 8.
+    - **Tests.** `seeded::session::tests::a_reply_line_is_read_exactly` and
+      `each_script_gets_its_own_status_output_and_error`. The seeded
+      container tests pass on Linux, with the error of a stopped server.
+
+357. **The SDK loads no library at start that the app has not loaded.** A
+    Node.js app start in replay took about 650 ms on Windows, against 166 ms
+    on Linux, and a seeded check starts the app 2 or more times. Users pay it
+    on each replay.
+    - **The split** (the start of an Express app in a test project, medians
+      of 15, from the SDK's built `dist`): on Windows `node` alone 62 ms,
+      the SDK register 201 ms, express 108 ms, listen 20 ms. On Linux 15,
+      95, 28, and 6 ms. A profile of the register on Windows gave 104 ms to
+      the hook of `jsonwebtoken`, 48 ms to the hook of `pino`, and about
+      40 ms to undici. Each loaded at start, also when the app did not use
+      it.
+    - **Libraries on load.** The hooks of `jsonwebtoken`, `argon2`,
+      `bcrypt`, `pino`, and `winston` install when the app loads the
+      library, in the `Module._load` wrap of the drivers. A library that a
+      preload loaded is hooked at once, as before. Other copies of a logger
+      are still hooked as they resolve (decision 292).
+    - **No undici at start.** The SDK takes `node:http` and `node:https`
+      with `process.getBuiltinModule`. An `import` of `node:http` makes its
+      whole namespace, which loads undici. The fetch hook reads the real
+      `fetch` at its first call, because reading `globalThis.fetch` loads
+      undici too.
+    - **Measured** (register import, `dist`): Windows 201 ms to 93 ms (the whole start 412 ms to 315 ms),
+      Linux 95 ms to 76 ms.
+    - **6 local containers on Windows.** Next to the remote set, 8 at once
+      kept a first MySQL start of `parallel_runs_on_one_server_are_isolated`
+      over its 60 s limit in 1 full suite. With 6, both sets passed together
+      2 of 2 times.
+    - **Tests.** `late-driver.test.ts`: the fixture reports `jsonwebtoken`,
+      `pino`, `winston`, and undici as loaded or not. None loads at start.
+      The log tests hook the loaded loggers as the load hook does.
+
+358. **The capturing tests make a full spool without a race, and kill their
+    app on a panic.** `a_full_disk_stops_only_the_spool` failed once on the
+    Windows VM under full CPU load: "Access is denied" when it wrote the file
+    that stands in for the spool.
+    - **The cause is in the test.** The test deleted the spool folder and
+      then wrote a file at its path. The app's disk probe runs every 200 ms
+      and makes the folder again (`create_private` makes the parents). A
+      probe between the two steps leaves a folder, and a file write to a
+      folder fails: "Access is denied" on Windows, "Is a directory" on
+      Linux. Now the folder moves away in one rename, `create_new` makes the
+      file only where nothing is, and a folder made in the gap moves away
+      too. Any other error fails the test.
+    - **The product cannot hit it.** The SDK never deletes the spool folder,
+      and each spool file has a new name (`<ms>-<pid>-<seq>`). So a delete
+      that is still pending never holds a name the SDK writes next.
+    - **No leaked app.** A test that panicked left its app process running.
+      It kept the output pipes of the test open, so the test runner waited
+      for it. The app is now a `Killed` guard, which kills and waits for it
+      on each exit. The 4 copies of that guard in other test files are now
+      one, in `tests/common`.
+
+359. **A resolve of the SDK's own loads no logger.** At start the SDK finds
+    where each hooked library is, with `require.resolve`, to hook it when the
+    app loads it (decision 357). From Node.js 26, `require.resolve` also runs
+    the resolve hooks of `registerHooks`. The hook that finds a second copy of
+    pino or winston (decision 292) took that resolve for a load by the app and
+    loaded both loggers at start.
+    - **Found by** `test/late-driver.test.ts` on macOS with Node.js 26: `GET
+      /loaded` gave `pino` and `winston` before any request. Linux (Node.js
+      24) and the Windows VM did not show it.
+    - **The fix:** `log.sdkResolve` marks the SDK's own resolve, and the copy
+      hook skips it. A resolve by the app still hooks its copy.
+    - The late-driver test is the regression test. It covers the defect only
+      on Node.js 26 or later, so the macOS suite must run on Node.js 26.
+
+360. **A seeded run whose hold can have ended is `incomplete`, never
+    `fixed`.** On the Windows VM under load, an unchanged app got `fixed
+    (seeded)` for a MongoDB insert that a seeded collection lock should hold
+    (`crash-pending.ts`, "maxTimeMS fixes it").
+    - **The cause.** The MongoDB hold is a `sleep` command that ends by
+      itself `wait + 4 s` after it starts. The wait of replay starts only
+      when the CLI sees the lock granted. Each grant check starts `mongosh`
+      in the container: 3.1 to 4.9 s each on the VM under load, as does the
+      start of the hold itself. So the lock could start more than 4 s
+      before the CLI saw it, and end before the wait did. The held insert
+      then ran, the app answered 200, and the run said `fixed`. A Redis
+      pause has the same bound: it starts when its command runs.
+    - **The fix.** A MongoDB lock lasts 60 s longer, the most time that the
+      grant check can take. The CLI ends it at the end of the run, and a
+      reset of a shared server ends the locks that a killed run left. The
+      CLI notes the earliest time that each hold that ends by itself can
+      end: the send of its command plus its length. A run whose target is
+      decided at or after that time is `incomplete` with a detail that says
+      the held call can have run. A check never passes on it.
+    - **Not chosen.** A longer wait or a retry in the test: it would hide a
+      wrong verdict that users get. A longer Redis pause: `CLIENT UNPAUSE`
+      answers only when the pause ends, so each run would wait for it.
+    - **Measured** (the one test in a loop, 20 runs each). Before, on the
+      VM with 16 busy loops: `fixed` for the unchanged app in 4 runs, and 2
+      other failures (a grant over 60 s, and a `keep` that named random
+      values). On strix: 0 of 20. After: 20 of 20 pass on the VM under the
+      same load, and 20 of 20 on strix.
+    - **Tests.** `hold::tests` (a run decided at or after the earliest end
+      proves nothing) and the MongoDB hold test of `seed::pending` (the lock
+      lasts the grant time longer, a Redis pause does not).
+
+361. **The mission and the general capsule model.** The owner set the
+    mission: make every software bug reproducible, and give proof for every
+    fix and every reported issue. Web servers are the first target, not the
+    scope. Design only, no code now. The six commands do not change.
+    - **The model:** a capsule is code, plus the ordered stream of every
+      input at its boundary, plus the expected outcome. Entry events can be
+      of any kind (HTTP requests, queue messages, scheduled ticks, argv and
+      stdin, terminal keys, GUI and touch events, sensor readings), each
+      with its time. Outside answers below them are recorded and served
+      back, as today.
+    - **Old captures:** a web request is a stream of one event. A format 2
+      capture reads as that stream with no change. More than one entry
+      event needs format 3, and a format 3 build reads format 2 as a stream
+      of one event. That is the one exception to "a build reads no other
+      format" (decision 223), and it needs a test when format 3 is built.
+    - **Proof:** crashes, errors, error logs, the expected value or status,
+      effects, and for a UI the UI state (the accessibility tree or the
+      view state), never pixels.
+    - **Files:** the capsule holds the masked input files that the program
+      read. Replay puts them in a temporary folder inside the sandbox.
+    - **Known hard parts:** thread races give `diverged`, rendering and GPU
+      output are compared as state, and each platform needs its own hooks.
+    - "Out of scope" in docs/design.md now says "Not built yet" for
+      browser frontends, desktop apps, and mobile apps. The other items
+      stay out of scope.
+
+362. **Proof for review comments (direction).** The owner set the
+    direction. Design only, no code now. It comes after the Python SDK.
+    - Each finding of a review tool (Claude review, Greptile, CodeRabbit)
+      comes with a capsule that proves it, run on the base build and on the
+      pull request build, with the difference shown.
+    - **Authored capsules first,** because they need no hosted storage. An
+      agent writes the request, the starting store state, the answers for
+      outside calls, the env values, the clock and random seeds, and an
+      expectation. Seeded replay runs it. Each call with no answer stops
+      with `diverged` and prints its `--answer` command. An authored
+      capsule is labeled authored and is never shown as a production
+      failure. It is made and run through `reproit mcp`, not a seventh
+      command.
+    - **Expectations:** a bug gives an expected status or value. A security
+      finding gives assertions on the response and on the effects. A
+      performance finding gives counts first (queries, outbound calls,
+      response bytes, peak memory), then the median CPU time of repeated
+      replays with its spread.
+    - **Result:** base and head side by side, with the difference. A
+      capsule that confirms a finding can be kept as a check. One that does
+      not, disproves it.
+    - **Stated limits:** one request cannot show concurrency problems, and
+      replay timing is approximate.
+    - Pull request replay of real captures comes later, after the hosted
+      sink.
+\n
+
+363. **Why Repro It exists: shorter and fewer outages.** The owner set it.
+    Design only, no code now. Long outages destroy trust and cost the
+    economy heavily. Repro It, with agents, makes them shorter and prevents
+    them.
+    - **Prevent:** before a deploy, replay real traffic and real inputs
+      against every change. Code, config, feature flags, and content or
+      data files all count. The CrowdStrike outage of 2024 came from a
+      content file that crashed its parser. A capsule of the new file would
+      have shown the crash.
+    - **Reproduce:** during an incident, the first failing captures
+      reproduce at once with `reproit <id>`.
+    - **Prove:** a fix is proven against the real failing and the real
+      successful inputs before the redeploy.
+    - **Incident mode (Cloud):** a sudden rise in one failure group starts
+      an automatic replay and an agent fix attempt, then pages the on-call
+      engineer with the capsule, the proposed fix, and the proof.
+    - **Stated limit:** outages from the interaction between machines (DNS,
+      network partitions, capacity, retry storms, cascading failures) need
+      distributed capture across services. That is a later direction.
+    - In docs/design.md: "Why Repro It exists" under "Product", and
+      "Incident mode" under "Cloud and business model".
+
+364. **The Python SDK is a thin layer over the engine through PyO3.** The
+    owner asked for Python on the model of the Node.js SDK over N-API.
+    - **Package.** One distribution, `reproit-sdk`, with the import name
+      `reproit`. The crate `reproit-python` in `sdk-py/` builds the module
+      `reproit._engine`. maturin builds the wheel, and uv runs every build
+      and test. The PyPI name is not reserved yet: the owner must claim it
+      before a public release.
+    - **One wheel for each platform.** The crate uses the stable ABI
+      (`abi3-py310`), so one wheel serves Python 3.10 and later. Linux
+      x86_64 and arm64, macOS arm64, and Windows x86_64.
+    - **No engine change.** The module calls the same `Recorder`,
+      `ReplayClient`, and `ControlClient` as the addon. The engine is the one
+      implementation of every rule.
+    - Every record call goes through one guard that catches a panic, so a
+      fault of the engine never reaches the app (fail open).
+
+365. **A Python app starts through the SDK runner.** `python -m
+    reproit.serve MODULE:APP [uvicorn options]` is the start command in
+    production and in `[app] start`.
+    - **Why.** The SDK must install its hooks before the app imports its
+      libraries, and replay must run each operation in the app's process
+      with nothing listening. A runner does both with no edit of the app's
+      source. `reproit init` only finds the one top-level `FastAPI(...)` or
+      `Starlette(...)` and writes the command (`crates/cli/src/commands/
+      python.rs`, 97 lines). The Python support adds 161 lines to the core
+      (26,745 to 26,906 of 27,000).
+    - **Manual setup** is still possible: `import reproit.register` first,
+      and `reproit.asgi.Middleware` on the app.
+    - **The CLI runs in the app's environment** (`uv run reproit <id>`), so
+      the `python` of the start command finds the SDK. Replay keeps `PATH`.
+    - uvicorn workers and reload are not supported: each worker is its own
+      process with its own journal.
+    - `init --check` reads `uv.lock` and the `[project] dependencies` of
+      `pyproject.toml`, with names in their normal form (PEP 503).
+
+366. **Replay orders asyncio completions by their recorded position.** In
+    record mode the event loop decides which awaited call ends first. In
+    replay every result is ready at once, so a `gather` would finish in
+    another order.
+    - **The rule.** `reproit.serve` runs the replay on `ReplayLoop`, a
+      `SelectorEventLoop`. Each replayed result waits in a heap by its
+      position, and the loop releases the next one only when no other
+      callback is ready. Then the app sees the recorded order.
+    - **The loop keeps the real clock.** `asyncio.base_events.time` is bound
+      to the real `time.monotonic`, so the hooked clock of the app never
+      schedules the loop.
+    - **Not supported:** the order of calls across threads (the thread pool
+      of sync FastAPI handlers, `to_thread`, `run_in_executor`). A mismatch
+      is `diverged`. Real-time timeouts such as `asyncio.wait_for` are not
+      virtual. Trio is not supported.
+    - **Test.** `GET /race` of the fixture app gathers three timers. It
+      answers `["fast", "mid", "slow"]` in record mode and gives `same` in
+      replay.
+
+367. **The clock and randomness hooks keep the types of the standard
+    library.**
+    - **The datetime types stay the same.** `datetime.now` and `utcnow`
+      read the system clock in C, and the type is immutable. The first
+      design replaced `datetime.datetime` and `datetime.date` with
+      subclasses that have a metaclass for `isinstance`. The first test run
+      showed that this breaks a library that subclasses `date` with its own
+      metaclass: pydantic v1 (`pydantic.v1.types.ConstrainedDate`), which
+      FastAPI imports, failed with "metaclass conflict". A subclass with no
+      metaclass breaks `isinstance` for real values instead.
+    - **So the engine swaps two C method entries.** `sdk-py/src/clock.rs`
+      gives the `PyMethodDef` of `now` and `utcnow` a function that calls
+      the Python hook, as the `time-machine` library does. It checks the
+      object type, the name, and the flags of each entry first. A runtime
+      with another layout keeps the live methods, with one warning, and
+      its captures are `incomplete`. `date.today` and `datetime.today`
+      read `time.time`, which the Python hook replaces.
+    - The hooked `random.Random` takes its bits through a `random` effect.
+      In record mode they come from the real generator, so `random.seed`
+      still gives the same sequence.
+    - A read of `os.environ` from the standard library or uvicorn is runtime
+      work, not an `env` effect. The hook looks at the first frame outside
+      the SDK.
+
+368. **A Python driver adapter is one file in `reproit/drivers/`.**
+    - **The interface.** A module defines `LIBRARIES` and `install(module)`.
+      The SDK finds it by its file and runs `install` when the app first
+      imports the library, as driver work (decisions 251 and 357). So phase
+      2 adds a driver with no edit of a shared file, and parallel work does
+      not conflict.
+    - **The hook point** is `reproit.hook.effect` (async) and `effect_sync`:
+      the call, the live call, and the conversion from the recorded value.
+      The hook does pending tickets, quiet driver work, the replay lookup,
+      the completion order, `diverged`, and seeded replay.
+    - **The size check** counts each file in `drivers/` as an adapter with
+      1,000 lines. The rest of the Python SDK counts against the SDK budget
+      of 4,000 lines.
+
+369. **An exception that ends a Python process is the error of its crash
+    capture.** `sys.excepthook` and `threading.excepthook` write the error
+    identity as a fatal record of its operation before the exit. A kill
+    gives the crash capture from the journal, as in the other SDKs.
+    - **A thread keeps the operation that started it.** The first test run
+      showed that `threading.excepthook` runs outside the context of the
+      thread's work, so the operation was lost and the capture had only
+      `crashed:unknown`. `Thread.start` now stores the operation of the
+      caller on the thread.
+    - **A crash at startup gives no capture.** The journal recovery needs a
+      finished startup operation, for every SDK. uvicorn catches each
+      exception of a request, so in an ASGI app an exception ends the
+      process from a thread or from startup.
+    - **Tests.** `test_crash.py`: a worker thread of `POST /reindex` raises,
+      and the app's own thread hook ends the process. The next start makes
+      a capture whose error holds `RuntimeError`. A request that waits in
+      `asyncio.sleep` when the process gets `SIGKILL` gives a crash capture
+      that replays as `still_fails`.
+
+370. **The Python app log is masked in the `logging` hook.** The hook masks
+    each record before a handler formats it: the message with its
+    arguments, and the exception text (decision 257). An error-level record
+    from the app's own code is an `error_log` failure. A library that logs
+    an error it handles does not count. The masks and the settings are the
+    engine's, so no product rule changes.
+
+371. **Python comes before the TypeScript gaps.** The owner changed the
+    market order of decision 345. Python with FastAPI is now the next work,
+    and the TypeScript gaps (Express 4, the default Prisma client, NestJS,
+    Mongoose, axios, Hono) come after it.
+    - **Phases.** Phase 1: the SDK core, FastAPI and Starlette, the six
+      commands, and the tests. Phase 2: asyncpg, psycopg with SQLAlchemy,
+      redis-py, httpx, and PyMongo, each with `compat.json` entries, round
+      trip and seeded tests. Phase 3: Flask and Django, and the platform
+      wheels in a registry.
+
+372. **Flask and Django wait for a stated thread-order limit.** They are
+    WSGI apps that run each request in a thread. Replay orders calls inside
+    one operation, but not across threads. So overlapping requests that
+    share state can diverge in replay. Their phase states this limit in
+    "Known limits" before their adapters.
+
+373. **Outbound HTTP waits for the httpx adapter.** httpx is a driver
+    adapter of phase 2, not part of the core. In phase 1 an outbound call
+    is not recorded, and a capture that needs one diverges in replay.
+    `compat.json` lists httpx under `unhooked_io` until then.
+
+380. **System capsules, version 1 (design).** The owner set the heuristic:
+    when a service makes a failure capture, the related services also
+    collect the past window, and the CLI bundles them into one system
+    capsule. Design only, except the summary ring (decision 381).
+    - **Why.** Decision 363 states that outages from the interaction
+      between machines need distributed capture across services. This is
+      its first step. It shows the effects on the captured services, not
+      the network or DNS between them, and the design says so.
+    - **Trigger.** An unsealed object in the team's sink with only IDs,
+      digests, times, and service names: the trace ID, the failure group,
+      the window, the services of the trace, and the capture ID. An app has
+      no private key, so a sealed trigger could not be read by the other
+      services. Dedupe: one per failure group per 10 minutes, with a
+      conditional create of a key per 10-minute period and a read of the
+      period before.
+    - **Related services.** The trace tree from `traceparent`, a service map
+      learned from trace edges, and `[system] services`. No SDK reads
+      `traceparent` today: both read only `x-request-id`. Version 1 reads
+      the header and never adds one, because the headers of a call are part
+      of its recorded shape.
+    - **Collection.** A LIST every 10 s. On a trigger, each process seals
+      and uploads the linked operations first, then a sample of the others,
+      all summaries, its revision, and its config hash, in at most 16 MiB.
+      The flush runs at the lowest OS priority, with at most 50 ms of CPU
+      per second and 1 MiB per second of upload, and waits while memory
+      pressure is on, while failure captures wait, or while the sink fails.
+    - **Bundle.** The CLI builds the manifest from the trigger and the
+      parts. It corrects clock skew with the trace edges (a child cannot
+      start before its parent call, or end after it) and records the error
+      bound.
+    - **Not chosen.** A server that assembles the bundle: the CLI can do it
+      from the sink, as it does for captures, so no hosted service is
+      needed. Hosted Cloud can push triggers later.
+    - In docs/design.md: "System capsules", after "Sinks and credentials",
+      linked from "Incident mode".
+
+381. **The summary ring.** Each process keeps one summary for each second
+    of the last 15 minutes in the engine, so the shape of an influx stays
+    when the journal rolls over. Both SDKs and the later Python SDK feed the
+    same engine code.
+    - **Each second:** requests, failures, and the largest latency of each
+      route (at most 16 routes, then `other`, and at most 1,024 names in
+      all), a fixed latency histogram of 104 buckets (at most 25% error),
+      the summed latency (the mean requests in flight by Little's law, as
+      queue depth), the peak pool use, and the CPU and resident memory of
+      the process.
+    - **Feed API:** `Summaries::request(route, failed, latency_us)` at each
+      inbound request end, sampled or not. `Summaries::pool(Pool)` from a
+      driver hook. `Summaries::sample()` once a second on the disk thread.
+      `Summaries::seconds()` for the flush and for tests. Node.js and Python
+      reach `request` and `pool` through N-API and PyO3.
+    - **Memory bound:** 0.85 MiB per process (705,600 bytes of slots and
+      182,272 bytes of names). A full ring measured 665,664 bytes.
+    - **Not chosen.** Stored samples for percentiles: their memory grows
+      with load. A per-route histogram: 16 times the memory (open question).
+    - **State.** The module and its tests are written on branch
+      `summary-ring` (`98f3348`), with no SDK feed yet. It is not merged
+      because of the core size (decision 386).
+
+382. **The summary ring is not in the journal.** A crash loses the ring of
+    the process that crashed.
+    - **Cost of the journal.** A summary record each second rolls over with
+      the journal, so it keeps no more history than the operations that the
+      journal already holds, and the ring exists to outlive them. Each
+      record also pays redaction and the seal on the journal thread.
+    - **Cost of a file of its own.** A fixed file of about 0.7 MiB, written
+      each second, with a seal of its own for route names, and more core
+      code.
+    - **Cost of no persistence.** Only the crashed service loses its
+      summaries. The services that collect for a trigger are alive, and the
+      crashed service still gives its crash capture from the journal. A
+      later version can add persistence (open question).
+
+383. **The window of a system capsule.** `[system] window_s`, default 120,
+    from 10 to 900. The journal limits the operations in it. The part that
+    the journal no longer holds has summaries only, and the manifest says
+    so.
+
+384. **The format of a system capsule.** A system capsule has its own
+    `format`, from 1, with the read rule of decision 223. The operations in
+    it keep the capture format. The general model of decision 361 reads a
+    system capsule as one stream of entry events for each process.
+
+385. **`reproit <system id>` is not a seventh command.** A system ID is
+    `y-`, then the trigger time in milliseconds and hex characters. It has
+    the ID form of decision 344, so it never equals a command name.
+    `reproit <system id>` prints the timeline and the causal chain, walks
+    back from the failure, compares each link with its baseline in the
+    seconds before the window, and names the first link that left normal
+    behavior. Each operation replays with `reproit <id>`. `bugs --systems`
+    lists system capsules, and `remove <system id>` deletes one. `keep`
+    takes only a capture ID.
+
+386. **The summary ring waits for the core size decision.** The ring with
+    its process sampling adds 402 lines to core (27,147 of 27,000 on
+    `9396f13`). After the Python SDK merge core is 26,906, so it would be
+    about 27,308. The owner's rule is to stop and report, and not to pack
+    code to fit. No SDK feed is built, so the Node.js CPU gate was not
+    measured with the ring. The owner decides to raise the limit or to move
+    the ring.
+
+400. **The asyncpg adapter keeps the library's types in replay.** asyncpg
+    is the first Python driver and the first Python seeded store.
+    - **The hook point** is the six query methods of `Connection`, which a
+      pool, its proxy, and a transaction call. The result holds the rows,
+      the columns, and `origins`, in the form of `pg` in the Node.js SDK.
+    - **Types.** A value that JSON has no type for is text in the form that
+      Postgres reads, so seeded replay writes it with no change, and
+      default masking keeps a number, a date, and a UUID raw. `fields`
+      keeps the Python type of each such column. Replay makes each row with
+      asyncpg's own `Record` (`protocol._create_record`). An interval is
+      its seconds as a decimal number: the first test run showed that
+      default masking masked the text `3 days 14400 seconds`, and replay
+      gave the app a `str`.
+    - **Strict replay has no server.** The connection gets an in-process
+      transport that answers the startup and the driver's simple queries,
+      so pools, resets, and transactions run with no socket. A type codec
+      does nothing there.
+    - **Seeded replay** connects each connection to the Postgres bridge of
+      the channel. The tests prove `same (seeded)` for typed rows, and
+      `still_fails (seeded)` then `fixed (seeded)` for the null-key order
+      of trial 13 and the masked `uuid` token of decision 325.
+    - **Fail open.** A value that the capture cannot hold marks the
+      capture `incomplete`. The app keeps its result.
+
+401. **asyncpg origins come from the generic plan of the statement.**
+    asyncpg reads the table OID and the column number of each result
+    column, but it does not expose them. So the adapter asks the server
+    for the plan, as driver work, once for each statement text (at most
+    1,024, and no more after 8 failures).
+    - **The plan has no values.** The first version ran `EXPLAIN` with the
+      app's arguments. The seeded test of trial 13 showed that a read by a
+      null key (`WHERE id = $1` with null) plans as a constant with no
+      table, so its columns were computed, and the next read by a real key
+      got the same cached origins: seeded replay said `incomplete`.
+      `GENERIC_PLAN` with bound values folds the filter too. The adapter
+      now runs `PREPARE`, then `EXPLAIN EXECUTE` with null arguments under
+      `SET LOCAL plan_cache_mode = force_generic_plan`, in its own
+      transaction or in a savepoint of the app's, then `DEALLOCATE`.
+    - The output column `alias.column` of a plan names its table through
+      the alias of its scan. A plan with one table gives bare names. An
+      expression, a subquery, and an alias of two tables give a computed
+      column.
+
+403. **psycopg replays through a wire server in the app.** psycopg makes
+    its values with loaders, row factories, and cursor state that depend
+    on the connection. A Python copy of that work would differ from
+    psycopg in many small ways. So in plain replay each connection
+    connects to a Postgres wire server in the app process, on a Unix
+    socket in the replay folder. For each call the adapter gives the
+    connection its recorded answers and then runs psycopg's own call. The
+    server also answers the driver's own statements and keeps the
+    transaction status. A cell is stored as the Rust and Node.js adapters
+    store it: arrays as JSON arrays and `json` as parsed JSON, so the
+    masking rules see each element and seeded replay can insert it. The
+    command is the tag without its counts, as in the Node.js adapter.
+    Default masking masked a tag with a count such as `SELECT 1`, and the
+    masked tag then failed every replay of the call.
+    - **Tests.** `test_psycopg_wire.py`: each type, arrays with bounds,
+      a masked value, an error and the transaction status, executemany in
+      a pipeline, and the async connection. `test_psycopg.py`: strict,
+      fixed, and seeded verdicts against Postgres 17.
+
+404. **SQLAlchemy's pool and compiler are driver work.** The first request
+    of an engine connects, runs the dialect's first-connect queries, and
+    compiles its statements. Later requests take a pooled connection and a
+    cached statement. A replay of one request does not make the earlier
+    state again, so this work is driver work (decision 251), and a capture
+    holds only the app's statements. SQLAlchemy has no adapter of its own
+    for the wire: psycopg's adapter records each statement, and asyncpg's
+    adapter will do the same for `postgresql+asyncpg`.
+
+406. **redis-py replays on the recorded replies, not on recorded results.**
+    The adapter records the reply of each command at the call of the client
+    and feeds the recorded replies back to the connection in strict replay.
+    The client then parses them with its own callbacks. So the result types
+    (for example `bytes`, `float` scores, tuples), the decoded text of
+    `decode_responses`, RESP3, pipelines, and the error classes
+    (for example `NoScriptError`) are the same as in production, from one
+    small record format. Connect, health checks, and writes to the socket
+    are driver work and touch no server in strict replay. A read with no
+    recorded reply fails as a `ConnectionError`.
+
+407. **A Python hash keeps its field order in `$keys`.** The capture sorts
+    the keys of a JSON object, and Python keeps the order of a dict. Without
+    the order, a replayed `HGETALL` gave its fields in another order, and a
+    success replayed as `changed`. The adapter writes `"$keys"` only when
+    the order is not sorted. The engine seed skips `$keys`, so a seeded
+    hash gets only its fields.
+
+408. **Seeded turns wait on their own threads.** `asyncio.to_thread` used
+    the default executor, which has at most 32 threads, and the wait for the
+    next operation holds one for the whole replay. Turns that waited for a
+    later operation used up the pool, and seeded replay stalled. Each wait
+    now has its own thread, as in the Node.js SDK, so there is one thread
+    for each operation that waits. `tests/test_redis.py` replays 40
+    overlapping requests in the reverse of their start order.
+
+    Decision 409 closes it.
+
+409. **The httpx adapter records outbound HTTP for Python.** It closes
+    decision 373. `drivers/httpx.py` is an adapter of its own file
+    (decision 368), tested with httpx 0.26.0 and 0.29.0 against a real
+    go-httpbin server.
+    - **The hook point is the transport.** `Client._transport_for_url` and
+      the `AsyncClient` one give a wrapper of the real transport. So the
+      client's own work (auth, redirects, cookies, event hooks,
+      `Response.elapsed`) runs as with no SDK, in both modes. Hooking
+      `send` would have to make that work again in replay.
+    - **The record matches the Node.js fetch hook:** the request call, and
+      the status, the headers, and the decoded body of the response. The
+      headers keep `content-encoding`, and the response for the app has an
+      identity decoder, so the client does not decode the body again.
+    - **The library's own clock and environment reads are driver work**
+      (decision 251). The first test run showed that the stdlib cookie jar
+      reads the wall clock for each request and response, and the timer of
+      `elapsed` reads `perf_counter`. So a fix that added a request stopped
+      at a clock read, and `keep --answer` could not answer it. Making a
+      client, the cookie jar, and that timer now run as driver work.
+    - **A pending request** ends at its read timeout with `ReadTimeout`, on
+      the real clock of the loop (decision 240). With no timeout it never
+      ends, as in production.
+    - httpx 0.24 and 0.25 do not import on Python 3.14, so the oldest
+      tested version is 0.26.0.
+
+410. **A `location` header gets the masks of a URL.** The first test run of
+    the httpx adapter showed that a redirect diverged in replay. The whole
+    header value was one mask, so the client followed it to
+    `/redirect/redacted-...`, which is not the masked URL of the next
+    recorded call. The header is now masked part by part, as a call URL
+    is, so the two are equal. Its scheme, host, and plain parts stay. It
+    adds 4 lines to the core.
+
+412. **PyMongo is hooked at the wire.** From PyMongo 4.18 every command of
+    the sync and the async client goes through `send_message` and
+    `receive_message` of the connection classes. The adapter records one
+    OP_MSG request and its reply as one call, in the form of the Node.js
+    `mongodb` adapter (decision 214), and replay gives the recorded reply
+    to the driver's own code. So the cursors, the result types, the errors,
+    and the session and transaction state come from PyMongo, and the
+    adapter has no code for each method. The seed part of decision 228
+    works with no change.
+    - **Oldest version.** 4.18 is the first version with one command runner
+      for all commands and no `datetime.now` reads around each command.
+      Earlier versions read the clock in the app's context for each command,
+      which would put driver clock reads in every capture.
+    - **Tests.** `test_pymongo.py` against a MongoDB 7 replica set of one
+      node: strict replay of each kind of call and of a transaction with
+      `still_fails`, `same`, and `fixed`, BSON types kept, masking,
+      `incomplete (seeded)` for a changed query, seeded replay of a fixed
+      update with the sync and the async client, and fail open for each
+      engine fault. `test_pymongo_values.py`: each BSON type comes back with
+      the same bytes. Tested with 4.18.0 and 4.20.3.
+
+413. **The driver's own sources and a stand-in server in replay.** The
+    clock reads, random draws, and sleeps of PyMongo are its own: each
+    PyMongo module gets the real `time`, `random`, and `asyncio.sleep` at
+    install, so their number does not depend on timing. The client, the
+    pool, the handshake, authentication, server sessions, the monitors, and
+    SRV lookups are driver work (decision 251). In replay no connection
+    reaches a network: a connection is one end of a local socket pair, the
+    topology is one direct server, and the driver's own commands get a
+    stand-in reply (a writable primary for `hello`). In seeded replay the
+    topology is the bridge of the seeded MongoDB (decision 338), with no
+    TLS and no credentials.
+
+414. **The Python SDK ships as abi3 wheels from a local registry.** Phase 3
+    of the market order puts the platform wheels in a registry, so a trial
+    installs `reproit-sdk` as a user does, with no Rust toolchain.
+    - **Build.** `sdk-py/scripts/wheels.sh` builds one abi3 wheel for each
+      platform with maturin: linux-arm64 and linux-x64 on the DGX,
+      darwin-arm64 on the Mac, and win32-x64 in the Windows VM. The script
+      runs on the Mac and reaches the other hosts with `on`, as
+      `sdk-ts/scripts/prebuild.sh` does. maturin `--zig` builds both Linux
+      wheels on the arm64 host, also the C code of aws-lc-sys, and links
+      them against glibc 2.17 (manylinux2014). So no host builds in an
+      emulator, and strix stays free for the Windows timing runs.
+    - **Version.** A wheel has the build version of the npm packages and
+      the crates, in the form of PEP 440: `0.1.0-dev.N` becomes
+      `0.1.0.devN`. The script writes it in a copy of
+      `sdk-py/pyproject.toml` only. A version of another form stops the
+      build, because it has no single PEP 440 form.
+    - **Registry.** `examples/registry/pypi.sh` runs pypiserver in Docker,
+      with its packages in `~/agent-work/reproit-pypi-registry/` on the
+      host and a port that Docker picks. Uploads need no password.
+      `registry.sh publish URL CARGO_URL PYPI_URL` checks the npm, cargo,
+      and Python registries and the wheels in `sdk-py/dist/` before the
+      first upload, and stops when one of them has the version. Without
+      the third URL it works as before. A wheel of a platform that comes
+      after the publish needs a new version, so all four wheels are built
+      before it.
+    - **Tests.** From a clean uv environment on the DGX, `uv pip install
+      --index-url URL/simple/` installed the arm64 wheel from the registry,
+      and `python -m reproit.serve` recorded a failure of the `shop`
+      fixture that `reproit check` replayed as `still_fails`. The 69 tests
+      of `sdk-py/tests` passed with that wheel in place of the source
+      tree. The wheel loads on Python 3.10, 3.12, 3.13, and 3.14. A second
+      publish of the version stopped before any upload. The x86_64 wheel
+      needs glibc 2.17 at most, but no x86_64 host has run it yet.
+    - **install-test.sh has no Python part yet.** It installs one version
+      from npm in clean Node.js containers and in the Windows VM. A Python
+      test needs the CLI from npm and the wheel from the Python registry at
+      the same version, so it needs an image with both Node.js and uv, and
+      a full publish of all platforms. It gets a Python part when the four
+      wheels are published with the npm packages of one build.
+
+387. **`keep` blames a random value only when one changes the verdict.** In
+    one of 20 runs on the Windows VM under load (before decision 360),
+    `keep` refused a capture that replay had just given `fixed`: "its
+    verdict needs these recorded random values" with an empty list.
+    - **The cause.** `keep` replays with fresh random values, and delta
+      debugging finds the values that change the verdict. The replay gave
+      another verdict also with no value changed, so the list was empty. The
+      verdict did not repeat. It did not depend on a random value. The run
+      came before decision 360, and a hold that ended early is the likely
+      cause. After 360 the test passed 20 of 20 runs on the VM under load
+      and 20 of 20 on strix.
+    - **The fix.** When the recorded values change the verdict too, `keep`
+      says that replay gave the other verdict and that the verdict does not
+      repeat. A kept check still never holds a verdict that did not repeat.
+    - **Test.** `a_verdict_that_does_not_repeat_blames_no_random_value`.
+
+420. **todo-fastapi runs the crash acceptance test.** `examples/crash.sh
+    todo-fastapi` runs the same checks as for todo-axum and todo-express,
+    with no check changed for Python. Test-only choices:
+    - The fatal case is `/crash/exception`. An exception in an asyncio
+      handler or in a thread does not end a Python process, so the route
+      raises in a worker thread, and the app's `threading.excepthook` calls
+      the hook that was there and then `os._exit(1)`, as a service that
+      fails fast does. The SDK's hook writes the error to the journal
+      first (see "Journal and crash capture").
+    - `/crash/segfault` reads address zero with `ctypes.string_at(0)`.
+    - `/crash/memory` pauses 20 ms for each 8 MiB with
+      `threading.Event.wait`, not the hooked `time.sleep`, because the pause
+      is not an input. With a pause of 10 ms the last 10% of the 256 MiB
+      limit took less than one poll of 50 ms, and three of five runs gave
+      `crashed:unknown`, not `memory_pressure`. With 20 ms five of five
+      runs gave `memory_pressure`. Both kinds replay as `still_fails`.
+    - The image builds the SDK of the checkout with uv and maturin, and
+      Python comes from uv in `/python`, so the virtual environment works in
+      a slim image at the same paths. The app runs under the Docker init
+      process, as the Express app does.
+    - todo-fastapi has no `[sink]` of its own, because its README flow needs
+      no service. For the run, `crash.sh` adds the S3 sink of the image's
+      bucket to the app's `reproit.toml` and puts the file back at the end.
+    - On a Linux host the container writes the files of the mounted sink as
+      root, so the cleanup removes them with a container. Before, `crash.sh`
+      exited with 1 after all checks passed on such a host.
+
+421. **The cross-OS matrix accepts todo-fastapi.** `MATRIX_APPS` can name
+    `todo-fastapi`. Its planted bug is bug A (`GET /todos/no-such-id`), and
+    its OS bug is the separator route, as for the other apps. The fix gives
+    404. The app has no service. `uv sync --frozen --reinstall-package
+    reproit-sdk` builds the SDK of the checkout and does not change the
+    committed `uv.lock`, and `[app] start` names the python of
+    the app's virtual environment, so the CLI needs no `uv run`. The default
+    `MATRIX_APPS` stays `todo-axum bench-fastify`. Replay of a Python app on
+    Windows is a known limit (see "Known limits", Python), and the Windows
+    cells of todo-fastapi have not run yet. Add it to the default when they
+    pass.
+
+388. **The Windows suite pays no engine wake, one package copy per set, and
+    no remote-route test on Docker Desktop.** At 7afe0f9 the full suite on
+    the Windows VM took 2.06 times the Linux time. The limit is 2 and the
+    goal is 1.5 (decision 350). Each docker call was logged with its time
+    and test, on both systems.
+    - **Docker Desktop Resource Saver is off on the test VM.** It stopped
+      the WSL2 VM after 5 idle minutes, and the first `docker ps` of the
+      next suite waited 42 s for the engine. This is a setting of the test
+      machine, not of Repro It.
+    - **One package copy for each package set in a run.** Each test process
+      copied the packages of its set into its own folder: 6.5 s on the VM,
+      more with 8 at once. `npm test` now has a global setup
+      (`test/packages-setup.ts`) that makes one folder for the run. The
+      first process that needs a set copies it under a lock folder, and the
+      others wait for its set file, at most 180 s. A test file that runs
+      alone still makes its own copy. The Node suite on the VM went from
+      382.8 s and 389.0 s to 355.5 s and 353.0 s.
+    - **The relay tests and the test of seeded checks at once run on the
+      remote engine.** The relay tests set the `Exec` route, which is the
+      route of a remote engine. The test of seeded checks at once guards a
+      fault of a remote engine (decision 350). On Docker Desktop they took
+      105 s, 100 s, and 33 s, and on the remote engine 16 s, 10 s, and 5 s.
+      The tests of the local engine's own routes and shared servers stay
+      on Docker Desktop.
+    - **A test lists files with their types.** Four Node test files listed
+      a folder and then read the type of each name. The sink renames a
+      `.partial` file when it is complete, so one run on the VM failed with
+      ENOENT. One helper, `filesUnder` in `test/project.ts`, now takes the
+      types from the listing.
+    - **The full-disk test restores its sink without a race.** It removed
+      the file that held the sink path, then renamed the sink folder back.
+      Between the two steps the upload worker made the folder again with a
+      capture of the spool, which is correct, and the rename failed on the
+      VM. The test now moves the files into that folder when it exists.
+
+389. **The idle time of a shared server counts from its first use.** The
+    watcher in a shared container counted idle time from the container
+    start. On the Windows VM under load, the first `docker exec` of a
+    server came after the 4 s idle time of
+    `an_idle_server_stops_itself`, so the server stopped before any run
+    used it, and the Redis wait failed after 60 s (1 of 17 suite runs).
+    - **The model.** The idle time counts from the last use. Each `docker
+      exec` of the CLI is a use, also the first ready probe. Before the
+      first use, the server also has the ready limit of 60 s. A run waits
+      at most that long for a server to be ready, so a server that nobody
+      used in that time has no run that can still use it, and it still
+      stops. The test keeps its 4 s idle time.
+    - **A stopped container fails the wait at once.** The Redis and SQL
+      waits now check the container of each server that is not ready yet,
+      as the MongoDB wait does, and fail with the reason. A `--rm`
+      container that stopped is gone, so an inspect that finds no such
+      container also means that it stopped. Before, they waited 60 s.
+    - **Tests.** `a_server_that_nobody_used_yet_outlives_its_idle_time`
+      sends its first command after the idle time.
+      `a_stopped_container_fails_the_ready_wait_at_once` waits for a
+      container that is gone. Both fail on the old model: the server
+      stopped, and the wait took 60 s.
+    - **One busy session in the idle test.** With the new model, 4 of 35
+      runs with other tests in parallel on the VM at 100% CPU still
+      stopped a used server: the test sent each command in its own `docker
+      exec`, and one started more than 4 s after the one before. The test
+      now starts only the container, and one session of the CLI's `exec`
+      waits for Redis, then sends a command each 500 ms for 6 s and writes
+      the use marker each 500 ms, as each `exec` of the CLI does. Before
+      its first marker the server has the ready limit. The idle time stays
+      4 s, and the assertions stay: a used server answers, then stops.
+      Without the markers in the session, the test fails.
+    - **Core.** 6 lines more.
+
+430. **Python replay runs on Windows.** The Python SDK suite (69 tests) ran
+    on the Windows test VM for the first time. Before this change, 36 tests
+    failed. Each cause and its fix:
+    - **The sandbox grants the whole Python environment.** The
+      AppContainer read the project and the folder of `python.exe`. A uv
+      environment runs the base interpreter that `pyvenv.cfg` names as
+      `home`, and uv names it by a link (a junction on Windows) to the
+      folder of the patch version. A grant of the link did not reach the
+      real folder, so the uv launcher could not start Python ("permission
+      denied"). Then Python could not read its packages in `Lib`, which is
+      not below `Scripts`, nor an editable package outside the project. The
+      sandbox now grants the environment, the real folder of `home`, and
+      each folder that a `.pth` file of `Lib\site-packages` names (an
+      editable install, a uv workspace member). A `.pth` line that names no
+      folder (`import` code, a comment) gives no grant. This is
+      `python_roots` in `sandbox/packages.rs`.
+    - **A seeded turn stalls only when the order stops moving.** A live
+      call waited at most 2 s (`TURN_WAIT`) in all for its turn. In the
+      test of 40 overlapping operations, the last turn waits for 39 others
+      that come one by one. On the VM they took more than 2 s in all, each
+      in time, so the fixed code gave `diverged` in 3 of 3 runs. With a
+      20 s wait it passed. The wait now ends when no call of another
+      operation moves (a turn asked or an operation ended) for 2 s. A real
+      stall still ends after 2 s with no move, and the wait is bounded by
+      the calls of the run. A regression test in `serve.rs` runs a chain of
+      two turns, each 1.5 s, before a third.
+    - **The tests stop and kill the app in the Windows way.** Windows has
+      no SIGINT, SIGTERM, or SIGKILL for another process. The test app now
+      starts in its own process group. `stop` sends Ctrl+Break, which
+      uvicorn stops on as on SIGINT, and the new `kill` ends the process
+      (`TerminateProcess`). The uv launcher passes both to the interpreter.
+    - **psycopg async needs a selector loop.** On Windows uvicorn runs the
+      proactor loop, and the async mode of psycopg refuses it. The test app
+      starts with `--loop asyncio:SelectorEventLoop`, as such an app must
+      without Repro It too. The wire test runs its async connection on a
+      selector loop. Replay runs `ReplayLoop`, a selector loop, on every
+      system.
+    - **Result.** The suite passes 69 of 69 on the Windows VM in 571 s,
+      and on Linux x86_64 in 151 s, with no skip. The core grows by 23
+      lines to 27,016, over its limit of 27,000: 11 for the sandbox grants
+      and 12 for the turn wait. The owner decides on the limit.
+
+431. **The release checks run on one source, and each defect they found is
+    fixed at its cause.** The release candidate of the hardening goal ran
+    the Linux, macOS, and Windows suites, crash.sh, the p99 gate, the
+    Node.js CPU gate, the cross-OS matrix, the install test, and the
+    stranger check. These defects came out, and each fix is in the release.
+    - **A uv venv on Windows did not replay.** uv links each package file
+      to its cache, and the file keeps the protected DACL that it has
+      there. Such a file inherits no grant of the venv folder, so the
+      sandbox could not import the SDK, and every todo-fastapi cell on
+      Windows failed. The sandbox now gives each file below the venv that
+      the container cannot read its own read entry. The file stays
+      protected, and a second pass changes nothing. Test:
+      `a_linked_file_that_inherits_nothing_gets_its_own_entry`. A real
+      user hits this with the default uv cache on the system drive.
+    - **The core stays under 27,000 lines.** Two passes removed code that
+      repeated a helper of the core, 29 and 38 lines: the socket encoder
+      of MongoDB (`sink::encode`), the wait loop of the relay
+      (`wait_up_to`), which now also kills a child that did not end, two
+      relay programs and two `exec` commands, the private file of a key
+      (`journal::create_private`), and smaller copies. No cut packs lines.
+      The core is at 26,989.
+    - **A bench left the tree changed.** The acceptance scripts ran
+      `npm install`, which wrote a lockfile for bench-fastify and changed
+      the lockfile of todo-express under another npm version. Each build
+      from that tree had the `-dirty` build id, and the stranger check
+      refuses it. bench-fastify keeps its lockfile now, and both scripts
+      run `npm ci`.
+    - **The matrix replayed captures of an earlier run.** The record step
+      kept the captures folder of each remote host. A run of one app
+      replayed the old captures of the other apps too, which have the keys
+      of the old run. The record step now clears the folder.
+    - **Two tests raced.** The clean-end test of the journal wrote its
+      spool file in place, and the spool retry deleted the file when it
+      read it before the key line. The test now writes and renames, as
+      the spool does. The body-order fixture exited 500 ms after its last
+      response, and on a slow machine the SDK spooled that capture at exit
+      (design.md, known limits), so the sink did not have it. The fixture
+      now exits after the drain, as the SDK does on SIGTERM.
+    - **Test setups that gave false results.** A long `TMPDIR` put the
+      Unix socket of a seeded server over the path limit: the CLI fails
+      closed with a clear error. Run the suite with a short `TMPDIR`. A
+      venv that `uv sync` reuses keeps the native extension of the last
+      build: run `uv sync --reinstall-package reproit-sdk` on a new commit.
+      MinIO refuses writes on a disk that is nearly full. Trial 31 bounds
+      the time of `keep`. At background priority on the Mac (`taskpolicy
+      -b`) it took 21 to 33 s against a bound of 22.5 s, and at normal
+      priority 13.7 s.
+    - **Results.** Linux (DGX arm64): Rust 788 of 788, TypeScript 194 of
+      194, Python 69 of 69. macOS, before the two test fixes above: Rust
+      787 of 788 (the clean-end race), TypeScript 192 of 194 (the
+      body-order race, and trial 31 at background priority, which passes
+      at normal priority with the rest of its file, 17 of 17), Python 69
+      of 69. Windows: Rust 790 of 790, TypeScript 190 with 4
+      Unix-only skips, Python 69 of 69. crash.sh passes for todo-axum,
+      todo-express, and todo-fastapi. The p99 gate adds 3.46% (124 us,
+      target 5%). The Node.js CPU gate adds 142 us a request (gate 150)
+      and loses 25.1% of throughput at concurrency 24 (gate 30%).
+    - **The matrix.** On the release source all 108 cells give the expected
+      verdict: todo-axum, bench-fastify, and todo-fastapi, each recorded on
+      Linux, macOS, and Windows and replayed strict and seeded on all
+      three. The Windows cells of todo-fastapi pass, so `MATRIX_APPS`
+      names todo-fastapi by default (decision 421).
+
+432. **asyncpg records its prepared statements.** Trial 63 (FastAPI with
+    SQLAlchemy over asyncpg and Postgres) could keep no capture: SQLAlchemy
+    runs every statement with `Connection.prepare`, and the adapter marked
+    each one `incomplete`. SQLAlchemy reads the columns of the statement
+    (`get_attributes`) before its run and the row count from its status
+    (`get_statusmsg`) after it. So strict replay must know the columns
+    before it knows the parameters, which are part of the call key.
+    - **The model.** A description is a server answer that the app reads,
+      so it is an effect. `prepare` returns a statement of the adapter.
+      Each run of it in an operation records `DESCRIBE <sql>`, with the
+      name and type of each column and parameter, and then the run, as
+      `fetch` records it, with the status string. In strict replay
+      `prepare` replays the description of the first run, and each later
+      run replays its own. So replay uses one description for each recorded
+      run, also when the recording process had the statement in its cache
+      and the replay process prepares it again. The matcher takes the
+      earliest unused effect with the same key, so no CLI change is needed.
+    - **A refused statement.** Postgres checks the columns of a statement
+      when it prepares it, so a wrong column fails at `prepare`. Such a
+      failure records `DESCRIBE <sql>` as the error, and strict replay
+      raises the same asyncpg class.
+    - **Driver statements.** In strict replay SQLAlchemy's first-connect
+      queries, which are driver work, get the answers of the psycopg replay
+      server (`driver_answer`), one implementation for both drivers.
+    - **Cache stamps.** The asyncpg dialect stamps its statement and schema
+      caches with `time.time()`. A recording with a warm cache reads no
+      clock there, and a replay with a cold one does, so seeded replay
+      stopped at `clock wall`. The stamps are driver work, as the clock
+      read of `Compiled.__init__` is (decision 404).
+    - **Seeding.** `DESCRIBE <sql>` has no parameters and no rows, so it
+      seeds nothing and binds no key.
+    - **Limits.** A server cursor and `explain` of a prepared statement
+      mark the capture `incomplete`, as before.
+    - The README said that Phase 1 hooks no database driver, and that the
+      CLI runs with `uv run` without saying where it comes from. Both misled
+      the trial. The README now lists the hooked libraries and says that the
+      CLI comes from npm.
+    - **Gates on `56f431c`.** On the DGX, the Node.js CPU gate adds 140 us
+      a request (gate 150) and loses 26.5% of throughput at concurrency 24
+      (gate 30%). The p99 gate adds 2.77% (160 us, target 5%). Two earlier
+      runs failed while a GPU job of another user ran on the DGX (225 us
+      and 183 us, 30.5% and 32.1%). In those runs the CPU of a request with
+      record mode off was 662 us and 462 us, and here it is 400 us, with
+      the same code. The CPU and the GPU of the DGX share memory, so a busy
+      GPU slows the CPU also when the load is low. The gate result counts
+      only from a run with the GPU idle.
+433. **Round 3 is the release gate, and a CI release check runs the job
+    that `init` writes.** The v2 loop ran its 3 rounds (trials 69, 70, and
+    72 in round 3). Trial 70 counted one blocker: no CI job ran its kept
+    check. The trial had no CI workflow, so this was a gap in the trial
+    setup, not a product failure. The owner accepted round 3 as the
+    release gate and asked to close the gap once.
+    - **The job.** `init` gave no CI workflow. It now writes
+      `.github/workflows/reproit-check.yml`, and only when the project has
+      no such file. The job runs on `ubuntu-latest`, installs the app as
+      its lockfile says, and runs `reproit check`. A Node.js app gets the
+      CLI from its lockfile. A Python or Rust app gets it from npm at the
+      version of the CLI that wrote the job. A kept check is masked plain
+      JSON, so the job reads no sink, no key, and no secret. The owner
+      asked for the seal key from a CI secret, but `check` needs no key,
+      and a job with no secret gives the key to fewer places.
+    - **The check.** `examples/ci-check.sh APP_DIR REVERT_PATCH` copies
+      the app into a new repository, runs `reproit init` to write the job,
+      and runs the job with act. The run of the app as kept must pass. The
+      run with one fix reverted must fail with a failing check. Nothing is
+      pushed to GitHub. act runs the job in a container that uses the
+      Docker daemon of the host, so the script mounts `/tmp` at the same
+      path, as the VM of the hosted runner has it.
+    - **Results** on the DGX (act 0.2.99, image
+      `catthehacker/ubuntu:act-latest`, Node.js 22.24.0, the published
+      build `0.1.0-dev.20261212055817` with the CLI of this change for
+      `init`).
+      - FastAPI (trial 70): as kept, `1 checked, 0 failed`, exit 0. With
+        the 404 fix reverted, `still_fails`, exit 1.
+      - Express (trial 72): as kept, `2 checked, 0 failed`, exit 0. With
+        the 502 fix reverted, `still_fails`, exit 1.
+      - Fastify (trial 69): with the 503 fix reverted, that check gives
+        `still_fails`, exit 1. As kept, 2 of 3 checks pass and the job
+        fails. The third check, the lock timeout, diverges at a clock read
+        in CI and on a Mac alike, so it is not a CI fault. Its first cause
+        is decision 434. Its second cause is open (see "Backlog").
+    - **Without the `/tmp` mount**, 2 seeded checks of the Fastify app
+      could not run: the CLI in the job container could not reach the
+      socket of the seeded Postgres, which the daemon of the host made in
+      its own `/tmp`. The error names the socket and the endpoint. A CI
+      job that runs in a container with the Docker socket of its host has
+      the same limit (see "Backlog").
+434. **Replay sends a request body at its declared length.** The Fastify
+    app of trial 69 refused a body of 900,067 bytes from its
+    `content-length` (`bodyLimit`, status 413). The SDK records the bytes
+    that the parser read. A text body with no space is masked as one
+    form value, so the capture held a mask of 41 bytes. Replay sent the
+    41 bytes with a `content-length` of 41, Fastify parsed them, and the
+    operation took the path of invalid JSON (status 400).
+    - **The model.** The size of a request body is input: a limit of the
+      app acts on it. When the body that replay would send is shorter than
+      the declared `content-length`, the CLI gives the SDK that length
+      (`body_bytes` in the run message), and the SDK sends spaces after
+      the body up to it. Trailing spaces change no JSON value, and a body
+      that is one mask holds nothing else, so only those two bodies get
+      spaces. Other text, a form body that the app reads, and a body over
+      64 MiB (`PADDED_BODY_BYTES`) are sent as recorded. The run message
+      is one frame of at most 1 MiB, so the length goes in the message,
+      not the spaces. The TypeScript, Python, and Rust SDKs pad the same
+      way.
+    - **Tests.** `padded_length` has a unit test at and past each limit.
+      `body-limit-prefix.test.ts` records a Fastify app that refuses a
+      large body and then fails, where invalid JSON reads a setting. With
+      the padding, replay ends no operation and gives `still_fails`, then
+      `fixed`, and the kept check passes. With the padding turned off, the
+      same test fails: `a prefix operation diverged and was ended: h1
+      (POST /orders): env JSON_HELP_URL`.
+    - **On the trial 69 check.** With this change, its refused request
+      replays as 413 with 900,067 bytes. The check still diverges later,
+      at the target (see "Backlog").
+435. **A seventh size pass brings core under its limit.** Decisions 433
+    and 434 took core to 27,023 lines of the 27,000 ceiling. This pass
+    takes it to 26,926 with no change in behavior. No output text, error
+    message, help text, file format, mask rule, validation, or limit
+    changed. Doc comments that repeated the code are shorter or wrapped
+    at the 100 column limit, each with its reason and decision number.
+    `?` replaces `let ... else { return None; }` where a function returns
+    an `Option`. Chains that rustfmt had expanded use a named `let`.
+    - **Tests.** Clippy with warnings as errors passes, and the record,
+      engine, and CLI tests pass. One seeded test failed only when
+      `TMPDIR` was long: its socket path passed the Unix limit. With a
+      short `TMPDIR`, as the test expects, it passes.

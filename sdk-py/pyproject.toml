@@ -1,0 +1,51 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "reproit-sdk"
+version = "0.1.0"
+description = "Repro It: replay a production failure on your machine and prove the fix."
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = []
+classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: 3"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "ruff>=0.8",
+    "asyncpg>=0.29",
+    "psycopg[binary]>=3.2.10",
+    "sqlalchemy>=2.0.41",
+    "greenlet>=3",
+    "redis>=5.0",
+    "httpx>=0.26",
+    "pymongo>=4.18",
+]
+
+[tool.maturin]
+python-source = "python"
+module-name = "reproit._engine"
+manifest-path = "Cargo.toml"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "BLE", "S", "SIM", "RUF"]
+ignore = [
+  # Tests and the SDK run subprocesses and read their own temporary files.
+  "S603", "S607", "S108",
+  # The SDK reads private parts of asyncio and sys on purpose, each with a reason.
+  "SLF001",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S310", "S311"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
