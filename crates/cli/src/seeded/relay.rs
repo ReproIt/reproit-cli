@@ -39,26 +39,21 @@ const NC_COPY: &str = "exec 6<&0; dd bs=65536 <&6 >&5 2>/dev/null & b=$!; trap \
 const ENDING: Duration = Duration::from_secs(2);
 const MESSAGE_BYTES: u64 = 4096;
 
-/// The relay of `store`: a program that its image has, with its arguments.
+/// A program of the image of `store`, with its arguments. With `copy` it is
+/// the relay. Else it connects once to the server and ends, with no input, and
+/// `NC` runs a script that ends at once on the socket.
 /// `postgres:<major>-alpine`, `mysql:8.4`, and `mongo` have Bash. `redis:7-alpine`
 /// has busybox only.
-pub(super) fn relay(store: Store) -> Vec<String> {
+pub(super) fn program(store: Store, copy: bool) -> Vec<String> {
     let port = port(store).to_string();
+    let (bash, nc) = if copy {
+        (BASH, NC_COPY)
+    } else {
+        ("exec 3<>/dev/tcp/127.0.0.1/\"$0\"", "exit 0")
+    };
     match store {
-        Store::Redis => ["sh", "-c", NC, &port, NC_COPY].map(str::to_owned).into(),
-        _ => ["bash", "-c", BASH, &port].map(str::to_owned).into(),
-    }
-}
-
-/// A program of the image of `store` that connects once to its server and
-/// ends, with no input. `NC` runs a script that ends at once on the socket.
-fn connect(store: Store) -> Vec<String> {
-    let port = port(store).to_string();
-    match store {
-        Store::Redis => ["sh", "-c", NC, &port, "exit 0"].map(str::to_owned).into(),
-        _ => ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/\"$0\"", &port]
-            .map(str::to_owned)
-            .into(),
+        Store::Redis => ["sh", "-c", NC, &port, nc].map(str::to_owned).into(),
+        _ => ["bash", "-c", bash, &port].map(str::to_owned).into(),
     }
 }
 
@@ -78,21 +73,15 @@ impl fmt::Display for Exec {
 }
 
 impl Exec {
-    fn command(&self) -> Command {
+    /// With `input`, the relay under `exec -i`. Else the probe: `exec` with
+    /// no `-i`, so its end does not wait for an input.
+    fn command(&self, input: bool) -> Command {
         let mut command = Command::new(&self.tool);
         command
-            .args(["exec", "-i", &self.container])
-            .args(relay(self.store));
-        command.stderr(Stdio::piped());
-        command
-    }
-
-    /// The probe: `exec` with no `-i`, so its end does not wait for an input.
-    fn probing(&self) -> Command {
-        let mut command = Command::new(&self.tool);
-        command
-            .args(["exec", &self.container])
-            .args(connect(self.store));
+            .arg("exec")
+            .args(input.then_some("-i"))
+            .arg(&self.container)
+            .args(program(self.store, input));
         command.stderr(Stdio::piped());
         command
     }
@@ -103,10 +92,9 @@ impl Exec {
     /// a relay with no input waited for the server, which sends nothing
     /// first (decision 354).
     pub fn probe(&self, limit: Duration) -> io::Result<()> {
-        let mut command = self.probing();
+        let mut command = self.command(false);
         let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
-        let Some(status) = wait_up_to(&mut child, limit) else {
-            let _ = (child.kill(), child.wait());
+        let Some(status) = wait_up_to(&mut child, limit, true) else {
             return Err(io::Error::new(
                 ErrorKind::TimedOut,
                 format!("no answer in {limit:?}"),
@@ -121,7 +109,7 @@ impl Exec {
     /// Starts the relay of one stream. A relay that ends with an error
     /// records it in `fault` as a fault of `name`.
     pub fn open(&self, fault: Option<(Fault, String)>) -> io::Result<Relay> {
-        let mut command = self.command();
+        let mut command = self.command(true);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -196,7 +184,7 @@ impl Duplex for Relay {
 impl Drop for Process {
     fn drop(&mut self) {
         let child = self.child.get_mut().unwrap_or_else(PoisonError::into_inner);
-        match wait_up_to(child, ENDING) {
+        match wait_up_to(child, ENDING, true) {
             Some(status) if !status.success() => {
                 let Some((fault, name)) = &self.fault else {
                     return;
@@ -204,8 +192,7 @@ impl Drop for Process {
                 let (at, failure) = (&self.at, failure(status, child));
                 fault.record(format!("cannot reach the seeded {name} at {at}: {failure}"));
             }
-            Some(_) => {}
-            None => drop((child.kill(), child.wait())),
+            _ => {}
         }
     }
 }

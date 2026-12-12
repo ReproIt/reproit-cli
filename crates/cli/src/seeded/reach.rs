@@ -606,13 +606,13 @@ mod tests {
         ];
         for (store, expected, program) in stores {
             assert_eq!(port(store), expected);
-            let relay = relay::relay(store);
+            let relay = relay::program(store, true);
             assert_eq!((relay[0].as_str(), relay[1].as_str()), (program, "-c"));
             assert_eq!(relay[3], expected.to_string(), "{store:?}");
             assert!(relay[2].contains("127.0.0.1"), "{store:?}");
         }
-        assert!(relay::relay(Store::Redis)[2].contains("nc 127.0.0.1"));
-        assert!(relay::relay(Store::Postgres)[2].contains("/dev/tcp/127.0.0.1/"));
+        assert!(relay::program(Store::Redis, true)[2].contains("nc 127.0.0.1"));
+        assert!(relay::program(Store::Postgres, true)[2].contains("/dev/tcp/127.0.0.1/"));
     }
 
     /// A server that reports ready where the CLI cannot connect gives an

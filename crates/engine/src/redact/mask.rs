@@ -134,8 +134,7 @@ pub fn subject_form(text: &str) -> String {
     if is_masked(text) {
         return text.to_owned();
     }
-    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-    words.join(" ")
+    reproit_record::effect::collapse_whitespace(text).to_lowercase()
 }
 
 impl Redactor {

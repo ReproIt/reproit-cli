@@ -125,7 +125,7 @@ fn a_probe_waits_for_no_input() {
             container: "c".into(),
             store,
         };
-        let command = exec.probing();
+        let command = exec.command(false);
         let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
         assert_eq!(args[..2], ["exec", "c"], "{store:?}");
         assert!(!args.iter().any(|arg| arg == "-i"), "{store:?}: {args:?}");

@@ -2,10 +2,11 @@
 //! key or the mask key. It writes them to files in the user config folder
 //! that only the user can read.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
+use reproit_engine::journal::create_private;
 use reproit_engine::sink::seal::{Opener, PRIVATE_KEY, PUBLIC_KEY};
 use sha2::{Digest as _, Sha256};
 
@@ -135,13 +136,8 @@ pub fn save_mask_key(key_file: &Path, key: &str) -> Result<PathBuf, CliError> {
 /// its creation on, and never replaces a file. A failed write removes it.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     let io = |e: std::io::Error| CliError::io(path.display(), &e);
-    let mut options = OpenOptions::new();
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.write(true).create_new(true);
-    let mut file = options.open(path).map_err(io)?;
-    let written = user_only(path, "F").and_then(|()| file.write_all(bytes));
-    if let Err(error) = written.and_then(|()| file.sync_all()) {
+    let mut file = create_private(path).map_err(io)?;
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         // The write error is the one to report. No config names this key yet.
         let _ = std::fs::remove_file(path);
@@ -156,13 +152,6 @@ fn private_folder(folder: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true).mode(0o700).create(folder)?;
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
-}
-
-/// Unix: the file has mode 0600 from its creation.
-#[cfg(unix)]
-#[expect(clippy::unnecessary_wraps, reason = "the Windows version can fail")]
-fn user_only(_: &Path, _: &str) -> std::io::Result<()> {
-    Ok(())
 }
 
 /// The folder passes its user-only entry to each new file, so none is open to others.

@@ -111,9 +111,7 @@ impl Session {
             broke => {
                 // The client of the session said why, as "container is not running".
                 self.broken = true;
-                if super::super::app::wait_up_to(&mut self.child, END_WAIT).is_none() {
-                    let _ = (self.child.kill(), self.child.wait());
-                }
+                let _ = super::super::app::wait_up_to(&mut self.child, END_WAIT, true);
                 let mut said = Vec::new();
                 let stderr = self.child.stderr.take();
                 let _ = stderr.map(|e| e.take(ERROR_BYTES).read_to_end(&mut said));
@@ -172,9 +170,7 @@ fn parse_reply(line: &str) -> Option<(i32, u64, u64)> {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.input.write_all(b"q\n");
-        if super::super::app::wait_up_to(&mut self.child, END_WAIT).is_none() {
-            let _ = (self.child.kill(), self.child.wait());
-        }
+        let _ = super::super::app::wait_up_to(&mut self.child, END_WAIT, true);
     }
 }
 
