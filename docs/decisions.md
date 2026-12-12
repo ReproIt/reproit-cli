@@ -11930,3 +11930,45 @@ for each.
       only this test, the old and the new model each passed 20 of 20 at
       100% CPU. A real server has 15 minutes.
     - **Core.** 6 lines more.
+
+430. **Python replay runs on Windows.** The Python SDK suite (69 tests) ran
+    on the Windows test VM for the first time. Before this change, 36 tests
+    failed. Each cause and its fix:
+    - **The sandbox grants the whole Python environment.** The
+      AppContainer read the project and the folder of `python.exe`. A uv
+      environment runs the base interpreter that `pyvenv.cfg` names as
+      `home`, and uv names it by a link (a junction on Windows) to the
+      folder of the patch version. A grant of the link did not reach the
+      real folder, so the uv launcher could not start Python ("permission
+      denied"). Then Python could not read its packages in `Lib`, which is
+      not below `Scripts`, nor an editable package outside the project. The
+      sandbox now grants the environment, the real folder of `home`, and
+      each folder that a `.pth` file of `Lib\site-packages` names (an
+      editable install, a uv workspace member). A `.pth` line that names no
+      folder (`import` code, a comment) gives no grant. This is
+      `python_roots` in `sandbox/packages.rs`.
+    - **A seeded turn stalls only when the order stops moving.** A live
+      call waited at most 2 s (`TURN_WAIT`) in all for its turn. In the
+      test of 40 overlapping operations, the last turn waits for 39 others
+      that come one by one. On the VM they took more than 2 s in all, each
+      in time, so the fixed code gave `diverged` in 3 of 3 runs. With a
+      20 s wait it passed. The wait now ends when no call of another
+      operation moves (a turn asked or an operation ended) for 2 s. A real
+      stall still ends after 2 s with no move, and the wait is bounded by
+      the calls of the run. A regression test in `serve.rs` runs a chain of
+      two turns, each 1.5 s, before a third.
+    - **The tests stop and kill the app in the Windows way.** Windows has
+      no SIGINT, SIGTERM, or SIGKILL for another process. The test app now
+      starts in its own process group. `stop` sends Ctrl+Break, which
+      uvicorn stops on as on SIGINT, and the new `kill` ends the process
+      (`TerminateProcess`). The uv launcher passes both to the interpreter.
+    - **psycopg async needs a selector loop.** On Windows uvicorn runs the
+      proactor loop, and the async mode of psycopg refuses it. The test app
+      starts with `--loop asyncio:SelectorEventLoop`, as such an app must
+      without Repro It too. The wire test runs its async connection on a
+      selector loop. Replay runs `ReplayLoop`, a selector loop, on every
+      system.
+    - **Result.** The suite passes 69 of 69 on the Windows VM in 571 s,
+      and on Linux x86_64 in 151 s, with no skip. The core grows by 23
+      lines to 27,016, over its limit of 27,000: 11 for the sandbox grants
+      and 12 for the turn wait. The owner decides on the limit.

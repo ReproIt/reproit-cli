@@ -11,12 +11,13 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use reproit_engine::bridge::{CONNECTIONS, Duplex, Fault, Limit, Store, pipe};
 
 use super::reach::port;
 use super::{Address, CliError, Local};
+use crate::app::wait_up_to;
 
 /// Bash copies through `/dev/tcp` and ends when either side ends, so a
 /// server that closes its connection also closes the stream. `$0` is the port.
@@ -104,8 +105,7 @@ impl Exec {
     pub fn probe(&self, limit: Duration) -> io::Result<()> {
         let mut command = self.probing();
         let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
-        let status = ended_within(&mut child, limit);
-        let Some(status) = status else {
+        let Some(status) = wait_up_to(&mut child, limit) else {
             let _ = (child.kill(), child.wait());
             return Err(io::Error::new(
                 ErrorKind::TimedOut,
@@ -196,7 +196,7 @@ impl Duplex for Relay {
 impl Drop for Process {
     fn drop(&mut self) {
         let child = self.child.get_mut().unwrap_or_else(PoisonError::into_inner);
-        match ended_within(child, ENDING) {
+        match wait_up_to(child, ENDING) {
             Some(status) if !status.success() => {
                 let Some((fault, name)) = &self.fault else {
                     return;
@@ -207,19 +207,6 @@ impl Drop for Process {
             Some(_) => {}
             None => drop((child.kill(), child.wait())),
         }
-    }
-}
-
-fn ended_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
-    let started = Instant::now();
-    loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Some(status);
-        }
-        if started.elapsed() > limit {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

@@ -5,6 +5,7 @@
 mod azure;
 mod gcs;
 mod http;
+pub use http::encode;
 mod s3;
 pub mod seal;
 mod upload;

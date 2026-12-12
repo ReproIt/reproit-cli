@@ -362,7 +362,7 @@ app code can name `E: Executor<'e, Database = Postgres>` as in `sqlx`.
   error of the call (decision 240). In replay a connection has no live part.
 - In a seeded replay the Postgres statements of a transaction run live on
   one connection of the seeded server. The rollback of a drop waits for its
-  turn on the thread of the drop, for at most `TURN_WAIT`.
+  turn on the thread of the drop, until no other call moves for `TURN_WAIT`.
 - The catalog queries of a Postgres result (`types` and `origins`) run on
   the connection of the statement, also in a transaction, as the type
   queries of `sqlx` do.
@@ -2947,7 +2947,7 @@ All limits are explicit and tested at the boundary.
 | Seeded runs of a capture with overlap | 20 |
 | Seeded server ready, and seeded replay per capture | 60 s, 120 s |
 | Seeded relay connections | 64 |
-| Seeded turn wait | 2 s |
+| Seeded turn wait while no other call moves (decision 430) | 2 s |
 | Differences listed by `reproit <id>` | 20 |
 | Fields `reproit <id>` reads from one capture, captures it compares on each side | 4,096, 256 |
 | Files `init --check` scans for file reads | 5,000, 1 MiB each, 50 listed |
@@ -3211,9 +3211,17 @@ All limits are explicit and tested at the boundary.
   symbols, `undefined`, and DBPointers come back as a string, null, and a
   DBRef.
 - uvicorn workers, reload, and Gunicorn are not supported.
-- Replay of a Python app is not tested on Windows yet. The AppContainer
-  grants the project folder, and a uv virtual environment runs a base
-  interpreter outside it. Phase 3 grants the interpreter and tests it.
+- On Windows the AppContainer of replay reads the project, the virtual
+  environment of the app, the real folder of its base interpreter (the
+  `home` of `pyvenv.cfg`, which uv names by a link), and each folder that a
+  `.pth` file of the environment names (decision 430). A package that
+  Python finds in another way, such as `PYTHONPATH` or a user site folder,
+  is not readable in replay.
+- On Windows uvicorn runs the proactor event loop, and the async mode of
+  psycopg needs a selector loop. Such an app starts with `--loop
+  asyncio:SelectorEventLoop`, with or without Repro It. Replay always runs
+  `ReplayLoop`, a selector loop. On Windows a selector loop has no asyncio
+  subprocesses.
 
 ## Market order
 

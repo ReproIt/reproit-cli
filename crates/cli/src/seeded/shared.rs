@@ -132,22 +132,15 @@ pub fn place(
         let image = watched(image, IDLE);
         launch(name, &lease.sockets().join(suffix), labels(lease), &image)
     };
-    let lease = if share {
-        let slots = pool.0 * pool.1;
-        let busy = format!("all {slots} shared seeded {suffix} slots were in use for {WAIT:?}");
-        let busy = CliError::Replay(format!("{busy}: run fewer seeded checks at once"));
-        Some(lease(daemon, kind, pool, WAIT, start)?.ok_or(busy)?)
-    } else {
-        None
-    };
-    Ok(match lease {
-        Some(lease) => (
-            lease.name.clone(),
-            lease.sockets().join(suffix),
-            Some(lease),
-        ),
-        None => (own, dir.join(suffix), None),
-    })
+    if !share {
+        return Ok((own, dir.join(suffix), None));
+    }
+    let slots = pool.0 * pool.1;
+    let busy = format!("all {slots} shared seeded {suffix} slots were in use for {WAIT:?}");
+    let busy = CliError::Replay(format!("{busy}: run fewer seeded checks at once"));
+    let lease = lease(daemon, kind, pool, WAIT, start)?.ok_or(busy)?;
+    let (name, sockets) = (lease.name.clone(), lease.sockets().join(suffix));
+    Ok((name, sockets, Some(lease)))
 }
 
 /// `image` as owned arguments.
