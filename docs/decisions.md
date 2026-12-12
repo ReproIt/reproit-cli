@@ -12039,3 +12039,36 @@ for each.
       Linux, macOS, and Windows and replayed strict and seeded on all
       three. The Windows cells of todo-fastapi pass, so `MATRIX_APPS`
       names todo-fastapi by default (decision 421).
+
+432. **asyncpg records its prepared statements.** Trial 63 (FastAPI with
+    SQLAlchemy over asyncpg and Postgres) could keep no capture: SQLAlchemy
+    runs every statement with `Connection.prepare`, and the adapter marked
+    each one `incomplete`. SQLAlchemy reads the columns of the statement
+    (`get_attributes`) before its run and the row count from its status
+    (`get_statusmsg`) after it. So strict replay must know the columns
+    before it knows the parameters, which are part of the call key.
+    - **The model.** A description is a server answer that the app reads,
+      so it is an effect. `prepare` returns a statement of the adapter.
+      Each run of it in an operation records `DESCRIBE <sql>`, with the
+      name and type of each column and parameter, and then the run, as
+      `fetch` records it, with the status string. In strict replay
+      `prepare` replays the description of the first run, and each later
+      run replays its own. So replay uses one description for each recorded
+      run, also when the recording process had the statement in its cache
+      and the replay process prepares it again. The matcher takes the
+      earliest unused effect with the same key, so no CLI change is needed.
+    - **A refused statement.** Postgres checks the columns of a statement
+      when it prepares it, so a wrong column fails at `prepare`. Such a
+      failure records `DESCRIBE <sql>` as the error, and strict replay
+      raises the same asyncpg class.
+    - **Driver statements.** In strict replay SQLAlchemy's first-connect
+      queries, which are driver work, get the answers of the psycopg replay
+      server (`driver_answer`), one implementation for both drivers.
+    - **Seeding.** `DESCRIBE <sql>` has no parameters and no rows, so it
+      seeds nothing and binds no key.
+    - **Limits.** A server cursor and `explain` of a prepared statement
+      mark the capture `incomplete`, as before.
+    - The README said that Phase 1 hooks no database driver, and that the
+      CLI runs with `uv run` without saying where it comes from. Both misled
+      the trial. The README now lists the hooked libraries and says that the
+      CLI comes from npm.

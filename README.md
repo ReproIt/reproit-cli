@@ -16,7 +16,7 @@ You learn six commands: `init`, `bugs`, `<id>`, `keep`, `check`, and `remove`.
 
 ```sh
 npm install @reproit/sdk      # Node.js 22.18+ app (Express, Fastify)
-npm install -g @reproit/sdk   # Rust app (Axum) or the quickstart: `reproit`
+npm install -g @reproit/sdk   # Python or Rust app, or the quickstart: `reproit`
 ```
 
 In a Node.js app, run the CLI as `npx -p @reproit/sdk reproit <command>`.
@@ -146,9 +146,10 @@ start the app through the SDK runner. It takes the uvicorn options:
 python -m reproit.serve main:app --host 0.0.0.0 --port 8000
 ```
 
-`init` finds the app and writes this command as `[app] start`. Run the CLI
-in the environment of the app (`uv run reproit <id>`), so that replay finds
-the SDK. Phase 1 hooks no database driver or HTTP client yet. See
+`init` finds the app and writes this command as `[app] start`. The wheel has
+no CLI: install it from npm (see Install). Run the CLI in the environment of
+the app (`uv run reproit <id>`), so that replay finds the SDK. The SDK hooks
+asyncpg, psycopg, SQLAlchemy, redis-py, httpx, and PyMongo. See
 `examples/todo-fastapi`.
 
 **Rust.** Every call that leaves the process goes through a `reproit`
