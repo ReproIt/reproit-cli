@@ -11923,12 +11923,16 @@ for each.
       `a_stopped_container_fails_the_ready_wait_at_once` waits for a
       container that is gone. Both fail on the old model: the server
       stopped, and the wait took 60 s.
-    - **A limit that stays.** The test still needs a `docker exec` to
-      start within the 4 s idle time while it pings the server. On the VM
-      at 100% CPU, with the two new tests in parallel, 2 of 20 runs failed
-      in that ping loop, and pings that overlapped did not change it. With
-      only this test, the old and the new model each passed 20 of 20 at
-      100% CPU. A real server has 15 minutes.
+    - **One busy session in the idle test.** With the new model, 4 of 35
+      runs with other tests in parallel on the VM at 100% CPU still
+      stopped a used server: the test sent each command in its own `docker
+      exec`, and one started more than 4 s after the one before. The test
+      now starts only the container, and one session of the CLI's `exec`
+      waits for Redis, then sends a command each 500 ms for 6 s and writes
+      the use marker each 500 ms, as each `exec` of the CLI does. Before
+      its first marker the server has the ready limit. The idle time stays
+      4 s, and the assertions stay: a used server answers, then stops.
+      Without the markers in the session, the test fails.
     - **Core.** 6 lines more.
 
 430. **Python replay runs on Windows.** The Python SDK suite (69 tests) ran

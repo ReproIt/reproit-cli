@@ -129,23 +129,41 @@ fn an_idle_server_stops_itself() {
     let Some(daemon) = daemon() else { return };
     let kind = format!("idle {} {REDIS}", std::process::id());
     let idle = Duration::from_secs(4);
-    let mut start = redis(&daemon, idle);
+    let tool = daemon.tool;
+    // Only the container: the session below waits for Redis.
+    let mut start = |name: &str, lease: &Lease| {
+        let mut run = Command::new(tool);
+        run.args(["run", "-d", "--rm", "--name", name])
+            .args(labels(lease));
+        output(run.args(watched(&[REDIS, "redis-server"], idle)), "", "run").map(drop)
+    };
     let lease = lease(&daemon, &kind, (1, 1), WAIT, &mut start)
         .unwrap()
         .unwrap();
     let name = lease.name.clone();
     drop(lease);
-    let ping = || {
-        let mut line = exec(daemon.tool, &name);
-        line.extend(["redis-cli".to_owned(), "PING".to_owned()]);
-        output(Command::new(&line[0]).args(&line[1..]), "", "redis-cli")
-    };
-    // Each command marks the server as used, so it outlives its idle time.
-    let started = Instant::now();
-    while started.elapsed() < idle + Duration::from_secs(2) {
-        assert_eq!(ping().unwrap().trim(), "PONG", "a used server stopped");
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    // A user that keeps the server busy: one session of the CLI's `exec`
+    // waits until Redis answers, then sends a command each 500 ms for the
+    // idle time and 2 s more. It writes the use marker each 500 ms, as each
+    // `exec` of the CLI does. A separate `docker exec` for each command
+    // started more than 4 s apart on the loaded Windows VM, so the server
+    // stopped between two of them. Before its first marker, the server has
+    // the ready limit (decision 389).
+    let rounds = (idle + Duration::from_secs(2)).as_millis() / 500;
+    let busy = format!(
+        "w=0; until [ \"$(redis-cli PING 2>/dev/null)\" = PONG ]; do : > {USED}; \
+         w=$((w+1)); [ $w -lt 120 ] || exit 2; sleep 0.5; done; i=0; while [ $i -lt {rounds} ]; \
+         do : > {USED}; [ \"$(redis-cli PING)\" = PONG ] || exit 1; i=$((i+1)); sleep 0.5; done; \
+         echo used"
+    );
+    let mut line = exec(tool, &name);
+    line.extend(["sh".to_owned(), "-c".to_owned(), busy]);
+    let used = output(
+        Command::new(&line[0]).args(&line[1..]),
+        "",
+        "a busy session",
+    );
+    assert_eq!(used.unwrap().trim(), "used", "a used server stopped");
     let deadline = Instant::now() + idle * 4;
     while running(daemon.tool, &name) {
         assert!(Instant::now() < deadline, "the idle server still runs");
