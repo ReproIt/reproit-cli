@@ -12155,3 +12155,15 @@ for each.
     - **On the trial 69 check.** With this change, its refused request
       replays as 413 with 900,067 bytes. The check still diverges later,
       at the target (see "Backlog").
+435. **A seventh size pass brings core under its limit.** Decisions 433
+    and 434 took core to 27,023 lines of the 27,000 ceiling. This pass
+    takes it to 26,926 with no change in behavior. No output text, error
+    message, help text, file format, mask rule, validation, or limit
+    changed. Doc comments that repeated the code are shorter or wrapped
+    at the 100 column limit, each with its reason and decision number.
+    `?` replaces `let ... else { return None; }` where a function returns
+    an `Option`. Chains that rustfmt had expanded use a named `let`.
+    - **Tests.** Clippy with warnings as errors passes, and the record,
+      engine, and CLI tests pass. One seeded test failed only when
+      `TMPDIR` was long: its socket path passed the Unix limit. With a
+      short `TMPDIR`, as the test expects, it passes.
