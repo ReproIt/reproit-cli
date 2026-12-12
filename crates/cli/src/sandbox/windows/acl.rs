@@ -99,6 +99,17 @@ pub fn grant(object: &Object, sid: PSID, mask: u32, inheritance: ACE_FLAGS) -> R
 /// True when `path` has an own entry (not an inherited one) that allows
 /// `sid` at least `mask` and that the files and folders below inherit.
 pub fn granted(path: &Path, sid: PSID, mask: u32) -> Result<bool, u32> {
+    let own = |flags| flags & (INHERITED_ACE | INHERIT_ONLY_ACE) == 0 && flags & TREE == TREE;
+    entry(path, sid, mask, own)
+}
+
+/// True when an entry of `path`, own or inherited, allows `sid` at least `mask`.
+pub fn allows(path: &Path, sid: PSID, mask: u32) -> Result<bool, u32> {
+    entry(path, sid, mask, |flags| flags & INHERIT_ONLY_ACE == 0)
+}
+
+/// True when an entry of `path` whose flags `fit` allows `sid` at least `mask`.
+fn entry(path: &Path, sid: PSID, mask: u32, fit: impl Fn(u32) -> bool) -> Result<bool, u32> {
     let (dacl, _descriptor) = dacl(&Object::file(path))?;
     if dacl.is_null() {
         return Ok(false);
@@ -115,9 +126,8 @@ pub fn granted(path: &Path, sid: PSID, mask: u32) -> Result<bool, u32> {
             }
             let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
             let flags = u32::from((*ace).Header.AceFlags);
-            let own = flags & (INHERITED_ACE | INHERIT_ONLY_ACE) == 0 && flags & TREE == TREE;
             let allowed = (*ace).Header.AceType == ACCESS_ALLOWED && (*ace).Mask & mask == mask;
-            if own && allowed && EqualSid((&raw mut (*ace).SidStart).cast(), sid) != 0 {
+            if fit(flags) && allowed && EqualSid((&raw mut (*ace).SidStart).cast(), sid) != 0 {
                 return Ok(true);
             }
         }
