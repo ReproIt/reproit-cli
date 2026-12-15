@@ -188,13 +188,18 @@ def run_overlap(project: Path, env: dict[str, str]) -> int:
     return dropped
 
 
-def pg_sql(project: Path, cid: str) -> list[str]:
-    """The SQL of the executed Postgres steps in a sealed capture (RPIT1, nonce, XChaCha20)."""
+def capture_calls(project: Path, cid: str) -> list[dict[str, Any]]:
+    """The calls of a sealed capture (RPIT1, nonce, XChaCha20)."""
     key = bytes.fromhex((project / ".reproit/local.key").read_text().strip())
     sealed = (project / f".reproit/captures/{cid}.cap").read_bytes()
     plain = xchacha_open(sealed[29:], None, sealed[5:29], key)
-    effects = json.loads(plain)["effects"]
-    steps = [step for e in effects for step in e["call"].get("postgres", {}).get("steps", [])]
+    return [effect["call"] for effect in json.loads(plain)["effects"]]
+
+
+def pg_sql(project: Path, cid: str) -> list[str]:
+    """The SQL of the executed Postgres steps in a sealed capture."""
+    calls = capture_calls(project, cid)
+    steps = [step for call in calls for step in call.get("postgres", {}).get("steps", [])]
     return [step["sql"] for step in steps if step["execute"]]
 
 
@@ -212,3 +217,68 @@ def test_concurrent_requests_need_the_tagger(
         sql = pg_sql(project, bug["id"])
         assert len([q for q in sql if mark in q]) == 2, sql
         assert not any(other in q for q in sql), sql
+
+
+def run_checkouts(project: Path, env: dict[str, str]) -> dict[str, Any]:
+    """Health checks every 15 ms and 10 checkouts in overlapping pairs. Returns the record stats."""
+    proxy = subprocess.Popen(
+        [REPROIT, "proxy", "--", *APP_ARGV], cwd=project, env=env, text=True,
+        start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )  # fmt: skip
+    port, stop, health = int(env["PORT"]), threading.Event(), []
+    try:
+        for _ in range(600):
+            assert proxy.poll() is None, "reproit proxy exited early"
+            try:
+                fetch(port, "/")
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        def ping() -> None:
+            while not stop.wait(0.015):
+                health.append(fetch(port, "/health"))
+
+        pinger = threading.Thread(target=ping)
+        pinger.start()
+        with ThreadPoolExecutor(2) as pool:
+            paths = [f"/checkout/{n}" for n in range(1, 11)]
+            codes = list(pool.map(lambda p: fetch(port, p), paths))
+        stop.set()
+        pinger.join()
+        assert codes == [500] * 10
+        assert len(health) > 5 and set(health) == {200}, health
+        proxy.send_signal(signal.SIGTERM)
+        _, log = proxy.communicate(timeout=LIMIT_S)
+    finally:
+        stop.set()
+        if proxy.poll() is None:
+            os.killpg(proxy.pid, signal.SIGKILL)
+    stats = next(ln for ln in log.splitlines() if ln.startswith("{") and '"record"' in ln)
+    record: dict[str, Any] = json.loads(stats)["record"]
+    return record
+
+
+def test_checkouts_under_health_traffic_keep_every_capture(
+    tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
+) -> None:
+    project, env = init_project(tmp_path, stack[0], (SDK / "examples/checkout_app.py").read_text())
+    untagged = run_checkouts(project, {**env, "NO_REDIS_TAG": "1"})  # The negative control.
+    assert untagged["dropped_ambiguous"] > 0 and list(untagged["ambiguous_by_protocol"]) == [
+        "redis"
+    ]
+    shutil.rmtree(project / ".reproit/captures", ignore_errors=True)
+    tagged = run_checkouts(project, env)
+    print(f"without the Redis tagger: {untagged}\nwith the Redis tagger: {tagged}")
+    assert (tagged["dropped_ambiguous"], tagged["captures"]) == (0, 10), tagged
+    bugs = json.loads(reproit(project, "bugs", "--json", env=env).stdout)["bugs"]
+    assert sorted(b["target"] for b in bugs) == sorted(f"/checkout/{n}" for n in range(1, 11))
+    for bug in bugs:
+        n = bug["target"].rsplit("/", 1)[1]
+        calls = capture_calls(project, bug["id"])
+        keys = [
+            c["redis"]["args"][1]["text"]
+            for c in calls
+            if len(c.get("redis", {}).get("args", [])) > 1
+        ]
+        assert sorted(keys) == [f"cart:{n}", f"cart:{n}", f"rl:{n}"], (bug["target"], keys)
