@@ -1,3 +1,5 @@
+use std::time::{Duration, SystemTime};
+
 use reproit_engine::{Cipher, EngineError, RecordStats, Sink, Store};
 
 use crate::common::{capture, redis, temp_dir};
@@ -78,4 +80,44 @@ async fn local_sink_and_store_round_trip() {
     store.remove(&cap.id).await.unwrap();
     assert_eq!(store.list().await.unwrap().len(), 0);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn seed(dir: &std::path::Path, name: &str, age_secs: u64) {
+    let file = std::fs::File::create(dir.join(name)).unwrap();
+    file.set_len(100).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(age_secs)).unwrap();
+}
+
+#[tokio::test]
+async fn quota_evicts_oldest_first_and_spares_checks() {
+    let cap = capture(vec![redis(&["GET", "k"], "v")], vec![], vec![]);
+    let probe = temp_dir("quota-probe");
+    Store::new(Sink::Local { dir: probe.clone() }, Cipher::generate()).save(&cap).await.unwrap();
+    let size = std::fs::metadata(probe.join(format!("{}.cap", cap.id))).unwrap().len();
+
+    let dir = temp_dir("quota");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, age) in [("o1.cap", 400), ("o2.cap", 300), ("o3.cap", 200), ("o4.cap", 100)] {
+        seed(&dir, name, age);
+    }
+    // Room for the new capture and one old file, so the three oldest must go.
+    let store =
+        Store::new(Sink::Local { dir: dir.clone() }, Cipher::generate()).with_max_bytes(size + 150);
+    store.save(&cap).await.unwrap();
+    let left = |name: &str| dir.join(name).exists();
+    assert_eq!(
+        [left("o1.cap"), left("o2.cap"), left("o3.cap"), left("o4.cap")],
+        [false, false, false, true]
+    );
+    assert_eq!(store.evicted(), 3);
+
+    // A sink folder that holds the checks folder is never pruned.
+    std::fs::create_dir_all(dir.join("checks")).unwrap();
+    seed(&dir, "o5.cap", 500);
+    let tiny = Store::new(Sink::Local { dir: dir.clone() }, Cipher::generate()).with_max_bytes(1);
+    tiny.save(&cap).await.unwrap();
+    assert!(left("o5.cap") && left("o4.cap") && left("checks"));
+    assert_eq!(tiny.evicted(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&probe).unwrap();
 }

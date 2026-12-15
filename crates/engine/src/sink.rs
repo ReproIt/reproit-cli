@@ -1,6 +1,6 @@
 //! Where sealed captures live: a local directory, an S3-compatible bucket, or Repro It Cloud.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{CloudSink, EngineError, S3Sink};
 
@@ -99,7 +99,7 @@ fn local<T>(name: &str, result: std::io::Result<T>) -> Result<T, EngineError> {
     })
 }
 
-pub(crate) async fn list_dir(dir: &PathBuf) -> Result<Vec<String>, EngineError> {
+pub(crate) async fn list_dir(dir: &Path) -> Result<Vec<String>, EngineError> {
     let mut entries = match tokio::fs::read_dir(dir).await {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         other => other?,
@@ -111,4 +111,34 @@ pub(crate) async fn list_dir(dir: &PathBuf) -> Result<Vec<String>, EngineError> 
         }
     }
     Ok(names)
+}
+
+/// Deletes the oldest files of `dir` down to `max_bytes`, never `keep`. Returns the count.
+pub(crate) async fn prune(dir: &Path, keep: &str, max_bytes: u64) -> Result<u64, EngineError> {
+    // A sink path that is or holds the kept checks must never lose a file to the quota.
+    if dir.ends_with("checks") || dir.join("checks").exists() {
+        return Ok(0);
+    }
+    let (mut total, mut old) = (0u64, Vec::new());
+    // Temp files of writes in flight start with a dot, so `check_name` skips them.
+    for name in list_dir(dir).await?.into_iter().filter(|n| check_name(n).is_ok()) {
+        let meta = tokio::fs::metadata(dir.join(&name)).await?;
+        if meta.is_file() {
+            total += meta.len();
+            if name != keep {
+                old.push((meta.modified()?, name, meta.len()));
+            }
+        }
+    }
+    old.sort();
+    let mut evicted = 0;
+    for (_, name, len) in old {
+        if total <= max_bytes {
+            break;
+        }
+        tokio::fs::remove_file(dir.join(name)).await?;
+        total -= len;
+        evicted += 1;
+    }
+    Ok(evicted)
 }

@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use reproit_engine::Target;
 use serde::Deserialize;
 
@@ -23,6 +23,7 @@ pub struct Config {
     pub env: EnvNames,
     pub proxy: Proxy,
     pub sink: Sink,
+    pub store: Quota,
     pub redact: Redact,
     pub notify: Notify,
     pub record: Record,
@@ -191,6 +192,19 @@ impl Default for Sink {
     }
 }
 
+/// `[store]`: the size quota of the local capture folder and the Cloud cache.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Quota {
+    pub max_bytes: u64,
+}
+
+impl Default for Quota {
+    fn default() -> Self {
+        Self { max_bytes: 512 << 20 }
+    }
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Redact {
@@ -331,6 +345,7 @@ impl Config {
                 .with_context(|| format!("[proxy] {name} = {addr:?} is not an ip:port"))?;
         }
         self.validate_sink()?;
+        ensure!(self.store.max_bytes >= 1 << 20, "[store] max_bytes must be at least 1048576");
         if let Some(name) = self.trace.service.as_ref().filter(|n| !is_service_name(n)) {
             bail!("[trace] service = {name:?} must be 1 to 64 of A-Z a-z 0-9 _ . -");
         }

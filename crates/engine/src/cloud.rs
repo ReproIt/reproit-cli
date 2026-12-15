@@ -197,7 +197,7 @@ impl CloudSink {
         Self { inner: Box::new((cloud, cache, redactor)) }
     }
 
-    fn cache(&self) -> &PathBuf {
+    pub(crate) fn cache(&self) -> &PathBuf {
         &self.inner.1
     }
 

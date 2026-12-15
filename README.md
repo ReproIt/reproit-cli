@@ -245,6 +245,17 @@ failure is dropped without a count.
 cooldown_secs = 60
 ```
 
+## Store quota
+
+`[store] max_bytes` (default 536870912, at least 1048576) caps the local capture folder
+(`[sink] path`) and the Cloud cache `.reproit/cache`. After each write, the oldest files go until
+the folder fits, and the exit stats count them in `record.evicted`. Kept checks are never touched.
+
+```toml
+[store]
+max_bytes = 536870912
+```
+
 ## Authored captures
 
 `reproit create` makes a capture from a JSON spec, for a failure that was never recorded (a bug
