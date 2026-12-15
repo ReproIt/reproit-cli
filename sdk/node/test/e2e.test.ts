@@ -274,6 +274,9 @@ test('checkouts under health traffic: Redis and Postgres tags keep all 10 captur
   } finally {
     spawnSync(services, ['stop', path.join(tmp, 'svc')]);
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+});
+
 // The customer case: an authored Postgres answer must reach node-postgres with real types, so
 // `row.amount.toFixed()` works. The app throws unless every value has the expected JS type, so
 // `create --success` passes only when the types are right. No database runs: replay answers.
