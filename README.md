@@ -4,9 +4,10 @@ Repro It replays a failed production request on your machine. You fix the bug, t
 the fix with the real request, offline, with no database, cache, or network.
 
 v2 is a wire proxy plus thin shims. One Rust binary, `reproit`, runs local proxies for
-Postgres, Redis, MySQL, and outbound HTTP. A small shim in the app (Node.js, Python, Rust, or .NET)
-marks each inbound request and makes the clock, random values, UUIDs, and environment reads
-deterministic. No native code goes into the app, and no database driver is patched.
+Postgres, Redis, MySQL, MongoDB, and outbound HTTP. A small shim in the app (Node.js, Python,
+Rust, or .NET) marks each inbound request and makes the clock, random values, UUIDs, and
+environment reads deterministic. No native code goes into the app, and no database driver is
+patched.
 
 ## How it works
 
@@ -17,7 +18,9 @@ app --HTTP_PROXY / DATABASE_URL / REDIS_URL--> reproit proxies --> real services
 
 - Record (`reproit proxy`): the proxies forward every call and record the call and the reply.
   The shim reports each request start and end. A request that ends with status 500 or more,
-  or with an unhandled exception, becomes a capture. Captures are redacted, encrypted
+  or with an unhandled exception, becomes a capture. A request that is open when the app
+  process ends (crash, SIGKILL, OOM kill) becomes a `process_crashed` capture with the calls
+  recorded before the end. Captures are redacted, encrypted
   (XChaCha20-Poly1305), and written to a local folder or an S3-compatible bucket. Every proxy
   or shim fault fails open: the app runs as if Repro It were absent.
 - Replay (`reproit <id>`): the proxies answer from the capture and open no upstream socket.
@@ -31,7 +34,7 @@ The full contract is in [docs/protocol.md](docs/protocol.md).
 ```sh
 reproit init -- node server.js      # writes .reproit/config.toml and the local key
 reproit proxy -- node server.js     # record: runs the app behind the proxies
-reproit bugs                        # list failed requests
+reproit list [--kept|--all] [--json]   # list failed requests (or kept checks, or both)
 reproit <id>                        # replay: still_fails, then fixed after your fix
 reproit <id> --answer <call_key> answer.json   # give a reply for a new call
 reproit keep <id>                   # keep the fixed replay as a check (commit .reproit/checks)
@@ -56,12 +59,70 @@ Each shim also has a SQL tagger (`tagSql`, `tag_sql`, `TagSql`) that adds
 `/*reproit:<op>*/`, so that pooled connections are attributed exactly. The .NET package
 `Reproit.EfCore` adds the tag to every EF Core command.
 
+Opt-in auto-taggers add the tag to every query, so you need no `tagSql` calls. Without them,
+two operations that query at the same time are ambiguous and their captures are dropped.
+Node: `instrumentPg(pg)` once, before the first query. It covers `pg` pools and clients. Drizzle
+and Prisma's `@prisma/adapter-pg` call through them too (both are tested). Python:
+`PgConnection`, `PgAsyncConnection` (psycopg 3, use `.connect(url)`), and `AsyncpgConnection`
+(pass `connection_class=`).
+
+## Notifications
+
+`reproit proxy` can post each new capture to Slack, Linear, or Jira. Add the targets you want
+to `.reproit/config.toml`. Secrets stay in environment variables: the config holds only their
+names.
+
+```toml
+[notify]
+slack_webhook_env = "SLACK_WEBHOOK_URL"   # the Slack incoming webhook URL is itself a secret
+
+[notify.linear]
+api_key_env = "LINEAR_API_KEY"
+team_id = "your-team-id"
+
+[notify.jira]
+url = "https://your-site.atlassian.net"
+project = "OPS"
+email = "bot@example.com"
+token_env = "JIRA_TOKEN"
+```
+
+A notice holds the method, path, status, and redacted error, and the command `reproit <id>`.
+It never holds request bodies or headers. A failed post never stops recording.
+
+## CI
+
+`.github/workflows/reproit-check.yml` builds `reproit` and runs `reproit check` on each push
+and pull request. Set the repository secret `REPROIT_KEY`.
+
+## Claude Code
+
+```sh
+claude mcp add reproit -- reproit mcp
+```
+
+Or add this to `.mcp.json` in the project:
+
+```json
+{"mcpServers": {"reproit": {"command": "reproit", "args": ["mcp"]}}}
+```
+
+## Codex
+
+Add this to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.reproit]
+command = "reproit"
+args = ["mcp"]
+```
+
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `crates/record` | Capture schema, call keys, answers, control messages, strict validation |
-| `crates/proxy` | Postgres v3, Redis RESP2/3, MySQL, HTTP/1.1 and CONNECT proxies (`WireProxy` trait) |
+| `crates/proxy` | Postgres v3, Redis RESP2/3, MySQL, MongoDB `OP_MSG`, HTTP/1.1 and CONNECT proxies (`WireProxy` trait) |
 | `crates/engine` | Control server, capture assembly, matcher, redaction, sealing, local and S3 sinks |
 | `crates/cli` | The `reproit` binary |
 | `sdk/*` | The four shims, each with unit tests and one end-to-end golden test |
@@ -139,6 +200,9 @@ twice on a reused connection. Most of the HTTP overhead is that connect.
   exact. Encryption protects them.
 - In replay, a Postgres client that sends Flush and then waits before it sends Sync is not
   served.
-- Excluded by design: seeded database replay, crash journaling, MongoDB, SQL-AST
+- MongoDB: one host per URL (no `mongodb+srv://`, no host list). The app gets
+  `directConnection=true`. Compression, exhaust cursors, and messages over 4 MiB are relayed
+  without recording. Replay does not log in, so X.509 and AWS logins are not supported.
+- Excluded by design: seeded database replay, on-disk crash journals, SQL-AST
   redaction, card-number detection, source rewriting, lockfile scanning, and native SDK
   packages.

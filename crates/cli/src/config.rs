@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use reproit_engine::Target;
 use serde::Deserialize;
 
 /// The folder that holds the config, the key, the CA, and the kept checks.
@@ -22,6 +23,7 @@ pub struct Config {
     pub proxy: Proxy,
     pub sink: Sink,
     pub redact: Redact,
+    pub notify: Notify,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -134,6 +136,75 @@ pub struct Redact {
     pub fields: Vec<String>,
 }
 
+/// Failure notices. Secrets (keys, tokens, the Slack webhook URL) are named by env variable.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Notify {
+    pub slack_webhook_env: Option<String>,
+    pub linear: Option<Linear>,
+    pub jira: Option<Jira>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Linear {
+    pub api_key_env: String,
+    pub team_id: String,
+    /// Default `https://api.linear.app/graphql`. Tests point it at a local server.
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Jira {
+    pub url: String,
+    pub project: String,
+    pub email: String,
+    pub token_env: String,
+}
+
+/// Plain `http` is allowed only to a loopback host (tests and local relays), because notices
+/// carry tokens. The message does not hold the URL, which can be secret.
+fn check_url(field: &str, text: &str) -> Result<()> {
+    let host = text.strip_prefix("http://").and_then(|r| r.split(['/', ':']).next());
+    if !text.starts_with("https://") && !matches!(host, Some("127.0.0.1" | "localhost")) {
+        bail!("{field} must start with https:// (http:// only for 127.0.0.1 or localhost)");
+    }
+    Ok(())
+}
+
+impl Notify {
+    /// The notice targets, secrets read through `env`. Load checks them with a stand-in `env`.
+    /// # Errors
+    /// A name or URL is not valid, or a named variable is not set.
+    pub fn targets(&self, env: impl Fn(&str) -> Option<String>) -> Result<Vec<Target>> {
+        let secret = |name: &str| {
+            if !is_env_name(name) {
+                bail!("[notify] {name:?} is not an environment variable name");
+            }
+            env(name).filter(|v| !v.is_empty()).with_context(|| format!("[notify] needs ${name}"))
+        };
+        let mut targets = Vec::new();
+        if let Some(name) = &self.slack_webhook_env {
+            let webhook = secret(name)?;
+            check_url(&format!("${name}"), &webhook)?;
+            targets.push(Target::Slack { webhook });
+        }
+        if let Some(Linear { api_key_env, team_id: team, url }) = &self.linear {
+            let url = url.clone().unwrap_or_else(|| "https://api.linear.app/graphql".into());
+            check_url("[notify.linear] url", &url)?;
+            let team_id = team.clone();
+            targets.push(Target::Linear { url, api_key: secret(api_key_env)?, team_id });
+        }
+        if let Some(Jira { url, project, email, token_env }) = &self.jira {
+            check_url("[notify.jira] url", url)?;
+            let (url, project, email) = (url.clone(), project.clone(), email.clone());
+            targets.push(Target::Jira { url, project, email, token: secret(token_env)? });
+        }
+        Ok(targets)
+    }
+}
+
 impl Config {
     /// # Errors
     /// The text is not valid TOML, has an unknown key, or a value is out of range.
@@ -185,7 +256,8 @@ impl Config {
             addr.parse::<SocketAddr>()
                 .with_context(|| format!("[proxy] {name} = {addr:?} is not an ip:port"))?;
         }
-        self.validate_sink()
+        self.validate_sink()?;
+        self.notify.targets(|_| Some("https://stand-in".to_owned())).map(drop)
     }
 
     fn validate_sink(&self) -> Result<()> {

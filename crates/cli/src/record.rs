@@ -3,10 +3,11 @@
 
 use std::io::Write;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use nix::sys::signal::Signal;
-use reproit_engine::Recorder;
+use reproit_engine::{Notifier, RecordStats, Recorder, Store};
 use reproit_proxy::{HttpMode, Mode, UpstreamTls};
 use reproit_record::Limits;
 use serde_json::json;
@@ -14,9 +15,16 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::app::{self, App, Output};
 use crate::appenv::{self, EnvMode};
+use crate::output;
 use crate::project::Project;
 use crate::servers::{self, Spec};
 use crate::urls::DepUrl;
+
+/// How long a stopped app may leave ops in flight before their crash captures are given up.
+const SETTLE: Duration = Duration::from_secs(2);
+
+/// How often the proxy reads its ambiguity counts. It saves them only when they change.
+const POLL: Duration = Duration::from_secs(5);
 
 /// Runs record mode. With `argv` it runs the app and returns its exit code. Without it, it
 /// prints the environment for the app and runs until SIGINT or SIGTERM.
@@ -26,7 +34,6 @@ use crate::urls::DepUrl;
 pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let config = &project.config;
     let inherited = |name: &str| std::env::var(name).ok();
-    let mongodb_upstream = appenv::upstream(&config.env.mongodb, &inherited)?;
     let ca = project.ca()?;
     let bundle = project.ca_bundle();
     let bundle = (ca.is_some() && bundle.is_file()).then_some(bundle);
@@ -38,7 +45,13 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let pg = tls_mode(&config.env.database, &inherited, ca_pem.as_deref())?;
     let redis = tls_mode(&config.env.redis, &inherited, ca_pem.as_deref())?;
     let mysql = tls_mode(&config.env.mysql, &inherited, ca_pem.as_deref())?;
-    let record = |upstream| Mode::Record { upstream, tls: None };
+    let mongodb = tls_mode(&config.env.mongodb, &inherited, ca_pem.as_deref())?;
+    let targets = config.notify.targets(inherited)?;
+    let notifier = Notifier::attach(&recorder, targets)?;
+    // Saving zero counts at start clears the warning of an earlier run on this host.
+    let source = source();
+    save(&project.store, &source, &recorder.stats()).await;
+    let watcher = tokio::spawn(watch(recorder.clone(), project.store.clone(), source.clone()));
     let spec = Spec {
         control: &config.proxy.control,
         http: &config.proxy.http,
@@ -47,7 +60,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         postgres: pg.map(|mode| (config.proxy.postgres.as_str(), mode)),
         redis: redis.map(|mode| (config.proxy.redis.as_str(), mode)),
         mysql: mysql.map(|mode| (config.proxy.mysql.as_str(), mode)),
-        mongodb: mongodb_upstream.map(|u| (config.proxy.mongodb.as_str(), record(u))),
+        mongodb: mongodb.map(|mode| (config.proxy.mongodb.as_str(), mode)),
     };
     let running = servers::start(spec, recorder.clone(), recorder.clone()).await?;
     let mode = EnvMode::Record { no_proxy: &config.proxy.no_proxy };
@@ -61,11 +74,26 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         0
     } else {
         let mut app = App::spawn(argv, &std::env::current_dir()?, &env, Output::Inherit)?;
-        supervise(&mut app, &mut signals).await?
+        let code = supervise(&mut app, &mut signals).await?;
+        // Requests open when the app ended become crash captures once the control server sees
+        // the shim connection close. Wait for that before the flush.
+        recorder.settle(SETTLE).await;
+        code
     };
     recorder.flush().await;
-    let stats = json!({"record": recorder.stats(), "proxies": running.stats_json()});
+    watcher.abort();
+    let record = recorder.stats();
+    save(&project.store, &source, &record).await;
+    if let Some(notifier) = &notifier {
+        notifier.drain().await;
+    }
+    let notify = notifier.map(|n| n.errors());
+    let stats =
+        json!({"record": &record, "notify_errors": notify, "proxies": running.stats_json()});
     eprintln!("{stats}");
+    if let Some(warning) = output::warning(&record) {
+        eprintln!("{warning}");
+    }
     running.stop();
     Ok(code)
 }
@@ -126,6 +154,39 @@ async fn supervise(app: &mut App, signals: &mut Signals) -> Result<i32> {
         tokio::select! {
             status = app.wait() => return Ok(app::exit_code(status?)),
             sig = signals.next() => app.signal(sig),
+        }
+    }
+}
+
+/// The stats object name of this process: the host name, so that a restart on the same host
+/// replaces the old object and clears its warning.
+fn source() -> String {
+    let host = nix::unistd::gethostname().ok().and_then(|h| h.into_string().ok());
+    host.filter(|h| !h.is_empty()).unwrap_or_else(|| "local".to_owned())
+}
+
+/// Saves the stats. A sink error costs only the warning in `reproit list`, so it fails open.
+async fn save(store: &Store, source: &str, stats: &RecordStats) {
+    if let Err(err) = store.save_stats(source, stats).await {
+        eprintln!("reproit: cannot save record stats to the sink: {err}");
+    }
+}
+
+/// Prints the warning when a protocol first makes a dropped request ambiguous, and saves the
+/// stats when an ambiguity count changes. It runs until the task is aborted.
+async fn watch(recorder: Arc<Recorder>, store: Arc<Store>, source: String) {
+    let mut saved = RecordStats::default();
+    loop {
+        tokio::time::sleep(POLL).await;
+        let stats = recorder.stats();
+        let (old, now) = (&saved.ambiguous_by_protocol, &stats.ambiguous_by_protocol);
+        let first = saved.dropped_ambiguous == 0 || now.keys().any(|p| !old.contains_key(p));
+        if let Some(warning) = output::warning(&stats).filter(|_| first) {
+            eprintln!("{warning}");
+        }
+        if (stats.dropped_ambiguous, now) != (saved.dropped_ambiguous, old) {
+            save(&store, &source, &stats).await;
+            saved = stats;
         }
     }
 }

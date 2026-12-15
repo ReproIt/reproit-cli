@@ -10,6 +10,8 @@ mod http_codec;
 mod http_record;
 mod hub;
 mod mongo;
+pub mod mongo_bson;
+pub mod mongo_wire;
 mod mysql;
 mod mysql_codec;
 mod mysql_replay;

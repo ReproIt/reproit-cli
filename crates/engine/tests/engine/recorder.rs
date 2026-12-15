@@ -100,6 +100,8 @@ async fn attribution_follows_the_protocol_rules() {
         recorder.flush().await;
         let got = recorder.stats();
         let (captures, ambiguous, unattributed, large, started) = *want;
+        // Each case makes at most one untagged Redis call ambiguous.
+        let by = (ambiguous > 0).then_some((Protocol::Redis, 1));
         let want = RecordStats {
             captures,
             dropped_ambiguous: ambiguous,
@@ -107,6 +109,8 @@ async fn attribution_follows_the_protocol_rules() {
             dropped_too_large: large,
             sink_errors: 0,
             ops_started: started,
+            crashed: 0,
+            ambiguous_by_protocol: by.into_iter().collect(),
         };
         assert_eq!(got, want, "{name}");
     }

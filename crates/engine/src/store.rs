@@ -1,8 +1,10 @@
-//! Captures in a sink: one sealed object `<capture id>.cap` per capture.
+//! Captures in a sink: one sealed object `<capture id>.cap` per capture. Record stats go next
+//! to them, sealed with the same key, as `stats-<source>.json.sealed`. That name does not end
+//! in `.cap`, so no capture list shows it.
 
 use reproit_record::{Capture, CaptureId};
 
-use crate::{Cipher, EngineError, Sink};
+use crate::{Cipher, EngineError, RecordStats, Sink};
 
 pub struct Store {
     sink: Sink,
@@ -43,7 +45,7 @@ impl Store {
     /// # Errors
     /// The listing failed.
     pub async fn list(&self) -> Result<Vec<CaptureId>, EngineError> {
-        let names = self.sink.list().await?;
+        let names = self.sink.list("cap").await?;
         Ok(names
             .iter()
             .filter_map(|n| n.strip_suffix(".cap"))
@@ -55,5 +57,31 @@ impl Store {
     /// The capture does not exist, or the delete failed.
     pub async fn remove(&self, id: &CaptureId) -> Result<(), EngineError> {
         self.sink.delete(&object_name(id)).await
+    }
+
+    /// Writes the stats of one record process. A later write from the same source replaces it.
+    /// # Errors
+    /// The source is not a plain name, or the sink write failed.
+    pub async fn save_stats(&self, source: &str, stats: &RecordStats) -> Result<(), EngineError> {
+        let json = serde_json::to_vec(stats).map_err(|e| EngineError::Transport(e.to_string()))?;
+        self.sink.put(&format!("stats-{source}.json.sealed"), self.cipher.seal(&json)).await
+    }
+
+    /// The ambiguity counts of all record processes, summed. A bad object counts as zero, so
+    /// that it cannot hide the captures.
+    /// # Errors
+    /// The listing failed.
+    pub async fn load_stats(&self) -> Result<RecordStats, EngineError> {
+        let mut sum = RecordStats::default();
+        for name in self.sink.list("sealed").await?.iter().filter(|n| n.starts_with("stats-")) {
+            let plain = self.sink.get(name).await.and_then(|sealed| self.cipher.open(&sealed));
+            let stats = plain.ok().and_then(|j| serde_json::from_slice::<RecordStats>(&j).ok());
+            let stats = stats.unwrap_or_default();
+            sum.dropped_ambiguous += stats.dropped_ambiguous;
+            for (protocol, n) in stats.ambiguous_by_protocol {
+                *sum.ambiguous_by_protocol.entry(protocol).or_default() += n;
+            }
+        }
+        Ok(sum)
     }
 }

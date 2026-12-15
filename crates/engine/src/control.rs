@@ -1,5 +1,6 @@
 //! The NDJSON control server that shims talk to. See `docs/protocol.md`, "Control protocol".
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +16,8 @@ use tokio::sync::Semaphore;
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// One connection per app process, so this bounds memory without limiting real apps.
 const MAX_CONNECTIONS: usize = 256;
+/// Open ops tracked per connection. The recorder holds at most this many ops in flight too.
+const MAX_OPEN_OPS: usize = 10_000;
 
 /// What the control server asks of the engine in either mode.
 pub trait Control: Send + Sync + 'static {
@@ -22,6 +25,10 @@ pub trait Control: Send + Sync + 'static {
     /// `Ok` in record mode, `Ticks` in replay mode.
     fn start(&self, op: OpId, req: HttpRequest) -> EngineMsg;
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg;
+    /// The shim connection closed with `open` ops started and not ended. A shim keeps its
+    /// connection for the life of its process, so these requests ended with the process.
+    /// Replay ignores this: the missing `end` already is its verdict.
+    fn closed(&self, _open: Vec<OpId>) {}
 }
 
 /// Serves shims on `listener` until accepting fails for good. One task per connection.
@@ -90,7 +97,20 @@ async fn read_line<R: AsyncBufRead + Unpin>(
     }
 }
 
+/// Serves one shim. On any close (EOF, reset, or read error) the ops still open on this
+/// connection go to [`Control::closed`].
 async fn serve_connection(stream: TcpStream, control: &dyn Control) -> std::io::Result<()> {
+    let mut open = HashSet::new();
+    let served = serve_lines(stream, control, &mut open).await;
+    control.closed(open.into_iter().collect());
+    served
+}
+
+async fn serve_lines(
+    stream: TcpStream,
+    control: &dyn Control,
+    open: &mut HashSet<OpId>,
+) -> std::io::Result<()> {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     let mut buf = Vec::new();
@@ -99,7 +119,7 @@ async fn serve_connection(stream: TcpStream, control: &dyn Control) -> std::io::
             Line::Eof => return Ok(()),
             Line::TooLong => error_frame(0, "line is over 8 MiB"),
             Line::Full if buf.iter().all(u8::is_ascii_whitespace) => continue,
-            Line::Full => handle_line(&buf, control),
+            Line::Full => handle_line(&buf, control, open),
         };
         let mut out = serde_json::to_vec(&reply).unwrap_or_else(|_| b"{\"id\":0}".to_vec());
         out.push(b'\n');
@@ -108,15 +128,23 @@ async fn serve_connection(stream: TcpStream, control: &dyn Control) -> std::io::
 }
 
 /// The reply to one line.
-fn handle_line(line: &[u8], control: &dyn Control) -> EngineFrame {
+fn handle_line(line: &[u8], control: &dyn Control, open: &mut HashSet<OpId>) -> EngineFrame {
     let frame: ShimFrame = match serde_json::from_slice(line) {
         Ok(frame) => frame,
         Err(err) => return error_frame(frame_id(line), &err.to_string()),
     };
     let msg = match frame.msg {
         ShimMsg::Hello { .. } => EngineMsg::Hello { mode: control.mode() },
-        ShimMsg::Start { op, req } => control.start(op, req),
-        ShimMsg::End { op, outcome, ticks } => control.end(op, outcome, ticks),
+        ShimMsg::Start { op, req } => {
+            if open.len() < MAX_OPEN_OPS {
+                open.insert(op.clone());
+            }
+            control.start(op, req)
+        }
+        ShimMsg::End { op, outcome, ticks } => {
+            open.remove(&op);
+            control.end(op, outcome, ticks)
+        }
     };
     EngineFrame { id: frame.id, msg }
 }

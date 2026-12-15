@@ -56,6 +56,25 @@ impl Outcome {
     pub fn is_failure(&self) -> bool {
         self.status >= 500 || self.error.is_some()
     }
+
+    /// The outcome of a request that was open when the app process ended.
+    #[must_use]
+    pub fn process_crashed() -> Self {
+        let message = "the app process ended with the request open".to_owned();
+        let error = ErrorIdentity { kind: "process_crashed".to_owned(), message, frame: None };
+        Self { status: 500, error: Some(error) }
+    }
+}
+
+/// Why a capture exists. Captures from before this field read as `Failed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureStatus {
+    /// The shim sent an `end` with a failed outcome.
+    #[default]
+    Failed,
+    /// The app process ended (crash, kill, or exit) before the request ended.
+    ProcessCrashed,
 }
 
 /// Values the app read from the clock, the random source, and the environment, in read order.
@@ -121,6 +140,8 @@ pub struct Capture {
     pub id: CaptureId,
     pub recorded_at_ms: u64,
     pub op_id: OpId,
+    #[serde(default)]
+    pub status: CaptureStatus,
     pub request: HttpRequest,
     pub outcome: Outcome,
     pub effects: Vec<Effect>,

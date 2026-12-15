@@ -201,14 +201,14 @@ impl Recorder {
         if queue.len() >= MAX_PENDING {
             return Err(ProxyError::Unsupported("too many pipelined calls"));
         }
-        // Support calls belong to no operation, so they must not make concurrent ops ambiguous.
-        let call = call.map(|call| {
-            let attribution =
-                if support { Attribution::Dropped } else { self.hub.attribute(self.protocol, tag) };
-            (call, attribution)
-        });
+        let call = call.map(|call| (call, self.attribute(tag, support)));
         queue.push_back(Pending { call, support });
         Ok(())
+    }
+
+    /// Where a call that starts now goes. Support calls never make concurrent ops ambiguous.
+    pub(crate) fn attribute(&self, tag: Option<&OpId>, support: bool) -> Attribution {
+        if support { Attribution::Dropped } else { self.hub.attribute(self.protocol, tag) }
     }
 
     /// The reply to the oldest pending call is complete.

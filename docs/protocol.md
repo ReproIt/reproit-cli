@@ -30,6 +30,7 @@ app --REDIS_URL---------->  Redis proxy     /
 | `<[env] database>` (default `DATABASE_URL`) | the upstream URL with host and port of the Postgres proxy. `sslmode=require`, `verify-ca`, or `verify-full` becomes `sslmode=disable` |
 | `<[env] redis>` (default `REDIS_URL`) | the upstream URL with host and port of the Redis proxy. `rediss://` becomes `redis://` |
 | `<[env] mysql>` (default `MYSQL_URL`) | the upstream URL with host and port of the MySQL proxy. `ssl-mode=REQUIRED`, `VERIFY_CA`, or `VERIFY_IDENTITY` becomes `ssl-mode=DISABLED`, `sslmode=require` becomes `sslmode=disable`, and `ssl=true` becomes `ssl=false` |
+| `<[env] mongodb>` (default `MONGODB_URL`) | the upstream URL with host and port of the MongoDB proxy, without `tls*` and `ssl` options, with `directConnection=true`. Replay also removes the user and the `auth*` options |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` | `.reproit/ca-bundle.pem`, when HTTPS interception is on |
 | `PORT` (`[app] port_env`) | replay only: the free port the app must listen on |
 
@@ -60,6 +61,15 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
   ticks and fails the request with status 500 if they do not come (fail closed).
 - `end` is fire-and-forget. Record mode sends the ticks the operation read. Replay mode sends
   `"ticks":{}`.
+- A closed connection (EOF, reset, or read error) means that the app process ended. In record
+  mode, each op that got `start` and no `end` on that connection becomes a capture with
+  `"status":"process_crashed"` and the outcome `{"status":500,"error":{"kind":
+  "process_crashed","message":"the app process ended with the request open","frame":null}}`.
+  It holds the calls that the proxies recorded for the op before the close, and `boot` and
+  `support`. It has no ticks, because the shim sends them only with `end`. A call whose reply
+  did not come back before the close is not in it. Ambiguous and too large ops are dropped and
+  counted as usual. `crashed` in the record stats counts the open ops. Replay ignores a close.
+  Captures without `status` read as `"failed"`.
 
 ## What a shim does
 
@@ -83,7 +93,10 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
    offer `tagSql(sql)` (name per language) that returns `/*reproit:<op>*/ <sql>` inside an
    operation and `sql` unchanged outside.
 
-Shims never patch database or cache drivers. A shim never changes app behavior in record
+Shims never patch database or cache drivers on their own. The opt-in SQL auto-taggers (Node
+`instrumentPg`, Python `PgConnection`, `PgAsyncConnection`, `AsyncpgConnection`) call `tagSql`
+for every query of one driver. Node skips named statements and `pg.Query` objects. Python skips
+t-strings, `copy()`, and `stream()`. A shim never changes app behavior in record
 mode: any shim or socket error makes it run the handler as if Repro It were absent.
 
 ## Wire proxies
@@ -110,6 +123,20 @@ mode: any shim or socket error makes it run the handler as if Repro It were abse
   `[proxy] upstream_ca`, a PEM file relative to the project root, when it is set. The host name
   in the URL must match the certificate. The proxy checks the certificate also for
   `sslmode=require`, which libpq does not check. Replay never opens TLS or TCP upstream.
+- MongoDB `OP_MSG`: one call is one command and its reply, paired by `requestID` and
+  `responseTo`. The op tag is the command's `comment` field: `reproit:<op>`, or a value that
+  starts with `/*reproit:<op>*/`, so `tagSql("")` works as the comment. The proxy removes that
+  `comment` before it forwards. The call key leaves out `lsid`, `$clusterTime`, `txnNumber`,
+  `$readPreference`, `recoveryToken`, `readConcern.afterClusterTime`, and the tag, and it sets
+  every `ObjectId` to zeros, because drivers make new `_id` values in each run. Calls that
+  differ only in `ObjectId` values then share a key, and replay serves them in recorded order.
+  `hello` replies lose `hosts`, `passives`, `arbiters`, `primary`, `me`, `compression`, and
+  `topologyVersion`, so the driver stays on the proxy, never compresses, and polls instead of
+  streaming. A `tls=true` or `ssl=true` URL makes the proxy open TLS upstream, as above.
+  Replay answers `hello` with the recorded reply (or a standalone primary), setup commands
+  with `{ok: 1}`, and logins with an error. `OP_COMPRESSED`, exhaust streams, and other legacy
+  opcodes make a connection fail open. An `OP_MSG` checksum is not verified, and a message
+  that the proxy changes is sent without one.
 
 ### Attribution in record mode
 
@@ -121,11 +148,31 @@ A call goes to an operation as follows:
    it is dropped and counted as `unattributed`.
 4. No tag and two or more operations in flight: every operation in flight is marked
    ambiguous. Ambiguous operations write no capture and are counted as `dropped_ambiguous`.
+   The untagged call is counted in `ambiguous_by_protocol` under the protocol of its proxy.
+
+When `dropped_ambiguous` is more than 0, `reproit proxy` prints this warning to stderr. It
+prints it when a protocol first has untagged concurrent calls, and again after the exit stats:
+
+```text
+WARNING: 3 failed requests were dropped: untagged concurrent redis traffic made them
+ambiguous. Tag calls with the op ID (see "Attribution" in the README).
+```
+
+The record process also writes its stats to the sink as `stats-<host name>.json.sealed`. It
+is sealed with the capture key. It is the JSON of the record stats (`captures`,
+`dropped_ambiguous`, `ambiguous_by_protocol`, and the other counters). The process writes it at
+start (with zero counts), at most once every 5 seconds while an ambiguity count changes, and at
+exit. The name does not end in `.cap`, so no capture list shows it. Each host has one object,
+so a restart on the same host replaces the old object and clears its warning. To clear the
+warning of a host that no longer runs, delete its `stats-<host name>.json.sealed` object.
+`reproit list` reads all stats objects, adds the counts, and shows the same warning.
 
 A proxy that cannot parse a frame stops recording that connection and relays its bytes
 unchanged (fail open). Postgres prepare-only round trips and Redis connection setup
-(`HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`) also go to the `support` list, as
-do MySQL prepares and the MySQL greeting (a call with empty SQL).
+(`HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`) also go to the `support` list, and
+so do MySQL prepares, the MySQL greeting (a call with empty SQL), and MongoDB `hello`,
+`isMaster`, `ping`, `buildInfo`, `endSessions`, and similar commands. MongoDB logins
+(`saslStart`, `saslContinue`) are not recorded.
 
 ## Replay and matching
 
@@ -134,7 +181,8 @@ do MySQL prepares and the MySQL greeting (a call with empty SQL).
 2. A call with key `k` takes, in order: an `--answer k` file, else the first unused effect with
    key `k`, else a `support` effect with key `k` (reusable). Otherwise replay has diverged.
 3. On divergence the proxy sends a protocol error to the app (Postgres `ErrorResponse` with
-   SQLSTATE `XX000`, Redis `-ERR reproit replay diverged`, MySQL ERR 1105, HTTP status 599), and the result is
+   SQLSTATE `XX000`, Redis `-ERR reproit replay diverged`, MySQL ERR 1105, MongoDB
+   `{ok: 0, errmsg: "reproit replay diverged", code: 1}`, HTTP status 599), and the result is
    `diverged` with this JSON:
 
 ```json
@@ -150,8 +198,8 @@ do MySQL prepares and the MySQL greeting (a call with empty SQL).
 
 | Result | Meaning | `reproit <id>` exit |
 |---|---|---|
-| `fixed` | status under 500 and no unhandled exception | 0 |
-| `still_fails` | status 500 or more, or an unhandled exception | 1 |
+| `fixed` | status under 500 and no unhandled exception. For a `process_crashed` capture: a 2xx status and no unhandled exception | 0 |
+| `still_fails` | status 500 or more, or an unhandled exception, or the app exited before it answered (error kind `app_exited`, the message gives the exit code or signal). For a `process_crashed` capture also: no answer within `[app] request_timeout_ms` (error kind `no_response`) | 1 |
 | `diverged` | a call had no recorded reply | 3 |
 | error | config, key, capture, or app start problem | 2 |
 
@@ -159,5 +207,19 @@ do MySQL prepares and the MySQL greeting (a call with empty SQL).
 when all are `fixed`. It prints `REGRESSION <id>` and exits 1 when one is `still_fails`. A
 divergence exits 3.
 
-`--json` makes `reproit <id>`, `bugs`, and `check` print one JSON object on stdout, with
-fields `result`, `id`, `status`, `error`, `upstream_sockets`, and `diverged` when present.
+`--json` makes `reproit <id>`, `list`, and `check` print one JSON object on stdout, with
+fields `result`, `id`, `capture_status` (`failed` or `process_crashed`), `status`, `error`,
+`upstream_sockets`, and `diverged` when present. Each `list` row also has `capture_status`.
+
+`reproit list` shows the sink captures, newest first. `--kept` shows only the kept checks, and
+`--all` shows both. `bugs` is a hidden alias. Its JSON is
+`{"bugs": [...], "unreadable": [...], "warnings": [...], "dropped_ambiguous": n,
+"ambiguous_by_protocol": {...}}`. Each row has `kept: true` when the capture is a kept check.
+
+After a capture is in the sink, `reproit proxy` sends a notice to each `[notify]` target. The
+notice holds the method, the path without the query, the status, the redacted error, and
+`reproit <id>`. It holds no body and no header. Posts run in the background with a 10 second
+timeout and at most 8 in flight. A failed post is counted in `notify_errors` in the exit stats,
+and only the first one is printed. Slack gets `{"text": ...}`. Linear gets an `issueCreate`
+GraphQL mutation with the key in `Authorization`. Jira gets `POST {url}/rest/api/2/issue`
+(REST v2, plain text description, issue type `Bug`) with basic auth `email:token`.

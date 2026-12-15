@@ -1,10 +1,13 @@
-//! The real binary in a temp project: `init`, `bugs`, `check`, errors, and the MCP server.
+//! The real binary in a temp project: `init`, `list`, `check`, errors, and the MCP server.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use reproit_cli::project::Project;
+use reproit_engine::RecordStats;
+use reproit_record::{Body, Capture, CaptureId, FORMAT, Protocol, Ticks};
 use serde_json::{Value, json};
 
 fn reproit(dir: &Path, args: &[&str]) -> Output {
@@ -25,7 +28,7 @@ fn mode(path: &Path) -> u32 {
 }
 
 #[test]
-fn init_then_empty_bugs_and_check() {
+fn init_then_empty_list_and_check() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let out = reproit(dir, &["init", "--", "node", "server.js"]);
@@ -56,12 +59,12 @@ fn init_then_empty_bugs_and_check() {
     // The commands find the project from a subfolder.
     let sub = dir.join("src");
     std::fs::create_dir(&sub).unwrap();
-    let out = reproit(&sub, &["bugs"]);
+    let out = reproit(&sub, &["list"]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(stdout(&out).trim(), "no captures");
-    let out = reproit(&sub, &["bugs", "--json"]);
+    let out = reproit(&sub, &["list", "--json"]);
     let json: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(json, json!({"bugs": [], "unreadable": []}));
+    assert_eq!(json, empty_list());
 
     let out = reproit(&sub, &["check"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -76,7 +79,7 @@ fn errors_exit_two() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     // No project at all.
-    let out = reproit(dir, &["bugs"]);
+    let out = reproit(dir, &["list"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("reproit init"));
     // A project with no key names both key sources.
@@ -115,7 +118,7 @@ fn mcp_initialize_list_and_call() {
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
         json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-               "params": {"name": "bugs", "arguments": {}}}),
+               "params": {"name": "list", "arguments": {"kept": true}}}),
         json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
                "params": {"name": "check", "arguments": {}}}),
         json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
@@ -144,12 +147,12 @@ fn mcp_initialize_list_and_call() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["bugs", "replay", "keep", "check"]);
+    assert_eq!(names, ["list", "replay", "keep", "check"]);
     let text = |reply: &Value| -> Value {
         serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
     };
     assert_eq!(replies[2]["id"], 3);
-    assert_eq!(text(&replies[2]), json!({"bugs": [], "unreadable": []}));
+    assert_eq!(text(&replies[2]), empty_list());
     assert_eq!(replies[2]["result"]["isError"], false);
     assert_eq!(text(&replies[3])["result"], "pass");
     assert_eq!(replies[4]["result"]["isError"], true);
@@ -157,4 +160,57 @@ fn mcp_initialize_list_and_call() {
     assert_eq!(replies[5]["result"], json!({}));
     assert_eq!(replies[6]["error"]["code"], -32601);
     assert_eq!(replies[7]["error"]["code"], -32700);
+}
+
+fn empty_list() -> Value {
+    json!({"bugs": [], "unreadable": [], "warnings": [], "dropped_ambiguous": 0,
+           "ambiguous_by_protocol": {}})
+}
+
+fn capture(second: u64) -> Capture {
+    let ms = 1_797_166_490_000 + second * 1000;
+    let request = json!({"headers": [], "body": Body::default(), "method": "GET", "target": "/x"});
+    serde_json::from_value(
+        json!({"format": FORMAT, "id": CaptureId::new(ms, 1), "recorded_at_ms": ms,
+        "op_id": "op", "request": request, "outcome": {"status": 500, "error": null}, "effects": [],
+        "boot": [], "support": [], "ticks": Ticks::default()}),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn list_scopes_alias_and_ambiguity_warning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(reproit(dir, &["init"]).status.success());
+    let project = Project::at(dir.to_path_buf()).unwrap();
+    let [old, new, check] = [2, 3, 1].map(capture);
+    project.store.save(&old).await.unwrap();
+    project.store.save(&new).await.unwrap();
+    project.write_check(&new).unwrap();
+    project.write_check(&check).unwrap();
+    for (host, protocol, n) in [("h1", Protocol::Redis, 2), ("h2", Protocol::Postgres, 1)] {
+        let mut stats = RecordStats { dropped_ambiguous: n, ..RecordStats::default() };
+        stats.ambiguous_by_protocol.insert(protocol, n + 1);
+        project.store.save_stats(host, &stats).await.unwrap();
+    }
+    let rows = |args: &[&str]| -> Vec<(String, bool)> {
+        let json: Value = serde_json::from_slice(&reproit(dir, args).stdout).unwrap();
+        let row = |r: &Value| (r["id"].as_str().unwrap().to_owned(), r["kept"].as_bool().unwrap());
+        json["bugs"].as_array().unwrap().iter().map(row).collect()
+    };
+    let [o, n, c] = [&old, &new, &check].map(|c| c.id.to_string());
+    assert_eq!(rows(&["list", "--json"]), [(n.clone(), true), (o.clone(), false)]);
+    assert_eq!(rows(&["list", "--kept", "--json"]), [(n.clone(), true), (c.clone(), true)]);
+    assert_eq!(rows(&["bugs", "--all", "--json"]), [(n, true), (o, false), (c, true)]);
+    let warning = "WARNING: 3 failed requests were dropped: untagged concurrent postgres and redis \
+        traffic made them ambiguous. Tag calls with the op ID (see \"Attribution\" in the README).";
+    let json: Value = serde_json::from_slice(&reproit(dir, &["list", "--json"]).stdout).unwrap();
+    assert_eq!(json["warnings"], json!([warning]));
+    assert_eq!(json["ambiguous_by_protocol"], json!({"postgres": 2, "redis": 3}));
+    assert_eq!(json["dropped_ambiguous"], 3);
+    assert_eq!(stdout(&reproit(dir, &["list"])).lines().next(), Some(warning));
+    assert_eq!(reproit(dir, &["list", "--kept", "--all"]).status.code(), Some(2));
+    let help = stdout(&reproit(dir, &["--help"]));
+    assert!(help.contains("list") && !help.contains("bugs"), "{help}");
 }

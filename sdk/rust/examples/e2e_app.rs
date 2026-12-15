@@ -39,6 +39,18 @@ async fn order(State(app): State<Arc<App>>, Path(id): Path<i32>) -> Json<Value> 
     }))
 }
 
+/// The buggy build hangs after its query, so the test can kill the process with the request
+/// open. It writes `crash.pid` in its working directory to say that the query is done.
+async fn crash(State(app): State<Arc<App>>, Path(id): Path<i32>) -> Json<Value> {
+    let sql = reproit::tag_sql("SELECT item FROM orders WHERE id = $1");
+    let item: String = app.pg.query_one(&sql, &[&id]).await.unwrap().get(0);
+    if !FIXED {
+        std::fs::write("crash.pid", std::process::id().to_string()).unwrap();
+        std::future::pending::<()>().await;
+    }
+    Json(json!({ "id": id, "item": item }))
+}
+
 #[tokio::main]
 async fn main() {
     let var = |name: &str| std::env::var(name).unwrap();
@@ -55,6 +67,7 @@ async fn main() {
     };
     let router = Router::new()
         .route("/orders/{id}", get(order))
+        .route("/crash/{id}", get(crash))
         .with_state(Arc::new(app))
         .layer(ReproitLayer::from_env());
     let listener =

@@ -5,14 +5,29 @@ With `REPROIT_CONTROL` unset everything here is a passthrough."""
 from __future__ import annotations
 
 import contextlib
+import importlib
 import os
 import threading
+from typing import TYPE_CHECKING, Any
 
 from ._asgi import ReproItMiddleware
 from ._client import Client
 from ._op import current, env, tag_sql
 
-__all__ = ["ReproItMiddleware", "current", "env", "get_client", "install", "tag_sql"]
+if TYPE_CHECKING:
+    from ._asyncpg import AsyncpgConnection  # noqa: F401
+    from ._psycopg import PgAsyncConnection, PgAsyncCursor, PgConnection, PgCursor  # noqa: F401
+
+_PSYCOPG = ("PgAsyncConnection", "PgAsyncCursor", "PgConnection", "PgCursor")
+_LAZY = {**dict.fromkeys(_PSYCOPG, "_psycopg"), "AsyncpgConnection": "_asyncpg"}
+__all__ = ["ReproItMiddleware", "current", "env", "get_client", "install", "tag_sql", *_LAZY]
+
+
+def __getattr__(name: str) -> Any:
+    if name not in _LAZY:
+        raise AttributeError(name)
+    return getattr(importlib.import_module(f".{_LAZY[name]}", __package__), name)
+
 
 _lock = threading.Lock()
 _client: Client | None = None
