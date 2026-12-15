@@ -111,7 +111,7 @@ export function env(name: string): string | undefined {
 /** Tags SQL with the operation ID so the Postgres proxy can attribute the call. */
 export function tagSql(sql: string): string {
   const c = als.getStore();
-  return c ? `/*reproit:${c.op}*/ ${sql}` : sql;
+  return c && !sql.startsWith('/*reproit:') ? `/*reproit:${c.op}*/ ${sql}` : sql;
 }
 
 export function patchGlobals(): void {

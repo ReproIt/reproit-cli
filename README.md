@@ -56,6 +56,12 @@ Each shim also has a SQL tagger (`tagSql`, `tag_sql`, `TagSql`) that adds
 `/*reproit:<op>*/`, so that pooled connections are attributed exactly. The .NET package
 `Reproit.EfCore` adds the tag to every EF Core command.
 
+Opt-in auto-taggers add the tag to every query, so you need no `tagSql` calls. Without them,
+two operations that query at the same time are ambiguous and their captures are dropped.
+Node: `instrumentPg(pg)` once, before the first query. It covers `pg` pools and clients. Drizzle
+and Prisma's `@prisma/adapter-pg` call through them too. Python: `PgConnection`, `PgAsyncConnection`
+(psycopg 3, use `.connect(url)`), and `AsyncpgConnection` (pass `connection_class=`).
+
 ## Layout
 
 | Path | Contents |

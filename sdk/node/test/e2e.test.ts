@@ -6,6 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import pg from 'pg';
 import { createClient } from 'redis';
 
@@ -47,13 +48,16 @@ function makeProject(dir: string): void {
   fs.symlinkSync(root, path.join(mods, '@reproit/node'));
 }
 
+function buildPackage(): void {
+  const build = spawnSync('npx', ['tsc', '-p', 'tsconfig.build.json'], { cwd: root, encoding: 'utf8' });
+  assert.equal(build.status, 0, build.stdout + build.stderr);
+}
+
 test('golden flow: record, replay offline, fix, keep, check', async (t) => {
   const missing = ['postgres', 'redis-server'].filter((c) => spawnSync('which', [c]).status);
   if (missing.length) return t.skip(`${missing.join(', ')} not installed`);
   assert.ok(fs.existsSync(bin), `reproit binary missing at ${bin}: cargo build -p reproit-cli`);
-  const tsc = ['tsc', '-p', 'tsconfig.build.json'];
-  const build = spawnSync('npx', tsc, { cwd: root, encoding: 'utf8' });
-  assert.equal(build.status, 0, build.stdout + build.stderr);
+  buildPackage();
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reproit-node-'));
   const project = path.join(tmp, 'project');
@@ -126,5 +130,72 @@ test('golden flow: record, replay offline, fix, keep, check', async (t) => {
     mock.close();
     spawnSync(services, ['stop', path.join(tmp, 'svc')]);
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+type Capture = { effects: { call: { postgres?: { steps: { sql: string; execute: boolean }[] } } }[] };
+// A sealed capture is `RPIT1`, a 24-byte nonce, then XChaCha20-Poly1305 data. The dev key is hex.
+function openCapture(project: string, id: string): Capture {
+  const dir = path.join(project, '.reproit');
+  const key = Buffer.from(fs.readFileSync(path.join(dir, 'local.key'), 'utf8').trim(), 'hex');
+  const sealed = fs.readFileSync(path.join(dir, 'captures', `${id}.cap`));
+  const plain = xchacha20poly1305(key, sealed.subarray(5, 29)).decrypt(sealed.subarray(29));
+  return JSON.parse(Buffer.from(plain).toString('utf8'));
+}
+
+test('concurrent requests: the pg tagger keeps every capture, without it they drop', {
+  timeout: 240_000,
+}, async (t) => {
+  if (['initdb', 'redis-server'].some((c) => spawnSync('which', [c]).status)) return t.skip('no db');
+  buildPackage();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reproit-pg-'));
+  const project = path.join(tmp, 'project');
+  makeProject(project);
+  fs.copyFileSync(path.join(root, 'examples/overlap.mjs'), path.join(project, 'app.mjs'));
+  const run = (args: string[]) => spawnSync(bin, args, { cwd: project, encoding: 'utf8' });
+  // Starts the proxy and the app, sends two requests at once, and returns the ambiguous drops.
+  const record = async (extra: NodeJS.ProcessEnv): Promise<number> => {
+    const port = await freePort();
+    const env = { ...process.env, ...url, ...extra, PORT: String(port) };
+    const proxy = spawn(bin, ['proxy', '--', 'node', 'app.mjs'], { cwd: project, env });
+    let log = '';
+    proxy.stderr.on('data', (d) => (log += d));
+    try {
+      await waitPort(port, proxy);
+      const ask = async (i: number) => (await fetch(`http://127.0.0.1:${port}/o/${i}`)).status;
+      assert.deepEqual(await Promise.all([ask(1), ask(2)]), [500, 500]);
+      proxy.kill('SIGTERM');
+      await new Promise((r) => proxy.once('exit', r));
+    } finally {
+      if (proxy.exitCode === null) proxy.kill('SIGKILL');
+    }
+    const stats = log.split('\n').findLast((l) => l.startsWith('{"proxies"'));
+    return JSON.parse(stats ?? assert.fail(log)).record.dropped_ambiguous;
+  };
+  let url: Record<string, string> = {};
+  try {
+    const up = spawnSync(services, ['start', path.join(tmp, 'svc')], { encoding: 'utf8' });
+    assert.equal(up.status, 0, up.stderr);
+    url = Object.fromEntries(up.stdout.trim().split('\n').map((l) => l.split(/=(.*)/s)));
+    assert.equal(run(['init', '--', 'node', 'app.mjs']).status, 0);
+    const cfg = path.join(project, '.reproit/config.toml');
+    const addr = /^(control|http|postgres|redis) = "127\.0\.0\.1:\d+"$/gm;
+    fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace(addr, '$1 = "127.0.0.1:0"'));
+
+    assert.equal(await record({ NO_TAG: '1' }), 2, 'without the tagger both requests drop');
+    fs.rmSync(path.join(project, '.reproit/captures'), { recursive: true, force: true });
+    assert.equal(await record({}), 0, 'with the tagger nothing drops');
+    const bugs: { id: string; target: string }[] = JSON.parse(run(['bugs', '--json']).stdout).bugs;
+    assert.deepEqual(bugs.map((b) => b.target).sort(), ['/o/1', '/o/2']);
+    for (const { id, target } of bugs) {
+      const n = target.slice(-1);
+      const sql = openCapture(project, id).effects.flatMap((e) => e.call.postgres?.steps ?? []);
+      const mine = sql.filter((s) => s.execute && s.sql.includes(`mark${n}`));
+      assert.equal(mine.length, 2, `pg and Drizzle query of request ${n}`);
+      assert.ok(!sql.some((s) => s.sql.includes(`mark${3 - Number(n)}`)), 'no foreign query');
+    }
+  } finally {
+    spawnSync(services, ['stop', path.join(tmp, 'svc')]);
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 });
