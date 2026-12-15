@@ -1,5 +1,5 @@
 import type { FastifyPluginCallback } from 'fastify';
-import { begin, caught, collectBody, finish, install } from './core.ts';
+import { begin, caught, collectBody, finish, install, nodeStart } from './core.ts';
 import { als, type OpCtx } from './context.ts';
 
 const ops = new WeakMap<object, OpCtx>();
@@ -11,7 +11,7 @@ export const fastifyPlugin: FastifyPluginCallback = (app, _opts, done) => {
     const raw = request.raw;
     const go = async (): Promise<void> => {
       const body = payload === raw ? await collectBody(raw) : null;
-      const b = body ? await begin(raw, body) : null;
+      const b = body ? await begin(nodeStart(raw, body)) : null;
       if (b?.kind === 'fail') return next(new Error('reproit: replay ticks unavailable'));
       if (b?.kind !== 'run') return next(null, payload);
       ops.set(raw, b.ctx);

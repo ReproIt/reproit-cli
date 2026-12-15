@@ -7,12 +7,15 @@ import { hookOutbound, newCtx, patchGlobals, type OpCtx, type Ticks } from './co
 
 const RECORD_WAIT_MS = 2_000;
 const REPLAY_WAIT_MS = 60_000;
-const MAX_BODY_BYTES = 4 * 1024 * 1024;
+export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const OP_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const SHIM_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-export type Begin = { kind: 'pass' } | { kind: 'fail' } | { kind: 'run'; ctx: OpCtx };
-const PASS: Begin = { kind: 'pass' };
+export type Begin =
+  | { kind: 'pass' }
+  | { kind: 'fail' }
+  | { kind: 'run'; ctx: OpCtx; payload?: string };
+export const PASS: Begin = { kind: 'pass' };
 const FAIL: Begin = { kind: 'fail' };
 
 /** Errors that reached the framework's error handler, keyed by the request object. */
@@ -92,31 +95,65 @@ function cleanTicks(raw: unknown): Ticks | undefined {
   };
 }
 
-/** Starts an operation: asks the engine and decides to run, pass through, or fail the request. */
-export async function begin(req: IncomingMessage, body: Buffer | null): Promise<Begin> {
+/** The parts of a request that `start` sends. A null body was over the limit or lost. */
+export interface StartReq {
+  method: string;
+  target: string;
+  headers: [string, string][];
+  body: Buffer | null;
+}
+/** The IDs of one operation. A null result means that replay has no usable op ID. */
+export type Ids = (mode: Mode) => { op: string; trace: string; parent: string | undefined } | null;
+
+export const newId = (bytes: number): string => randomBytes(bytes).toString('hex');
+export const validId = (v: unknown): string | undefined =>
+  typeof v === 'string' && OP_PATTERN.test(v) ? v : undefined;
+
+export function nodeStart(req: IncomingMessage, body: Buffer | null): StartReq {
+  const headers: [string, string][] = [];
+  for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) {
+    headers.push([(req.rawHeaders[i] ?? '').toLowerCase(), req.rawHeaders[i + 1] ?? '']);
+  }
+  return { method: req.method ?? 'GET', target: req.url ?? '/', headers, body };
+}
+
+/** Op, trace, and parent of an inbound request, from its `x-reproit-*` headers. */
+function inboundIds(headers: [string, string][]): Ids {
+  const get = (name: string): string | undefined =>
+    validId(headers.find((h) => h[0] === name)?.[1]);
+  return (mode) => {
+    const op = mode === 'replay' ? get('x-reproit-op') : newId(8);
+    const trace = get('x-reproit-trace') ?? newId(16);
+    return op === undefined ? null : { op, trace, parent: get('x-reproit-parent') };
+  };
+}
+
+/**
+ * Starts an operation: asks the engine and decides to run, pass through, or fail the request.
+ * A job replay also gets the recorded payload JSON text.
+ */
+export async function begin(req: StartReq, ids = inboundIds(req.headers)): Promise<Begin> {
   const ctl = control;
-  if (!ctl || body === null) return PASS;
+  const body = req.body;
+  if (!ctl || body === null || body.length > MAX_BODY_BYTES) return PASS;
   const replayEnv = process.env['REPROIT_MODE'] === 'replay';
   const deadline = performance.now() + (replayEnv ? REPLAY_WAIT_MS : RECORD_WAIT_MS);
   const up = await ctl.ready(deadline - performance.now());
   const mode: Mode | undefined = up ? ctl.mode : undefined;
   if (!mode) return replayEnv ? FAIL : PASS;
-  const header = req.headers['x-reproit-op'];
-  const op = mode === 'replay' ? [header].flat()[0] : randomBytes(8).toString('hex');
-  if (op === undefined || !OP_PATTERN.test(op)) return mode === 'replay' ? FAIL : PASS;
-  const headers: [string, string][] = [];
-  for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) {
-    headers.push([(req.rawHeaders[i] ?? '').toLowerCase(), req.rawHeaders[i + 1] ?? '']);
-  }
-  const start: Frame = {
-    t: 'start',
-    op,
-    req: { method: req.method ?? 'GET', target: req.url ?? '/', headers, body: bodyJson(body) },
-  };
+  const id = ids(mode);
+  if (!id) return mode === 'replay' ? FAIL : PASS;
+  const { op, trace, parent } = id;
+  const { method, target, headers } = req;
+  const start: Frame = { t: 'start', op, trace, parent,
+    req: { method, target, headers, body: bodyJson(body) } };
   const reply = await ctl.call(start, Math.max(1, deadline - performance.now()));
-  if (mode === 'record') return reply?.t === 'ok' ? { kind: 'run', ctx: newCtx(op) } : PASS;
+  if (mode === 'record') return reply?.t === 'ok' ? { kind: 'run', ctx: newCtx(op, trace) } : PASS;
   const ticks = reply?.t === 'ticks' ? cleanTicks(reply.ticks) : undefined;
-  return ticks ? { kind: 'run', ctx: newCtx(op, ticks) } : FAIL;
+  if (!ticks || !reply) return FAIL;
+  const text = (reply.payload as { text?: unknown } | null | undefined)?.text;
+  const ctx = newCtx(op, trace, ticks);
+  return typeof text === 'string' ? { kind: 'run', ctx, payload: text } : { kind: 'run', ctx };
 }
 
 /** Sends `end` for an operation. Never throws and never waits. */
@@ -124,7 +161,9 @@ export function finish(ctx: OpCtx, status: number, err: unknown): void {
   try {
     const failed = status >= 500 && err !== undefined;
     const code = status >= 100 && status <= 599 ? status : 500;
-    const outcome = { status: code, error: failed ? errorIdentity(err) : null };
+    const error = failed ? errorIdentity(err) : null;
+    const outcome: Record<string, unknown> = { status: code, error };
+    if (ctx.reason !== undefined) outcome['capture_reason'] = ctx.reason;
     const ticks = ctx.src ? {} : ctx.rec;
     void control?.call({ t: 'end', op: ctx.op, outcome, ticks }, RECORD_WAIT_MS);
   } catch {

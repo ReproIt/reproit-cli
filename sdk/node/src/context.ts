@@ -5,7 +5,10 @@ import dc from 'node:diagnostics_channel';
 import { syncBuiltinESMExports } from 'node:module';
 
 const MAX_TICKS = 100_000;
+const MAX_REASON_CHARS = 1_000;
 const HEADER = 'x-reproit-op';
+// A host, or a bracketed IPv6 address, with an optional port.
+const HOST_ENTRY = /^(\[[0-9a-f:.]+\]|[^:[\]]+)(?::(\d{1,5}))?$/;
 
 export interface Ticks {
   clock?: number[];
@@ -17,6 +20,8 @@ export interface Ticks {
 /** Per-operation state: what to serve (replay) or what was read (record). */
 export interface OpCtx {
   op: string;
+  trace: string;
+  reason: string | undefined;
   src: Ticks | undefined;
   rec: Required<Ticks>;
   count: number;
@@ -33,9 +38,11 @@ const RealDate = Date;
 const realRandom = Math.random;
 const realUUID = nodeCrypto.randomUUID;
 
-export function newCtx(op: string, src?: Ticks): OpCtx {
+export function newCtx(op: string, trace: string, src?: Ticks): OpCtx {
   return {
     op,
+    trace,
+    reason: undefined,
     src,
     rec: { clock: [], rand: [], uuid: [], env: Object.create(null) as Required<Ticks>['env'] },
     count: 0, cursor: { clock: 0, rand: 0, uuid: 0 }, lastClock: undefined, rng: seeded(op),
@@ -114,6 +121,45 @@ export function tagSql(sql: string): string {
   return c && !sql.startsWith('/*reproit:') ? `/*reproit:${c.op}*/ ${sql}` : sql;
 }
 
+/**
+ * Marks the current operation as failed, so it is captured also with a 2xx status. The first
+ * reason wins. Outside an operation it does nothing.
+ */
+export function captureNow(reason: string): void {
+  const c = als.getStore();
+  if (!c || c.reason !== undefined) return;
+  const head = String(reason).slice(0, 2 * MAX_REASON_CHARS);
+  c.reason = Array.from(head).slice(0, MAX_REASON_CHARS).join('');
+}
+
+interface HostEntry { host: string; port: string | undefined }
+let internal: HostEntry[] = [];
+
+function parseHosts(raw: string): HostEntry[] {
+  return raw.split(',').flatMap((e) => {
+    const m = HOST_ENTRY.exec(e.trim().toLowerCase());
+    return m?.[1] ? [{ host: m[1], port: m[2] === undefined ? undefined : String(+m[2]) }] : [];
+  });
+}
+
+/**
+ * The headers for a call to `url`: the op ID always, and the trace headers only when the host is
+ * in REPROIT_INTERNAL_HOSTS. Through a plain HTTP proxy the path holds the full target URL.
+ */
+function outHeaders(c: OpCtx, origin: string, path: string): [string, string][] {
+  const out: [string, string][] = [[HEADER, c.op]];
+  if (!internal.length) return out;
+  try {
+    const u = new URL(/^https?:\/\//i.test(path) ? path : `${origin}${path}`);
+    const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+    const host = u.hostname.toLowerCase();
+    if (!internal.some((e) => e.host === host && (e.port ?? port) === port)) return out;
+  } catch {
+    return out;
+  }
+  return [...out, ['x-reproit-trace', c.trace], ['x-reproit-parent', c.op]];
+}
+
 export function patchGlobals(): void {
   Math.random = randomNext;
   RealDate.now = clockNow;
@@ -130,14 +176,20 @@ export function patchGlobals(): void {
 
 /** Tags outbound HTTP before its headers are written, for fetch and for node:http. */
 export function hookOutbound(): void {
+  internal = parseHosts(process.env['REPROIT_INTERNAL_HOSTS'] ?? '');
+  type Undici = { origin: string; path: string; addHeader(k: string, v: string): void };
   dc.subscribe('undici:request:create', (msg) => {
-    const op = als.getStore()?.op;
-    const { request } = msg as { request: { addHeader(k: string, v: string): void } };
-    if (op) request.addHeader(HEADER, op);
+    const c = als.getStore();
+    const { request: r } = msg as { request: Undici };
+    if (c) for (const [k, v] of outHeaders(c, String(r.origin), r.path)) r.addHeader(k, v);
   });
   dc.subscribe('http.client.request.created', (msg) => {
-    const op = als.getStore()?.op;
+    const c = als.getStore();
     const req = (msg as { request: http.ClientRequest }).request;
-    if (op && !req.headersSent && !req.hasHeader(HEADER)) req.setHeader(HEADER, op);
+    if (!c || req.headersSent) return;
+    const origin = `${req.protocol}//${String(req.getHeader('host'))}`;
+    for (const [k, v] of outHeaders(c, origin, req.path)) {
+      if (!req.hasHeader(k)) req.setHeader(k, v);
+    }
   });
 }

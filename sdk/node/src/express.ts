@@ -1,13 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { als } from './context.ts';
-import { begin, caught, collectBody, finish, install } from './core.ts';
+import { begin, caught, collectBody, finish, install, nodeStart } from './core.ts';
 
 type Next = (err?: unknown) => void;
 
 async function run(req: IncomingMessage, res: ServerResponse, next: Next): Promise<void> {
   let b: Awaited<ReturnType<typeof begin>> = { kind: 'pass' };
   try {
-    b = await begin(req, await collectBody(req));
+    b = await begin(nodeStart(req, await collectBody(req)));
   } catch {
     // Fail open: run the handler as if Repro It were absent.
   }
