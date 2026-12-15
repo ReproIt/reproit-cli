@@ -147,6 +147,12 @@ it for silent errors, for example a charge that does not match the order total. 
 | Rust | `run_op(name, payload, \|p\| async move { ... }).await` (an `Err` fails the op) | `capture_now(reason)` |
 | .NET | `await Reproit.RunOp(name, payload, async p => ...)` | `Reproit.CaptureNow(reason)` |
 
+### Production-safe assertions
+
+`reproit.assert(balance >= 0, "negative balance")` calls `captureNow("negative balance")` when
+the condition is false, and `unreachable(reason)` always does. Neither throws, so production keeps
+serving. Python names it `assert_invariant`. .NET has `Reproit.Assert` and `Reproit.Unreachable`.
+
 ## Multi-service replay
 
 A request that goes through several services gets one trace ID. The edge service makes it, and

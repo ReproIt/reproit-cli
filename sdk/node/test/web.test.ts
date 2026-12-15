@@ -77,6 +77,20 @@ test('captureNow: a 2xx end carries the first reason, cut to 1,000 characters', 
   assert.equal(end.outcome.capture_reason, 'é'.repeat(1000));
 });
 
+test('assert and unreachable: a pass is a no-op, a failure sets capture_reason', async () => {
+  const n = fake.of('end').length;
+  shim.assert(false, 'outside an op does nothing');
+  shim.unreachable('outside an op does nothing');
+  for (const check of [() => shim.assert(1, 'holds'), () => shim.assert(0, 'negative balance'),
+    () => shim.unreachable('unknown state')]) {
+    await shim.withReproit(async () => { check(); return new Response('ok'); })(
+      new Request('http://app.local/check'));
+  }
+  const ends = await Promise.all([1, 2, 3].map((i) => fake.frame('end', n + i)));
+  assert.deepEqual(ends.map((e) => [e.outcome.status, e.outcome.capture_reason]),
+    [[200, undefined], [200, 'negative balance'], [200, 'unknown state']]);
+});
+
 test('runOp: record sends a JOB start, keeps the outer trace, and reports a throw', async () => {
   const n = fake.of('start').length;
   assert.equal(await shim.runOp('mail', { to: 'a' }, (p) => `sent ${p.to}`), 'sent a');

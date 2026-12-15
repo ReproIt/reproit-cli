@@ -159,6 +159,16 @@ export function captureNow(reason: string): void {
   c.reason = Array.from(head).slice(0, MAX_REASON_CHARS).join('');
 }
 
+/** A production-safe assertion: a falsy `condition` calls `captureNow(reason)`. It never throws. */
+export function assert(condition: unknown, reason: string): void {
+  if (!condition) captureNow(reason);
+}
+
+/** Marks a code path that must not run: it calls `captureNow(reason)`. It never throws. */
+export function unreachable(reason: string): void {
+  captureNow(reason);
+}
+
 interface HostEntry { host: string; port: string | undefined }
 let internal: HostEntry[] = [];
 

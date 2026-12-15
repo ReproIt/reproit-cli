@@ -90,6 +90,9 @@ fn app(addr: &str, mode: Mode) -> Router {
             }),
         )
         .route("/charge", get(|| async { reproit::capture_now(&"x".repeat(1200)) }))
+        .route("/holds", get(|| async { reproit::assert(true, "holds") }))
+        .route("/fails", get(|| async { reproit::assert(false, "negative balance") }))
+        .route("/never", get(|| async { reproit::unreachable("unknown state") }))
         .layer(ReproitLayer::new(addr, mode))
 }
 
@@ -269,6 +272,20 @@ async fn inbound_trace_headers_and_capture_now_reach_the_engine() {
         (&outcome["status"], &outcome["capture_reason"]),
         (&json!(200), &json!("x".repeat(1000)))
     );
+}
+
+#[tokio::test]
+async fn assert_and_unreachable_set_capture_reason_only_on_failure() {
+    reproit::assert(false, "outside an op does nothing");
+    reproit::unreachable("outside an op does nothing");
+    let (addr, frames) = fake(record_ok).await;
+    let router = app(&addr, Mode::Record);
+    for target in ["/holds", "/fails", "/never"] {
+        assert_eq!(call(&router, get_req(target, None)).await.0, StatusCode::OK);
+    }
+    let ends = frames_of(&frames, "end", 3).await;
+    let reasons: Vec<&Value> = ends.iter().map(|e| &e["outcome"]["capture_reason"]).collect();
+    assert_eq!(reasons, [&Value::Null, &json!("negative balance"), &json!("unknown state")]);
 }
 
 /// Runs one `child_*` test in a new process, so the env that `run_op` reads once is fresh.

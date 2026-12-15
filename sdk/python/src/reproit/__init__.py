@@ -13,7 +13,16 @@ from typing import TYPE_CHECKING, Any
 from ._asgi import ReproItMiddleware
 from ._client import Client
 from ._job import run_op, run_op_async
-from ._op import AuthReplayError, capture_now, current, env, tag_sql, verify_auth
+from ._op import (
+    AuthReplayError,
+    assert_invariant,
+    capture_now,
+    current,
+    env,
+    tag_sql,
+    unreachable,
+    verify_auth,
+)
 
 if TYPE_CHECKING:
     from ._asyncpg import AsyncpgConnection  # noqa: F401
@@ -23,6 +32,7 @@ _PSYCOPG = ("PgAsyncConnection", "PgAsyncCursor", "PgConnection", "PgCursor")
 _LAZY = {**dict.fromkeys(_PSYCOPG, "_psycopg"), "AsyncpgConnection": "_asyncpg"}
 __all__ = ["ReproItMiddleware", "capture_now", "current", "env", "get_client", "install"]
 __all__ += ["AuthReplayError", "run_op", "run_op_async", "tag_sql", "verify_auth", *_LAZY]
+__all__ += ["assert_invariant", "unreachable"]
 
 
 def __getattr__(name: str) -> Any:

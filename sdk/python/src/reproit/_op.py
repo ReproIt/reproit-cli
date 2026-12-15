@@ -123,6 +123,17 @@ def capture_now(reason: str) -> None:
         op.reason = str(reason)[:1000]  # The contract caps a reason at 1,000 chars.
 
 
+def assert_invariant(condition: object, reason: str) -> None:
+    """A production-safe assertion: a falsy condition calls capture_now(reason). It never raises."""
+    if not condition:
+        capture_now(reason)
+
+
+def unreachable(reason: str) -> None:
+    """Mark a code path that must not run: it calls capture_now(reason). It never raises."""
+    capture_now(reason)
+
+
 def current() -> Op | None:
     return context.get()
 

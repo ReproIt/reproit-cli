@@ -8,7 +8,7 @@ mod op;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub use job::{capture_now, run_op};
+pub use job::{assert, capture_now, run_op, unreachable};
 pub use layer::{OutboundLayer, OutboundService, ReproitLayer, ReproitService};
 pub use op::Mode;
 use op::Op;

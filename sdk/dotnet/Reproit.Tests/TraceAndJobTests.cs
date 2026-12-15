@@ -81,6 +81,23 @@ public sealed class TraceAndJobTests
     }
 
     [Fact]
+    public async Task Assert_and_Unreachable_set_capture_reason_only_on_failure()
+    {
+        Reproit.Assert(false, "outside an op does nothing");
+        Reproit.Unreachable("outside an op does nothing");
+        await using var h = await Harness.StartAsync(new FakeEngine(), a =>
+        {
+            a.MapGet("/holds", () => Reproit.Assert(true, "holds"));
+            a.MapGet("/fails", () => Reproit.Assert(false, "negative balance"));
+            a.MapGet("/never", () => Reproit.Unreachable("unknown state"));
+        });
+        foreach (var path in new[] { "/holds", "/fails", "/never" }) await h.SendAsync(path);
+        var outcomes = (await Ends(h.Engine, 3)).Select(e => e["outcome"]!.AsObject()).ToList();
+        Assert.Equal([200, 200, 200], outcomes.Select(o => (int)o["status"]!));
+        Assert.Equal([null, "negative balance", "unknown state"], outcomes.Select(o => (string?)o["capture_reason"]));
+    }
+
+    [Fact]
     public async Task Inbound_trace_headers_reach_start_and_only_internal_hosts_get_them()
     {
         var seen = new List<(string Host, string? Trace, string? Parent, string? Op)>();

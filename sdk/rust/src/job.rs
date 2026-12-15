@@ -65,3 +65,16 @@ pub fn capture_now(reason: &str) {
         op.state().reason.get_or_insert_with(|| reason.chars().take(1000).collect());
     });
 }
+
+/// A production-safe assertion: a false `condition` calls [`capture_now`] with `reason`. It
+/// never panics.
+pub fn assert(condition: bool, reason: &str) {
+    if !condition {
+        capture_now(reason);
+    }
+}
+
+/// Marks a code path that must not run: it calls [`capture_now`] with `reason`. It never panics.
+pub fn unreachable(reason: &str) {
+    capture_now(reason);
+}

@@ -45,6 +45,16 @@ public static class Reproit
     /// The first reason wins. Outside an operation it does nothing.</summary>
     public static void CaptureNow(string reason) => OpContext.Current?.MarkReason(reason);
 
+    /// <summary>A production-safe assertion: a false <paramref name="condition"/> calls
+    /// <see cref="CaptureNow"/> with <paramref name="reason"/>. It never throws.</summary>
+    public static void Assert(bool condition, string reason)
+    {
+        if (!condition) CaptureNow(reason);
+    }
+
+    /// <summary>Marks a code path that must not run: it calls <see cref="CaptureNow"/>. It never throws.</summary>
+    public static void Unreachable(string reason) => CaptureNow(reason);
+
     /// <summary>Runs <paramref name="fn"/> as a job operation (a queue message or a cron run) and returns its result.
     /// In replay of a job capture, the first call with the recorded name gets the recorded payload.</summary>
     public static Task RunOp<T>(string name, T payload, Func<T, Task> fn) =>

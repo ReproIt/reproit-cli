@@ -288,6 +288,30 @@ def test_capture_now_marks_a_2xx_request(ctl: FakeControl) -> None:
     assert outcome == {"status": 200, "error": None, "capture_reason": "x" * 1000}
 
 
+def test_assert_invariant_and_unreachable(ctl: FakeControl) -> None:
+    reproit.assert_invariant(False, "outside an op does nothing")
+    reproit.unreachable("outside an op does nothing")
+    checks = [
+        lambda: reproit.assert_invariant(1, "holds"),
+        lambda: reproit.assert_invariant(0, "negative balance"),
+        lambda: reproit.unreachable("unknown state"),
+    ]
+    for check in checks:
+
+        def handler(request: Request, check: Any = check) -> Response:
+            check()
+            return Response("ok")
+
+        assert call(make_app(handler)).status_code == 200
+    outcomes = [end["outcome"] for end in ctl.wait_for("end", 3)]
+    assert [o.get("capture_reason") for o in outcomes] == [
+        None,
+        "negative balance",
+        "unknown state",
+    ]
+    assert [o["status"] for o in outcomes] == [200, 200, 200]
+
+
 def test_trace_headers_in_and_out(ctl: FakeControl, monkeypatch: pytest.MonkeyPatch) -> None:
     srv = http.server.HTTPServer(("127.0.0.1", 0), _Echo)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

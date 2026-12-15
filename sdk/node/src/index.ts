@@ -1,5 +1,5 @@
 export { install } from './core.ts';
-export { AuthReplayError, captureNow, env, tagSql, verifyAuth } from './context.ts';
+export { AuthReplayError, assert, captureNow, env, tagSql, unreachable, verifyAuth } from './context.ts';
 export { runOp } from './job.ts';
 export { withReproit } from './web.ts';
 export { expressMiddleware, expressErrors } from './express.ts';
