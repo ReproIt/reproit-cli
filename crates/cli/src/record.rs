@@ -43,6 +43,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let bundle = (ca.is_some() && bundle.is_file()).then_some(bundle);
     let recorder = Recorder::new(project.store.clone(), project.redactor(), Limits::DEFAULT);
     recorder.set_cooldown(Duration::from_secs(config.record.cooldown_secs));
+    recorder.set_ignore_paths(config.record.ignore_paths.clone());
     if let Some(service) = config.service_name(&project.root) {
         recorder.set_service(service);
     }

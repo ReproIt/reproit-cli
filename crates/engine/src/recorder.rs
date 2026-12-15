@@ -53,6 +53,8 @@ pub struct RecordStats {
     /// Failures not written because a failure of the same shape was captured within
     /// `[record] cooldown_secs`.
     pub suppressed_duplicates: u64,
+    /// Requests on a `[record] ignore_paths` path. They open no op and write no capture.
+    pub ignored_requests: u64,
     /// Untagged calls that made 2 or more operations ambiguous, so the warning can name them.
     pub ambiguous_by_protocol: BTreeMap<Protocol, u64>,
 }
@@ -129,6 +131,7 @@ pub struct Recorder {
     shared: Arc<Shared>,
     notifier: OnceLock<Arc<Notifier>>,
     service: OnceLock<String>,
+    ignore_paths: OnceLock<Vec<String>>,
 }
 
 impl Recorder {
@@ -147,12 +150,24 @@ impl Recorder {
             }),
             notifier: OnceLock::new(),
             service: OnceLock::new(),
+            ignore_paths: OnceLock::new(),
         })
     }
 
     /// Names the service in every capture, so that `reproit trace` can show it.
     pub fn set_service(&self, name: String) {
         let _ = self.service.set(name);
+    }
+
+    /// Sets the paths (`[record] ignore_paths`) whose requests open no op. Only the first call
+    /// counts. Without a call, every request opens an op.
+    pub fn set_ignore_paths(&self, paths: Vec<String>) {
+        let _ = self.ignore_paths.set(paths);
+    }
+
+    fn ignores(&self, target: &str) -> bool {
+        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        self.ignore_paths.get().is_some_and(|paths| paths.iter().any(|p| p == path))
     }
 
     /// Writes one capture per failure shape in each `cooldown`, so that an outage storm cannot
@@ -417,6 +432,12 @@ impl Control for Recorder {
     }
 
     fn start(&self, op: OpId, mut req: HttpRequest, link: TraceLink) -> EngineMsg {
+        // The request still runs. With no op in flight it can neither be ambiguous nor
+        // make another op ambiguous, and its `end` finds no op and writes nothing.
+        if self.ignores(&req.target) {
+            self.count(|s| s.ignored_requests += 1);
+            return EngineMsg::Ok;
+        }
         {
             let mut state = self.state();
             state.started = true;
