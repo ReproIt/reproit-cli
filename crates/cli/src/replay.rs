@@ -87,11 +87,23 @@ pub struct Report {
     pub diverged: Option<Value>,
 }
 
-/// Reads `--answer <key> <file>` pairs. The key decides how the file is read.
+/// Reads `--answer <key> <file>` pairs as parsed answers. The key decides how the file is read.
+///
+/// # Errors
+/// As for [`read_answers`].
+pub fn load_answers(pairs: &[(String, PathBuf)]) -> Result<BTreeMap<CallKey, Answer>> {
+    let parse = |(key, value): (CallKey, Value)| {
+        Answer::parse(key.protocol(), &value).ok().map(|answer| (key, answer))
+    };
+    Ok(read_answers(pairs)?.into_iter().filter_map(parse).collect())
+}
+
+/// Reads `--answer <key> <file>` pairs as the JSON that a capture stores in `answers`. Each
+/// value is checked to parse as an answer for its key.
 ///
 /// # Errors
 /// A key is not valid, a file cannot be read, or its JSON is not an answer for the key.
-pub fn load_answers(pairs: &[(String, PathBuf)]) -> Result<BTreeMap<CallKey, Answer>> {
+pub fn read_answers(pairs: &[(String, PathBuf)]) -> Result<BTreeMap<CallKey, Value>> {
     let mut answers = BTreeMap::new();
     for (key, file) in pairs {
         let key = CallKey::try_from(key.clone()).map_err(|_| {
@@ -101,9 +113,9 @@ pub fn load_answers(pairs: &[(String, PathBuf)]) -> Result<BTreeMap<CallKey, Ans
             .with_context(|| format!("cannot read answer file {}", file.display()))?;
         let value: Value = serde_json::from_str(&text)
             .with_context(|| format!("{} is not JSON", file.display()))?;
-        let answer = Answer::parse(key.protocol(), &value)
+        Answer::parse(key.protocol(), &value)
             .with_context(|| format!("{} is not an answer for {key}", file.display()))?;
-        answers.insert(key, answer);
+        answers.insert(key, value);
     }
     Ok(answers)
 }

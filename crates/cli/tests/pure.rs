@@ -187,6 +187,13 @@ fn args(list: &[&str]) -> Vec<String> {
 #[test]
 fn id_versus_subcommand_dispatch() {
     let id = "f-1797166492921-18bb0d50";
+    let keep = |name: Option<&str>, answer: &[&str], update| Command::Keep {
+        id: id.into(),
+        name: name.map(Into::into),
+        services: vec![],
+        answer: answer.iter().map(|a| (*a).to_owned()).collect(),
+        update,
+    };
     let replay = parse(&args(&[id, "--answer", "pg:select:3fa2c4e1b0d9", "a.json", "--json"]));
     match replay.unwrap() {
         Invocation::Replay { id: got, answers, json } => {
@@ -208,13 +215,18 @@ fn id_versus_subcommand_dispatch() {
             Command::List { kept: false, all: true, success: false, json: true },
         ),
         (&["check", "--json"], Command::Check { json: true, report: false, services: vec![] }),
-        (&["keep", id], Command::Keep { id: id.into(), name: None, services: vec![] }),
+        (&["keep", id], keep(None, &[], false)),
+        (&["keep", id, "--name", "no coupon"], keep(Some("no coupon"), &[], false)),
         (
-            &["keep", id, "--name", "no coupon"],
-            Command::Keep { id: id.into(), name: Some("no coupon".into()), services: vec![] },
+            &["keep", "--update", id, "--answer", "http:get:3fa2c4e1b0d9", "a.json"],
+            keep(None, &["http:get:3fa2c4e1b0d9", "a.json"], true),
         ),
         (&["rename", id, ""], Command::Rename { id: id.into(), name: String::new() }),
-        (&["remove", id], Command::Remove { id: id.into() }),
+        (&["remove", id], Command::Remove { id: id.into(), kept_only: false, json: false }),
+        (
+            &["remove", id, "--kept-only", "--json"],
+            Command::Remove { id: id.into(), kept_only: true, json: true },
+        ),
         (&["mcp"], Command::Mcp),
         (
             &["proxy", "--", "node", "-e", "1"],
@@ -268,6 +280,7 @@ fn id_versus_subcommand_dispatch() {
         &["f-179716649292-18bb0d50"][..],
         &["f-1797166492921-18BB0D50"],
         &[id, "--answer", "pg:select:3fa2c4e1b0d9"],
+        &["keep", id, "--answer", "pg:select:3fa2c4e1b0d9"],
         &["list", "--kept", "--all"],
         &[],
     ] {
