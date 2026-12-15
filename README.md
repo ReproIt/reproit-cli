@@ -47,7 +47,8 @@ app --HTTP_PROXY / DATABASE_URL / REDIS_URL / MYSQL_URL / MONGODB_URL--> reproit
   runs as if Repro It were absent.
 - Replay (`reproit <id>`): the proxies answer from the capture and open no upstream socket.
   A call that the capture does not hold stops replay with a `diverged` result. The result
-  names the call and gives the exact `--answer` command.
+  names the call and gives the exact `--answer` command. The answer file shapes are in
+  [docs/answers.md](docs/answers.md).
 - Trace replay (`reproit trace <trace_id>`): a request that failed across services replays
   with every service on your machine. See [Multi-service replay](#multi-service-replay).
 
@@ -278,7 +279,7 @@ offline, so an authored capture is never a guess:
 ```
 
 Only `request` is required. `calls` maps call keys to replies in the `--answer` file shapes
-(HTTP, Postgres, MySQL, MongoDB, Redis, see `crates/record/src/answer.rs`). `clock` and
+(HTTP, Postgres, MySQL, MongoDB, Redis, see [docs/answers.md](docs/answers.md)). `clock` and
 `auth_claims` take one value or a list in read order. Without `expect_failure`, a failure is a
 status of 500 or more, or an unhandled exception. `create` replays the spec against the app:
 
@@ -306,8 +307,9 @@ put `[bug]` or `[success]` before `name (id)`, for example
 checks. Cloud opens no ticket when a success check is created. It notifies Slack, Linear, and
 Jira only when a kept success check reports `regression`.
 
-Postgres answers send text values, so they suit drivers that read text results (psycopg,
-node-postgres). A driver that asks for binary results gets wrong values.
+Postgres answers send typed columns (`int4`, `int8`, `float8`, `bool`, `text`, `jsonb`) in
+the text or binary format that the driver asks for. See
+[docs/answers.md](docs/answers.md#column-types).
 
 ## Repro It Cloud
 
