@@ -92,6 +92,7 @@ function cleanTicks(raw: unknown): Ticks | undefined {
     rand: list(t['rand'], (x): x is number => typeof x === 'number' && x >= 0 && x < 1),
     uuid: list(t['uuid'], (x): x is string => typeof x === 'string'),
     env,
+    auth: Array.isArray(t['auth']) ? t['auth'] : [],
   };
 }
 

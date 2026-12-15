@@ -342,3 +342,40 @@ def test_isinstance_holds_for_patched_datetime_class(ctl: FakeControl) -> None:
     assert real is not datetime.datetime
     seen = call(make_app(check)).json()
     assert seen == {"now": True, "real": True, "sub": True, "date": False}
+
+
+def test_verify_auth_record_stores_claims_not_token(ctl: FakeControl) -> None:
+    def handler(request: Request) -> JSONResponse:
+        def bad(token: str) -> dict[str, Any]:
+            raise ValueError("expired")
+
+        claims = reproit.verify_auth("secret-jwt", lambda t: {"sub": "u1", "exp": 5})
+        with pytest.raises(ValueError, match="expired"):
+            reproit.verify_auth("secret-jwt", bad)
+        return JSONResponse(claims)
+
+    assert call(make_app(handler)).json() == {"sub": "u1", "exp": 5}
+    end = ctl.wait_for("end")[0]
+    assert end["ticks"]["auth"] == [{"sub": "u1", "exp": 5}, None]
+    assert "secret-jwt" not in str(end)
+
+
+def test_verify_auth_replay_never_verifies(ctl: FakeControl) -> None:
+    def verify(token: str) -> dict[str, Any]:
+        raise AssertionError("verify must not run on replay")
+
+    def handler(request: Request) -> JSONResponse:
+        out = [reproit.verify_auth("t", verify)]
+        for _ in range(2):  # a recorded failure, then an exhausted list
+            with pytest.raises(reproit.AuthReplayError) as err:
+                reproit.verify_auth("t", verify)
+            out.append(str(err.value))
+        return JSONResponse(out)
+
+    headers = replay_ctl(ctl, {"auth": [{"sub": "u1"}, None]})
+    seen = call(make_app(handler), headers=headers).json()
+    assert seen[0] == {"sub": "u1"} and "failed" in seen[1] and "left" in seen[2]
+
+
+def test_verify_auth_outside_op_calls_verify() -> None:
+    assert reproit.verify_auth("a", lambda t: t + "!") == "a!"

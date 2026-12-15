@@ -22,6 +22,11 @@ TRACE_HEADER = "x-reproit-trace"
 PARENT_HEADER = "x-reproit-parent"
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
+
+class AuthReplayError(Exception):
+    """Replay has no recorded successful auth verification for this call."""
+
+
 context: contextvars.ContextVar[Op | None] = contextvars.ContextVar("reproit_op", default=None)
 
 
@@ -38,8 +43,9 @@ class Op:
             "rand": [float(v) for v in src.get("rand", [])],
             "uuid": [str(uuid.UUID(v)) for v in src.get("uuid", [])],
             "env": dict(src.get("env", {})),
+            "auth": list(src.get("auth", [])),
         }
-        self._pos = {"clock": 0, "rand": 0, "uuid": 0}
+        self._pos = {"clock": 0, "rand": 0, "uuid": 0, "auth": 0}
         self._lock = threading.Lock()
         self._prng = random.Random(op_id)  # Seeded by the op id, so replays agree with each other.
 
@@ -76,6 +82,24 @@ class Op:
                 return env[name]
             value = os.environ.get(name)
             return env.setdefault(name, value) if not self.replay else value
+
+    def verify_auth[T](self, token: str, verify: Callable[[str], T]) -> T:
+        auth: list[Any] = self.ticks["auth"]
+        if not self.replay:
+            try:
+                auth.append(claims := verify(token))  # list.append is atomic across threads.
+            except BaseException:
+                auth.append(None)
+                raise
+            return claims
+        with self._lock:  # Replay never verifies: the recorded token is long expired.
+            if self._pos["auth"] >= len(auth):
+                raise AuthReplayError("no recorded auth verification is left")
+            self._pos["auth"] += 1
+            claims = auth[self._pos["auth"] - 1]
+        if claims is None:
+            raise AuthReplayError("the recorded auth verification failed")
+        return claims
 
     def end_frame(self, status: int, error: dict[str, Any] | None) -> dict[str, Any]:
         reason = {} if self.reason is None else {"capture_reason": self.reason}
@@ -115,3 +139,9 @@ def tag_sql(sql: str) -> str:
     op = context.get()
     # A query that has the tag already (a manual call, then an auto-tagger) is not tagged again.
     return f"/*reproit:{op.id}*/ {sql}" if op and not sql.startswith("/*reproit:") else sql
+
+
+def verify_auth[T](token: str, verify: Callable[[str], T]) -> T:
+    """Verify a token. Inside an op the claims (never the token) are recorded or replayed."""
+    op = context.get()
+    return op.verify_auth(token, verify) if op else verify(token)

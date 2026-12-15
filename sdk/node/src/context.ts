@@ -15,6 +15,7 @@ export interface Ticks {
   rand?: number[];
   uuid?: string[];
   env?: Record<string, string | null>;
+  auth?: unknown[];
 }
 
 /** Per-operation state: what to serve (replay) or what was read (record). */
@@ -25,7 +26,7 @@ export interface OpCtx {
   src: Ticks | undefined;
   rec: Required<Ticks>;
   count: number;
-  cursor: { clock: number; rand: number; uuid: number };
+  cursor: { clock: number; rand: number; uuid: number; auth: number };
   lastClock: number | undefined;
   rng: () => number;
 }
@@ -44,8 +45,8 @@ export function newCtx(op: string, trace: string, src?: Ticks): OpCtx {
     trace,
     reason: undefined,
     src,
-    rec: { clock: [], rand: [], uuid: [], env: Object.create(null) as Required<Ticks>['env'] },
-    count: 0, cursor: { clock: 0, rand: 0, uuid: 0 }, lastClock: undefined, rng: seeded(op),
+    rec: { clock: [], rand: [], uuid: [], env: Object.create(null) as Required<Ticks>['env'], auth: [] },
+    count: 0, cursor: { clock: 0, rand: 0, uuid: 0, auth: 0 }, lastClock: undefined, rng: seeded(op),
   };
 }
 
@@ -113,6 +114,32 @@ export function env(name: string): string | undefined {
   }
   if (!(name in c.rec.env) && room(c)) c.rec.env[name] = real ?? null;
   return real;
+}
+
+export class AuthReplayError extends Error {}
+
+/**
+ * Verifies a token. Inside an operation the claims (never the token) are recorded or replayed,
+ * and replay never calls `verify`, because the recorded token is long expired.
+ */
+export function verifyAuth<T>(token: string, verify: (token: string) => T): T {
+  const c = als.getStore();
+  if (!c) return verify(token);
+  if (!c.src) {
+    try {
+      const claims = verify(token);
+      if (room(c)) c.rec.auth.push(claims);
+      return claims;
+    } catch (e) {
+      if (room(c)) c.rec.auth.push(null);
+      throw e;
+    }
+  }
+  const auth = c.src.auth ?? [];
+  if (c.cursor.auth >= auth.length) throw new AuthReplayError('no recorded auth verification is left');
+  const claims = auth[c.cursor.auth++];
+  if (claims === null) throw new AuthReplayError('the recorded auth verification failed');
+  return claims as T;
 }
 
 /** Tags SQL with the operation ID so the Postgres proxy can attribute the call. */
