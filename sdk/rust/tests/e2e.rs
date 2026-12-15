@@ -307,3 +307,91 @@ fn crash_record_replay_fix_keep_check() {
     assert!(String::from_utf8_lossy(&run(&["check"]).stdout).contains("PASS"));
     fs::remove_dir_all(&flow.tmp).unwrap();
 }
+
+/// `reproit mcp` with one `tools/call`, and the tool's JSON result.
+fn mcp_call(bin: &Path, dir: &Path, name: &str, arguments: &Value) -> Value {
+    let mut mcp = Command::new(bin);
+    mcp.arg("mcp").current_dir(dir).env("MOCK_URL", "http://127.0.0.1:9");
+    let mut child = mcp.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments}});
+    writeln!(child.stdin.take().unwrap(), "{call}").unwrap();
+    let reply: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// An authored capture with no recording and no services: `create` names each call the spec
+/// does not answer, refuses a spec that does not fail, and seals one that does. The sealed
+/// capture then replays, is fixed, kept, and checked like a recorded one.
+#[test]
+fn authored_create_verifies_then_seals() {
+    let built = built();
+    let tmp = std::env::temp_dir().join(format!("reproit-rust-authored-{}", std::process::id()));
+    let (proj, app) = (tmp.join("proj"), tmp.join("proj/app"));
+    fs::create_dir_all(&proj).unwrap();
+    fs::copy(&built.buggy, &app).unwrap();
+    let run = |args: &[&str]| reproit(&built.bin, &proj, "http://127.0.0.1:9", args);
+    assert!(run(&["init", "--", app.to_str().unwrap()]).status.success());
+    let mut spec = serde_json::json!({"request": {"method": "GET", "path": "/discount/7"},
+        "clock": 1_765_800_000_000_u64, "calls": {}});
+    let first = mcp_call(&built.bin, &proj, "create", &serde_json::json!({"spec": spec}));
+    assert_eq!(first["result"], "diverged", "{first}");
+    let create = |spec: &Value| {
+        fs::write(proj.join("spec.json"), spec.to_string()).unwrap();
+        run(&["create", "spec.json", "--json"])
+    };
+    let created = loop {
+        let out = create(&spec);
+        let reply = json_of(&out);
+        if reply["result"] == "created" {
+            break reply;
+        }
+        assert_eq!((&reply["result"], out.status.code()), (&"diverged".into(), Some(3)), "{reply}");
+        let key = reply["call_key"].as_str().unwrap().to_owned();
+        assert!(reply["snippet"][&key].is_object() || key.starts_with("redis:"), "{reply}");
+        assert!(spec["calls"].get(&key).is_none(), "{key} diverged twice");
+        let answer = if key.starts_with("redis:get:") {
+            Value::Null
+        } else {
+            serde_json::json!({"status": 200, "body": {"rate": 1.5}})
+        };
+        spec["calls"][key] = answer;
+    };
+    assert_eq!(spec["calls"].as_object().map(serde_json::Map::len), Some(2), "{spec}");
+
+    // The same spec with a discount does not fail, so it is refused and nothing is sealed.
+    let mut passing = spec.clone();
+    let redis_key = passing["calls"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|k| k.starts_with("redis:"))
+        .unwrap()
+        .clone();
+    passing["calls"][redis_key] = "10".into();
+    let refused = create(&passing);
+    assert_eq!(refused.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("error: authored capsule did not reproduce a failure"), "{stderr}");
+
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (&created["origin"], &created["replay"]["upstream_sockets"]),
+        (&"authored".into(), &0.into())
+    );
+    assert_eq!(json_of(&run(&["list", "--json"]))["bugs"].as_array().map(Vec::len), Some(1));
+    let key = fs::read_to_string(proj.join(".reproit/local.key")).unwrap();
+    let sealed = fs::read(proj.join(format!(".reproit/captures/{id}.cap"))).unwrap();
+    let capture =
+        Capture::from_json(&Cipher::from_hex(key.trim()).unwrap().open(&sealed).unwrap()).unwrap();
+    assert_eq!((capture.origin, capture.answers.len()), (reproit_record::Origin::Authored, 2));
+    let replay = json_of(&run(&[&id, "--json"]));
+    let want = (&"still_fails".into(), &0.into(), &"panic".into());
+    assert_eq!((&replay["result"], &replay["upstream_sockets"], &replay["error"]["kind"]), want);
+    fs::copy(&built.fixed, &app).unwrap();
+    assert_eq!(json_of(&run(&[&id, "--json"]))["result"], "fixed");
+    assert!(run(&["keep", &id]).status.success());
+    assert!(String::from_utf8_lossy(&run(&["check"]).stdout).contains("PASS (1 checks)"));
+    assert!(run(&["remove", &id]).status.success());
+    fs::remove_dir_all(&tmp).unwrap();
+}

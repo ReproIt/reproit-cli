@@ -9,6 +9,12 @@
 //! - `redis`: any JSON value. A string is a bulk string, an integer is an integer, `null` is a
 //!   null reply, an array is an array, `{"status": "OK"}` is a simple string, and
 //!   `{"error": "ERR ..."}` is an error.
+//! - `mysql`: `{"columns": ["id"], "rows": [[1]]}` (values go as text), `{"affected_rows": 1,
+//!   "last_insert_id": 7}`, `{"error": {"code": 1062, "message": "duplicate entry"}}`, or for a
+//!   `mysql:prepare:` key `{"params": 2}`.
+//! - `mongo`: the reply document in extended JSON, for example `{"cursor": {"id":
+//!   {"$numberLong": "0"}, "ns": "shop.orders", "firstBatch": [{"_id": 7}]}}`. A cursor ID is
+//!   an int64, so it needs `$numberLong`. `"ok": 1` is added when it is missing.
 
 use serde_json::Value;
 
@@ -16,10 +22,38 @@ use crate::{Body, Protocol, RecordError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
-    Http { status: u16, headers: Vec<(String, String)>, body: Body },
-    Rows { columns: Vec<String>, rows: Vec<Vec<Option<String>>>, command: String },
-    PgError { code: String, message: String },
+    Http {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Body,
+    },
+    Rows {
+        columns: Vec<String>,
+        rows: Vec<Vec<Option<String>>>,
+        command: String,
+    },
+    PgError {
+        code: String,
+        message: String,
+    },
     Redis(RedisValue),
+    MysqlRows {
+        columns: Vec<String>,
+        rows: Vec<Vec<Option<String>>>,
+    },
+    MysqlOk {
+        affected_rows: u64,
+        last_insert_id: u64,
+    },
+    MysqlError {
+        code: u16,
+        message: String,
+    },
+    /// The reply to a prepare: a statement with `params` parameters.
+    MysqlPrepared {
+        params: u16,
+    },
+    Mongo(serde_json::Map<String, Value>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,10 +74,12 @@ impl Answer {
             Protocol::Http => parse_http(value),
             Protocol::Postgres => parse_pg(value),
             Protocol::Redis => parse_redis(value).map(Self::Redis),
-            Protocol::Mysql | Protocol::Mongo => Err(RecordError::invalid(
-                "answer",
-                format!("{} calls take no --answer file", protocol.key_prefix()),
-            )),
+            Protocol::Mysql => parse_mysql(value),
+            Protocol::Mongo => {
+                let mut doc = object(value)?.clone();
+                doc.entry("ok").or_insert(1.into());
+                Ok(Self::Mongo(doc))
+            }
         }
     }
 
@@ -53,6 +89,11 @@ impl Answer {
             Self::Http { .. } => Protocol::Http,
             Self::Rows { .. } | Self::PgError { .. } => Protocol::Postgres,
             Self::Redis(_) => Protocol::Redis,
+            Self::MysqlRows { .. }
+            | Self::MysqlOk { .. }
+            | Self::MysqlError { .. }
+            | Self::MysqlPrepared { .. } => Protocol::Mysql,
+            Self::Mongo(_) => Protocol::Mongo,
         }
     }
 }
@@ -99,6 +140,17 @@ fn parse_pg(value: &Value) -> Result<Answer, RecordError> {
         };
         return Ok(Answer::PgError { code: text("code")?, message: text("message")? });
     }
+    let (columns, rows) = table(obj)?;
+    let command = match obj.get("command").and_then(Value::as_str) {
+        Some(command) => command.to_owned(),
+        None => format!("SELECT {}", rows.len()),
+    };
+    Ok(Answer::Rows { columns, rows, command })
+}
+
+type Table = (Vec<String>, Vec<Vec<Option<String>>>);
+
+fn table(obj: &serde_json::Map<String, Value>) -> Result<Table, RecordError> {
     let columns: Vec<String> = obj
         .get("columns")
         .and_then(Value::as_array)
@@ -115,11 +167,36 @@ fn parse_pg(value: &Value) -> Result<Answer, RecordError> {
             })?;
         rows.push(cells.iter().map(pg_text).collect());
     }
-    let command = match obj.get("command").and_then(Value::as_str) {
-        Some(command) => command.to_owned(),
-        None => format!("SELECT {}", rows.len()),
+    Ok((columns, rows))
+}
+
+fn parse_mysql(value: &Value) -> Result<Answer, RecordError> {
+    let obj = object(value)?;
+    let number = |obj: &serde_json::Map<String, Value>, field: &'static str| {
+        obj.get(field).map_or(Ok(0), |v| {
+            v.as_u64().ok_or_else(|| RecordError::invalid("answer", format!("{field} not a count")))
+        })
     };
-    Ok(Answer::Rows { columns, rows, command })
+    let small = |n: u64, field: &'static str| {
+        u16::try_from(n).map_err(|_| RecordError::invalid("answer", format!("{field} too large")))
+    };
+    if let Some(error) = obj.get("error") {
+        let error = object(error)?;
+        let message = error.get("message").and_then(Value::as_str);
+        let message = message.ok_or_else(|| RecordError::invalid("answer.error", "message"))?;
+        let code = small(number(error, "code")?, "code")?;
+        return Ok(Answer::MysqlError { code, message: message.to_owned() });
+    }
+    if obj.contains_key("params") {
+        return Ok(Answer::MysqlPrepared { params: small(number(obj, "params")?, "params")? });
+    }
+    if obj.contains_key("columns") {
+        let (columns, rows) = table(obj)?;
+        return Ok(Answer::MysqlRows { columns, rows });
+    }
+    let (affected_rows, last_insert_id) =
+        (number(obj, "affected_rows")?, number(obj, "last_insert_id")?);
+    Ok(Answer::MysqlOk { affected_rows, last_insert_id })
 }
 
 fn pg_text(value: &Value) -> Option<String> {

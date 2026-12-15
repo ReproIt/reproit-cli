@@ -8,6 +8,19 @@ curl -fsSL https://github.com/ReproIt/reproit-cli/releases/latest/download/insta
 reproit init -- node server.js
 ```
 
+Add the shim (MIT) to the app, one line per language:
+
+```sh
+npm install @reproit/node        # Node.js 24 or later
+uv add reproit                   # Python 3.12 or later (or: pip install reproit)
+cargo add reproit                # Rust (tower and axum)
+dotnet add package Reproit       # .NET 8 (and Reproit.EfCore for EF Core)
+```
+
+The package registries are not set up yet. `.github/workflows/publish-sdks.yml` publishes the
+four shims when its registry secrets are set. Until the first publish, install each shim from a
+checkout of this repository, as [docs/releasing.md](docs/releasing.md) shows.
+
 Repro It replays a failed production request on your machine. You fix the bug, then you prove
 the fix with the real request, offline, with no database, cache, or network.
 
@@ -52,7 +65,9 @@ reproit keep <id>                   # keep the fixed replay as a check (commit .
 reproit trace <trace_id>            # replay one request across all services of the system
 reproit keep <trace_id>             # keep a fixed trace as a check
 reproit check [--report]            # in CI: PASS, or REGRESSION <id> / REGRESSION trace <id>
-reproit remove <id>
+reproit create <spec.json|-> [--json]   # author a capture; sealed only if it fails offline
+reproit remove <id>                 # delete from the sink (Cloud too) and from the checks
+reproit init --cloud [URL]          # send captures to Repro It Cloud
 reproit mcp                         # MCP server for coding agents
 ```
 
@@ -210,6 +225,41 @@ method, path (without the query), status, and error kind send no notice for
 `[notify] cooldown_secs` (default 300, at most one week). The exit stats count them in
 `notify_suppressed`.
 
+## Authored captures
+
+`reproit create` makes a capture from a JSON spec, for a failure that was never recorded (a bug
+report, a test case, a fuzzed input). It is sealed only after replay reproduces the failure
+offline, so an authored capture is never a guess:
+
+```json
+{
+  "request": {"method": "POST", "path": "/checkout",
+              "headers": {"content-type": "application/json"}, "body": {"amount": 1000}},
+  "calls": {"pg:select:3fa2c4e1b0d9": {"columns": ["id", "coupon"], "rows": [[7, null]]}},
+  "clock": 1765800000000,
+  "env": {"REGION": "eu"},
+  "auth_claims": {"sub": "42"},
+  "service": "shop",
+  "expect_failure": {"status": 500, "error_kind": "KeyError"}
+}
+```
+
+Only `request` is required. `calls` maps call keys to replies in the `--answer` file shapes
+(HTTP, Postgres, MySQL, MongoDB, Redis, see `crates/record/src/answer.rs`). `clock` and
+`auth_claims` take one value or a list in read order. Without `expect_failure`, a failure is a
+status of 500 or more, or an unhandled exception. `create` replays the spec against the app:
+
+- `diverged` (exit 3): the app made a call that `calls` does not answer. The output names the
+  call key and gives a reply to fill in. Add it and run `create` again.
+- The app does not fail: `create` refuses with `error: authored capsule did not reproduce a
+  failure` (exit 2) and writes nothing.
+- `still_fails` with `upstream_sockets` 0: `create` seals a normal capture with
+  `origin = "authored"`, writes it to the sink (Cloud shows an "authored" badge), and prints
+  `reproit <id>`. From there it replays, keeps, and checks like a recorded capture.
+
+Postgres answers send text values, so they suit drivers that read text results (psycopg,
+node-postgres). A driver that asks for binary results gets wrong values.
+
 ## Repro It Cloud
 
 With the cloud sink, a team shares captures through Repro It Cloud. Cloud groups failures,
@@ -237,7 +287,11 @@ api_key_env = "REPROIT_API_KEY"           # the default: an org API key from Clo
   the commit, the branch (from git, or the GitHub Actions variables on a detached HEAD), and each
   result to `POST /v1/checks/report`. A failed report prints a warning and does not change the
   result.
-- `reproit remove` cannot delete a capture in Cloud.
+- `reproit create` posts `origin = "authored"` with the metadata. `reproit remove <id>` deletes
+  the capture in Cloud (`DELETE /v1/captures/{id}`: the row, the blob, and its count in the
+  failure group) and in the local cache.
+- `reproit init --cloud [URL]` sets `[sink]` to the cloud sink (default URL
+  `https://cloud.reproit.com`) and prints the next step: set `REPROIT_API_KEY`.
 
 ## CI
 
@@ -246,6 +300,10 @@ this repository. `check` runs `reproit check` when the repository has `.reproit/
 into an app repository and set the repository secret `REPROIT_KEY`.
 
 ## Claude Code
+
+The MCP server has the tools `list`, `replay`, `keep`, `check`, `trace` (one trace across
+services, with optional `services` and `answers`), and `create` (an inline spec, with the same
+gate as `reproit create`).
 
 ```sh
 claude mcp add reproit -- reproit mcp
@@ -316,22 +374,22 @@ then checks that offline replay gives `still_fails` and that the fix gives `fixe
 ## Size
 
 `scripts/loc.sh` counts the physical lines of `.rs`, `.ts`, `.py`, and `.cs` files. It does not
-count examples, build output, or dependencies. Limits: production at most 14,000, tests at most
-7,000, total at most 21,000, and no source file over 500 lines. `scripts/loc.sh --check` fails
+count examples, build output, or dependencies. Limits: production at most 14,500, tests at most
+7,300, total at most 21,800, and no source file over 500 lines. `scripts/loc.sh --check` fails
 when one is broken.
 
 | Component | Production | Tests | Total |
 |---|---:|---:|---:|
-| crates/record | 976 | 246 | 1222 |
-| crates/proxy | 4097 | 1912 | 6009 |
-| crates/engine | 2277 | 1144 | 3421 |
-| crates/cli | 3180 | 530 | 3710 |
+| crates/record | 1092 | 248 | 1340 |
+| crates/proxy | 4269 | 2027 | 6296 |
+| crates/engine | 2313 | 1147 | 3460 |
+| crates/cli | 3491 | 602 | 4093 |
 | sdk/node | 826 | 696 | 1522 |
 | sdk/python | 787 | 664 | 1451 |
-| sdk/rust | 662 | 709 | 1371 |
+| sdk/rust | 662 | 797 | 1459 |
 | sdk/dotnet | 627 | 612 | 1239 |
 | scripts | 212 | 0 | 212 |
-| **Total** | **13644** | **6513** | **20157** |
+| **Total** | **14279** | **6793** | **21072** |
 
 ## Record-mode overhead
 

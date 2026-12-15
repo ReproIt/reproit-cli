@@ -96,9 +96,7 @@ impl Sink {
                 other => Ok(other?),
             },
             Self::S3(s3) => s3.delete(name).await,
-            Self::Cloud(_) => Err(EngineError::Transport(
-                "the CLI cannot delete captures in Repro It Cloud".to_owned(),
-            )),
+            Self::Cloud(cloud) => cloud.delete(name).await,
         }
     }
 }

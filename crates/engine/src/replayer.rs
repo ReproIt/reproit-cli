@@ -107,6 +107,21 @@ impl Hub for Replayer {
             }
         }
     }
+
+    fn replay_setup(&self, call: &Call) -> Option<Replayed> {
+        self.lookup_quiet(call)
+    }
+}
+
+impl Replayer {
+    fn lookup_quiet(&self, call: &Call) -> Option<Replayed> {
+        let mut state = self.state();
+        let phase = state.phase;
+        match state.matcher.lookup(phase, call) {
+            Lookup::Hit(replayed) => Some(replayed),
+            Lookup::Miss { .. } => None,
+        }
+    }
 }
 
 impl Control for Replayer {

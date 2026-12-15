@@ -19,9 +19,9 @@ fn metadata_holds_no_query_header_body_or_secret() {
     assert_eq!(meta["route"], "GET /pay");
     assert_eq!(meta["error_fingerprint"], "TypeError@pay.js:22");
     assert_eq!(meta["status"], "failed");
-    assert_eq!(meta["http_status"], 500);
+    assert_eq!((&meta["http_status"], &meta["origin"]), (&500.into(), &"recorded".into()));
     let keys: Vec<&String> = meta.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 9, "only the fields the Cloud API accepts: {keys:?}");
+    assert_eq!(keys.len(), 10, "only the fields the Cloud API accepts: {keys:?}");
 }
 
 #[tokio::test]
@@ -35,6 +35,7 @@ async fn cloud_sink_fails_open_into_the_local_cache() {
     assert!(store.save(&c).await.is_err(), "the upload fails");
     assert_eq!(store.load(&c.id).await.unwrap(), c, "the capture stays in the cache");
     assert!(store.list().await.is_err(), "the list comes only from Cloud");
-    assert!(store.remove(&c.id).await.is_err(), "the CLI deletes nothing in Cloud");
+    assert!(store.remove(&c.id).await.is_err(), "Cloud cannot be reached");
+    assert_eq!(store.load(&c.id).await.unwrap(), c, "so the cached copy stays");
     let _ = std::fs::remove_dir_all(&cache);
 }

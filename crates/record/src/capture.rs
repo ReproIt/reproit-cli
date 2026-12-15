@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use crate::id::{CaptureId, OpId, TraceId};
-use crate::{Body, Effect, RecordError};
+use crate::{Answer, Body, CallKey, Effect, RecordError};
 
 /// The capture format this build writes and reads.
 pub const FORMAT: u32 = 1;
@@ -86,6 +86,24 @@ pub enum CaptureStatus {
     Failed,
     /// The app process ended (crash, kill, or exit) before the request ended.
     ProcessCrashed,
+}
+
+/// Where a capture came from. Captures from before this field read as `Recorded`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// `reproit proxy` recorded a real failed request.
+    #[default]
+    Recorded,
+    /// `reproit create` built it from a spec, and replay reproduced the failure before it sealed.
+    Authored,
+}
+
+impl Origin {
+    #[must_use]
+    pub fn is_recorded(&self) -> bool {
+        *self == Self::Recorded
+    }
 }
 
 /// Values the app read from the clock, the random source, and the environment, in read order.
@@ -171,6 +189,11 @@ pub struct Capture {
     /// The service that recorded the capture, from `[trace] service`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Origin::is_recorded")]
+    pub origin: Origin,
+    /// Replies by call key, in the `--answer` file shapes. Replay serves them before `effects`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub answers: BTreeMap<CallKey, serde_json::Value>,
 }
 
 /// The method of a job capture, which `runOp` records in place of an inbound request.
@@ -187,6 +210,15 @@ impl Capture {
     #[must_use]
     pub fn job_name(&self) -> Option<&str> {
         self.is_job().then(|| self.request.target.trim_start_matches('/'))
+    }
+
+    /// The parsed `answers`. A capture is validated when it is read, so every answer parses.
+    #[must_use]
+    pub fn parsed_answers(&self) -> BTreeMap<CallKey, Answer> {
+        let parse = |(key, value): (&CallKey, &serde_json::Value)| {
+            Answer::parse(key.protocol(), value).ok().map(|answer| (key.clone(), answer))
+        };
+        self.answers.iter().filter_map(parse).collect()
     }
 
     /// Reads and validates a capture. The format is checked first so that an old or new
@@ -252,6 +284,13 @@ impl Capture {
             });
         }
         check_body("request.body", &req.body, limits)?;
+        if self.answers.len() > limits.max_effects {
+            let size = self.answers.len();
+            return Err(RecordError::TooLarge { what: "answers", size, limit: limits.max_effects });
+        }
+        for (key, value) in &self.answers {
+            Answer::parse(key.protocol(), value)?;
+        }
         for effect in self.effects.iter().chain(&self.boot).chain(&self.support) {
             effect.validate()?;
             for body in effect_bodies(effect) {

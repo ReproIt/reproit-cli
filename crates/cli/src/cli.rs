@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::commands::{self, Done, Scope};
 use crate::project::{Project, parse_id};
-use crate::{init, mcp, record};
+use crate::{config, create, init, mcp, record};
 
 /// The exit code for config, key, capture, and app start errors.
 pub const EXIT_ERROR: i32 = 2;
@@ -34,6 +34,14 @@ pub enum Command {
         /// Replace an existing config (the key is never replaced).
         #[arg(long)]
         force: bool,
+        /// Send captures to Repro It Cloud: set `[sink]` to this URL (default: the hosted one).
+        #[arg(
+            long,
+            value_name = "URL",
+            num_args = 0..=1,
+            default_missing_value = config::CLOUD_URL
+        )]
+        cloud: Option<String>,
         /// The app argv to put in the config.
         #[arg(last = true)]
         argv: Vec<String>,
@@ -83,7 +91,14 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Delete a capture from the sink and from the kept checks.
+    /// Author a capture from a JSON spec. Replay must reproduce the failure before it is sealed.
+    Create {
+        /// The spec file, or - for stdin.
+        spec: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a capture from the sink (also from Repro It Cloud) and from the kept checks.
     Remove { id: String },
     /// Serve the tools over MCP on stdio.
     Mcp,
@@ -133,6 +148,7 @@ pub fn run(invocation: Invocation) -> i32 {
                 Command::List { json: true, .. }
                     | Command::Check { json: true, .. }
                     | Command::Trace { json: true, .. }
+                    | Command::Create { json: true, .. }
             )
     );
     let runtime = match tokio::runtime::Runtime::new() {
@@ -175,9 +191,12 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Invocation::Command(command) => command,
     };
     let done = match command {
-        Command::Init { force, argv } => {
+        Command::Init { force, cloud, argv } => {
             let dir = std::env::current_dir()?;
             init::run(&dir, force, &argv, &mut std::io::stdout())?;
+            if let Some(url) = cloud {
+                init::use_cloud(&dir, &url, &mut std::io::stdout())?;
+            }
             return Ok(Outcome::Code(0));
         }
         Command::Proxy { argv } => {
@@ -197,6 +216,9 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::Trace { id, services, answer, .. } => {
             let trace = TraceId::try_from(id).map_err(|e| anyhow::anyhow!("{e}"))?;
             commands::trace(&trace, &services, &answer_pairs(&answer)).await?
+        }
+        Command::Create { spec, .. } => {
+            create::create(&Project::open()?, &create::read_spec(&spec)?).await?
         }
         Command::Remove { id } => commands::remove(&Project::open()?, &parse_id(&id)?).await?,
     };

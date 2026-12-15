@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use reproit_record::{Body, Call, Protocol, Reply};
+use reproit_record::{Answer, Body, Call, Protocol, Reply};
 use tokio::net::TcpStream;
 
 use crate::mongo_bson::{raw, without};
@@ -194,20 +194,27 @@ impl Direction for Replayer {
 }
 
 impl Replayer {
-    fn recorded(&self, call: &Call) -> Option<Vec<u8>> {
-        let Some(Replayed::Recorded(Reply::Mongo { wire })) = self.hub.replay(call) else {
-            return None;
+    /// The recorded reply or the answer document.
+    fn reply(replayed: Option<Replayed>) -> Option<Vec<u8>> {
+        let doc = match replayed? {
+            Replayed::Recorded(Reply::Mongo { wire }) => wire.to_bytes().ok()?,
+            Replayed::Answer(Answer::Mongo(doc)) => {
+                bson::Document::try_from(doc).ok()?.to_vec().ok()?
+            }
+            _ => return None,
         };
-        let doc = wire.to_bytes().ok()?;
         raw(&doc).is_ok().then_some(doc)
     }
 
     fn answer(&self, command: &Command) -> Vec<u8> {
+        let call = &command.call;
         match command.kind {
-            CommandKind::Hello => self.recorded(&command.call).unwrap_or_else(neutral_hello),
+            CommandKind::Hello => {
+                Self::reply(self.hub.replay_setup(call)).unwrap_or_else(neutral_hello)
+            }
             CommandKind::Support => status_reply(None),
             CommandKind::Auth => status_reply(Some(NO_AUTH)),
-            CommandKind::App => self.recorded(&command.call).unwrap_or_else(|| {
+            CommandKind::App => Self::reply(self.hub.replay(call)).unwrap_or_else(|| {
                 self.stats.add_divergent();
                 status_reply(Some(DIVERGED))
             }),

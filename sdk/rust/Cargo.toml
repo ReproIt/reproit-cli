@@ -3,7 +3,8 @@ name = "reproit"
 description = "Repro It shim for Rust: tower layer, op context, clock, random, and UUID helpers."
 edition.workspace = true
 license = "MIT"
-publish.workspace = true
+# The MIT shim is the one crate of this workspace that goes to crates.io.
+publish = true
 rust-version.workspace = true
 version.workspace = true
 

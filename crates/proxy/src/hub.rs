@@ -38,4 +38,11 @@ pub trait Hub: Send + Sync + 'static {
     /// Replay mode. The reply for a call, or `None` when there is none. On `None` the proxy
     /// sends a protocol error to the app. The engine has already noted any divergence.
     fn replay(&self, call: &Call) -> Option<Replayed>;
+
+    /// Replay mode. As `replay`, for a connection setup call that the proxy can answer itself
+    /// (Postgres startup, the MySQL greeting, MongoDB `hello`, Redis setup), so a miss is no
+    /// divergence. An authored capture has no recorded setup calls.
+    fn replay_setup(&self, call: &Call) -> Option<Replayed> {
+        self.replay(call)
+    }
 }

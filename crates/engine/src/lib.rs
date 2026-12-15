@@ -32,12 +32,13 @@ pub use store::Store;
 ///
 /// # Panics
 /// When the OS random source fails, which leaves no safe way to make keys or nonces.
-pub(crate) fn os_random(buf: &mut [u8]) {
+pub fn os_random(buf: &mut [u8]) {
     getrandom::fill(buf).expect("the OS random source failed");
 }
 
 /// Unix time in milliseconds. A clock before 1970 reads as 0.
-pub(crate) fn now_ms() -> u64 {
+#[must_use]
+pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))

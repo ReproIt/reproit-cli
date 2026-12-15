@@ -72,6 +72,18 @@ fn init_then_empty_list_and_check() {
     let out = reproit(&sub, &["check", "--json"]);
     let json: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json, json!({"result": "pass", "checks": []}));
+
+    // --cloud points [sink] at Cloud, keeps the other sections, and gives the next step.
+    let out = reproit(dir, &["init", "--cloud", "http://127.0.0.1:9"]);
+    assert!(stdout(&out).contains("next: export REPROIT_API_KEY="), "{out:?}");
+    let config = std::fs::read_to_string(base.join("config.toml")).unwrap();
+    let config = reproit_cli::config::Config::parse(&config).unwrap();
+    assert_eq!(config.sink.kind, reproit_cli::config::SinkKind::Cloud);
+    assert_eq!(
+        (config.sink.cloud_url.as_str(), config.app.port_env.as_str()),
+        ("http://127.0.0.1:9", "PORT")
+    );
+    assert_eq!(reproit(dir, &["init", "--cloud", "http://example.com"]).status.code(), Some(2));
 }
 
 #[test]
@@ -124,6 +136,11 @@ fn mcp_initialize_list_and_call() {
         json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
                "params": {"name": "replay", "arguments": {"id": "bad"}}}),
         json!({"jsonrpc": "2.0", "id": 6, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "trace",
+               "arguments": {"trace_id": "t1", "services": [format!("a={}", dir.display())]}}}),
+        json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "create",
+               "arguments": {"spec": {"request": {"method": "GET", "path": "/x"},
+                                      "calls": {"pg:select:nothex": {"rows": []}}}}}}),
         json!({"jsonrpc": "2.0", "id": 7, "method": "nope"}),
     ];
     let mut stdin = child.stdin.take().unwrap();
@@ -138,7 +155,7 @@ fn mcp_initialize_list_and_call() {
         .collect();
     assert!(child.wait().unwrap().success());
     // One reply per request with an id, plus the parse error. The notification gets none.
-    assert_eq!(replies.len(), 8, "{replies:#?}");
+    assert_eq!(replies.len(), 10, "{replies:#?}");
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "reproit");
     let names: Vec<&str> = replies[1]["result"]["tools"]
@@ -147,7 +164,7 @@ fn mcp_initialize_list_and_call() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["list", "replay", "keep", "check"]);
+    assert_eq!(names, ["list", "replay", "keep", "check", "trace", "create"]);
     let text = |reply: &Value| -> Value {
         serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
     };
@@ -158,8 +175,16 @@ fn mcp_initialize_list_and_call() {
     assert_eq!(replies[4]["result"]["isError"], true);
     assert_eq!(text(&replies[4])["result"], "error");
     assert_eq!(replies[5]["result"], json!({}));
-    assert_eq!(replies[6]["error"]["code"], -32601);
-    assert_eq!(replies[7]["error"]["code"], -32700);
+    // trace finds no capture of t1 in service a, and create refuses a bad call key.
+    for (reply, want) in
+        [(&replies[6], "no capture has trace t1"), (&replies[7], "pg:select:nothex")]
+    {
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        let message = text(reply)["message"].as_str().unwrap().to_owned();
+        assert!(message.contains(want), "{message}");
+    }
+    assert_eq!(replies[8]["error"]["code"], -32601);
+    assert_eq!(replies[9]["error"]["code"], -32700);
 }
 
 fn empty_list() -> Value {

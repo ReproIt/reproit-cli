@@ -48,11 +48,14 @@ pub struct Matcher {
 impl Matcher {
     #[must_use]
     pub fn new(capture: Capture, answers: BTreeMap<CallKey, Answer>) -> Self {
+        // An `--answer` replaces an answer that the capture holds for the same key.
+        let mut all = capture.parsed_answers();
+        all.extend(answers);
         Self {
             boot_used: vec![false; capture.boot.len()],
             effects_used: vec![false; capture.effects.len()],
             capture,
-            answers,
+            answers: all,
         }
     }
 

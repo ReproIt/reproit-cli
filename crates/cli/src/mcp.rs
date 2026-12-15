@@ -4,10 +4,12 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow};
+use reproit_record::TraceId;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::commands::{self, Done, Scope};
+use crate::create;
 use crate::project::{Project, parse_id};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -102,6 +104,20 @@ fn tools() -> Value {
         {"name": "keep", "description": "Replay a capture and keep it as a check if fixed.",
          "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id}}},
         {"name": "check", "description": "Replay every kept check.", "inputSchema": empty},
+        {"name": "trace", "description":
+            "Replay every capture of one trace across services offline. result as for replay.",
+         "inputSchema": {"type": "object", "required": ["trace_id"], "properties": {
+             "trace_id": {"type": "string"},
+             "services": {"type": "array", "items": {"type": "string"},
+                          "description": "name=path[:command] (default: .reproit/system.toml)"},
+             "answers": answers}}},
+        {"name": "create", "description": "Author a capture from a spec and verify it offline. \
+            result is created (with the f-... id), or diverged (call_key and a snippet to add \
+            to calls). A spec that does not fail is refused.",
+         "inputSchema": {"type": "object", "required": ["spec"], "properties": {"spec": {
+             "type": "object", "required": ["request"], "description":
+                 "request {method, path, headers, body}, calls {call_key: answer}, clock, env, \
+                  auth_claims, service, expect_failure {status, error_kind}"}}}},
     ])
 }
 
@@ -123,6 +139,16 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
             commands::list(&Project::open()?, Scope::from_flags(flag("kept"), flag("all"))).await
         }
         "check" => commands::check(&Project::open()?, &[], false).await,
+        "create" => create::create(&Project::open()?, &args["spec"]).await,
+        "trace" => {
+            let trace = args["trace_id"].as_str().context("argument trace_id is required")?;
+            let trace = TraceId::try_from(trace.to_owned()).map_err(|e| anyhow!("{e}"))?;
+            let services: Vec<String> = match &args["services"] {
+                Value::Null => Vec::new(),
+                list => serde_json::from_value(list.clone()).context("services: strings")?,
+            };
+            commands::trace(&trace, &services, &answer_args(&args["answers"])?).await
+        }
         "keep" => commands::keep(&Project::open()?, &id()?).await,
         "replay" => {
             let id = id()?;

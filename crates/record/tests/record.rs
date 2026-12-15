@@ -117,6 +117,8 @@ fn capture() -> Capture {
         trace_id: Some(TraceId::try_from("4bf92f3577b34da6a3ce929d0e0e4736".to_owned()).unwrap()),
         parent_op_id: Some(OpId::try_from("fedcba9876543210".to_owned()).unwrap()),
         service: Some("billing".to_owned()),
+        origin: reproit_record::Origin::Recorded,
+        answers: std::collections::BTreeMap::new(),
     }
 }
 

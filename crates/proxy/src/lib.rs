@@ -14,6 +14,7 @@ mod mongo;
 pub mod mongo_bson;
 pub mod mongo_wire;
 mod mysql;
+mod mysql_answer;
 mod mysql_codec;
 mod mysql_replay;
 mod pg;

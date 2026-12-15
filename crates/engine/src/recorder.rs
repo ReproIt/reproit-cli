@@ -216,6 +216,8 @@ impl Recorder {
             trace_id: flight.link.trace,
             parent_op_id: flight.link.parent,
             service: self.service.get().cloned(),
+            origin: reproit_record::Origin::Recorded,
+            answers: BTreeMap::new(),
         };
         match capture.validate(self.limits) {
             Ok(()) => Some(capture),

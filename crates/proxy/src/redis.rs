@@ -140,7 +140,10 @@ impl Direction for Replayer {
         let name = command_name(&args);
         let hello3 = name == "HELLO" && args.get(1).is_some_and(|v| v.as_slice() == b"3");
         self.stats.add_call();
-        let reply = match self.hub.replay(&redis_call(&args)) {
+        let call = redis_call(&args);
+        let setup = SETUP.contains(&name.as_str());
+        let reply = match if setup { self.hub.replay_setup(&call) } else { self.hub.replay(&call) }
+        {
             Some(Replayed::Recorded(Reply::Redis { wire })) => wire.to_bytes().ok(),
             Some(Replayed::Answer(Answer::Redis(value))) => Some(encode_value(&value, self.resp3)),
             _ => None,

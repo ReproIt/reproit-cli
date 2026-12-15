@@ -51,6 +51,16 @@ async fn crash(State(app): State<Arc<App>>, Path(id): Path<i32>) -> Json<Value> 
     Json(json!({ "id": id, "item": item }))
 }
 
+/// For authored captures: Redis and the mock, no Postgres. A missing discount panics until the
+/// fix.
+async fn discount(State(app): State<Arc<App>>, Path(id): Path<i32>) -> Json<Value> {
+    let discount: Option<String> = app.redis.clone().get(format!("discount:{id}")).await.unwrap();
+    let rate = app.http.get(format!("{}/rates", app.mock)).send().await.unwrap();
+    let rate: Value = rate.json().await.unwrap();
+    let percent = if FIXED { discount.unwrap_or_default() } else { discount.expect("no discount") };
+    Json(json!({ "id": id, "percent": percent, "rate": rate["rate"] }))
+}
+
 #[tokio::main]
 async fn main() {
     let var = |name: &str| std::env::var(name).unwrap();
@@ -68,6 +78,7 @@ async fn main() {
     let router = Router::new()
         .route("/orders/{id}", get(order))
         .route("/crash/{id}", get(crash))
+        .route("/discount/{id}", get(discount))
         .with_state(Arc::new(app))
         .layer(ReproitLayer::from_env());
     let listener =

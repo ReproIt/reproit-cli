@@ -116,6 +116,14 @@ echo "(replayed in $((SECONDS - start)) s)"
 grep -q 'checkout-api -> billing-svc: 500 -> still_fails' "$state/out" || fail "no billing line"
 grep -q 'upstream_sockets 0)' "$state/out" || fail "replay opened upstream sockets"
 
+say "The same trace replay through the MCP trace tool"
+call="{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"trace\",
+  \"arguments\":{\"trace_id\":\"$trace\"}}}"
+mcp="$(echo "$call" | tr -d '\n' | reproit mcp 2>/dev/null | jq -r '.result.content[0].text')"
+echo "$mcp" | jq -c '{result, trace_id, upstream_sockets}'
+echo "$mcp" | jq -e --arg t "$trace" '.result == "still_fails" and .trace_id == $t and
+  .upstream_sockets == 0' >/dev/null || fail "the MCP trace tool did not give still_fails"
+
 say "Fix billing-svc only: no coupon means no discount"
 perl -pi -e 's/customer\["discount"\]\["coupon"\]\["percent_off"\]/(customer["discount"] or {"coupon": {"percent_off": 0}})["coupon"]["percent_off"]/' "$billing/app.py"
 diff -u "$state/app.py" "$billing/app.py" || true

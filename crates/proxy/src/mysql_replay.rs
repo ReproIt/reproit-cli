@@ -9,9 +9,10 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 use crate::mysql::greeting_call;
+use crate::mysql_answer::encode_answer;
 use crate::mysql_codec::{
-    Command, MAX_STATEMENTS, Statement, command_call, err_packet, mysql_command, mysql_packet,
-    ok_packet, prepare_ok, replay_greeting,
+    CLIENT_DEPRECATE_EOF, Command, MAX_STATEMENTS, Statement, client_caps, command_call,
+    err_packet, mysql_command, mysql_packet, ok_packet, prepare_ok, replay_greeting,
 };
 use crate::pump::{Direction, Step, pump};
 use crate::{Hub, ProxyError, Replayed, Stats};
@@ -22,9 +23,18 @@ pub(crate) async fn replay(
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
     let (reader, mut writer) = client.into_split();
-    let mut replayer = Replayer { hub, stats, authed: false, stmts: HashMap::new() };
+    let mut replayer = Replayer {
+        hub,
+        stats,
+        authed: false,
+        stmts: HashMap::new(),
+        deprecate_eof: false,
+        // Far from the IDs that a real server gives, which recorded replies hold.
+        next_stmt: 0x4000_0000,
+    };
     // The server speaks first.
-    let greeting = replayer.lookup(&greeting_call()).unwrap_or_else(replay_greeting);
+    let greeting = replayer.hub.replay_setup(&greeting_call());
+    let greeting = replayer.reply(greeting, false).unwrap_or_else(replay_greeting);
     writer.write_all(&greeting).await?;
     pump(reader, writer, Vec::new(), &mut replayer, None).await
 }
@@ -34,6 +44,9 @@ struct Replayer {
     stats: Arc<Stats>,
     authed: bool,
     stmts: HashMap<u32, Statement>,
+    /// The client set `CLIENT_DEPRECATE_EOF`, which it does only when the greeting has it.
+    deprecate_eof: bool,
+    next_stmt: u32,
 }
 
 impl Direction for Replayer {
@@ -42,6 +55,7 @@ impl Direction for Replayer {
         if !self.authed {
             // Any credentials pass: replay has no server to check them against.
             self.authed = true;
+            self.deprecate_eof = client_caps(&packet.payload) & CLIENT_DEPRECATE_EOF != 0;
             out.extend(ok_packet(packet.seq.wrapping_add(1)));
             return Ok(Step::Consumed(used));
         }
@@ -54,7 +68,9 @@ impl Direction for Replayer {
             (_, Err(_)) => self.diverged(),
             (_, Ok((None, ..))) => ok_packet(1),
             (_, Ok((Some(call), ..))) => {
-                let reply = self.lookup(&call).unwrap_or_else(|| self.diverged());
+                let replayed = self.hub.replay(&call);
+                let binary = matches!(command, Command::Execute(_));
+                let reply = self.reply(replayed, binary).unwrap_or_else(|| self.diverged());
                 // A prepare reply gives the ID that the app's executes use.
                 if let (Call::Mysql { sql, execute: false, .. }, Ok((id, _, param_count))) =
                     (call, prepare_ok(reply.get(4..).unwrap_or_default()))
@@ -70,11 +86,16 @@ impl Direction for Replayer {
 }
 
 impl Replayer {
-    fn lookup(&self, call: &Call) -> Option<Vec<u8>> {
+    /// The recorded bytes or the encoded answer. `binary` is for the rows of an execute.
+    fn reply(&mut self, replayed: Option<Replayed>, binary: bool) -> Option<Vec<u8>> {
         self.stats.add_call();
-        match self.hub.replay(call) {
-            Some(Replayed::Recorded(Reply::Mysql { wire })) => wire.to_bytes().ok(),
-            _ => None,
+        match replayed? {
+            Replayed::Recorded(Reply::Mysql { wire }) => wire.to_bytes().ok(),
+            Replayed::Answer(answer) => {
+                self.next_stmt = self.next_stmt.wrapping_add(1);
+                encode_answer(&answer, binary, self.deprecate_eof, self.next_stmt)
+            }
+            Replayed::Recorded(_) => None,
         }
     }
 

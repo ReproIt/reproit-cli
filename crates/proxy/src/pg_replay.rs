@@ -95,7 +95,7 @@ impl Replayer {
                 self.started = true;
                 out.extend(Backend::auth_ok());
                 self.stats.add_call();
-                let recorded = match self.hub.replay(&Call::Postgres { steps: vec![] }) {
+                let recorded = match self.hub.replay_setup(&Call::Postgres { steps: vec![] }) {
                     Some(Replayed::Recorded(Reply::Postgres { wire })) => wire.to_bytes().ok(),
                     _ => None,
                 };

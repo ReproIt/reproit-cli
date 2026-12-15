@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use reproit_cli::cli::{Command, Invocation, parse};
-use reproit_cli::config::{Config, SinkKind, find_root};
+use reproit_cli::config::{CLOUD_URL, Config, SinkKind, find_root};
 use reproit_cli::init::config_text;
 use reproit_cli::key::key_hex;
 use reproit_cli::system::{ServiceSpec, load, parse_flag};
@@ -202,7 +202,24 @@ fn id_versus_subcommand_dispatch() {
             &["proxy", "--", "node", "-e", "1"],
             Command::Proxy { argv: vec!["node".into(), "-e".into(), "1".into()] },
         ),
-        (&["init", "--force"], Command::Init { force: true, argv: vec![] }),
+        (&["init", "--force"], Command::Init { force: true, cloud: None, argv: vec![] }),
+        (
+            &["init", "--cloud", "--", "node"],
+            Command::Init {
+                force: false,
+                cloud: Some(CLOUD_URL.into()),
+                argv: vec!["node".into()],
+            },
+        ),
+        (
+            &["init", "--cloud", "https://vault.example.com"],
+            Command::Init {
+                force: false,
+                cloud: Some("https://vault.example.com".into()),
+                argv: vec![],
+            },
+        ),
+        (&["create", "-", "--json"], Command::Create { spec: "-".into(), json: true }),
         (
             &["trace", "t1", "--service", "a=.", "--json"],
             Command::Trace {
@@ -310,5 +327,35 @@ fn cloud_sink_config() {
     ] {
         let err = format!("{:#}", Config::parse(text).unwrap_err());
         assert!(err.contains(want), "{text:?}: {err}");
+    }
+}
+
+#[test]
+fn authored_spec_builds_a_capture_and_refuses_bad_values() {
+    use reproit_cli::create::{Spec, build};
+    use reproit_record::{Body, CaptureId, Origin};
+    let id = CaptureId::new(1_797_166_492_921, 1);
+    let spec = |v: serde_json::Value| serde_json::from_value::<Spec>(v).unwrap();
+    let good = spec(serde_json::json!({
+        "request": {"method": "post", "path": "/pay", "headers": {"x-a": "1"}, "body": {"n": 1}},
+        "calls": {"redis:get:0123456789ab": null, "mysql:select:0123456789ab": {"columns": []}},
+        "clock": [1.5, 2.5], "auth_claims": {"sub": "42"}, "env": {"A": null}}));
+    let capture = build(&good, id.clone(), 7, Some("shop".into())).unwrap();
+    assert_eq!((capture.request.method.as_str(), capture.op_id.as_str()), ("POST", id.as_str()));
+    assert_eq!(capture.request.body, Body::Text(r#"{"n":1}"#.into()));
+    assert_eq!((capture.ticks.clock, capture.ticks.auth.len()), (vec![1.5, 2.5], 1));
+    assert_eq!((capture.origin, capture.answers.len()), (Origin::Authored, 2));
+    assert_eq!(capture.service.as_deref(), Some("shop"));
+    for (bad, want) in [
+        (serde_json::json!({"request": {"method": "GET", "path": "x"}}), "request.target"),
+        (serde_json::json!({"request": {"method": "GET", "path": "/"}, "clock": "now"}), "clock"),
+        (
+            serde_json::json!({"request": {"method": "GET", "path": "/"},
+                               "calls": {"http:get:0123456789ab": {"status": 99}}}),
+            "answer.status",
+        ),
+    ] {
+        let err = format!("{:#}", build(&spec(bad), id.clone(), 7, None).unwrap_err());
+        assert!(err.contains(want), "{err}");
     }
 }

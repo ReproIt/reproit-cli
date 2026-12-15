@@ -1,0 +1,84 @@
+# Manual dispatch: test and publish the four MIT shims to npm, PyPI, crates.io, and NuGet.
+# A registry is skipped when its secret is not set, so a fork publishes nothing.
+# See docs/releasing.md for the secrets and the one-time registry setup.
+name: publish-sdks
+
+on:
+  workflow_dispatch:
+    inputs:
+      sdk:
+        description: Which shim to publish
+        type: choice
+        default: all
+        options: [all, node, python, rust, dotnet]
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    if: inputs.sdk == 'all' || inputs.sdk == 'node'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    defaults:
+      run:
+        working-directory: sdk/node
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm ci && npm test && npm run build
+      - if: env.NODE_AUTH_TOKEN != ''
+        run: npm publish --access public --provenance
+
+  python:
+    if: inputs.sdk == 'all' || inputs.sdk == 'python'
+    runs-on: ubuntu-24.04
+    env:
+      UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
+    defaults:
+      run:
+        working-directory: sdk/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run ruff check . && uv run mypy --strict && uv run pytest -q && uv build
+      - if: env.UV_PUBLISH_TOKEN != ''
+        run: uv publish
+
+  rust:
+    if: inputs.sdk == 'all' || inputs.sdk == 'rust'
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test -p reproit --lib --test layer && cargo publish -p reproit --dry-run
+      - if: env.CARGO_REGISTRY_TOKEN != ''
+        run: cargo publish -p reproit
+
+  dotnet:
+    if: inputs.sdk == 'all' || inputs.sdk == 'dotnet'
+    runs-on: ubuntu-24.04
+    env:
+      NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+    defaults:
+      run:
+        working-directory: sdk/dotnet
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet test Reproit.Tests && dotnet pack Reproit.sln -c Release -o out
+      - if: env.NUGET_API_KEY != ''
+        run: >-
+          dotnet nuget push "out/*.nupkg" --api-key "$NUGET_API_KEY"
+          --source https://api.nuget.org/v3/index.json --skip-duplicate

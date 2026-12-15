@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow};
 use reproit_engine::Cipher;
 use reproit_proxy::Ca;
 
-use crate::config::{DIR, FILE};
+use crate::config::{CLOUD_KEY_ENV, Config, DIR, FILE};
 use crate::key;
 
 pub const CA_CERT: &str = "ca.pem";
@@ -83,6 +83,37 @@ pub fn run(dir: &Path, force: bool, argv: &[String], out: &mut impl Write) -> Re
     }
     write_ca(&base, out)?;
     write_new(&base.join(".gitignore"), b"local.key\nca.key\ncaptures/\ncache/\n", 0o644)?;
+    Ok(())
+}
+
+/// Points `[sink]` of the config in `dir` at Repro It Cloud. The other sections stay as they
+/// are. The API key stays in the environment, never in the file.
+///
+/// # Errors
+/// The config cannot be read or written, or the URL is not valid.
+pub fn use_cloud(dir: &Path, url: &str, out: &mut impl Write) -> Result<()> {
+    let path = dir.join(DIR).join(FILE);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let url_toml = toml::Value::String(url.to_owned());
+    let sink = format!(
+        "[sink]\nkind = \"cloud\"\ncloud_url = {url_toml}\napi_key_env = \"{CLOUD_KEY_ENV}\"\n"
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    let text = match lines.iter().position(|l| l.trim() == "[sink]") {
+        Some(start) => {
+            let rest = &lines[start + 1..];
+            let end =
+                rest.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(rest.len());
+            let after = rest[end..].join("\n");
+            format!("{}\n{sink}\n{after}\n", lines[..start].join("\n"))
+        }
+        None => format!("{text}\n{sink}"),
+    };
+    Config::parse(&text)?;
+    std::fs::write(&path, &text).with_context(|| format!("cannot write {}", path.display()))?;
+    let settings = format!("{}/app/settings", url.trim_end_matches('/'));
+    writeln!(out, "next: export {CLOUD_KEY_ENV}=<an org API key from {settings}>")?;
     Ok(())
 }
 

@@ -184,8 +184,11 @@ so do MySQL prepares, the MySQL greeting (a call with empty SQL), and MongoDB `h
 
 1. Before the replayed request starts, calls match `boot`. While it runs, they match the
    operation's `effects`. After it ends, unmatched calls get an error but no divergence.
-2. A call with key `k` takes, in order: an `--answer k` file, else the first unused effect with
-   key `k`, else a `support` effect with key `k` (reusable). Otherwise replay has diverged.
+2. A call with key `k` takes, in order: an `--answer k` file, else the capture's own answer for
+   `k` (authored captures, see `reproit create`), else the first unused effect with
+   key `k`, else a `support` effect with key `k` (reusable). Otherwise replay has diverged,
+   except for a connection setup call (Postgres startup, the MySQL greeting, MongoDB `hello`,
+   Redis `HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`): it gets a neutral reply.
 3. On divergence the proxy sends a protocol error to the app (Postgres `ErrorResponse` with
    SQLSTATE `XX000`, Redis `-ERR reproit replay diverged`, MySQL ERR 1105, MongoDB
    `{ok: 0, errmsg: "reproit replay diverged", code: 1}`, HTTP status 599), and the result is

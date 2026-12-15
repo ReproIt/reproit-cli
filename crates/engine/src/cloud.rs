@@ -206,6 +206,22 @@ impl CloudSink {
         Ok(bytes)
     }
 
+    /// Deletes the capture in Repro It Cloud (row and blob), then in the local cache. When
+    /// Cloud cannot be reached, the cached copy stays.
+    pub(crate) async fn delete(&self, name: &str) -> Result<(), EngineError> {
+        let id = name.strip_suffix(".cap").ok_or_else(|| EngineError::NotFound(name.to_owned()))?;
+        let path = format!("/v1/captures/{id}");
+        let deleted = match self.inner.0.api(reqwest::Method::DELETE, &path, None).await {
+            Ok(_) => Ok(()),
+            Err(EngineError::NotFound(_)) => Err(EngineError::NotFound(id.to_owned())),
+            Err(other) => return Err(other),
+        };
+        match tokio::fs::remove_file(self.cache().join(name)).await {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+            _ => deleted,
+        }
+    }
+
     /// Captures come from the Cloud API, other objects from the local cache.
     pub(crate) async fn list(&self, ext: &str) -> Result<Vec<String>, EngineError> {
         if ext != "cap" {
@@ -248,5 +264,6 @@ pub fn metadata(redactor: &Redactor, capture: &Capture) -> Value {
         "route": route,
         "error_kind": error.map(|e| clean(e.kind.clone(), MAX_TEXT)),
         "error_message": error.map(|e| clean(e.message.clone(), MAX_TEXT)),
+        "origin": capture.origin,
     })
 }
