@@ -211,8 +211,86 @@ fn diverged(report: &Report) -> Done {
     Done { json, text, code: Verdict::Diverged.exit_code() }
 }
 
+/// A Redis reply of the type that the command returns: the client library checks the type.
+fn redis_snippet(verb: &str) -> Value {
+    const INTEGER: &[&str] = &[
+        "incr",
+        "incrby",
+        "decr",
+        "decrby",
+        "del",
+        "unlink",
+        "exists",
+        "expire",
+        "pexpire",
+        "expireat",
+        "pexpireat",
+        "ttl",
+        "pttl",
+        "persist",
+        "touch",
+        "llen",
+        "lpush",
+        "rpush",
+        "linsert",
+        "lrem",
+        "sadd",
+        "srem",
+        "scard",
+        "sismember",
+        "hset",
+        "hsetnx",
+        "hdel",
+        "hlen",
+        "hexists",
+        "hincrby",
+        "hstrlen",
+        "zadd",
+        "zrem",
+        "zcard",
+        "zcount",
+        "setnx",
+        "append",
+        "strlen",
+        "setrange",
+        "publish",
+        "pfadd",
+        "pfcount",
+        "bitcount",
+        "dbsize",
+    ];
+    const ARRAY: &[&str] = &[
+        "mget",
+        "hmget",
+        "hgetall",
+        "hkeys",
+        "hvals",
+        "lrange",
+        "smembers",
+        "sinter",
+        "sunion",
+        "sdiff",
+        "zrange",
+        "zrangebyscore",
+        "zrevrange",
+        "keys",
+        "scan",
+        "hscan",
+        "sscan",
+    ];
+    const BULK: &[&str] =
+        &["get", "hget", "getset", "getdel", "lpop", "rpop", "lindex", "spop", "incrbyfloat"];
+    match verb {
+        v if INTEGER.contains(&v) => json!(1),
+        v if ARRAY.contains(&v) => json!([]),
+        v if BULK.contains(&v) => json!("value"),
+        _ => json!({"status": "OK"}),
+    }
+}
+
 /// A reply in the answer shape of the call's protocol, to edit.
-fn snippet(key: &CallKey, actual: &Value) -> Value {
+#[must_use]
+pub fn snippet(key: &CallKey, actual: &Value) -> Value {
     let verb = key.as_str().split(':').nth(1).unwrap_or_default();
     match (key.protocol(), verb) {
         (Protocol::Http, _) => {
@@ -232,8 +310,7 @@ fn snippet(key: &CallKey, actual: &Value) -> Value {
             json!({"params": sql.matches('?').count()})
         }
         (Protocol::Mysql, _) => json!({"affected_rows": 1, "last_insert_id": 0}),
-        (Protocol::Redis, "get" | "hget") => json!("value"),
-        (Protocol::Redis, _) => json!({"status": "OK"}),
+        (Protocol::Redis, verb) => redis_snippet(verb),
         (Protocol::Mongo, "find" | "aggregate") => {
             let db = actual["call"]["mongo"]["db"].as_str().unwrap_or("db");
             json!({"cursor": {"id": {"$numberLong": "0"}, "ns": format!("{db}.collection"),

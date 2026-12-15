@@ -294,6 +294,24 @@ fn pg_answer_types_are_inferred_or_set() {
     assert!(err.contains(r#""type" is not a key, use columns, rows, command, types, error"#));
 }
 
+/// A Redis object answer that is not `{"status"}` or `{"error"}` names both keys and the plain
+/// JSON shapes, so an integer reply is easy to find.
+#[test]
+fn redis_answer_error_lists_the_keys() {
+    for value in
+        [json!({"integer": 1}), json!({"status": 1}), json!({"status": "OK", "error": "x"})]
+    {
+        let err = Answer::parse(Protocol::Redis, &value).unwrap_err().to_string();
+        for part in [r#""status""#, r#""error""#, "an integer such as 1 for INCR"] {
+            assert!(err.contains(part), "{err}");
+        }
+    }
+    assert_eq!(
+        Answer::parse(Protocol::Redis, &json!(3)).unwrap(),
+        Answer::Redis(RedisValue::Int(3))
+    );
+}
+
 #[test]
 fn control_frames_use_the_documented_json() {
     let line = r#"{"id":3,"t":"end","op":"ab","outcome":{"status":500,"error":null}}"#;

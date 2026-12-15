@@ -24,6 +24,10 @@ use crate::{Body, Protocol, RecordError};
 
 /// The keys of a Postgres answer object.
 const PG_KEYS: [&str; 5] = ["columns", "rows", "command", "types", "error"];
+const REDIS_OBJECT: &str = "a Redis answer object has exactly one key, \"status\" (a simple \
+    string such as {\"status\": \"OK\"}) or \"error\" (such as {\"error\": \"ERR wrong type\"}) \
+    with a string value. Other replies are plain JSON: an integer such as 1 for INCR, DEL, or \
+    EXPIRE, a string for a bulk string, null, or an array";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -236,9 +240,7 @@ fn parse_redis(value: &Value) -> Result<RedisValue, RecordError> {
         Value::Object(obj) => match (obj.get("status"), obj.get("error")) {
             (Some(Value::String(s)), None) => RedisValue::Simple(s.clone()),
             (None, Some(Value::String(e))) => RedisValue::Error(e.clone()),
-            _ => {
-                return Err(RecordError::invalid("answer", "expected {\"status\"} or {\"error\"}"));
-            }
+            _ => return Err(RecordError::invalid("answer", REDIS_OBJECT)),
         },
     })
 }
