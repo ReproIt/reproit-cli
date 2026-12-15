@@ -1,0 +1,15 @@
+# Repro It settings for billing-svc. See docs/protocol.md.
+[app]
+command = ["uv", "run", "--frozen", "--quiet", "app.py"]
+port_env = "PORT"
+
+[proxy]
+control = "127.0.0.1:7520"
+http = "127.0.0.1:7521"
+postgres = "127.0.0.1:7522"
+redis = "127.0.0.1:7523"
+mysql = "127.0.0.1:7524"
+mongodb = "127.0.0.1:7525"
+
+[trace]
+service = "billing-svc"

@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# The billing-cascade demo and golden end-to-end test of `reproit trace`. See docs/demo.md.
+# A Stripe webhook reaches checkout-api (Node, Hono), which calls billing-svc (Python, FastAPI).
+# billing-svc fails, so checkout-api fails too. The script records both services, stops every
+# dependency, replays the trace offline, fixes only billing-svc, keeps the trace as a check, and
+# then reverts the fix to show the check catch the regression. It exits non-zero on any surprise.
+set -euo pipefail
+
+demo="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$demo/../.." && pwd)"
+checkout="$demo/checkout-api"
+billing="$demo/billing-svc"
+# A short path: Postgres puts its Unix socket here, and macOS limits that path to 103 bytes.
+state="$(mktemp -d /tmp/rpdemo.XXXXXX)"
+pids=()
+
+say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+fail() {
+  printf '\033[31mDEMO FAILED: %s\033[0m\n' "$*" >&2
+  exit 1
+}
+cleanup() {
+  for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  "$repo/scripts/e2e-services.sh" stop "${state:?}/svc" >/dev/null 2>&1 || true
+  if [ -f "${state:?}/app.py" ]; then cp "${state:?}/app.py" "$billing/app.py"; fi
+  rm -rf "${state:?}"
+}
+trap cleanup EXIT
+
+wait_port() {
+  for _ in $(seq 1 300); do
+    (echo >"/dev/tcp/127.0.0.1/$1") 2>/dev/null && return 0
+    sleep 0.1
+  done
+  fail "nothing listens on port $1"
+}
+
+# expect CODE CMD...: runs CMD, prints its output, and checks its exit code.
+expect() {
+  local want="$1" code=0
+  shift
+  "$@" >"$state/out" 2>"$state/err" || code=$?
+  cat "$state/out"
+  [ "$code" = "$want" ] || { cat "$state/err" >&2; fail "$* exited $code, expected $want"; }
+}
+
+say "Setup: build reproit and the shims, install both services"
+for port in 8101 8102 8103; do
+  if (echo >"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then fail "port $port is in use"; fi
+done
+cargo build --release --quiet -p reproit-cli --manifest-path "$repo/Cargo.toml"
+export PATH="$repo/target/release:$PATH"
+(cd "$repo/sdk/node" && npm install --silent && npm run build --silent)
+(cd "$checkout" && npm install --silent)
+(cd "$billing" && uv sync --frozen --quiet)
+rm -rf "${checkout:?}/.reproit/captures" "${checkout:?}/.reproit/checks"
+rm -rf "${billing:?}/.reproit/captures" "${billing:?}/.reproit/checks"
+(cd "$checkout" && reproit init >/dev/null)
+(cd "$billing" && reproit init >/dev/null)
+cp "$billing/app.py" "$state/app.py"
+
+say "Production: Postgres, Redis, the Stripe API, and both services, each behind reproit proxy"
+eval "$("$repo/scripts/e2e-services.sh" start "$state/svc" | sed 's/^/export /')"
+psql -q "$DATABASE_URL" <<'SQL'
+CREATE TABLE orders (id int PRIMARY KEY, customer_id text NOT NULL, total_cents int NOT NULL,
+  currency text NOT NULL);
+INSERT INTO orders VALUES (41, 'cus_vip', 12000, 'eur'), (42, 'cus_plain', 4900, 'eur');
+CREATE TABLE tax_rates (currency text PRIMARY KEY, rate_bps int NOT NULL);
+INSERT INTO tax_rates VALUES ('eur', 1900);
+SQL
+uv run --no-project "$demo/stripe-mock.py" 8103 &
+pids+=($!)
+(cd "$billing" && STRIPE_API=http://127.0.0.1:8103 PORT=8102 \
+  exec reproit proxy -- uv run --frozen --quiet app.py) 2>"$state/billing.log" &
+pids+=($!)
+(cd "$checkout" && BILLING_URL=http://127.0.0.1:8102 PORT=8101 \
+  exec reproit proxy -- node server.mjs) 2>"$state/checkout.log" &
+pids+=($!)
+wait_port 8103
+wait_port 8102
+wait_port 8101
+
+webhook() { # event id, order id
+  curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8101/webhooks/stripe \
+    -H 'content-type: application/json' \
+    -d "{\"id\":\"$1\",\"type\":\"checkout.session.completed\",
+         \"data\":{\"object\":{\"metadata\":{\"order_id\":\"$2\"}}}}"
+}
+status="$(webhook evt_ok 41)"
+echo "order 41 (customer with a coupon): HTTP $status"
+[ "$status" = 200 ] || fail "the good order got $status"
+status="$(webhook evt_outage 42)"
+echo "order 42 (customer without a coupon): HTTP $status"
+[ "$status" = 500 ] || fail "the outage order got $status"
+for pid in "${pids[@]}"; do kill -TERM "$pid"; done
+wait "${pids[@]}" 2>/dev/null || true
+pids=()
+
+say "The captures: one per service, joined by the trace ID from x-reproit-trace"
+(cd "$checkout" && reproit list)
+(cd "$billing" && reproit list)
+trace="$(cd "$checkout" && reproit list --json | jq -r '.bugs[0].trace_id')"
+billing_trace="$(cd "$billing" && reproit list --json | jq -r '.bugs[0].trace_id')"
+[ "$trace" = "$billing_trace" ] || fail "trace IDs differ: $trace and $billing_trace"
+
+say "Stop every dependency: Postgres, Redis, and the Stripe API"
+"$repo/scripts/e2e-services.sh" stop "$state/svc"
+if (echo >"/dev/tcp/127.0.0.1/8103") 2>/dev/null; then fail "the Stripe API still runs"; fi
+
+say "Replay the whole trace offline"
+cd "$checkout"
+start=$SECONDS
+expect 1 reproit trace "$trace"
+echo "(replayed in $((SECONDS - start)) s)"
+grep -q 'checkout-api -> billing-svc: 500 -> still_fails' "$state/out" || fail "no billing line"
+grep -q 'upstream_sockets 0)' "$state/out" || fail "replay opened upstream sockets"
+
+say "Fix billing-svc only: no coupon means no discount"
+perl -pi -e 's/customer\["discount"\]\["coupon"\]\["percent_off"\]/(customer["discount"] or {"coupon": {"percent_off": 0}})["coupon"]["percent_off"]/' "$billing/app.py"
+diff -u "$state/app.py" "$billing/app.py" || true
+expect 0 reproit trace "$trace"
+grep -q 'checkout-api -> billing-svc: 200 -> fixed' "$state/out" || fail "billing is not fixed"
+
+say "Keep the trace as a check, and run the checks as CI would"
+expect 0 reproit keep "$trace"
+expect 0 reproit check
+
+say "Revert the fix: the check catches the regression"
+cp "$state/app.py" "$billing/app.py"
+expect 1 reproit check
+grep -q "REGRESSION trace $trace" "$state/out" || fail "check did not report the regression"
+grep -q 'checkout-api -> billing-svc: 500 -> still_fails' "$state/out" || fail "no billing line"
+rm -rf "${checkout:?}/.reproit/checks"
+
+say "DEMO PASSED in $SECONDS s"

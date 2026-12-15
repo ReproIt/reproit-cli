@@ -7,6 +7,7 @@ use reproit_cli::cli::{Command, Invocation, parse};
 use reproit_cli::config::{Config, SinkKind, find_root};
 use reproit_cli::init::config_text;
 use reproit_cli::key::key_hex;
+use reproit_cli::system::{ServiceSpec, load, parse_flag};
 use reproit_cli::urls::DepUrl;
 
 const NOTIFY: &str = "[notify]\nslack_webhook_env = \"SLACK\"\n\
@@ -202,6 +203,15 @@ fn id_versus_subcommand_dispatch() {
             Command::Proxy { argv: vec!["node".into(), "-e".into(), "1".into()] },
         ),
         (&["init", "--force"], Command::Init { force: true, argv: vec![] }),
+        (
+            &["trace", "t1", "--service", "a=.", "--json"],
+            Command::Trace {
+                id: "t1".into(),
+                services: vec!["a=.".into()],
+                answer: vec![],
+                json: true,
+            },
+        ),
     ];
     for (list, want) in table {
         assert_eq!(parse(&args(list)).unwrap(), Invocation::Command(want.clone()), "{list:?}");
@@ -256,4 +266,30 @@ fn notify_targets_read_secrets_from_env_and_never_echo_them() {
     assert!(err.contains("$SLACK"), "{err}");
     let err = format!("{:#}", notify.targets(env("http://hooks.slack.com/secret")).err().unwrap());
     assert!(err.contains("https://") && !err.contains("secret"), "{err}");
+}
+
+#[test]
+fn services_come_from_flags_or_system_toml_and_are_checked() {
+    let base = std::path::Path::new("/w");
+    let spec = parse_flag(base, "billing=../billing:uv run app.py").unwrap();
+    let command = vec!["uv".to_owned(), "run".to_owned(), "app.py".to_owned()];
+    assert_eq!(
+        spec,
+        ServiceSpec { name: "billing".into(), path: base.join("../billing"), command }
+    );
+    assert_eq!(parse_flag(base, "gw=.").unwrap().command, Vec::<String>::new());
+    assert!(parse_flag(base, "no-equals-sign").is_err());
+    for bad in [&["a=.", "a=b"][..], &["bad name=."], &[]] {
+        let flags: Vec<String> = bad.iter().map(|f| (*f).to_owned()).collect();
+        assert!(load(std::path::Path::new("/nonexistent-reproit-dir"), &flags).is_err(), "{bad:?}");
+    }
+    for bad in [
+        "[trace]\nservice = \"has space\"",
+        "[trace]\ninternal_hosts = [\"a,b\"]",
+        "[notify]\ncooldown_secs = 604801",
+    ] {
+        assert!(Config::parse(bad).is_err(), "{bad}");
+    }
+    let ok = Config::parse("[trace]\nservice = \"gw\"\ninternal_hosts = [\"billing:8102\"]");
+    assert_eq!(ok.unwrap().trace.internal_hosts, ["billing:8102"]);
 }

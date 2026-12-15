@@ -149,7 +149,10 @@ pub async fn check(project: &Project, services: &[String]) -> Result<Done> {
                 Ok(members) => trace::replay(trace, &members, &BTreeMap::new()).await,
                 Err(err) => Err(err),
             };
-            let replayed = replayed.map(|run| (run.verdict, run.json, run.text.clone(), run.text));
+            let replayed = replayed.map(|run| {
+                let lines = run.text.split_once('\n').map_or("", |(_, rest)| rest).to_owned();
+                (run.verdict, run.json, format!("\n{lines}"), run.text)
+            });
             tally.add(&format!("trace {trace}"), replayed, &mut lines, &mut results);
         }
     }

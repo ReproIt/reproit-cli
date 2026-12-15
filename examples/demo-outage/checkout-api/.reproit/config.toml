@@ -1,0 +1,17 @@
+# Repro It settings for checkout-api. See docs/protocol.md.
+[app]
+command = ["node", "server.mjs"]
+port_env = "PORT"
+
+[proxy]
+control = "127.0.0.1:7510"
+http = "127.0.0.1:7511"
+postgres = "127.0.0.1:7512"
+redis = "127.0.0.1:7513"
+mysql = "127.0.0.1:7514"
+mongodb = "127.0.0.1:7515"
+
+[trace]
+service = "checkout-api"
+# billing-svc records too, so calls to it carry the trace headers.
+internal_hosts = ["127.0.0.1:8102"]

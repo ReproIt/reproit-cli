@@ -149,14 +149,22 @@ pub async fn replay(
             return Err(stop_all(started, err).await);
         }
     }
-    let mut outcomes = Vec::new();
-    for (service, member) in started.iter_mut().zip(members) {
-        let is_hop = routes.iter().any(|r| r.op == member.capture.op_id);
-        outcomes.push(if is_hop { Ok(service.hop_outcome().await) } else { service.drive().await });
+    // Roots first: a hop gets its request only while a root runs.
+    let is_hop = |m: &Member| routes.iter().any(|r| r.op == m.capture.op_id);
+    let mut outcomes: Vec<_> = members.iter().map(|_| None).collect();
+    for ((service, member), slot) in started.iter_mut().zip(members).zip(&mut outcomes) {
+        if !is_hop(member) {
+            *slot = Some(service.drive().await);
+        }
+    }
+    for ((service, member), slot) in started.iter_mut().zip(members).zip(&mut outcomes) {
+        if is_hop(member) {
+            *slot = Some(Ok(service.hop_outcome().await));
+        }
     }
     let mut reports = Vec::new();
     for (service, outcome) in started.into_iter().zip(outcomes) {
-        reports.push(service.finish(outcome).await?);
+        reports.push(service.finish(outcome.unwrap_or(Ok(None))).await?);
     }
     Ok(summary(trace, members, &reports, caller))
 }

@@ -1,0 +1,8 @@
+# The services of this system, for `reproit trace`, `reproit keep <trace_id>`, and `check`.
+[[service]]
+name = "checkout-api"
+path = "."
+
+[[service]]
+name = "billing-svc"
+path = "../billing-svc"
