@@ -181,16 +181,26 @@ count examples, build output, or dependencies.
 `uv run scripts/latency.py --calls 2000` builds the release binary, then starts a real Postgres
 17 and Redis 8, a local HTTP server, and `reproit proxy`. It acts as a shim: it opens an
 operation on the control socket, so each proxied call takes the full record path. It then times
-each call direct and through the proxy, alternating the two. The results below are microseconds
-over loopback on an M1 Ultra Mac, 2,000 calls per protocol after 100 warmup calls. Other apps
-kept the load average near 12 during the run, which raises the p99 of direct and proxied calls
-alike.
+each call direct and through the proxy, alternating the two. Results are microseconds over
+loopback, 2,000 calls per protocol after 100 warmup calls.
+
+Quiet host: AMD Ryzen AI Max+ 395, Linux, in a `postgres:17` container (Postgres 17.12, Redis
+8.0.2) limited to 16 CPUs, host load average near 4 on 32 threads.
 
 | Protocol | Direct p50 | Proxied p50 | Overhead p50 | Direct p99 | Proxied p99 | Overhead p99 |
 |---|---:|---:|---:|---:|---:|---:|
-| Postgres (`SELECT $1::int`) | 60 | 93 | +33 | 226 | 319 | +94 |
-| Redis (`GET`) | 154 | 178 | +25 | 388 | 477 | +88 |
-| HTTP (`GET`, 13-byte body) | 117 | 293 | +176 | 324 | 782 | +458 |
+| Postgres (`SELECT $1::int`) | 61 | 73 | +12 | 130 | 194 | +64 |
+| Redis (`GET`) | 46 | 52 | +6 | 136 | 175 | +39 |
+| HTTP (`GET`, 13-byte body) | 143 | 273 | +130 | 278 | 480 | +202 |
+
+M1 Ultra Mac, while other apps kept the load average near 9. The load raises the p99 of direct
+and proxied calls alike.
+
+| Protocol | Direct p50 | Proxied p50 | Overhead p50 | Direct p99 | Proxied p99 | Overhead p99 |
+|---|---:|---:|---:|---:|---:|---:|
+| Postgres (`SELECT $1::int`) | 69 | 104 | +35 | 200 | 316 | +116 |
+| Redis (`GET`) | 163 | 191 | +27 | 380 | 466 | +86 |
+| HTTP (`GET`, 13-byte body) | 124 | 331 | +207 | 312 | 708 | +396 |
 
 The HTTP proxy opens a new upstream connection for each request. It never sends a request
 twice on a reused connection. Most of the HTTP overhead is that connect. The script does not
