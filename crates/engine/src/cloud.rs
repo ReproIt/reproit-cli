@@ -140,6 +140,15 @@ impl Cloud {
         Ok(ids.into_iter().filter_map(|id| CaptureId::try_from(id).ok()).collect())
     }
 
+    /// Sets the display name of a capture in Cloud, or clears it with `None`.
+    ///
+    /// # Errors
+    /// Cloud cannot be reached, or does not hold the capture.
+    pub async fn rename(&self, id: &CaptureId, name: Option<&str>) -> Result<(), EngineError> {
+        let path = format!("/v1/captures/{id}");
+        self.api(reqwest::Method::PATCH, &path, Some(&json!({"name": name}))).await.map(drop)
+    }
+
     async fn download(&self, id: &str) -> Result<Vec<u8>, EngineError> {
         let path = format!("/v1/captures/{id}/download-url");
         let reply = self.api(reqwest::Method::GET, &path, None).await?;
@@ -288,5 +297,6 @@ pub fn metadata(redactor: &Redactor, capture: &Capture) -> Value {
         "error_kind": kind.map(|k| clean(k, MAX_TEXT)),
         "error_message": message.map(|m| clean(m, MAX_TEXT)),
         "origin": capture.origin,
+        "name": capture.name.clone().map(|n| clean(n, usize::MAX)),
     })
 }

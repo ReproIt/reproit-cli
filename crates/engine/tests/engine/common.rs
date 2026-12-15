@@ -76,6 +76,7 @@ pub fn capture(effects: Vec<Effect>, boot: Vec<Effect>, support: Vec<Effect>) ->
         service: None,
         origin: reproit_record::Origin::Recorded,
         answers: std::collections::BTreeMap::new(),
+        name: None,
     }
 }
 

@@ -62,6 +62,8 @@ impl Verdict {
 pub struct Report {
     pub result: Verdict,
     pub id: CaptureId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub capture_status: CaptureStatus,
     pub status: Option<u16>,
     pub error: Option<reproit_record::ErrorIdentity>,
@@ -267,6 +269,7 @@ impl Service {
         Ok(Report {
             result,
             id: self.capture.id,
+            name: self.capture.name,
             capture_status: self.capture.status,
             status: outcome.as_ref().map(|o| o.status),
             error: outcome.and_then(|o| o.error),

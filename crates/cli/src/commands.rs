@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
 use reproit_engine::{CheckReport, EngineError};
-use reproit_record::{CaptureId, TraceId};
+use reproit_record::{CaptureId, TraceId, clean_name, label};
 use serde_json::{Value, json};
 
 use crate::config::SinkKind;
@@ -104,12 +104,17 @@ fn done(report: &Report) -> Done {
     }
 }
 
-/// Replays the capture and keeps it as a check only when the replay is `fixed`.
+/// Replays the capture and keeps it as a check only when the replay is `fixed`. A `name` (empty
+/// clears it) is set on the kept check and, with the cloud sink, in Cloud.
 ///
 /// # Errors
-/// As for [`replay_id`], or the check cannot be written.
-pub async fn keep(project: &Project, id: &CaptureId) -> Result<Done> {
-    let capture = project.load_capture(id).await?;
+/// As for [`replay_id`], the name is not valid, or the check cannot be written.
+pub async fn keep(project: &Project, id: &CaptureId, name: Option<&str>) -> Result<Done> {
+    let name = name.map(clean_name).transpose()?;
+    let mut capture = project.load_capture(id).await?;
+    if let Some(name) = &name {
+        capture.name.clone_from(name);
+    }
     let report = replay::replay(project, capture.clone(), BTreeMap::new()).await?;
     let mut done = done(&report);
     if report.result == Verdict::Fixed {
@@ -117,6 +122,11 @@ pub async fn keep(project: &Project, id: &CaptureId) -> Result<Done> {
         let shown = path.strip_prefix(&project.root).unwrap_or(&path).display();
         done.text = format!("{}\nkept {shown} (commit it)", done.text);
         done.json["kept"] = json!(shown.to_string());
+        if let Some(name) = name.filter(|_| project.config.sink.kind == SinkKind::Cloud)
+            && let Err(err) = cloud_rename(project, id, name.as_deref()).await
+        {
+            done.text = format!("{}\nWARNING: {err:#}", done.text);
+        }
     } else {
         done.text = format!("{}\nnot kept: only a fixed capture becomes a check", done.text);
     }
@@ -140,12 +150,13 @@ pub async fn check(project: &Project, services: &[String], report: bool) -> Resu
             Ok(capture) => replay::replay(project, capture, BTreeMap::new()).await,
             Err(err) => Err(err),
         };
+        let shown = replayed.as_ref().map_or(id.to_string(), |r| label(r.name.as_deref(), id));
         let replayed = replayed.map(|report| {
             let summary = output::outcome_summary(report.status, report.error.as_ref());
             let json = serde_json::to_value(&report).unwrap_or(Value::Null);
             (report.result, json, summary, output::report_text(&report))
         });
-        let pass = tally.add(id.as_str(), replayed, &mut lines, &mut results);
+        let pass = tally.add(&shown, replayed, &mut lines, &mut results);
         reports.push(CheckReport { id: id.to_string(), kind: "capture", pass });
     }
     if !traces.is_empty() {
@@ -203,7 +214,10 @@ impl Tally {
         };
         results.push(json);
         match verdict {
-            Verdict::Fixed | Verdict::NotCalled => return true,
+            Verdict::Fixed | Verdict::NotCalled => {
+                lines.push(format!("pass {name}"));
+                return true;
+            }
             Verdict::StillFails => {
                 self.fails += 1;
                 lines.push(format!("REGRESSION {name}: {summary}"));
@@ -286,6 +300,42 @@ pub async fn keep_trace(trace: &TraceId, services: &[String]) -> Result<Done> {
     done.text = format!("{}\nkept {shown} (commit it with .reproit/system.toml)", done.text);
     done.json["kept"] = json!(shown);
     Ok(done)
+}
+
+/// Sets the display name of a capture, or clears it with an empty `name`: on the kept check, and
+/// in Cloud with the cloud sink. The capture is found by its ID only.
+///
+/// # Errors
+/// The name is not valid, the capture is neither kept nor in Cloud, or a write fails.
+pub async fn rename(project: &Project, id: &CaptureId, name: &str) -> Result<Done> {
+    let name = clean_name(name)?;
+    let kept = project.check_path(id).is_file();
+    if kept {
+        let mut capture = project.load_check(id)?;
+        capture.name.clone_from(&name);
+        project.write_check(&capture)?;
+    }
+    let cloud = project.config.sink.kind == SinkKind::Cloud;
+    if cloud {
+        cloud_rename(project, id, name.as_deref()).await?;
+    } else if !kept {
+        bail!("{id} is not a kept check, and only kept checks and Cloud captures have names");
+    }
+    let shown = label(name.as_deref(), id);
+    let text = if name.is_some() { format!("renamed {shown}") } else { format!("unnamed {id}") };
+    Ok(Done { json: json!({"id": id, "name": name, "kept": kept, "cloud": cloud}), text, code: 0 })
+}
+
+async fn cloud_rename(project: &Project, id: &CaptureId, name: Option<&str>) -> Result<()> {
+    let mut name = name.map(str::to_owned);
+    if let Some(name) = &mut name {
+        project.redactor().text(name);
+    }
+    let cloud = project.cloud()?;
+    cloud
+        .rename(id, name.as_deref())
+        .await
+        .map_err(|err| anyhow!("cannot rename {id} in Cloud: {err}"))
 }
 
 /// Deletes the capture from the sink and from the kept checks.

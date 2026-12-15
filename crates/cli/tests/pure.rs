@@ -195,7 +195,12 @@ fn id_versus_subcommand_dispatch() {
         (&["bugs", "--kept"], Command::List { kept: true, all: false, json: false }),
         (&["list", "--all", "--json"], Command::List { kept: false, all: true, json: true }),
         (&["check", "--json"], Command::Check { json: true, report: false, services: vec![] }),
-        (&["keep", id], Command::Keep { id: id.into(), services: vec![] }),
+        (&["keep", id], Command::Keep { id: id.into(), name: None, services: vec![] }),
+        (
+            &["keep", id, "--name", "no coupon"],
+            Command::Keep { id: id.into(), name: Some("no coupon".into()), services: vec![] },
+        ),
+        (&["rename", id, ""], Command::Rename { id: id.into(), name: String::new() }),
         (&["remove", id], Command::Remove { id: id.into() }),
         (&["mcp"], Command::Mcp),
         (
@@ -219,7 +224,7 @@ fn id_versus_subcommand_dispatch() {
                 argv: vec![],
             },
         ),
-        (&["create", "-", "--json"], Command::Create { spec: "-".into(), json: true }),
+        (&["create", "-", "--json"], Command::Create { spec: "-".into(), name: None, json: true }),
         (
             &["trace", "t1", "--service", "a=.", "--json"],
             Command::Trace {

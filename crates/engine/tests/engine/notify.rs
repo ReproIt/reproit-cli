@@ -186,4 +186,5 @@ async fn notices_name_the_failed_assert() {
     let got = tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.unwrap().unwrap();
     let text = got.2["text"].as_str().unwrap();
     assert!(text.contains("\nError: assertion failed: total mismatch\n"), "{text}");
+    assert!(!text.contains("Capture: "), "{text}");
 }

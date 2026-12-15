@@ -272,6 +272,7 @@ impl Recorder {
             service: self.service.get().cloned(),
             origin: reproit_record::Origin::Recorded,
             answers: BTreeMap::new(),
+            name: None,
         };
         // The dedup looks before boot and support are copied, so a storm copies nothing.
         if self.shared.dedup.get().is_some_and(|d| !d.admit(&capture, Instant::now())) {

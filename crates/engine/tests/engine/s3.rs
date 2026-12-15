@@ -70,9 +70,10 @@ async fn s3_sink_and_store_against_minio() {
         return;
     }
     let run = "run -d --rm -p 127.0.0.1::9000 -e MINIO_ROOT_USER=reproit \
-               -e MINIO_ROOT_PASSWORD=reproit-secret minio/minio server /data";
+               -e MINIO_ROOT_PASSWORD=reproit-secret \
+               pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data";
     let run: Vec<&str> = run.split_whitespace().collect();
-    let container = Container(docker(&run).expect("docker run minio/minio"));
+    let container = Container(docker(&run).expect("docker run minio"));
     let port = docker(&["port", &container.0, "9000"]).expect("docker port");
     let endpoint = format!("http://{}", port.lines().next().unwrap());
     let base = |bucket: &str| S3Config {

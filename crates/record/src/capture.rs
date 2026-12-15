@@ -188,6 +188,31 @@ pub struct Capture {
     /// Replies by call key, in the `--answer` file shapes. Replay serves them before `effects`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub answers: BTreeMap<CallKey, serde_json::Value>,
+    /// A display name only: every command finds a capture by its ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The longest capture name, in characters.
+pub const MAX_NAME_CHARS: usize = 80;
+
+/// A trimmed capture name: `None` when empty.
+///
+/// # Errors
+/// The name is over [`MAX_NAME_CHARS`] or holds a control character such as a line break.
+pub fn clean_name(raw: &str) -> Result<Option<String>, RecordError> {
+    let name = raw.trim();
+    if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
+        let why = format!("at most {MAX_NAME_CHARS} characters on one line: {name:?}");
+        return Err(RecordError::invalid("name", why));
+    }
+    Ok(Some(name.to_owned()).filter(|n| !n.is_empty()))
+}
+
+/// `name (id)` with a name, else the ID.
+#[must_use]
+pub fn label(name: Option<&str>, id: &CaptureId) -> String {
+    name.map_or_else(|| id.to_string(), |name| format!("{name} ({id})"))
 }
 
 /// The method of a job capture, which `runOp` records in place of an inbound request.
@@ -261,6 +286,11 @@ impl Capture {
         RecordError::check_size("capture_reason", reason_bytes, MAX_REASON_BYTES)?;
         if self.service.as_ref().is_some_and(|s| s.is_empty() || s.len() > 64) {
             return Err(RecordError::invalid("service", self.service.clone().unwrap_or_default()));
+        }
+        if let Some(name) = &self.name
+            && clean_name(name)?.as_ref() != Some(name)
+        {
+            return Err(RecordError::invalid("name", name.clone()));
         }
         let count = self.effects.len() + self.boot.len() + self.support.len();
         RecordError::check_size("effects", count, limits.max_effects)?;

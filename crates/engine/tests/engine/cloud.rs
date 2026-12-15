@@ -11,6 +11,7 @@ fn metadata_holds_no_query_header_body_or_secret() {
     let message = "charge failed for sk_live_abcdefghijkl".to_owned();
     let frame = Some("pay.js:22".to_owned());
     c.outcome.error = Some(ErrorIdentity { kind: "TypeError".to_owned(), message, frame });
+    c.name = Some("pay with sk_live_abcdefghijkl".to_owned());
     let meta = metadata(&Redactor::new(&[], &[]), &c);
     let text = meta.to_string();
     for secret in ["4242", "tok_header", "sk_live_abcdefghijkl", "authorization", "op1"] {
@@ -21,7 +22,8 @@ fn metadata_holds_no_query_header_body_or_secret() {
     assert_eq!(meta["status"], "failed");
     assert_eq!((&meta["http_status"], &meta["origin"]), (&500.into(), &"recorded".into()));
     let keys: Vec<&String> = meta.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 10, "only the fields the Cloud API accepts: {keys:?}");
+    assert!(meta["name"].as_str().unwrap().starts_with("pay with "), "{text}");
+    assert_eq!(keys.len(), 11, "only the fields the Cloud API accepts: {keys:?}");
 }
 
 #[tokio::test]

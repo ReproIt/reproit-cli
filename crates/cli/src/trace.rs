@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use reproit_proxy::{Route, header};
-use reproit_record::{Answer, CallKey, Capture, TraceId};
+use reproit_record::{Answer, CallKey, Capture, TraceId, label};
 use serde_json::{Value, json};
 
 use crate::config::SinkKind;
@@ -203,7 +203,8 @@ fn summary<'a>(
     for (member, report) in members.iter().zip(reports) {
         let from = caller(member).unwrap_or("client");
         let status = report.status.map_or("no response".to_owned(), |s| s.to_string());
-        lines.push(format!("{from} -> {}: {status} -> {}", member.name, report.result.name()));
+        let (shown, result) = (label(report.name.as_deref(), &report.id), report.result.name());
+        lines.push(format!("{from} -> {}: {status} -> {result}  capture {shown}", member.name));
         if report.result != Verdict::Fixed && report.result != Verdict::NotCalled {
             lines.push(format!("  {}", output::report_text(report)));
         }

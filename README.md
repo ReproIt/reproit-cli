@@ -62,10 +62,12 @@ reproit list [--kept|--all] [--json]   # list failed requests (or kept checks, o
 reproit <id>                        # replay: still_fails, then fixed after your fix
 reproit <id> --answer <call_key> answer.json   # give a reply for a new call
 reproit keep <id>                   # keep the fixed replay as a check (commit .reproit/checks)
+reproit keep <id> --name "<name>"   # the same, with a display name: lists show name (id)
 reproit trace <trace_id>            # replay one request across all services of the system
 reproit keep <trace_id>             # keep a fixed trace as a check
 reproit check [--report]            # in CI: PASS, or REGRESSION <id> / REGRESSION trace <id>
-reproit create <spec.json|-> [--json]   # author a capture; sealed only if it fails offline
+reproit create <spec.json|-> [--name N] [--json]   # author a capture; sealed if it fails offline
+reproit rename <id> "<name>"        # rename a kept check (Cloud too); "" clears; IDs stay the key
 reproit remove <id>                 # delete from the sink (Cloud too) and from the checks
 reproit init --cloud [URL]          # send captures to Repro It Cloud
 reproit mcp                         # MCP server for coding agents

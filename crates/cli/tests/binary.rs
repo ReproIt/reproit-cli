@@ -250,3 +250,26 @@ async fn list_scopes_alias_and_ambiguity_warning() {
     let help = stdout(&reproit(dir, &["--help"]));
     assert!(help.contains("list") && !help.contains("bugs"), "{help}");
 }
+
+#[tokio::test]
+async fn rename_names_a_kept_check_by_id_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(reproit(dir, &["init"]).status.success());
+    let project = Project::at(dir.to_path_buf()).unwrap();
+    let (kept, loose) = (capture(1), capture(2));
+    project.write_check(&kept).unwrap();
+    project.store.save(&loose).await.unwrap();
+    let id = kept.id.to_string();
+    let out = reproit(dir, &["rename", &id, "  no coupon  "]);
+    assert_eq!(stdout(&out).trim(), format!("renamed no coupon ({id})"));
+    let list = stdout(&reproit(dir, &["list", "--kept"]));
+    assert!(list.starts_with(&format!("no coupon ({id})  kept")), "{list}");
+    assert_eq!(project.load_check(&kept.id).unwrap().name.as_deref(), Some("no coupon"));
+    // Names are never keys, and only kept checks take one without Cloud.
+    assert_eq!(reproit(dir, &["rename", "no coupon", "x"]).status.code(), Some(2));
+    assert_eq!(reproit(dir, &["rename", &loose.id.to_string(), "x"]).status.code(), Some(2));
+    assert_eq!(reproit(dir, &["rename", &id, &"x".repeat(81)]).status.code(), Some(2));
+    assert_eq!(stdout(&reproit(dir, &["rename", &id, ""])).trim(), format!("unnamed {id}"));
+    assert_eq!(project.load_check(&kept.id).unwrap().name, None);
+}

@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use reproit_engine::{now_ms, os_random};
 use reproit_record::{
     Answer, Body, CallKey, Capture, CaptureId, CaptureStatus, FORMAT, HttpRequest, Limits, OpId,
-    Origin, Outcome, Protocol, Ticks,
+    Origin, Outcome, Protocol, Ticks, clean_name, label,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,6 +34,8 @@ pub struct Spec {
     #[serde(default)]
     pub calls: BTreeMap<String, Value>,
     pub expect_failure: Option<Expect>,
+    /// A display name for the capture.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +108,7 @@ pub fn build(spec: &Spec, id: CaptureId, now_ms: u64, service: Option<String>) -
         service: spec.service.clone().or(service),
         origin: Origin::Authored,
         answers,
+        name: None,
     };
     capture.validate(Limits::DEFAULT).context("invalid spec")?;
     Ok(capture)
@@ -124,14 +127,16 @@ fn one_or_list(value: Option<&Value>) -> Vec<Value> {
 /// # Errors
 /// The spec is not valid, the app does not start, the failure does not reproduce, or the sink
 /// write fails.
-pub async fn create(project: &Project, spec: &Value) -> Result<Done> {
+pub async fn create(project: &Project, spec: &Value, name: Option<String>) -> Result<Done> {
     let spec: Spec = serde_json::from_value(spec.clone()).context("invalid spec")?;
+    let name = name.or(spec.name.clone()).map(|n| clean_name(&n)).transpose()?.flatten();
     let now = now_ms();
     let mut random = [0u8; 4];
     os_random(&mut random);
     let id = CaptureId::new(now, u32::from_le_bytes(random));
     let service = project.config.service_name(&project.root);
     let mut capture = build(&spec, id, now, service)?;
+    capture.name = name;
     let report = replay::replay(project, capture.clone(), BTreeMap::new()).await?;
     let got = output::outcome_summary(report.status, report.error.as_ref());
     match report.result {
@@ -164,8 +169,10 @@ pub async fn create(project: &Project, spec: &Value) -> Result<Done> {
     capture.outcome = redacted.outcome;
     let id = capture.id.clone();
     project.store.save(&capture).await.map_err(|err| anyhow!("cannot save {id}: {err}"))?;
-    let text = format!("created {id} (authored): replay still fails with {got}\nreproit {id}");
-    let json = json!({"result": "created", "id": id, "origin": "authored", "replay": report});
+    let shown = label(capture.name.as_deref(), &id);
+    let text = format!("created {shown} (authored): replay still fails with {got}\nreproit {id}");
+    let json = json!({"result": "created", "id": id, "name": capture.name, "origin": "authored",
+        "replay": report});
     Ok(Done { json, text, code: 0 })
 }
 

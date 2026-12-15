@@ -170,6 +170,12 @@ fn message(redactor: &Redactor, capture: &Capture) -> (String, String) {
     redactor.text(&mut error);
     let title = format!("reproit: {}", title.chars().take(MAX_CHARS).collect::<String>());
     let error: String = error.chars().take(MAX_CHARS).collect();
-    let text = format!("{title}\nError: {error}\nReplay it: reproit {}", capture.id);
+    let mut name = capture.name.clone().unwrap_or_default();
+    redactor.text(&mut name);
+    let named = match name.as_str() {
+        "" => String::new(),
+        name => format!("\nCapture: {}", reproit_record::label(Some(name), &capture.id)),
+    };
+    let text = format!("{title}\nError: {error}{named}\nReplay it: reproit {}", capture.id);
     (title, text)
 }

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{ArgAction, Parser, Subcommand};
 use reproit_record::{CaptureId, TraceId};
 use serde_json::json;
@@ -66,6 +66,9 @@ pub enum Command {
     /// Replay a capture or a trace and keep it as a check if it is fixed.
     Keep {
         id: String,
+        /// A display name for the kept check; empty clears it. Commands still take the ID.
+        #[arg(long)]
+        name: Option<String>,
         /// A service of the system as name=path[:command] (default: .reproit/system.toml).
         #[arg(long = "service")]
         services: Vec<String>,
@@ -95,9 +98,14 @@ pub enum Command {
     Create {
         /// The spec file, or - for stdin.
         spec: String,
+        /// A display name; it replaces `name` in the spec.
+        #[arg(long)]
+        name: Option<String>,
         #[arg(long)]
         json: bool,
     },
+    /// Set the display name of a kept check (and in Cloud with the cloud sink); "" clears it.
+    Rename { id: String, name: String },
     /// Delete a capture from the sink (also from Repro It Cloud) and from the kept checks.
     Remove { id: String },
     /// Serve the tools over MCP on stdio.
@@ -209,16 +217,20 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::Check { services, report, .. } => {
             commands::check(&Project::open()?, &services, report).await?
         }
-        Command::Keep { id, services } => match TraceId::try_from(id.clone()) {
+        Command::Keep { id, name, services } => match TraceId::try_from(id.clone()) {
+            Ok(_) if name.is_some() && parse_id(&id).is_err() => bail!("a trace has no name"),
             Ok(trace) if parse_id(&id).is_err() => commands::keep_trace(&trace, &services).await?,
-            _ => commands::keep(&Project::open()?, &parse_id(&id)?).await?,
+            _ => commands::keep(&Project::open()?, &parse_id(&id)?, name.as_deref()).await?,
         },
         Command::Trace { id, services, answer, .. } => {
             let trace = TraceId::try_from(id).map_err(|e| anyhow::anyhow!("{e}"))?;
             commands::trace(&trace, &services, &answer_pairs(&answer)).await?
         }
-        Command::Create { spec, .. } => {
-            create::create(&Project::open()?, &create::read_spec(&spec)?).await?
+        Command::Create { spec, name, .. } => {
+            create::create(&Project::open()?, &create::read_spec(&spec)?, name).await?
+        }
+        Command::Rename { id, name } => {
+            commands::rename(&Project::open()?, &parse_id(&id)?, &name).await?
         }
         Command::Remove { id } => commands::remove(&Project::open()?, &parse_id(&id)?).await?,
     };

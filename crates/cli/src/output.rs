@@ -2,7 +2,7 @@
 //! values, so this module holds only the text form.
 
 use reproit_engine::RecordStats;
-use reproit_record::{Body, Call, Capture, CaptureStatus, ErrorIdentity, collapse_sql};
+use reproit_record::{Body, Call, Capture, CaptureStatus, ErrorIdentity, collapse_sql, label};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -23,9 +23,9 @@ pub fn outcome_summary(status: Option<u16>, error: Option<&ErrorIdentity>) -> St
 /// The text for `reproit <id>`.
 #[must_use]
 pub fn report_text(report: &Report) -> String {
-    let id = &report.id;
+    let id = &label(report.name.as_deref(), &report.id);
     match (report.result, &report.diverged) {
-        (Verdict::Diverged, Some(div)) => divergence_text(id.as_str(), div),
+        (Verdict::Diverged, Some(div)) => divergence_text(id, div),
         (verdict, _) => {
             let name = verdict.name();
             let summary = outcome_summary(report.status, report.error.as_ref());
@@ -89,6 +89,8 @@ fn cut(text: &str, max: usize) -> String {
 #[derive(Debug, Serialize)]
 pub struct BugRow {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub recorded_at_ms: u64,
     pub method: String,
     pub target: String,
@@ -104,6 +106,7 @@ impl From<&Capture> for BugRow {
     fn from(c: &Capture) -> Self {
         Self {
             id: c.id.to_string(),
+            name: c.name.clone(),
             recorded_at_ms: c.recorded_at_ms,
             method: c.request.method.clone(),
             target: c.request.target.clone(),
@@ -122,7 +125,7 @@ pub fn bug_line(row: &BugRow) -> String {
     let trace = row.trace_id.as_ref().map_or(String::new(), |t| format!("  trace {t}"));
     format!(
         "{}{}  {} {}  {}  {}{trace}",
-        row.id,
+        row.name.as_ref().map_or_else(|| row.id.clone(), |name| format!("{name} ({})", row.id)),
         if row.kept { "  kept" } else { "" },
         row.method,
         cut(&row.target, 60),

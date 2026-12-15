@@ -117,7 +117,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "required": ["spec"], "properties": {"spec": {
              "type": "object", "required": ["request"], "description":
                  "request {method, path, headers, body}, calls {call_key: answer}, clock, env, \
-                  auth_claims, service, expect_failure {status, error_kind}"}}}},
+                  auth_claims, service, expect_failure {status, error_kind}, name"}}}},
     ])
 }
 
@@ -139,7 +139,7 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
             commands::list(&Project::open()?, Scope::from_flags(flag("kept"), flag("all"))).await
         }
         "check" => commands::check(&Project::open()?, &[], false).await,
-        "create" => create::create(&Project::open()?, &args["spec"]).await,
+        "create" => create::create(&Project::open()?, &args["spec"], None).await,
         "trace" => {
             let trace = args["trace_id"].as_str().context("argument trace_id is required")?;
             let trace = TraceId::try_from(trace.to_owned()).map_err(|e| anyhow!("{e}"))?;
@@ -149,7 +149,7 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
             };
             commands::trace(&trace, &services, &answer_args(&args["answers"])?).await
         }
-        "keep" => commands::keep(&Project::open()?, &id()?).await,
+        "keep" => commands::keep(&Project::open()?, &id()?, None).await,
         "replay" => {
             let id = id()?;
             let answers = answer_args(&args["answers"])?;

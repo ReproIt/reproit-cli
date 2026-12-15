@@ -119,6 +119,7 @@ fn capture() -> Capture {
         service: Some("billing".to_owned()),
         origin: reproit_record::Origin::Recorded,
         answers: std::collections::BTreeMap::new(),
+        name: None,
     }
 }
 
@@ -144,7 +145,10 @@ fn captures_round_trip_floats_exactly() {
 #[test]
 fn invalid_captures_are_refused() {
     type Mutate = fn(&mut Capture);
-    let cases: [(&str, Mutate); 8] = [
+    let cases: [(&str, Mutate); 11] = [
+        ("empty name", |c| c.name = Some(String::new())),
+        ("padded name", |c| c.name = Some(" a".to_owned())),
+        ("two-line name", |c| c.name = Some("a\nb".to_owned())),
         ("format", |c| c.format = 99),
         ("method", |c| c.request.method = "get".to_owned()),
         ("target", |c| c.request.target = "orders".to_owned()),
@@ -167,6 +171,21 @@ fn invalid_captures_are_refused() {
     json["format"] = json!(FORMAT);
     json["surprise"] = json!(1);
     assert!(Capture::from_json(json.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn names_are_trimmed_bounded_single_line_and_labelled() {
+    use reproit_record::{MAX_NAME_CHARS, clean_name, label};
+    assert_eq!(clean_name("  no coupon \t").unwrap().as_deref(), Some("no coupon"));
+    assert_eq!(clean_name("   ").unwrap(), None);
+    assert!(clean_name(&"x".repeat(MAX_NAME_CHARS)).is_ok());
+    assert!(clean_name(&"x".repeat(MAX_NAME_CHARS + 1)).is_err());
+    assert!(clean_name("a\nb").is_err() && clean_name("a\u{7}b").is_err());
+    let mut named = capture();
+    named.name = Some("no coupon".to_owned());
+    let back = Capture::from_json(&named.to_json().unwrap()).unwrap();
+    assert_eq!(label(back.name.as_deref(), &back.id), format!("no coupon ({})", back.id));
+    assert_eq!(label(None, &back.id), back.id.to_string());
 }
 
 #[test]
