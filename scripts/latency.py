@@ -6,6 +6,8 @@
 
 Run: uv run scripts/latency.py [--calls N] [--reproit PATH]
 
+Without --reproit it builds the release binary first.
+
 The script starts a real Postgres and Redis (scripts/e2e-services.sh), a local HTTP server, and
 `reproit proxy` in a temporary project. It then acts as a shim: it opens an operation on the
 control socket, so every proxied call takes the full record path (parse, attribute, record),
@@ -82,8 +84,13 @@ def percentile(samples: list[float], q: float) -> float:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--calls", type=int, default=2000)
-    parser.add_argument("--reproit", default=str(ROOT / "target/release/reproit"))
+    parser.add_argument("--reproit", help="a reproit binary (default: build the release one)")
     args = parser.parse_args()
+    if args.reproit is None:
+        # Build first, so the numbers always come from the current source, not a stale binary.
+        build = ["cargo", "build", "--release", "-p", "reproit-cli"]
+        subprocess.run(build, cwd=ROOT, check=True)
+        args.reproit = str(ROOT / "target/release/reproit")
 
     work = pathlib.Path(tempfile.mkdtemp(prefix="reproit-latency-"))
     svc = work / "svc"

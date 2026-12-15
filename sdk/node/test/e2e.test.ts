@@ -169,7 +169,7 @@ test('concurrent requests: the pg tagger keeps every capture, without it they dr
     } finally {
       if (proxy.exitCode === null) proxy.kill('SIGKILL');
     }
-    const stats = log.split('\n').findLast((l) => l.startsWith('{"proxies"'));
+    const stats = log.split('\n').findLast((l) => l.startsWith('{') && l.includes('"record"'));
     return JSON.parse(stats ?? assert.fail(log)).record.dropped_ambiguous;
   };
   let url: Record<string, string> = {};

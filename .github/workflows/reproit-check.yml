@@ -1,4 +1,6 @@
 # Replays every kept check in .reproit/checks on each push and pull request.
+# Use it in an app repository that has .reproit/. Replay starts the app from [app] command,
+# so add the steps that install the app's runtime and dependencies before the check.
 name: reproit check
 
 on: [push, pull_request]

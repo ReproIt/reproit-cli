@@ -6,23 +6,24 @@ the fix with the real request, offline, with no database, cache, or network.
 v2 is a wire proxy plus thin shims. One Rust binary, `reproit`, runs local proxies for
 Postgres, Redis, MySQL, MongoDB, and outbound HTTP. A small shim in the app (Node.js, Python,
 Rust, or .NET) marks each inbound request and makes the clock, random values, UUIDs, and
-environment reads deterministic. No native code goes into the app, and no database driver is
-patched.
+environment reads deterministic. No native code goes into the app. Database drivers are not
+patched, unless you turn on an opt-in SQL auto-tagger, which wraps only the query call.
 
 ## How it works
 
 ```text
 app + shim --NDJSON over loopback--> reproit control server
-app --HTTP_PROXY / DATABASE_URL / REDIS_URL--> reproit proxies --> real services (record only)
+app --HTTP_PROXY / DATABASE_URL / REDIS_URL / MYSQL_URL / MONGODB_URL--> reproit proxies
+    --> real services (record only)
 ```
 
 - Record (`reproit proxy`): the proxies forward every call and record the call and the reply.
   The shim reports each request start and end. A request that ends with status 500 or more,
   or with an unhandled exception, becomes a capture. A request that is open when the app
   process ends (crash, SIGKILL, OOM kill) becomes a `process_crashed` capture with the calls
-  recorded before the end. Captures are redacted, encrypted
-  (XChaCha20-Poly1305), and written to a local folder or an S3-compatible bucket. Every proxy
-  or shim fault fails open: the app runs as if Repro It were absent.
+  recorded before the end. Captures are redacted, encrypted (XChaCha20-Poly1305), and written
+  to a local folder or an S3-compatible bucket. Every proxy or shim fault fails open: the app
+  runs as if Repro It were absent.
 - Replay (`reproit <id>`): the proxies answer from the capture and open no upstream socket.
   A call that the capture does not hold stops replay with a `diverged` result. The result
   names the call and gives the exact `--answer` command.
@@ -65,6 +66,12 @@ Node: `instrumentPg(pg)` once, before the first query. It covers `pg` pools and 
 and Prisma's `@prisma/adapter-pg` call through them too (both are tested). Python:
 `PgConnection`, `PgAsyncConnection` (psycopg 3, use `.connect(url)`), and `AsyncpgConnection`
 (pass `connection_class=`).
+
+MySQL uses the same SQL tag. For MongoDB, put the tag in the command's `comment` option:
+`"reproit:<op>"`, or the output of `tagSql("")`. The proxy removes it before the server sees it.
+
+When untagged calls make concurrent requests ambiguous, `reproit proxy` and `reproit list`
+print a warning that names each protocol with untagged concurrent traffic.
 
 ## Notifications
 
@@ -145,6 +152,11 @@ and a local HTTP server. It then stops all three and checks this sequence: offli
 `still_fails` with 0 upstream sockets, the fix gives `fixed`, `keep` succeeds, `check` gives
 `PASS`, and after the fix is reverted, `check` gives `REGRESSION`.
 
+The MySQL and MongoDB live tests start `mysql:8.4` and `mongo:8.0.4` in Docker, with host ports
+that Docker picks, and stop them at the end. The upstream TLS tests put a TLS terminator with a
+test CA in front of a real Postgres and Redis. The crash test SIGKILLs the app during a request,
+then checks that offline replay gives `still_fails` and that the fix gives `fixed`.
+
 ## Size
 
 `scripts/loc.sh` counts the physical lines of `.rs`, `.ts`, `.py`, and `.cs` files. It does not
@@ -152,33 +164,34 @@ count examples, build output, or dependencies.
 
 | Component | Production | Tests | Total |
 |---|---:|---:|---:|
-| crates/record | 841 | 213 | 1054 |
-| crates/proxy | 2605 | 1006 | 3611 |
-| crates/engine | 1441 | 800 | 2241 |
-| crates/cli | 1986 | 325 | 2311 |
-| sdk/node | 499 | 449 | 948 |
-| sdk/python | 499 | 452 | 951 |
-| sdk/rust | 500 | 438 | 938 |
+| crates/record | 898 | 219 | 1117 |
+| crates/proxy | 3950 | 1807 | 5757 |
+| crates/engine | 1688 | 971 | 2659 |
+| crates/cli | 2418 | 475 | 2893 |
+| sdk/node | 551 | 520 | 1071 |
+| sdk/python | 619 | 512 | 1131 |
+| sdk/rust | 500 | 547 | 1047 |
 | sdk/dotnet | 490 | 450 | 940 |
-| scripts | 202 | 0 | 202 |
-| **Total** | **9063** | **4133** | **13196** |
+| scripts | 209 | 0 | 209 |
+| **Total** | **11323** | **5501** | **16824** |
 
 ## Record-mode overhead
 
-`uv run scripts/latency.py --calls 2000` starts a real Postgres 17 and Redis 8, a local HTTP
-server, and `reproit proxy` (release build). It acts as a shim: it opens an operation on the
-control socket, so each proxied call takes the full record path. It then times each call direct
-and through the proxy, alternating the two. The results below are microseconds over loopback on
-an M1 Ultra Mac, 2,000 calls per protocol after 100 warmup calls.
+`uv run scripts/latency.py --calls 2000` builds the release binary, then starts a real Postgres
+17 and Redis 8, a local HTTP server, and `reproit proxy`. It acts as a shim: it opens an
+operation on the control socket, so each proxied call takes the full record path. It then times
+each call direct and through the proxy, alternating the two. The results below are microseconds
+over loopback on an M1 Ultra Mac, 2,000 calls per protocol after 100 warmup calls.
 
 | Protocol | Direct p50 | Proxied p50 | Overhead p50 | Direct p99 | Proxied p99 | Overhead p99 |
 |---|---:|---:|---:|---:|---:|---:|
-| Postgres (`SELECT $1::int`) | 55 | 85 | +30 | 122 | 184 | +62 |
-| Redis (`GET`) | 151 | 175 | +25 | 275 | 306 | +31 |
-| HTTP (`GET`, 13-byte body) | 109 | 271 | +162 | 213 | 460 | +247 |
+| Postgres (`SELECT $1::int`) | 54 | 86 | +31 | 155 | 214 | +59 |
+| Redis (`GET`) | 148 | 172 | +24 | 307 | 344 | +37 |
+| HTTP (`GET`, 13-byte body) | 108 | 271 | +163 | 237 | 519 | +282 |
 
 The HTTP proxy opens a new upstream connection for each request. It never sends a request
-twice on a reused connection. Most of the HTTP overhead is that connect.
+twice on a reused connection. Most of the HTTP overhead is that connect. The script does not
+measure the MySQL and MongoDB proxies.
 
 ## Limits
 
@@ -187,8 +200,9 @@ twice on a reused connection. Most of the HTTP overhead is that connect.
   ambiguous. Ambiguous requests write no capture and are counted as `dropped_ambiguous`.
 - Not supported: Postgres COPY, Redis pub/sub and push frames, HTTP/2, and WebSocket. A
   connection that uses one of these is relayed without recording.
-- TLS to upstream Postgres (`sslmode=require` or stricter), Redis (`rediss://`), and MySQL
-  (`ssl-mode=REQUIRED` or stricter) uses the system roots. For a private CA, set
+- TLS to upstream Postgres (`sslmode=require` or stricter), Redis (`rediss://`), MySQL
+  (`ssl-mode=REQUIRED` or stricter), and MongoDB (`tls=true`) uses the system roots. The app
+  side stays plaintext on loopback. For a private CA, set
   `[proxy] upstream_ca = "path/to/ca.pem"`. Client certificates are not supported.
 - MySQL: `COM_QUERY` and prepared statements are recorded. `LOAD DATA LOCAL`, cursors,
   `COM_CHANGE_USER`, long data, and packets of 4 MiB or more are relayed without recording.

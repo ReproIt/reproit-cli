@@ -183,7 +183,7 @@ def run_overlap(project: Path, env: dict[str, str]) -> int:
     finally:
         if proxy.poll() is None:
             os.killpg(proxy.pid, signal.SIGKILL)
-    stats = next(line for line in log.splitlines() if line.startswith('{"proxies"'))
+    stats = next(ln for ln in log.splitlines() if ln.startswith("{") and '"record"' in ln)
     dropped: int = json.loads(stats)["record"]["dropped_ambiguous"]
     return dropped
 
