@@ -198,9 +198,9 @@ and proxied calls alike.
 
 | Protocol | Direct p50 | Proxied p50 | Overhead p50 | Direct p99 | Proxied p99 | Overhead p99 |
 |---|---:|---:|---:|---:|---:|---:|
-| Postgres (`SELECT $1::int`) | 69 | 104 | +35 | 200 | 316 | +116 |
-| Redis (`GET`) | 163 | 191 | +27 | 380 | 466 | +86 |
-| HTTP (`GET`, 13-byte body) | 124 | 331 | +207 | 312 | 708 | +396 |
+| Postgres (`SELECT $1::int`) | 57 | 88 | +31 | 152 | 200 | +48 |
+| Redis (`GET`) | 149 | 174 | +26 | 300 | 351 | +50 |
+| HTTP (`GET`, 13-byte body) | 108 | 282 | +174 | 234 | 526 | +291 |
 
 The HTTP proxy opens a new upstream connection for each request. It never sends a request
 twice on a reused connection. Most of the HTTP overhead is that connect. The script does not
