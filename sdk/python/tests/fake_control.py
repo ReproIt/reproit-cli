@@ -10,12 +10,14 @@ from typing import Any
 
 
 class FakeControl:
-    """`mode` is the hello reply, `ticks` the replay `start` answer, `garbage` breaks replies."""
+    """`mode` is the hello reply, `ticks` and `payload` the replay `start` answer, `garbage` breaks
+    replies."""
 
     def __init__(self, mode: str = "record", ticks: dict[str, Any] | None = None) -> None:
         self.mode = mode
         self.ticks = ticks or {}
         self.garbage = False
+        self.payload: dict[str, str] | None = None
         self.frames: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._srv = socket.socket()
@@ -62,4 +64,6 @@ class FakeControl:
             reply = {"id": frame["id"], "t": "hello", "mode": self.mode}
         elif frame["t"] == "start" and self.mode == "replay":
             reply = {"id": frame["id"], "t": "ticks", "ticks": self.ticks}
+            if self.payload is not None:
+                reply["payload"] = self.payload
         return json.dumps(reply).encode() + b"\n"

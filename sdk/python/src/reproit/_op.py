@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextvars
 import os
 import random
+import re
 import threading
 import time
 import uuid
@@ -17,14 +18,19 @@ from typing import Any
 real_time = time.time
 real_uuid4 = uuid.uuid4
 
+TRACE_HEADER = "x-reproit-trace"
+PARENT_HEADER = "x-reproit-parent"
+_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
 context: contextvars.ContextVar[Op | None] = contextvars.ContextVar("reproit_op", default=None)
 
 
 class Op:
-    """One inbound request. Record mode collects ticks, replay mode serves them in order."""
+    """One inbound request or job. Record mode collects ticks, replay mode serves them in order."""
 
-    def __init__(self, op_id: str, replay: dict[str, Any] | None = None) -> None:
-        self.id = op_id
+    def __init__(self, op_id: str, replay: dict[str, Any] | None, trace: str) -> None:
+        self.id, self.trace = op_id, trace
+        self.reason: str | None = None
         self.replay = replay is not None
         src = replay or {}
         self.ticks: dict[str, Any] = {
@@ -70,6 +76,27 @@ class Op:
                 return env[name]
             value = os.environ.get(name)
             return env.setdefault(name, value) if not self.replay else value
+
+    def end_frame(self, status: int, error: dict[str, Any] | None) -> dict[str, Any]:
+        reason = {} if self.reason is None else {"capture_reason": self.reason}
+        outcome = {"status": status, "error": error, **reason}
+        ticks = {} if self.replay else self.ticks
+        return {"t": "end", "op": self.id, "outcome": outcome, "ticks": ticks}
+
+
+def valid_id(value: str | None) -> str | None:
+    return value if value and _ID.fullmatch(value) else None
+
+
+def start_frame(op_id: str, req: dict[str, Any], trace: str, parent: str | None) -> dict[str, Any]:
+    frame = {"t": "start", "op": op_id, "req": req, "trace": trace}
+    return {**frame, "parent": parent} if parent else frame
+
+
+def capture_now(reason: str) -> None:
+    """Inside an op, make it a capture even when it succeeds. The first reason wins."""
+    if (op := context.get()) is not None and op.reason is None:
+        op.reason = str(reason)[:1000]  # The contract caps a reason at 1,000 chars.
 
 
 def current() -> Op | None:
