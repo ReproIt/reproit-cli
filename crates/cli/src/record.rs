@@ -102,7 +102,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         eprintln!("reproit: stopped before {unwritten} captures were written to the sink");
     }
     watcher.abort();
-    let record = recorder.stats();
+    let record = RecordStats { evicted: project.store.evicted(), ..recorder.stats() };
     let saved = tokio::time::timeout(FLUSH_LIMIT, save(&project.store, &source, &record)).await;
     if saved.is_err() {
         eprintln!("reproit: cannot save record stats to the sink: timed out");

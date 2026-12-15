@@ -23,7 +23,8 @@ fn metadata_holds_no_query_header_body_or_secret() {
     assert_eq!((&meta["http_status"], &meta["origin"]), (&500.into(), &"recorded".into()));
     let keys: Vec<&String> = meta.as_object().unwrap().keys().collect();
     assert!(meta["name"].as_str().unwrap().starts_with("pay with "), "{text}");
-    assert_eq!(keys.len(), 11, "only the fields the Cloud API accepts: {keys:?}");
+    assert_eq!(meta["kind"], "failure");
+    assert_eq!(keys.len(), 12, "only the fields the Cloud API accepts: {keys:?}");
 }
 
 #[tokio::test]

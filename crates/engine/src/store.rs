@@ -2,13 +2,18 @@
 //! to them, sealed with the same key, as `stats-<source>.json.sealed`. That name does not end
 //! in `.cap`, so no capture list shows it.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use reproit_record::{Capture, CaptureId};
 
+use crate::sink::prune;
 use crate::{Cipher, EngineError, RecordStats, Sink};
 
 pub struct Store {
     sink: Sink,
     cipher: Cipher,
+    max_bytes: u64,
+    evicted: AtomicU64,
 }
 
 fn object_name(id: &CaptureId) -> String {
@@ -18,23 +23,51 @@ fn object_name(id: &CaptureId) -> String {
 impl Store {
     #[must_use]
     pub fn new(sink: Sink, cipher: Cipher) -> Self {
-        Self { sink, cipher }
+        Self { sink, cipher, max_bytes: u64::MAX, evicted: AtomicU64::new(0) }
+    }
+
+    /// After each write, deletes the oldest files of the local folder down to `max_bytes`.
+    #[must_use]
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = max_bytes;
+        self
+    }
+
+    pub fn evicted(&self) -> u64 {
+        self.evicted.load(Ordering::Relaxed)
+    }
+
+    async fn enforce(&self, keep: &str) -> Result<(), EngineError> {
+        let dir = match &self.sink {
+            Sink::Local { dir } => dir,
+            Sink::Cloud(cloud) => cloud.cache(),
+            Sink::S3(_) => return Ok(()),
+        };
+        let n = prune(dir, keep, self.max_bytes).await?;
+        self.evicted.fetch_add(n, Ordering::Relaxed);
+        Ok(())
     }
 
     /// # Errors
     /// The capture is not valid, or the sink write failed.
     pub async fn save(&self, capture: &Capture) -> Result<(), EngineError> {
         let sealed = self.cipher.seal(&capture.to_json()?);
+        let name = object_name(&capture.id);
         match &self.sink {
-            Sink::Cloud(cloud) => cloud.save(capture, sealed).await,
-            sink => sink.put(&object_name(&capture.id), sealed).await,
+            Sink::Cloud(cloud) => cloud.save(capture, sealed).await?,
+            sink => sink.put(&name, sealed).await?,
         }
+        self.enforce(&name).await
     }
 
     /// # Errors
     /// The capture does not exist, the key is wrong, or the capture is not valid.
     pub async fn load(&self, id: &CaptureId) -> Result<Capture, EngineError> {
-        let sealed = self.sink.get(&object_name(id)).await?;
+        let name = object_name(id);
+        let sealed = self.sink.get(&name).await?;
+        if matches!(self.sink, Sink::Cloud(_)) {
+            self.enforce(&name).await?; // a cache miss downloaded the blob
+        }
         let capture = Capture::from_json(&self.cipher.open(&sealed)?)?;
         // A renamed object must not pass as another capture.
         if capture.id != *id {
@@ -67,7 +100,9 @@ impl Store {
     /// The source is not a plain name, or the sink write failed.
     pub async fn save_stats(&self, source: &str, stats: &RecordStats) -> Result<(), EngineError> {
         let json = serde_json::to_vec(stats).map_err(|e| EngineError::Transport(e.to_string()))?;
-        self.sink.put(&format!("stats-{source}.json.sealed"), self.cipher.seal(&json)).await
+        let name = format!("stats-{source}.json.sealed");
+        self.sink.put(&name, self.cipher.seal(&json)).await?;
+        self.enforce(&name).await
     }
 
     /// The ambiguity counts of all record processes, summed. A bad object counts as zero, so

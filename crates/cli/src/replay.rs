@@ -10,7 +10,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use reproit_engine::{Replayer, masked_inbound};
 use reproit_proxy::{HttpMode, Mode, Route};
-use reproit_record::{Answer, CallKey, Capture, CaptureId, CaptureStatus, ErrorIdentity, Outcome};
+use reproit_record::{
+    Answer, CallKey, Capture, CaptureId, CaptureStatus, ErrorIdentity, Kind, Outcome,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -32,6 +34,10 @@ pub enum Verdict {
     Fixed,
     StillFails,
     Diverged,
+    /// A success check still answers 2xx with no failed assert.
+    Pass,
+    /// A success check now fails, answers non-2xx, or fails an assert.
+    Regression,
     /// Trace replay only: no request reached this service, so its failure cannot occur.
     NotCalled,
 }
@@ -44,16 +50,24 @@ impl Verdict {
             Self::StillFails => "still_fails",
             Self::Diverged => "diverged",
             Self::NotCalled => "not_called",
+            Self::Pass => "pass",
+            Self::Regression => "regression",
         }
     }
 
     #[must_use]
     pub fn exit_code(self) -> i32 {
         match self {
-            Self::Fixed | Self::NotCalled => 0,
-            Self::StillFails => 1,
+            Self::Fixed | Self::NotCalled | Self::Pass => 0,
+            Self::StillFails | Self::Regression => 1,
             Self::Diverged => 3,
         }
+    }
+
+    /// True when a check with this verdict passes.
+    #[must_use]
+    pub fn passed(self) -> bool {
+        self.exit_code() == 0
     }
 }
 
@@ -65,6 +79,7 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub capture_status: CaptureStatus,
+    pub kind: Kind,
     pub status: Option<u16>,
     pub error: Option<reproit_record::ErrorIdentity>,
     pub upstream_sockets: u64,
@@ -243,9 +258,11 @@ impl Service {
             .divergence()
             .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
             .transpose()?;
-        // A crash capture is fixed only by a real answer, so it needs a 2xx status.
-        let crashed = self.capture.status == CaptureStatus::ProcessCrashed;
-        let fails = |o: &Outcome| o.is_failure() || (crashed && !(200..300).contains(&o.status));
+        // A crash capture is fixed only by a real answer, so it needs a 2xx status. So does a
+        // success check, which must keep its happy path.
+        let success = self.capture.kind == Kind::Success;
+        let strict = success || self.capture.status == CaptureStatus::ProcessCrashed;
+        let fails = |o: &Outcome| o.is_failure() || (strict && !(200..300).contains(&o.status));
         // A request without its secrets that the app refuses proves nothing about the fix.
         let refused = |o: &Outcome| matches!(o.status, 401 | 403) && masked_inbound(&self.capture);
         if let (None, Some(o)) = (&diverged, &outcome)
@@ -262,7 +279,9 @@ impl Service {
         }
         let result = match (&diverged, &outcome) {
             (Some(_), _) => Verdict::Diverged,
+            (None, Some(o)) if fails(o) && success => Verdict::Regression,
             (None, Some(o)) if fails(o) => Verdict::StillFails,
+            (None, Some(_)) if success => Verdict::Pass,
             (None, Some(_)) => Verdict::Fixed,
             (None, None) => Verdict::NotCalled,
         };
@@ -271,8 +290,9 @@ impl Service {
             id: self.capture.id,
             name: self.capture.name,
             capture_status: self.capture.status,
+            kind: self.capture.kind,
             status: outcome.as_ref().map(|o| o.status),
-            error: outcome.and_then(|o| o.error),
+            error: outcome.and_then(|o| o.shown_error()),
             upstream_sockets,
             diverged,
         })

@@ -33,7 +33,7 @@ pub(crate) async fn replay(
         msgs: Vec::new(),
         tx_status: b'I',
     };
-    pump(reader, writer, Vec::new(), &mut replayer, None).await
+    pump(reader, writer, Vec::new(), &mut replayer, None, None).await
 }
 
 struct Replayer {

@@ -1,0 +1,91 @@
+# Multi-repo "Fusion" check for reproit. It runs in the SYSTEM repository.
+# The system repository holds .reproit/system.toml and the kept traces.
+# Copy this file to .github/workflows/reproit-fusion.yml in that repository.
+#
+# .reproit/system.toml of this example:
+#   [[service]]
+#   name = "gateway"
+#   path = "."
+#   [[service]]
+#   name = "billing"
+#   path = "services/billing"
+#
+# Secrets: REPROIT_KEY, REPROIT_API_KEY, and FUSION_TOKEN (a token that can read the service
+# repositories). Replay is fully offline: it opens no upstream socket (upstream_sockets 0),
+# so you need no database, cache, or network service container.
+#
+# Sender side. Add a step like this to the workflow of each service repository. It tells this
+# system repository that the service changed:
+#   - name: Start the Fusion check
+#     env:
+#       GH_TOKEN: ${{ secrets.FUSION_TOKEN }}
+#     run: |
+#       gh api repos/<org>/<system-repo>/dispatches \
+#         -f event_type=reproit-fusion \
+#         -f 'client_payload[repo]=${{ github.repository }}' \
+#         -f 'client_payload[sha]=${{ github.sha }}'
+name: reproit fusion
+
+on:
+  repository_dispatch:
+    types: [reproit-fusion]
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Service repository that changed (org/name). Empty uses its default branch.
+        required: false
+      sha:
+        description: Commit of that service
+        required: false
+
+env:
+  # The service that changed. A manual run can leave both values empty.
+  CHANGED_REPO: ${{ github.event.client_payload.repo || inputs.repo }}
+  CHANGED_SHA: ${{ github.event.client_payload.sha || inputs.sha }}
+
+jobs:
+  fusion:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the system repository
+        uses: actions/checkout@v4
+
+      # Each [[service]] of .reproit/system.toml with a path other than "." is the repository
+      # $SERVICE_ORG/<name>, checked out into its path: at the dispatched sha when it is the
+      # service that changed, else at its default branch.
+      - name: Check out the services of .reproit/system.toml
+        env:
+          SERVICE_ORG: acme
+          TOKEN: ${{ secrets.FUSION_TOKEN }}
+        run: |
+          python3 -c 'import tomllib
+          for s in tomllib.load(open(".reproit/system.toml", "rb"))["service"]:
+              print(s["name"], s["path"])' |
+          while read -r name path; do
+            [ "$path" = . ] && continue
+            repo="$SERVICE_ORG/$name"
+            git clone --quiet "https://x-access-token:$TOKEN@github.com/$repo.git" "$path"
+            if [ "$repo" = "$CHANGED_REPO" ] && [ -n "$CHANGED_SHA" ]; then
+              git -C "$path" checkout --quiet "$CHANGED_SHA"
+            fi
+            echo "$name: $repo at $(git -C "$path" rev-parse --short HEAD)"
+          done
+
+      - name: Install reproit
+        run: |
+          curl -fsSL https://github.com/ReproIt/reproit-cli/releases/latest/download/install.sh | sh
+          # install.sh puts the binary in $HOME/.local/bin
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Install the runtime of each service here. This example is for Node.js.
+      # - uses: actions/setup-node@v4
+      #   with:
+      #     node-version: 22
+      # - run: npm ci
+      # - run: npm ci --prefix services/billing
+
+      - name: Replay the kept checks and traces
+        env:
+          REPROIT_KEY: ${{ secrets.REPROIT_KEY }}
+          REPROIT_API_KEY: ${{ secrets.REPROIT_API_KEY }}
+        run: reproit check --report

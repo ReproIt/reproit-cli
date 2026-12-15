@@ -109,6 +109,7 @@ async fn attribution_follows_the_protocol_rules() {
             dropped_unattributed: unattributed,
             dropped_too_large: large,
             sink_errors: 0,
+            evicted: 0,
             ops_started: started,
             crashed: 0,
             suppressed_duplicates: 0,

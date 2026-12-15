@@ -58,15 +58,17 @@ The full contract is in [docs/protocol.md](docs/protocol.md).
 ```sh
 reproit init -- node server.js      # writes .reproit/config.toml and the local key
 reproit proxy -- node server.js     # record: runs the app behind the proxies
-reproit list [--kept|--all] [--json]   # list failed requests (or kept checks, or both)
+reproit list [--kept|--all] [--success] [--json]   # [bug] and [success] captures
 reproit <id>                        # replay: still_fails, then fixed after your fix
 reproit <id> --answer <call_key> answer.json   # give a reply for a new call
 reproit keep <id>                   # keep the fixed replay as a check (commit .reproit/checks)
 reproit keep <id> --name "<name>"   # the same, with a display name: lists show name (id)
 reproit trace <trace_id>            # replay one request across all services of the system
 reproit keep <trace_id>             # keep a fixed trace as a check
-reproit check [--report]            # in CI: PASS, or REGRESSION <id> / REGRESSION trace <id>
-reproit create <spec.json|-> [--name N] [--json]   # author a capture; sealed if it fails offline
+reproit check [--report]            # in CI: PASS [bug] <id>, or REGRESSION [success] <id> ...
+                                    # or REGRESSION trace <id>
+reproit create <spec.json|-> [--name N] [--json]   # author a bug capture: sealed if it fails
+reproit create <spec.json> --success   # author a success check: sealed if it passes (2xx)
 reproit rename <id> "<name>"        # rename a kept check (Cloud too); "" clears; IDs stay the key
 reproit remove <id>                 # delete from the sink (Cloud too) and from the checks
 reproit init --cloud [URL]          # send captures to Repro It Cloud
@@ -245,6 +247,17 @@ failure is dropped without a count.
 cooldown_secs = 60
 ```
 
+## Store quota
+
+`[store] max_bytes` (default 536870912, at least 1048576) caps the local capture folder
+(`[sink] path`) and the Cloud cache `.reproit/cache`. After each write, the oldest files go until
+the folder fits, and the exit stats count them in `record.evicted`. Kept checks are never touched.
+
+```toml
+[store]
+max_bytes = 536870912
+```
+
 ## Authored captures
 
 `reproit create` makes a capture from a JSON spec, for a failure that was never recorded (a bug
@@ -276,6 +289,22 @@ status of 500 or more, or an unhandled exception. `create` replays the spec agai
 - `still_fails` with `upstream_sockets` 0: `create` seals a normal capture with
   `origin = "authored"`, writes it to the sink (Cloud shows an "authored" badge), and prints
   `reproit <id>`. From there it replays, keeps, and checks like a recorded capture.
+
+### Success checks
+
+A success check keeps a happy path working. `reproit create spec.json --success --name
+checkout-happy-path` (or `"success": true` in the spec, or `success: true` for the MCP `create`
+tool) runs the same offline replay. It seals the capture with `kind = "success"` only when the
+app answers 2xx with no failed `reproit.assert` and `upstream_sockets` is 0. Any other answer is
+refused (exit 2) and nothing is written. `diverged` works as for a bug capture.
+
+`reproit <id>` on a success check gives `pass` (exit 0) while the app answers 2xx with no failed
+assert, and `regression` (exit 1) on a failure, a non-2xx status, or a failed assert.
+`reproit keep <id>` keeps a passing success check at once. `reproit list` and `reproit check`
+put `[bug]` or `[success]` before `name (id)`, for example
+`PASS [success] checkout-happy-path (f-...)`. `reproit list --success` shows only success
+checks. Cloud opens no ticket when a success check is created. It notifies Slack, Linear, and
+Jira only when a kept success check reports `regression`.
 
 Postgres answers send text values, so they suit drivers that read text results (psycopg,
 node-postgres). A driver that asks for binary results gets wrong values.
@@ -319,6 +348,14 @@ api_key_env = "REPROIT_API_KEY"           # the default: an org API key from Clo
 this repository. `check` runs `reproit check` when the repository has `.reproit/checks`. Copy it
 into an app repository and set the repository secret `REPROIT_KEY`.
 
+Two smaller templates use the prebuilt binary (`install.sh`):
+
+- [docs/ci-github-actions.yml](docs/ci-github-actions.yml): per-service check on each pull
+  request. It runs `reproit check --report`.
+- [docs/ci-fusion-github-actions.yml](docs/ci-fusion-github-actions.yml): multi-repo check in the
+  system repository. A service repository starts it with `repository_dispatch`. It checks out
+  each service of `.reproit/system.toml` and replays offline, so it needs no database service.
+
 ## Claude Code
 
 The MCP server has the tools `list`, `replay`, `keep`, `check`, `trace` (one trace across
@@ -335,6 +372,12 @@ Or add this to `.mcp.json` in the project:
 {"mcpServers": {"reproit": {"command": "reproit", "args": ["mcp"]}}}
 ```
 
+### Agent skill
+
+[skill/reproit](skill/reproit/SKILL.md) teaches an agent to reproduce and fix bugs, write bug
+capsules, and write success checks with these tools. Copy the folder to `.claude/skills/reproit`
+(project) or `~/.claude/skills/reproit` (all projects).
+
 ## Codex
 
 Add this to `~/.codex/config.toml`:
@@ -344,6 +387,11 @@ Add this to `~/.codex/config.toml`:
 command = "reproit"
 args = ["mcp"]
 ```
+
+### Agent skill
+
+Copy [skill/reproit](skill/reproit/SKILL.md) to `~/.codex/skills/reproit`, or point to its
+`SKILL.md` from `AGENTS.md`.
 
 ## Layout
 
@@ -356,6 +404,7 @@ args = ["mcp"]
 | `sdk/*` | The four shims, each with unit tests and one end-to-end golden test |
 | `scripts` | `ci.sh` (every check), `prepare-demo.sh` (stage demo), `e2e-services.sh` (test Postgres and Redis), `latency.py`, `loc.sh` |
 | `examples/demo-outage` | Two services (Node.js and Python) for the trace demo and its golden test |
+| `examples/demo-stripe-webhook` | A Stripe webhook that bills twice on redelivery: an assert, offline replay, a success check, and `check` |
 | `docs` | `protocol.md` (the contract), `demo.md`, `stage-demo.md` (a real FastAPI fix in four offline commands), `real-world-validation.md` (a real upstream fix: still_fails, then fixed) |
 
 ## Checks
@@ -394,22 +443,22 @@ then checks that offline replay gives `still_fails` and that the fix gives `fixe
 ## Size
 
 `scripts/loc.sh` counts the physical lines of `.rs`, `.ts`, `.py`, and `.cs` files. It does not
-count examples, build output, or dependencies. Limits: production at most 14,500, tests at most
-7,300, total at most 21,800, and no source file over 500 lines. `scripts/loc.sh --check` fails
+count examples, build output, or dependencies. Limits: production at most 14,900, tests at most
+7,400, total at most 22,300, and no source file over 500 lines. `scripts/loc.sh --check` fails
 when one is broken.
 
 | Component | Production | Tests | Total |
 |---|---:|---:|---:|
-| crates/record | 1081 | 248 | 1329 |
-| crates/proxy | 4231 | 2050 | 6281 |
-| crates/engine | 2462 | 1376 | 3838 |
-| crates/cli | 3482 | 617 | 4099 |
+| crates/record | 1150 | 282 | 1432 |
+| crates/proxy | 4339 | 2111 | 6450 |
+| crates/engine | 2556 | 1426 | 3982 |
+| crates/cli | 3658 | 695 | 4353 |
 | sdk/node | 836 | 710 | 1546 |
 | sdk/python | 808 | 688 | 1496 |
-| sdk/rust | 675 | 814 | 1489 |
+| sdk/rust | 675 | 851 | 1526 |
 | sdk/dotnet | 637 | 629 | 1266 |
 | scripts | 212 | 0 | 212 |
-| **Total** | **14424** | **7132** | **21556** |
+| **Total** | **14871** | **7392** | **22263** |
 
 ## Record-mode overhead
 
@@ -452,6 +501,8 @@ measure the MySQL and MongoDB proxies.
   (`ssl-mode=REQUIRED` or stricter), and MongoDB (`tls=true`) uses the system roots. The app
   side stays plaintext on loopback. For a private CA, set
   `[proxy] upstream_ca = "path/to/ca.pem"`. Client certificates are not supported.
+- Idle connections: a proxied connection (tunnel or database) that moves no byte in either
+  direction for `[proxy] idle_timeout_secs` (default 300, 1 to 604800) is closed on both sides.
 - MySQL: `COM_QUERY` and prepared statements are recorded. `LOAD DATA LOCAL`, cursors,
   `COM_CHANGE_USER`, long data, and packets of 4 MiB or more are relayed without recording.
   With upstream TLS, a `caching_sha2_password` login works only when the server has the

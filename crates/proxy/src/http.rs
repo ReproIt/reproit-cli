@@ -16,7 +16,7 @@ use crate::http_codec::{
     is_bodiless, parse_request_head, request_body_kind,
 };
 use crate::http_hop::{Route, hop};
-use crate::pump::read_frame;
+use crate::pump::{Activity, read_frame};
 use crate::{Ca, Hub, Io, Parsed, ProxyError, Replayed, Stats, WireProxy, check_size, http_record};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,8 +306,8 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
         (Some(ca), _) if conn.buf.is_empty() => {
             let acceptor = ca.acceptor(&origin.host)?;
             conn.io.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
-            let mut first = [0u8; 1];
-            if conn.io.read(&mut first).await? == 0 {
+            let mut first = Vec::with_capacity(1);
+            if Activity::default().read(&mut (&mut conn.io).take(1), &mut first).await? == 0 {
                 return Ok(());
             }
             if first[0] != TLS_HANDSHAKE {

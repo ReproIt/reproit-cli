@@ -52,7 +52,7 @@ impl WireProxy for MongoProxy {
             Mode::Replay => {
                 let (reader, writer) = client.into_split();
                 let mut replayer = Replayer { hub, stats, next_id: 0 };
-                pump(reader, writer, Vec::new(), &mut replayer, None).await
+                pump(reader, writer, Vec::new(), &mut replayer, None, None).await
             }
         }
     }

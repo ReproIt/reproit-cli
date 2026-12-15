@@ -68,6 +68,16 @@ impl Outcome {
         self.status >= 500 || self.error.is_some() || self.capture_reason.is_some()
     }
 
+    /// The error to show: the exception, else a failed assert as an `assertion` error, because
+    /// a failed assert has no exception and its reason stands in for one.
+    #[must_use]
+    pub fn shown_error(&self) -> Option<ErrorIdentity> {
+        self.error.clone().or_else(|| {
+            let message = self.capture_reason.clone()?;
+            Some(ErrorIdentity { kind: "assertion".to_owned(), message, frame: None })
+        })
+    }
+
     /// The outcome of a request that was open when the app process ended.
     #[must_use]
     pub fn process_crashed() -> Self {
@@ -103,6 +113,33 @@ impl Origin {
     #[must_use]
     pub fn is_recorded(&self) -> bool {
         *self == Self::Recorded
+    }
+}
+
+/// What a capture checks. Captures from before this field read as `Failure`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A bug: replay passes when the failure is gone.
+    #[default]
+    Failure,
+    /// A happy path: replay passes while it answers 2xx with no failed `reproit.assert`.
+    Success,
+}
+
+impl Kind {
+    #[must_use]
+    pub fn is_failure(&self) -> bool {
+        *self == Self::Failure
+    }
+
+    /// The tag in lists and check lines.
+    #[must_use]
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Failure => "[bug]",
+            Self::Success => "[success]",
+        }
     }
 }
 
@@ -185,6 +222,8 @@ pub struct Capture {
     pub service: Option<String>,
     #[serde(default, skip_serializing_if = "Origin::is_recorded")]
     pub origin: Origin,
+    #[serde(default, skip_serializing_if = "Kind::is_failure")]
+    pub kind: Kind,
     /// Replies by call key, in the `--answer` file shapes. Replay serves them before `effects`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub answers: BTreeMap<CallKey, serde_json::Value>,

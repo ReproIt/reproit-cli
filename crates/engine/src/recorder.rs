@@ -44,6 +44,8 @@ pub struct RecordStats {
     pub dropped_unattributed: u64,
     pub dropped_too_large: u64,
     pub sink_errors: u64,
+    /// Files deleted from the sink folder or Cloud cache to keep it under `[store] max_bytes`.
+    pub evicted: u64,
     pub ops_started: u64,
     /// Ops that were open when their shim connection closed. Each one becomes a
     /// `process_crashed` capture unless it is ambiguous or too large.
@@ -271,6 +273,7 @@ impl Recorder {
             parent_op_id: flight.link.parent,
             service: self.service.get().cloned(),
             origin: reproit_record::Origin::Recorded,
+            kind: reproit_record::Kind::Failure,
             answers: BTreeMap::new(),
             name: None,
         };

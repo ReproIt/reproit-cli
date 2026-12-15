@@ -404,6 +404,31 @@ fn authored_create_verifies_then_seals() {
     assert_eq!(json_of(&run(&[&id, "--json"]))["result"], "fixed");
     assert!(run(&["keep", &id]).status.success());
     assert!(String::from_utf8_lossy(&run(&["check"]).stdout).contains("PASS (1 checks)"));
+
+    // The same request is a happy path on the fixed app: a success check, and the bug brings it
+    // back as a regression. On the buggy app a success check of it is refused.
+    fs::write(proj.join("spec.json"), spec.to_string()).unwrap();
+    let success = json_of(&run(&["create", "spec.json", "--success", "--name", "happy", "--json"]));
+    let sid = success["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (&success["kind"], &success["replay"]["result"]),
+        (&"success".into(), &"pass".into())
+    );
+    let successes = json_of(&run(&["list", "--success", "--json"]));
+    assert_eq!(successes["bugs"].as_array().map(Vec::len), Some(1), "{successes}");
+    assert!(run(&["keep", &sid]).status.success());
+    let check = String::from_utf8_lossy(&run(&["check"]).stdout).into_owned();
+    assert!(check.contains(&format!("PASS [success] happy ({sid})")), "{check}");
+    assert!(check.contains(&format!("PASS [bug] {id}")), "{check}");
+    use_app(&built.buggy, &app);
+    let check = run(&["check"]);
+    let text = String::from_utf8_lossy(&check.stdout);
+    assert_eq!(check.status.code(), Some(1), "{text}");
+    assert!(text.contains(&format!("REGRESSION [success] happy ({sid})")), "{text}");
+    assert_eq!(json_of(&run(&[&sid, "--json"]))["result"], "regression");
+    let refused = run(&["create", "spec.json", "--success"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("success capsule did not pass"));
     assert!(run(&["remove", &id]).status.success());
     fs::remove_dir_all(&tmp).unwrap();
 }

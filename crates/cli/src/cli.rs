@@ -60,6 +60,9 @@ pub enum Command {
         /// The sink captures and the kept checks. Kept ones are marked.
         #[arg(long)]
         all: bool,
+        /// Only success checks (happy paths kept as regression checks).
+        #[arg(long)]
+        success: bool,
         #[arg(long)]
         json: bool,
     },
@@ -98,6 +101,9 @@ pub enum Command {
     Create {
         /// The spec file, or - for stdin.
         spec: String,
+        /// A success check: sealed only when replay answers 2xx with no failed assert.
+        #[arg(long)]
+        success: bool,
         /// A display name; it replaces `name` in the spec.
         #[arg(long)]
         name: Option<String>,
@@ -211,8 +217,8 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
             return Ok(Outcome::Code(record::run(&Project::open()?, &argv).await?));
         }
         Command::Mcp => return Ok(Outcome::Code(mcp::serve().await)),
-        Command::List { kept, all, .. } => {
-            commands::list(&Project::open()?, Scope::from_flags(kept, all)).await?
+        Command::List { kept, all, success, .. } => {
+            commands::list(&Project::open()?, Scope::from_flags(kept, all), success).await?
         }
         Command::Check { services, report, .. } => {
             commands::check(&Project::open()?, &services, report).await?
@@ -226,8 +232,8 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
             let trace = TraceId::try_from(id).map_err(|e| anyhow::anyhow!("{e}"))?;
             commands::trace(&trace, &services, &answer_pairs(&answer)).await?
         }
-        Command::Create { spec, name, .. } => {
-            create::create(&Project::open()?, &create::read_spec(&spec)?, name).await?
+        Command::Create { spec, name, success, .. } => {
+            create::create(&Project::open()?, &create::read_spec(&spec)?, name, success).await?
         }
         Command::Rename { id, name } => {
             commands::rename(&Project::open()?, &parse_id(&id)?, &name).await?

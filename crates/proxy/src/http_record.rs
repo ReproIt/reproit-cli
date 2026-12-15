@@ -3,13 +3,14 @@
 //! correctly and no request is ever sent twice on a stale keep-alive connection.
 
 use reproit_record::{Body, Call, OpId, Protocol, Reply};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
+use tokio::io::AsyncWriteExt;
 
 use crate::http::{Conn, Ctx, Target};
 use crate::http_codec::{
     clean_headers, encode_request, encode_response, is_bodiless, parse_response_head,
     response_body_kind,
 };
+use crate::pump::{Activity, relay_pair};
 use crate::tls::connect_tls;
 use crate::{Io, MAX_FRAME_BYTES};
 use crate::{ProxyError, connect_upstream};
@@ -63,7 +64,7 @@ pub(crate) async fn exchange(
             // on and relay the rest unchanged.
             ctx.stats.add_fail_open();
             conn.io.write_all(&up.buf).await?;
-            copy_bidirectional(&mut conn.io, &mut up.io).await?;
+            relay_pair(&mut conn.io, &mut up.io).await?;
             return Ok(false);
         }
     };
@@ -81,14 +82,14 @@ pub(crate) async fn exchange(
 /// meanwhile stay in `conn.buf`, up to the frame limit. Returns `None` when the client closed.
 async fn until_client_closes<T>(conn: &mut Conn, work: impl Future<Output = T>) -> Option<T> {
     let watch = async {
-        let mut chunk = [0u8; 8192];
+        let act = Activity::default();
         loop {
             if conn.buf.len() > MAX_FRAME_BYTES {
                 return std::future::pending().await;
             }
-            match conn.io.read(&mut chunk).await {
+            match act.read(&mut conn.io, &mut conn.buf).await {
                 Ok(0) | Err(_) => return,
-                Ok(n) => conn.buf.extend_from_slice(&chunk[..n]),
+                Ok(_) => {}
             }
         }
     };
@@ -140,7 +141,7 @@ pub(crate) async fn tunnel(
     let mut up = open(ctx, target).await?;
     up.write_all(raw_head).await?;
     up.write_all(&conn.buf).await?;
-    copy_bidirectional(&mut conn.io, &mut up).await?;
+    relay_pair(&mut conn.io, &mut up).await?;
     Ok(())
 }
 
@@ -154,6 +155,6 @@ pub(crate) async fn blind_tunnel(
     let mut up = connect_upstream(&origin.addr(), &ctx.stats).await?;
     conn.io.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
     up.write_all(&conn.buf).await?;
-    copy_bidirectional(&mut conn.io, &mut up).await?;
+    relay_pair(&mut conn.io, &mut up).await?;
     Ok(())
 }

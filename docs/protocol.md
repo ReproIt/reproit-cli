@@ -129,6 +129,8 @@ mode: any shim or socket error makes it run the handler as if Repro It were abse
   `[proxy] upstream_ca`, a PEM file relative to the project root, when it is set. The host name
   in the URL must match the certificate. The proxy checks the certificate also for
   `sslmode=require`, which libpq does not check. Replay never opens TLS or TCP upstream.
+- Idle timeout: `[proxy] idle_timeout_secs` (default 300) closes both sockets of a connection
+  that moves no byte in either direction for that long.
 - MongoDB `OP_MSG`: one call is one command and its reply, paired by `requestID` and
   `responseTo`. The op tag is the command's `comment` field: `reproit:<op>`, or a value that
   starts with `/*reproit:<op>*/`, so `tagSql("")` works as the comment. The proxy removes that
@@ -209,19 +211,24 @@ so do MySQL prepares, the MySQL greeting (a call with empty SQL), and MongoDB `h
 |---|---|---|
 | `fixed` | status under 500 and no unhandled exception. For a `process_crashed` capture: a 2xx status and no unhandled exception | 0 |
 | `still_fails` | status 500 or more, or an unhandled exception, or the app exited before it answered (error kind `app_exited`, the message gives the exit code or signal). For a `process_crashed` capture also: no answer within `[app] request_timeout_ms` (error kind `no_response`) | 1 |
+| `pass` | success check: a 2xx status, no unhandled exception, and no failed assert | 0 |
+| `regression` | success check: anything else | 1 |
 | `diverged` | a call had no recorded reply | 3 |
 | error | config, key, capture, or app start problem | 2 |
 
-`reproit check` replays every kept check in `.reproit/checks/`. It prints `PASS` and exits 0
-when all are `fixed`. It prints `REGRESSION <id>` and exits 1 when one is `still_fails`. A
+`reproit check` replays every kept check in `.reproit/checks/`. It prints `PASS [bug] <id>` or
+`PASS [success] <id>` for each check (`name (id)` when named) and exits 0 when all are `fixed`
+or `pass`. It prints `REGRESSION [bug] <id>` or `REGRESSION [success] <id>` and exits 1 when one
+is `still_fails` or `regression`. A
 divergence exits 3.
 
 `--json` makes `reproit <id>`, `list`, and `check` print one JSON object on stdout, with
 fields `result`, `id`, `capture_status` (`failed` or `process_crashed`), `status`, `error`,
-`upstream_sockets`, and `diverged` when present. Each `list` row also has `capture_status`.
+`upstream_sockets`, `kind` (`failure` or `success`), and `diverged` when present. Each `list`
+row also has `capture_status` and `kind`.
 
 `reproit list` shows the sink captures, newest first. `--kept` shows only the kept checks, and
-`--all` shows both. `bugs` is a hidden alias. Its JSON is
+`--all` shows both. `--success` shows only success checks. `bugs` is a hidden alias. Its JSON is
 `{"bugs": [...], "unreadable": [...], "warnings": [...], "dropped_ambiguous": n,
 "ambiguous_by_protocol": {...}}`. Each row has `kept: true` when the capture is a kept check.
 

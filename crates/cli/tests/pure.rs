@@ -7,8 +7,10 @@ use reproit_cli::cli::{Command, Invocation, parse};
 use reproit_cli::config::{CLOUD_URL, Config, SinkKind, find_root};
 use reproit_cli::init::config_text;
 use reproit_cli::key::key_hex;
+use reproit_cli::request::encode;
 use reproit_cli::system::{ServiceSpec, load, parse_flag};
 use reproit_cli::urls::DepUrl;
+use reproit_record::{Body, HttpRequest, OpId};
 
 const NOTIFY: &str = "[notify]\nslack_webhook_env = \"SLACK\"\n\
     [notify.linear]\napi_key_env = \"K\"\nteam_id = \"t\"\n\
@@ -36,6 +38,8 @@ fn config_table() {
         ("[env]\ndatabase = \"DB URL\"", "environment variable name"),
         ("[app]\nready_timeout_ms = 0", "must be 1 to"),
         ("[app]\nrequest_timeout_ms = 600001", "must be 1 to"),
+        ("[proxy]\nidle_timeout_secs = 0", "must be 1 to"),
+        ("[proxy]\nidle_timeout_secs = 604801", "must be 1 to"),
         ("[proxy]\nhttp = \"localhost:7411\"", "not an ip:port"),
         ("[sink]\nkind = \"s3\"", "needs a bucket"),
         ("[sink]\nkind = \"s3\"\nbucket = \"b\"\nendpoint = \"minio\"", "http://"),
@@ -63,6 +67,9 @@ fn defaults_and_template_agree() {
     assert_eq!(defaults.app.ready_timeout_ms, 30_000);
     assert_eq!(defaults.env.database, "DATABASE_URL");
     assert_eq!(defaults.proxy.control, "127.0.0.1:7410");
+    assert_eq!(defaults.proxy.idle_timeout_secs, 300);
+    let set = Config::parse("[proxy]\nidle_timeout_secs = 9").unwrap();
+    assert_eq!(set.proxy.idle_timeout_secs, 9);
     assert_eq!(defaults.sink.kind, SinkKind::Local);
     assert_eq!(defaults.sink.path, ".reproit/captures");
     // The template that init writes parses to the defaults plus its command.
@@ -191,9 +198,15 @@ fn id_versus_subcommand_dispatch() {
         other @ Invocation::Command(_) => panic!("{other:?}"),
     }
     let table: &[(&[&str], Command)] = &[
-        (&["list"], Command::List { kept: false, all: false, json: false }),
-        (&["bugs", "--kept"], Command::List { kept: true, all: false, json: false }),
-        (&["list", "--all", "--json"], Command::List { kept: false, all: true, json: true }),
+        (&["list"], Command::List { kept: false, all: false, success: false, json: false }),
+        (
+            &["bugs", "--kept", "--success"],
+            Command::List { kept: true, all: false, success: true, json: false },
+        ),
+        (
+            &["list", "--all", "--json"],
+            Command::List { kept: false, all: true, success: false, json: true },
+        ),
         (&["check", "--json"], Command::Check { json: true, report: false, services: vec![] }),
         (&["keep", id], Command::Keep { id: id.into(), name: None, services: vec![] }),
         (
@@ -224,7 +237,19 @@ fn id_versus_subcommand_dispatch() {
                 argv: vec![],
             },
         ),
-        (&["create", "-", "--json"], Command::Create { spec: "-".into(), name: None, json: true }),
+        (
+            &["create", "-", "--json"],
+            Command::Create { spec: "-".into(), name: None, success: false, json: true },
+        ),
+        (
+            &["create", "s.json", "--success", "--name", "ok"],
+            Command::Create {
+                spec: "s.json".into(),
+                name: Some("ok".into()),
+                success: true,
+                json: false,
+            },
+        ),
         (
             &["trace", "t1", "--service", "a=.", "--json"],
             Command::Trace {
@@ -311,9 +336,12 @@ fn services_come_from_flags_or_system_toml_and_are_checked() {
         "[notify]\ncooldown_secs = 604801",
         "[record]\ncooldown_secs = 604801",
         "[record]\ncooldown_secs = -1",
+        "[store]\nmax_bytes = 1048575",
     ] {
         assert!(Config::parse(bad).is_err(), "{bad}");
     }
+    assert_eq!(Config::parse("").unwrap().store.max_bytes, 536_870_912);
+    assert_eq!(Config::parse("[store]\nmax_bytes = 1048576").unwrap().store.max_bytes, 1 << 20);
     assert_eq!(Config::parse("").unwrap().record.cooldown_secs, 60);
     assert_eq!(Config::parse("[record]\ncooldown_secs = 0").unwrap().record.cooldown_secs, 0);
     let ok = Config::parse("[trace]\nservice = \"gw\"\ninternal_hosts = [\"billing:8102\"]");
@@ -366,5 +394,27 @@ fn authored_spec_builds_a_capture_and_refuses_bad_values() {
     ] {
         let err = format!("{:#}", build(&spec(bad), id.clone(), 7, None).unwrap_err());
         assert!(err.contains(want), "{err}");
+    }
+}
+
+/// Kutt reads the host to find a custom domain. Replay once sent `127.0.0.1:<port>`, so the app
+/// ran a query with another value and replay diverged.
+#[test]
+fn replay_request_keeps_the_recorded_host() {
+    let op = OpId::try_from("op1".to_owned()).unwrap();
+    let req = |headers: &[(&str, &str)]| HttpRequest {
+        method: "POST".into(),
+        target: "/api".into(),
+        headers: headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect(),
+        body: Body::Text("{}".into()),
+    };
+    let head = |r: &HttpRequest| String::from_utf8(encode(r, &op, 4000).unwrap()).unwrap();
+    let kept = head(&req(&[("Host", "links.example.com"), ("accept", "*/*")]));
+    assert!(kept.starts_with("POST /api HTTP/1.1\r\nhost: links.example.com\r\n"), "{kept}");
+    assert_eq!(kept.matches("ost: ").count(), 1, "{kept}");
+    for absent in [&[][..], &[("host", "")][..], &[("host", "a\r\nx: y")][..]] {
+        let sent = head(&req(absent));
+        assert!(sent.starts_with("POST /api HTTP/1.1\r\nhost: 127.0.0.1:4000\r\n"), "{sent}");
+        assert!(!sent.contains("x: y"), "{sent}");
     }
 }

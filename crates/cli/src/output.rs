@@ -2,7 +2,9 @@
 //! values, so this module holds only the text form.
 
 use reproit_engine::RecordStats;
-use reproit_record::{Body, Call, Capture, CaptureStatus, ErrorIdentity, collapse_sql, label};
+use reproit_record::{
+    Body, Call, Capture, CaptureStatus, ErrorIdentity, Kind, collapse_sql, label,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -96,6 +98,7 @@ pub struct BugRow {
     pub target: String,
     pub status: u16,
     pub capture_status: CaptureStatus,
+    pub kind: Kind,
     pub error: Option<ErrorIdentity>,
     pub kept: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,7 +115,8 @@ impl From<&Capture> for BugRow {
             target: c.request.target.clone(),
             status: c.outcome.status,
             capture_status: c.status,
-            error: c.outcome.error.clone(),
+            kind: c.kind,
+            error: c.outcome.shown_error(),
             kept: false,
             trace_id: c.trace_id.as_ref().map(ToString::to_string),
         }
@@ -124,7 +128,8 @@ pub fn bug_line(row: &BugRow) -> String {
     let error = row.error.as_ref().map_or("-".to_owned(), |e| format!("{}: {}", e.kind, e.message));
     let trace = row.trace_id.as_ref().map_or(String::new(), |t| format!("  trace {t}"));
     format!(
-        "{}{}  {} {}  {}  {}{trace}",
+        "{} {}{}  {} {}  {}  {}{trace}",
+        row.kind.tag(),
         row.name.as_ref().map_or_else(|| row.id.clone(), |name| format!("{name} ({})", row.id)),
         if row.kept { "  kept" } else { "" },
         row.method,

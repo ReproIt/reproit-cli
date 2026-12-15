@@ -55,6 +55,7 @@ pub use pg_codec::{
 };
 pub use pg_replay::{AnswerRows, encode_answer_rows};
 pub use pg_trip::{Trip, TripCall, placeholder_count};
+pub use pump::set_idle_timeout_ms;
 pub use redis::RedisProxy;
 pub use resp::{ReplyFrame, encode_command, encode_value, parse_command, reply_frame};
 pub use tls::{Ca, GeneratedCa, UpstreamTls};

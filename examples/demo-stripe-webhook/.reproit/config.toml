@@ -1,0 +1,12 @@
+# Repro It settings for the Stripe webhook demo. See docs/protocol.md.
+[app]
+command = ["node", "server.mjs"]
+port_env = "PORT"
+
+[proxy]
+control = "127.0.0.1:7610"
+http = "127.0.0.1:7611"
+postgres = "127.0.0.1:7612"
+redis = "127.0.0.1:7613"
+mysql = "127.0.0.1:7614"
+mongodb = "127.0.0.1:7615"

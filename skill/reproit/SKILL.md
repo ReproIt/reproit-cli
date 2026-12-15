@@ -1,0 +1,56 @@
+---
+name: reproit
+description: Use with the reproit MCP server to reproduce and fix production bugs that reproit captured, to write verified bug capsules for pull requests, and to write success checks for happy-path requests.
+---
+
+# reproit
+
+reproit replays a captured request offline (no upstream socket). Use the MCP tools `list`,
+`replay`, `keep`, `check`, `trace`, and `create`. A bug replay returns `still_fails`, `fixed`,
+or `diverged`. A success check replay returns `pass`, `regression`, or `diverged`. `diverged` means the app made a call that has no recorded answer. The output
+names the call key and gives a snippet. Add that answer, then run the same tool again.
+
+Rules:
+- Never weaken a check to make it pass. Fix the code, not the capture, the spec, or the
+  assertion.
+- Do not call `keep` before `replay` says `fixed` (or a success check says pass).
+- End with `check`. Every line must be PASS.
+
+## A. Reproduce and fix a bug
+
+1. `list` with `{}`. Pick a failed id (`f-...`). Lines show `[bug]` or `[success]` before the name.
+2. `replay` with `{"id": "f-..."}`. Expect `still_fails`. If it says `fixed`, the bug is
+   already gone. Stop and say so.
+3. Read the error, the frames, and the status. Find the cause in the code and fix it.
+4. `replay` again. On `diverged`, call `replay` with `answers: [{"key": "<call key>",
+   "file": "answer.json"}]`, using the answer the output names. Repeat until `fixed`.
+5. `keep` with `{"id": "f-..."}`. Commit `.reproit/checks`.
+6. `check` with `{}`. For a request across services, use `trace` with `{"trace_id": "..."}`.
+
+## B. Write a verified bug capsule for a PR
+
+Use this when the bug was never recorded (a bug report or a test case).
+
+1. Call `create` with `{"spec": {"request": {"method": "POST", "path": "/checkout",
+   "headers": {"content-type": "application/json"}, "body": {"amount": 1000}},
+   "calls": {}, "expect_failure": {"status": 500}}}`.
+2. On `diverged`, copy the snippet into `calls` and call `create` again. Repeat.
+3. It is sealed only if the request fails offline (`still_fails`, upstream_sockets 0). If
+   `create` refuses with "did not reproduce a failure", your spec is wrong. Change the
+   request or the calls. Do not change `expect_failure` to match a pass.
+4. Fix the code. `replay` the new id until `fixed`, then `keep`, then `check`.
+
+## C. Write a success check
+
+A success check is a passing request that must keep passing.
+
+1. Call `create` with `{"success": true, "spec": {"request": {"method": "GET",
+   "path": "/orders/7"}, "calls": {}, "name": "orders-happy-path"}}`. You can put
+   `"success": true` in the spec instead.
+2. On `diverged`, add the named snippet to `calls` and call `create` again. Repeat.
+3. It is published only if offline replay gives a 2xx status and no `reproit.assert`
+   violation. Otherwise `create` refuses (exit 2). Fix the spec so the path is valid. Do not
+   drop assertions.
+4. `keep` the id at once (a passing success check is kept without a fix). Then `check`.
+5. `list` with `{"success": true}` shows only success checks. Replay says pass or regression.
+   On regression, fix the code and never edit the success check.
