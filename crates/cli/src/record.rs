@@ -34,7 +34,6 @@ const POLL: Duration = Duration::from_secs(5);
 pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let config = &project.config;
     let inherited = |name: &str| std::env::var(name).ok();
-    let mysql_upstream = appenv::upstream(&config.env.mysql, &inherited)?;
     let ca = project.ca()?;
     let bundle = project.ca_bundle();
     let bundle = (ca.is_some() && bundle.is_file()).then_some(bundle);
@@ -45,6 +44,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     };
     let pg = tls_mode(&config.env.database, &inherited, ca_pem.as_deref())?;
     let redis = tls_mode(&config.env.redis, &inherited, ca_pem.as_deref())?;
+    let mysql = tls_mode(&config.env.mysql, &inherited, ca_pem.as_deref())?;
     let mongodb = tls_mode(&config.env.mongodb, &inherited, ca_pem.as_deref())?;
     let targets = config.notify.targets(inherited)?;
     let notifier = Notifier::attach(&recorder, targets)?;
@@ -52,7 +52,6 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let source = source();
     save(&project.store, &source, &recorder.stats()).await;
     let watcher = tokio::spawn(watch(recorder.clone(), project.store.clone(), source.clone()));
-    let record = |upstream| Mode::Record { upstream, tls: None };
     let spec = Spec {
         control: &config.proxy.control,
         http: &config.proxy.http,
@@ -60,7 +59,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         ca,
         postgres: pg.map(|mode| (config.proxy.postgres.as_str(), mode)),
         redis: redis.map(|mode| (config.proxy.redis.as_str(), mode)),
-        mysql: mysql_upstream.map(|u| (config.proxy.mysql.as_str(), record(u))),
+        mysql: mysql.map(|mode| (config.proxy.mysql.as_str(), mode)),
         mongodb: mongodb.map(|mode| (config.proxy.mongodb.as_str(), mode)),
     };
     let running = servers::start(spec, recorder.clone(), recorder.clone()).await?;

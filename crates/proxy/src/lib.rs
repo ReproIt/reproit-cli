@@ -13,6 +13,8 @@ mod mongo;
 pub mod mongo_bson;
 pub mod mongo_wire;
 mod mysql;
+mod mysql_codec;
+mod mysql_replay;
 mod pg;
 mod pg_codec;
 mod pg_replay;
@@ -39,6 +41,10 @@ pub use http_codec::{
 pub use hub::{Attribution, Hub, Replayed};
 pub use mongo::MongoProxy;
 pub use mysql::MysqlProxy;
+pub use mysql_codec::{
+    Command, Packet, ReplyCut, Statement, encode_packet, execute_params, mysql_command,
+    mysql_packet, rewrite_greeting, strip_tag,
+};
 pub use pg::PostgresProxy;
 pub use pg_codec::{
     Backend, FrontendMsg, PgFrame, Startup, encode_msg, error_response, last_ready_status,

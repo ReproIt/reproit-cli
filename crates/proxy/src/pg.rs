@@ -161,7 +161,7 @@ fn auth_needs_reply(frame: &PgFrame) -> bool {
     matches!(frame.body.get(..4), Some([0, 0, 0, 3 | 5 | 7 | 8 | 9 | 10 | 11]))
 }
 
-async fn relay_both(
+pub(crate) async fn relay_both(
     mut client: TcpStream,
     mut server: Box<dyn Io>,
     to_server: &[u8],

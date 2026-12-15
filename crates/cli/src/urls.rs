@@ -67,9 +67,10 @@ impl DepUrl {
         &self.host
     }
 
-    /// The real server needs TLS: `rediss://`, MongoDB `tls=true` or `ssl=true`, or a Postgres
-    /// `sslmode` of `require`, `verify-ca`, or `verify-full`. A client with `prefer` or `allow`
-    /// accepts plaintext, so the proxy uses plaintext for them too.
+    /// The real server needs TLS: `rediss://`, MongoDB `tls=true` or `ssl=true`, a Postgres
+    /// `sslmode` of `require`, `verify-ca`, or `verify-full`, or a MySQL `ssl-mode` of
+    /// `REQUIRED`, `VERIFY_CA`, or `VERIFY_IDENTITY` (also `sslmode=require` or `ssl=true`).
+    /// A client with `prefer` or `allow` accepts plaintext, so the proxy uses plaintext too.
     #[must_use]
     pub fn wants_tls(&self) -> bool {
         match self.head.split_once("://").map(|(scheme, _)| scheme) {
@@ -77,11 +78,17 @@ impl DepUrl {
             Some("mongodb") => {
                 query_pairs(&self.tail).any(|p| matches!(p, ("tls" | "ssl", "true")))
             }
-            Some("postgres" | "postgresql") => {
-                let mode = query_pairs(&self.tail).filter(|(key, _)| *key == "sslmode").last();
-                matches!(mode, Some((_, "require" | "verify-ca" | "verify-full")))
+            Some(scheme) => {
+                let mode = query_pairs(&self.tail)
+                    .filter(|(key, _)| plaintext_pair(scheme, key).is_some())
+                    .last()
+                    .map(|(_, value)| value.to_ascii_lowercase());
+                let tls = ["require", "verify-ca", "verify-full", "required", "verify_ca"];
+                mode.is_some_and(|m| {
+                    tls.contains(&m.as_str()) || m == "verify_identity" || m == "true"
+                })
             }
-            _ => false,
+            None => false,
         }
     }
 
@@ -95,6 +102,7 @@ impl DepUrl {
         if !self.wants_tls() {
             return self.with_addr(addr);
         }
+        let scheme = self.head.split_once("://").map_or("", |(scheme, _)| scheme);
         let head = match self.head.strip_prefix("rediss://") {
             Some(rest) => format!("redis://{rest}"),
             None => self.head.clone(),
@@ -105,7 +113,10 @@ impl DepUrl {
                     rest.split_once('#').map_or((rest, None), |(q, f)| (q, Some(f)));
                 let pairs: Vec<&str> = query
                     .split('&')
-                    .map(|pair| if pair.starts_with("sslmode=") { "sslmode=disable" } else { pair })
+                    .map(|pair| {
+                        let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+                        plaintext_pair(scheme, key).unwrap_or(pair)
+                    })
                     .collect();
                 let fragment = fragment.map(|f| format!("#{f}")).unwrap_or_default();
                 format!("{path}?{}{fragment}", pairs.join("&"))
@@ -142,6 +153,16 @@ impl DepUrl {
             "mongodb://".clone_into(&mut self.head);
         }
         self
+    }
+}
+
+/// The plaintext form of a query pair with `key`, when `key` sets TLS for `scheme`.
+fn plaintext_pair(scheme: &str, key: &str) -> Option<&'static str> {
+    match (scheme, key) {
+        ("postgres" | "postgresql" | "mysql", "sslmode") => Some("sslmode=disable"),
+        ("mysql", "ssl-mode") => Some("ssl-mode=DISABLED"),
+        ("mysql", "ssl") => Some("ssl=false"),
+        _ => None,
     }
 }
 

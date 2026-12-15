@@ -127,7 +127,14 @@ fn upstream_tls_and_plaintext_app_url() {
         ("postgres://db/a#sslmode=require", false, "postgres://127.0.0.1:7412/a#sslmode=require"),
         ("redis://cache/0", false, "redis://127.0.0.1:7412/0"),
         ("rediss://:pw@cache:6380/1", true, "redis://:pw@127.0.0.1:7412/1"),
-        ("mysql://db/a?sslmode=require", false, "mysql://127.0.0.1:7412/a?sslmode=require"),
+        ("mysql://db/a?ssl-mode=PREFERRED", false, "mysql://127.0.0.1:7412/a?ssl-mode=PREFERRED"),
+        (
+            "mysql://db/a?ssl-mode=REQUIRED&x=1",
+            true,
+            "mysql://127.0.0.1:7412/a?ssl-mode=DISABLED&x=1",
+        ),
+        ("mysql://db/a?sslmode=require", true, "mysql://127.0.0.1:7412/a?sslmode=disable"),
+        ("mysql://db/a?ssl=true", true, "mysql://127.0.0.1:7412/a?ssl=false"),
         ("mongodb://m", false, "mongodb://127.0.0.1:7412/?directConnection=true"),
         (
             "mongodb://u:p@m/s?tls=true&tlsCAFile=x&authSource=admin&directConnection=false",

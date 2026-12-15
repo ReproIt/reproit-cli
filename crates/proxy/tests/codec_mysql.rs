@@ -1,0 +1,134 @@
+//! MySQL framing: packets, the greeting flags, commands, tags, execute parameters, and where a
+//! reply ends.
+
+use reproit_proxy::{
+    Command, Packet, ReplyCut, Statement, encode_packet, execute_params, mysql_command,
+    mysql_packet, rewrite_greeting, strip_tag,
+};
+use reproit_record::Body;
+
+#[test]
+fn packets_parse_whole_partial_and_oversized() {
+    let two = [encode_packet(0, b"\x03select 1"), encode_packet(1, b"")].concat();
+    let (first, used) = mysql_packet(&two).unwrap().unwrap();
+    assert_eq!((first, used), (Packet { seq: 0, payload: b"\x03select 1".to_vec() }, 13));
+    let (second, used) = mysql_packet(&two[13..]).unwrap().unwrap();
+    assert_eq!((second, used), (Packet { seq: 1, payload: vec![] }, 4));
+    for cut in [0, 3, 4, 12] {
+        assert_eq!(mysql_packet(&two[..cut]).unwrap(), None, "{cut} bytes");
+    }
+    // 16 MiB and more (a split packet) is over the frame limit: record mode fails open.
+    assert!(mysql_packet(&[0xFF, 0xFF, 0xFF, 0]).is_err());
+}
+
+fn greeting(caps: u32) -> Vec<u8> {
+    let c = caps.to_le_bytes();
+    let mut p = b"\x0a8.4.3\0\x07\0\0\0abcdefgh\0".to_vec();
+    p.extend([c[0], c[1], 255, 2, 0, c[2], c[3], 21]);
+    p.extend([0; 10]);
+    p.extend(b"ijklmnopqrst\0caching_sha2_password\0");
+    p
+}
+
+#[test]
+fn greeting_loses_tls_and_shape_flags() {
+    let (out, caps) = rewrite_greeting(&greeting(0xDFFF_FFFF)).unwrap();
+    assert_eq!(caps, 0xDFFF_FFFF);
+    // TLS (0x800), compression (0x20), and bits 25 to 27 are gone. Nothing else changes.
+    assert_eq!(out, greeting(0xDFFF_FFFF & !0x0E00_0820));
+    let mut old = greeting(0xFFFF);
+    old[0] = 9;
+    assert!(rewrite_greeting(&old).is_err(), "protocol 9");
+    assert!(rewrite_greeting(&greeting(0xFFFF)[..20]).is_err(), "no upper flags");
+}
+
+#[test]
+fn commands_and_tags() {
+    let cases: &[(&[u8], Command)] = &[
+        (b"\x03select 1", Command::Query),
+        (b"\x16select ?", Command::Prepare),
+        (b"\x17\x07\0\0\0\0\x01\0\0\0", Command::Execute(7)),
+        (b"\x19\x02\0\0\0", Command::Close(2)),
+        (b"\x0e", Command::Plain),
+        (b"\x02shop", Command::Plain),
+        (b"\x1f", Command::Reset),
+        (b"\x01", Command::Quit),
+    ];
+    for (payload, command) in cases {
+        assert_eq!(mysql_command(payload).unwrap(), *command, "{payload:?}");
+    }
+    for unsupported in [&b""[..], b"\x12", b"\x18\x01\0\0\0\0\0x", b"\x11root"] {
+        assert!(mysql_command(unsupported).is_err(), "{unsupported:?}");
+    }
+    let (tag, sql, payload) = strip_tag(b"\x03/*reproit:op1*/ select 1");
+    assert_eq!(tag.unwrap().as_str(), "op1");
+    assert_eq!((sql.as_str(), payload.unwrap()), ("select 1", b"\x03select 1".to_vec()));
+    let (tag, sql, payload) = strip_tag(b"\x16select /*reproit:op2*/ ?");
+    assert_eq!((tag.unwrap().as_str(), sql.as_str()), ("op2", "select ?"));
+    assert_eq!(payload.unwrap(), b"\x16select ?");
+    for untouched in [&b"\x03select 1"[..], b"\x03/*reproit:bad op*/ x", b"\x03\xff/*reproit:a*/"] {
+        let (tag, _, payload) = strip_tag(untouched);
+        assert!(tag.is_none() && payload.is_none(), "{untouched:?}");
+    }
+}
+
+#[test]
+fn execute_params_decode_types_nulls_and_rebinds() {
+    let mut stmt = Statement { sql: "x".into(), param_count: 4, ..Statement::default() };
+    // Statement 1, no cursor, iteration 1, NULL bitmap 0b0010, types bound.
+    let mut payload = b"\x17\x01\0\0\0\0\x01\0\0\0\x02\x01".to_vec();
+    payload.extend([0x08, 0, 0x06, 0, 0xFD, 0, 0x01, 0x80]); // LONGLONG, NULL, VAR_STRING, UTINY
+    payload.extend((-5i64).to_le_bytes());
+    payload.extend(b"\x03abc\xff");
+    let want = vec![
+        Some(Body::from_bytes(&(-5i64).to_le_bytes())),
+        None,
+        Some(Body::Text("abc".into())),
+        Some(Body::from_bytes(b"\xff")),
+    ];
+    assert_eq!(execute_params(&payload, &mut stmt).unwrap(), want);
+    // The next execute does not send types: the statement keeps the last ones.
+    let mut again = b"\x17\x01\0\0\0\0\x01\0\0\0\x0f\x00".to_vec();
+    assert_eq!(execute_params(&again, &mut stmt).unwrap(), vec![None; 4]);
+    again[5] = 1; // A cursor.
+    assert!(execute_params(&again, &mut stmt).is_err());
+    let mut fresh = Statement { param_count: 1, ..Statement::default() };
+    assert!(execute_params(b"\x17\x01\0\0\0\0\x01\0\0\0\x00\x00", &mut fresh).is_err());
+    assert!(execute_params(&payload[..20], &mut stmt).is_err(), "short");
+}
+
+#[test]
+fn reply_ends() {
+    let ok = |status: u8| vec![0, 0, 0, status, 0, 0, 0];
+    let eof = |status: u8| vec![0xFE, 0, 0, status, 0];
+    let ok_fe = |status: u8| vec![0xFE, 0, 0, status, 0, 0, 0];
+    let def = b"\x03def".to_vec();
+    let row = b"\x017".to_vec();
+    let err = b"\xff\x51\x04#HY000no".to_vec();
+    let prep = |cols: u8, params: u8| vec![0, 1, 0, 0, 0, cols, 0, params, 0, 0, 0, 0];
+    // (prepare reply, CLIENT_DEPRECATE_EOF, packets): only the last packet ends the reply.
+    let cases: Vec<(bool, bool, Vec<Vec<u8>>)> = vec![
+        (false, false, vec![ok(2)]),
+        (false, false, vec![err.clone()]),
+        (false, false, vec![vec![1], def.clone(), eof(2), row.clone(), row.clone(), eof(2)]),
+        (false, true, vec![vec![1], def.clone(), row.clone(), ok_fe(2)]),
+        (false, true, vec![vec![1], def.clone(), err.clone()]),
+        // More results (status 0x08), as from CALL or multi-statements.
+        (false, false, vec![ok(0x0A), vec![1], def.clone(), eof(2), eof(0x0A), ok(2)]),
+        (false, true, vec![vec![2], def.clone(), def.clone(), ok_fe(0x0A), ok(2)]),
+        (true, false, vec![prep(1, 2), def.clone(), def.clone(), eof(2), def.clone(), eof(2)]),
+        (true, true, vec![prep(1, 1), def.clone(), def.clone()]),
+        (true, false, vec![prep(0, 0)]),
+        (true, false, vec![err]),
+    ];
+    for (prepare, deprecate_eof, packets) in cases {
+        let mut cut = ReplyCut::new(prepare, deprecate_eof);
+        let ends: Vec<bool> = packets.iter().map(|p| cut.feed(p).unwrap()).collect();
+        let mut want = vec![false; packets.len()];
+        *want.last_mut().unwrap() = true;
+        assert_eq!(ends, want, "{packets:?}");
+    }
+    let mut cut = ReplyCut::new(false, false);
+    assert!(cut.feed(b"\xfbdata.csv").is_err(), "LOAD DATA LOCAL fails open");
+    assert!(ReplyCut::new(true, false).feed(&[1, 2]).is_err(), "not a prepare OK");
+}
