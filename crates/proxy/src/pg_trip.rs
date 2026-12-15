@@ -33,11 +33,15 @@ impl TripCall {
 /// The per-connection state: statement names, portal names, and the round trip in progress.
 #[derive(Debug, Default)]
 pub struct Trip {
-    statements: HashMap<String, String>,
+    /// The SQL of each named statement, and the op tag its Parse had. A Bind in a later round
+    /// trip (asyncpg prepares, flushes, and binds after the reply) takes that tag.
+    statements: HashMap<String, (String, Option<OpId>)>,
     portals: HashMap<String, (String, Vec<Option<Body>>)>,
     steps: Vec<PgStep>,
     /// The step of the last Bind and its portal, which an Execute completes.
     open_bind: Option<(usize, String)>,
+    /// The round trip in progress has a Bind, so its steps are more than prepares.
+    bound: bool,
     tag: Option<OpId>,
 }
 
@@ -50,12 +54,14 @@ impl Trip {
     /// limit is reached.
     pub fn feed(&mut self, msg: &mut FrontendMsg) -> Result<bool, ProxyError> {
         let mut changed = false;
+        let mut msg_tag = None;
         if let Some(sql) = msg.sql_mut() {
             let (tag, stripped) = strip_sql_tag(sql);
             if tag.is_some() {
                 changed = true;
                 *sql = stripped;
-                self.tag = self.tag.take().or(tag);
+                self.tag = self.tag.take().or_else(|| tag.clone());
+                msg_tag = tag;
             }
         }
         if self.steps.len() >= MAX_STEPS
@@ -66,7 +72,7 @@ impl Trip {
         match msg {
             FrontendMsg::Query { sql } => self.push_step(sql.clone(), Vec::new(), true),
             FrontendMsg::Parse { name, sql, .. } => {
-                self.statements.insert(name.clone(), sql.clone());
+                self.statements.insert(name.clone(), (sql.clone(), msg_tag));
                 self.push_step(sql.clone(), Vec::new(), false);
             }
             FrontendMsg::Bind { portal, statement, params } => {
@@ -90,15 +96,23 @@ impl Trip {
     /// Ends the round trip (at Sync or after a Query) and returns its call.
     pub fn finish(&mut self) -> TripCall {
         self.open_bind = None;
+        self.bound = false;
         let steps = std::mem::take(&mut self.steps);
         let support = !steps.iter().any(|step| step.execute);
         TripCall { call: Call::Postgres { steps }, tag: self.tag.take(), support }
     }
 
+    /// True when the round trip in progress only prepares statements (Parse, Describe). Its
+    /// call is then complete before Sync, which adds no step.
+    #[must_use]
+    pub fn is_prepare_only(&self) -> bool {
+        !self.steps.is_empty() && !self.bound && !self.steps.iter().any(|step| step.execute)
+    }
+
     /// The SQL of a statement this connection prepared.
     #[must_use]
     pub fn statement_sql(&self, name: &str) -> Option<&str> {
-        self.statements.get(name).map(String::as_str)
+        self.statements.get(name).map(|(sql, _)| sql.as_str())
     }
 
     fn push_step(&mut self, sql: String, params: Vec<Option<Body>>, execute: bool) {
@@ -111,15 +125,17 @@ impl Trip {
         statement: &str,
         params: &[Option<Vec<u8>>],
     ) -> Result<(), ProxyError> {
-        let sql = self
+        let (sql, tag) = self
             .statements
             .get(statement)
             .ok_or(ProxyError::Unsupported("bind of an unknown statement"))?
             .clone();
+        self.tag = self.tag.take().or(tag);
         let params: Vec<Option<Body>> =
             params.iter().map(|p| p.as_deref().map(Body::from_bytes)).collect();
         self.portals.insert(portal.to_owned(), (sql.clone(), params.clone()));
         self.push_step(sql, params, false);
+        self.bound = true;
         self.open_bind = Some((self.steps.len() - 1, portal.to_owned()));
         Ok(())
     }

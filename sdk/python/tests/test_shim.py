@@ -319,3 +319,26 @@ def test_trace_headers_in_and_out(ctl: FakeControl, monkeypatch: pytest.MonkeyPa
     again = ctl.wait_for("start", 3)[2]
     assert len(again["trace"]) == 32 and again["trace"] != trace and "parent" not in again
     srv.shutdown()
+
+
+def test_isinstance_holds_for_patched_datetime_class(ctl: FakeControl) -> None:
+    # Regression: code that binds `datetime` after install() (python-jose does) checks
+    # `isinstance(value, datetime)`. The op clock and C libraries make real datetimes, so the
+    # check failed and JWT claims stopped being encoded, which turned a 201 into a 500.
+    from reproit._hooks import _REAL_DATETIME as real
+
+    def check(request: Request) -> JSONResponse:
+        patched = datetime.datetime
+        exp = patched.now(datetime.UTC) + datetime.timedelta(minutes=5)
+        return JSONResponse(
+            {
+                "now": isinstance(exp, patched),
+                "real": isinstance(real(2026, 1, 1), patched),
+                "sub": issubclass(real, patched),
+                "date": isinstance(datetime.date(2026, 1, 1), patched),
+            }
+        )
+
+    assert real is not datetime.datetime
+    seen = call(make_app(check)).json()
+    assert seen == {"now": True, "real": True, "sub": True, "date": False}

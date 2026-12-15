@@ -4,6 +4,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{FakeHub, exchange, scripted, start};
 use reproit_proxy::{
@@ -215,4 +216,105 @@ async fn replay_divergence_is_an_error_response() {
     assert_eq!(exchange(&mut client, &query, &want).await, want);
     let snap = stats.snapshot();
     assert_eq!((snap.divergent_replies, snap.upstream_connects), (1, 0));
+}
+
+/// Parse a named statement, Describe it, Flush: what asyncpg sends before it waits.
+fn asyncpg_prepare(sql: &str) -> Vec<u8> {
+    [
+        encode_msg(b'P', format!("s1\0{sql}\0\0\0").as_bytes()),
+        encode_msg(b'D', b"Ss1\0"),
+        encode_msg(b'H', b""),
+    ]
+    .concat()
+}
+
+fn prepare_reply() -> Vec<u8> {
+    [
+        encode_msg(b'1', b""),
+        Backend::parameter_description(1),
+        Backend::row_description(&["n".to_owned()]),
+    ]
+    .concat()
+}
+
+/// Bind the prepared statement with the text parameter "7", Execute, Sync.
+fn asyncpg_execute() -> Vec<u8> {
+    [
+        encode_msg(b'B', b"\0s1\0\0\0\0\x01\0\0\0\x017\0\0"),
+        encode_msg(b'E', b"\0\0\0\0\0"),
+        encode_msg(b'S', b""),
+    ]
+    .concat()
+}
+
+fn execute_reply() -> Vec<u8> {
+    [
+        encode_msg(b'2', b""),
+        Backend::data_row(&[Some("7".to_owned())]),
+        Backend::command_complete("SELECT 1"),
+        Backend::ready(b'I'),
+    ]
+    .concat()
+}
+
+#[tokio::test]
+async fn flushed_prepare_records_and_replays_before_sync() {
+    // Regression: asyncpg sends Parse, Describe, Flush, waits for the description, and only then
+    // sends Bind, Execute, Sync. Replay waited for Sync first, so SQLAlchemy asyncpg apps hung.
+    // The Bind has no SQL, so it takes the op tag of its statement's Parse.
+    let tagged = asyncpg_prepare("/*reproit:op1*/ select $1::int");
+    let (upstream, server) = scripted(vec![
+        (startup_message(), [auth(0), session()].concat()),
+        (asyncpg_prepare("select $1::int"), prepare_reply()),
+        (asyncpg_execute(), execute_reply()),
+    ])
+    .await;
+    let hub = Arc::new(FakeHub::default());
+    let (addr, _) = start(PostgresProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
+    let mut client = connect_and_start(addr, &[auth(0), session()].concat()).await;
+    assert_eq!(exchange(&mut client, &tagged, &prepare_reply()).await, prepare_reply());
+    assert_eq!(exchange(&mut client, &asyncpg_execute(), &execute_reply()).await, execute_reply());
+    drop(client);
+    server.await.unwrap();
+    let effects = hub.effects();
+    assert_eq!(effects.len(), 3, "startup, prepare, execute");
+    let (_, prepare, support) = &effects[1];
+    assert!(*support);
+    assert_eq!(prepare.reply, Reply::Postgres { wire: Body::from_bytes(&prepare_reply()) });
+    let (attribution, execute, support) = &effects[2];
+    assert_eq!(attribution, &Attribution::Op("op1".to_owned().try_into().unwrap()));
+    assert!(!support);
+    let step = PgStep {
+        sql: "select $1::int".into(),
+        params: vec![Some(Body::Text("7".into()))],
+        execute: true,
+    };
+    assert_eq!(execute.call, Call::Postgres { steps: vec![step] });
+
+    let replay_hub = FakeHub::replaying(&hub);
+    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &replay_hub).await;
+    let mut client = connect_and_start(addr, &[auth(0), session()].concat()).await;
+    let reply = prepare_reply();
+    let described = exchange(&mut client, &tagged, &reply);
+    let described = tokio::time::timeout(Duration::from_secs(5), described).await;
+    assert_eq!(described.expect("replay answers before Sync"), prepare_reply());
+    assert_eq!(exchange(&mut client, &asyncpg_execute(), &execute_reply()).await, execute_reply());
+    let snap = stats.snapshot();
+    assert_eq!((snap.upstream_connects, snap.divergent_replies), (0, 0));
+}
+
+#[tokio::test]
+async fn flushed_prepare_error_waits_for_sync() {
+    // A diverged flushed prepare gets its error at once, and ReadyForQuery only after Sync.
+    let hub = Arc::new(FakeHub::default());
+    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    exchange(&mut client, &startup_message(), &synthesized_session()).await;
+    let error = error_response("XX000", "reproit: replay diverged, see the reproit output");
+    let prepare = asyncpg_prepare("select $1::int");
+    let got = tokio::time::timeout(Duration::from_secs(5), exchange(&mut client, &prepare, &error));
+    assert_eq!(got.await.expect("replay answers before Sync"), error);
+    let ready = Backend::ready(b'I');
+    assert_eq!(exchange(&mut client, &encode_msg(b'S', b""), &ready).await, ready);
+    assert_eq!(stats.snapshot().divergent_replies, 1);
 }

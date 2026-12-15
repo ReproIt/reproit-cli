@@ -16,6 +16,8 @@ use crate::pump::{Direction, Step, pump};
 use crate::{Hub, ProxyError, Replayed, Stats};
 
 const DIVERGED: &str = "reproit: replay diverged, see the reproit output";
+/// The length of a `ReadyForQuery` message: tag, length, status.
+const READY_LEN: usize = 6;
 
 pub(crate) async fn replay(
     client: TcpStream,
@@ -69,9 +71,12 @@ impl Direction for Replayer {
             return Err(err);
         }
         let ends_trip = matches!(msg, FrontendMsg::Sync | FrontendMsg::Query { .. });
+        // asyncpg sends Parse, Describe, Flush, and waits for the description before it sends
+        // Sync. Sync adds no step, so the call is already complete here.
+        let flushed_prepare = msg == FrontendMsg::Flush && self.trip.is_prepare_only();
         self.msgs.push(msg);
-        if ends_trip {
-            self.answer(out);
+        if ends_trip || flushed_prepare {
+            self.answer(out, flushed_prepare);
         }
         Ok(Step::Consumed(used))
     }
@@ -100,7 +105,9 @@ impl Replayer {
         Ok(Step::Consumed(used))
     }
 
-    fn answer(&mut self, out: &mut Vec<u8>) {
+    /// Answers the round trip. With `hold_ready` the client has not sent Sync yet, so the
+    /// trailing `ReadyForQuery` is left out: the empty round trip of that Sync sends it.
+    fn answer(&mut self, out: &mut Vec<u8>, hold_ready: bool) {
         let trip = self.trip.finish();
         let msgs = std::mem::take(&mut self.msgs);
         if trip.is_empty() {
@@ -132,13 +139,18 @@ impl Replayer {
             }
             _ => None,
         };
-        let bytes = reply.unwrap_or_else(|| {
+        let mut bytes = reply.unwrap_or_else(|| {
             self.stats.add_divergent();
             let mut bytes = error_response("XX000", DIVERGED);
             bytes.extend(Backend::ready(self.tx_status));
             bytes
         });
-        self.tx_status = last_ready_status(&bytes).unwrap_or(self.tx_status);
+        if let Some(status) = last_ready_status(&bytes) {
+            self.tx_status = status;
+            if hold_ready {
+                bytes.truncate(bytes.len() - READY_LEN);
+            }
+        }
         out.extend(bytes);
     }
 }
