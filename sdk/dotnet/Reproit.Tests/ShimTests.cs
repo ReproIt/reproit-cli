@@ -222,7 +222,7 @@ public sealed class ShimTests
         Assert.Null(seen[1]);
     }
 
-    private sealed class StubHandler(Action<HttpRequestMessage> seen) : HttpMessageHandler
+    internal sealed class StubHandler(Action<HttpRequestMessage> seen) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {

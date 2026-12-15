@@ -21,7 +21,7 @@ internal sealed class Lane<T>(T[]? input)
     }
 }
 
-// The operation of one inbound request. Record mode passes no ticks, replay passes the recorded ones.
+// The operation of one inbound request or job. Record mode passes no ticks, replay passes the recorded ones.
 internal sealed class OpContext
 {
     private static readonly AsyncLocal<OpContext?> Slot = new();
@@ -32,10 +32,11 @@ internal sealed class OpContext
     private readonly Dictionary<string, string?>? _inEnv;
     private Random? _prng;
     private double _lastClock = double.NaN;
+    private string? _reason;
 
-    public OpContext(string op, JsonObject? ticks)
+    public OpContext(string op, JsonObject? ticks, string trace)
     {
-        Op = op;
+        (Op, Trace) = (op, trace);
         _clock = new(Read(ticks, "clock", n => (double)n!));
         _rand = new(Read(ticks, "rand", n => (double)n!));
         _uuid = new(Read(ticks, "uuid", n => (string)n!));
@@ -45,6 +46,23 @@ internal sealed class OpContext
     public static OpContext? Current { get => Slot.Value; set => Slot.Value = value; }
 
     public string Op { get; }
+    public string Trace { get; }
+    public string? Reason => Volatile.Read(ref _reason);
+
+    // The first reason wins. A long reason is cut to 1000 UTF-16 units, and never inside a surrogate pair.
+    public void MarkReason(string reason)
+    {
+        var end = reason.Length <= 1000 ? reason.Length : char.IsHighSurrogate(reason[999]) ? 999 : 1000;
+        Interlocked.CompareExchange(ref _reason, reason[..end], null);
+    }
+
+    // An op or trace ID is 1 to 64 characters of [A-Za-z0-9_-].
+    public static bool ValidId(string? id) =>
+        id is { Length: >= 1 and <= 64 } && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
+
+    // Lowercase hex from the OS random source: 8 bytes for an op ID, 16 for a trace ID.
+    public static string NewId(int bytes) => Convert.ToHexString(RandomNumberGenerator.GetBytes(bytes)).ToLowerInvariant();
+
     // Seeded from the op ID, so replay past the recorded ticks gives the same values every run.
     private Random Prng => _prng ??= new Random(BitConverter.ToInt32(SHA256.HashData(Encoding.UTF8.GetBytes(Op))));
 
