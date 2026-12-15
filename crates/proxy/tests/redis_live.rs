@@ -4,6 +4,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{FakeHub, exchange, scripted, start};
 use reproit_proxy::{Attribution, Mode, RedisProxy, Replayed, encode_command};
@@ -103,4 +104,71 @@ async fn record_fails_open_on_garbage() {
     let snap = stats.snapshot();
     assert_eq!((snap.fail_open, snap.calls), (1, 1));
     assert_eq!(hub.effects().len(), 1, "nothing recorded after failing open");
+}
+
+#[tokio::test]
+async fn op_tag_attributes_the_next_command_and_stays_local() {
+    let tag = |op: &str| cmd(&["REPROIT.OP", op]);
+    let (get_a, get_b, set) = (cmd(&["GET", "a"]), cmd(&["GET", "b"]), cmd(&["SET", "k", "v"]));
+    let (reply_a, reply_b) = (b"$1\r\n1\r\n".to_vec(), b"$1\r\n2\r\n".to_vec());
+    let (upstream, server) = scripted(vec![
+        (get_a.clone(), reply_a.clone()),
+        ([get_b.clone(), set.clone()].concat(), [reply_b.clone(), b"+OK\r\n".to_vec()].concat()),
+    ])
+    .await;
+    let hub = Arc::new(FakeHub::default());
+    let (addr, stats) =
+        start(RedisProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    // The client reads the tag reply before the command reply, as the SDK wrappers do.
+    assert_eq!(exchange(&mut client, &[tag("op-1"), get_a].concat(), b"+OK\r\n").await, b"+OK\r\n");
+    assert_eq!(exchange(&mut client, &[], &reply_a).await, reply_a);
+    // Pipelined: a bad tag, then a good tag for GET b, then an untagged SET.
+    let bad = [cmd(&["REPROIT.OP"]), tag("bad id"), tag(&"x".repeat(65))].concat();
+    let send = [bad, tag("op_2"), get_b, set].concat();
+    let err = b"-ERR reproit REPROIT.OP takes one op ID of 1 to 64 [A-Za-z0-9_-]\r\n".repeat(3);
+    let want = [err, b"+OK\r\n".to_vec(), reply_b, b"+OK\r\n".to_vec()].concat();
+    assert_eq!(exchange(&mut client, &send, &want).await, want);
+    drop(client);
+    let got = server.await.unwrap();
+    assert_eq!(got.last().unwrap().as_slice(), b"", "no tag goes upstream");
+    let ops: Vec<Attribution> = hub.effects().into_iter().map(|(a, _, _)| a).collect();
+    let op = |id: &str| Attribution::Op(id.to_owned().try_into().unwrap());
+    assert_eq!(ops, [op("op-1"), op("op_2"), Attribution::Boot]);
+    assert_eq!((stats.snapshot().calls, stats.snapshot().fail_open), (3, 0));
+}
+
+#[tokio::test]
+async fn op_tag_reply_keeps_its_place_when_the_connection_fails_open() {
+    let (get, subscribe) = (cmd(&["GET", "a"]), cmd(&["SUBSCRIBE", "ch"]));
+    let subscribed = b"*3\r\n$9\r\nsubscribe\r\n$2\r\nch\r\n:1\r\n".to_vec();
+    let (upstream, server) = scripted(vec![(
+        [get.clone(), subscribe.clone()].concat(),
+        [b"$-1\r\n".to_vec(), subscribed.clone()].concat(),
+    )])
+    .await;
+    let hub = Arc::new(FakeHub::default());
+    let (addr, stats) =
+        start(RedisProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let send = [get, cmd(&["REPROIT.OP", "op-1"]), subscribe].concat();
+    let want = [b"$-1\r\n".to_vec(), b"+OK\r\n".to_vec(), subscribed].concat();
+    // A lost tag reply leaves the client waiting for bytes that never come.
+    let got = tokio::time::timeout(Duration::from_secs(10), exchange(&mut client, &send, &want));
+    assert_eq!(got.await.expect("the tag reply was lost"), want);
+    drop(client);
+    assert_eq!(server.await.unwrap().last().unwrap().as_slice(), b"", "no tag goes upstream");
+    assert_eq!((stats.snapshot().fail_open, hub.effects().len()), (1, 1));
+}
+
+#[tokio::test]
+async fn replay_answers_op_tags_locally() {
+    let hub = Arc::new(FakeHub::default());
+    let (addr, stats) = start(RedisProxy { mode: Mode::Replay }, &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let send = [cmd(&["REPROIT.OP", "op-1"]), cmd(&["REPROIT.OP", "a", "b"])].concat();
+    let want = b"+OK\r\n-ERR reproit REPROIT.OP takes one op ID of 1 to 64 [A-Za-z0-9_-]\r\n";
+    assert_eq!(exchange(&mut client, &send, want).await, want);
+    let snap = stats.snapshot();
+    assert_eq!((snap.calls, snap.divergent_replies), (0, 0));
 }

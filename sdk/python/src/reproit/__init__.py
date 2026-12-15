@@ -27,9 +27,11 @@ from ._op import (
 if TYPE_CHECKING:
     from ._asyncpg import AsyncpgConnection  # noqa: F401
     from ._psycopg import PgAsyncConnection, PgAsyncCursor, PgConnection, PgCursor  # noqa: F401
+    from ._redis import instrument_redis  # noqa: F401
 
 _PSYCOPG = ("PgAsyncConnection", "PgAsyncCursor", "PgConnection", "PgCursor")
 _LAZY = {**dict.fromkeys(_PSYCOPG, "_psycopg"), "AsyncpgConnection": "_asyncpg"}
+_LAZY["instrument_redis"] = "_redis"
 __all__ = ["ReproItMiddleware", "capture_now", "current", "env", "get_client", "install"]
 __all__ += ["AuthReplayError", "run_op", "run_op_async", "tag_sql", "verify_auth", *_LAZY]
 __all__ += ["assert_invariant", "unreachable"]

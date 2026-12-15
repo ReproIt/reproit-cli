@@ -69,6 +69,12 @@ pub(crate) trait Direction: Send {
     /// direction must not append anything when it returns an error, because the pump then
     /// relays the unconsumed bytes unchanged.
     fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError>;
+
+    /// False while the direction still owes the client replies that the proxy made itself. A
+    /// failed gate then waits, so that those replies keep their place before the raw relay.
+    fn settled(&self) -> bool {
+        true
+    }
 }
 
 /// The one-way switch from recording to raw relay, shared by both directions of a connection.
@@ -168,7 +174,7 @@ fn run_steps<D: Direction>(
 ) -> (usize, Option<Stop>) {
     let mut pos = 0;
     while pos < buf.len() {
-        if gate.is_some_and(Gate::is_failed) {
+        if gate.is_some_and(Gate::is_failed) && dir.settled() {
             return (pos, Some(Stop::Fail));
         }
         match dir.step(&buf[pos..], out) {
@@ -232,11 +238,12 @@ where
     }
 }
 
-/// A call that waits for its reply. A pending entry with no call pairs a reply that is not
-/// recorded, so that the replies after it still find their calls.
-struct Pending {
-    call: Option<(Call, Attribution)>,
-    support: bool,
+enum Pending {
+    /// A call that waits for its reply. An entry with no call pairs a reply that is not
+    /// recorded, so that the replies after it still find their calls.
+    Call { call: Option<(Call, Attribution)>, support: bool },
+    /// A reply that the proxy makes itself. It goes to the client in queue order.
+    Local(Vec<u8>),
 }
 
 /// The record side of one connection: attribution, the FIFO of calls that wait for a reply,
@@ -263,13 +270,38 @@ impl Recorder {
         tag: Option<&OpId>,
         support: bool,
     ) -> Result<(), ProxyError> {
+        let call = call.map(|call| (call, self.attribute(tag, support)));
+        self.enqueue(Pending::Call { call, support })
+    }
+
+    /// A reply that the proxy makes itself goes to the client after the replies of the calls
+    /// before it, so a pipelining client still gets its replies in order.
+    pub(crate) fn push_local(&self, reply: Vec<u8>) -> Result<(), ProxyError> {
+        self.enqueue(Pending::Local(reply))
+    }
+
+    fn enqueue(&self, pending: Pending) -> Result<(), ProxyError> {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         if queue.len() >= MAX_PENDING {
             return Err(ProxyError::Unsupported("too many pipelined calls"));
         }
-        let call = call.map(|call| (call, self.attribute(tag, support)));
-        queue.push_back(Pending { call, support });
+        queue.push_back(pending);
         Ok(())
+    }
+
+    /// Appends the local replies at the front of the queue to `out`.
+    pub(crate) fn take_local(&self, out: &mut Vec<u8>) {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        while let Some(Pending::Local(_)) = queue.front() {
+            if let Some(Pending::Local(reply)) = queue.pop_front() {
+                out.extend_from_slice(&reply);
+            }
+        }
+    }
+
+    pub(crate) fn has_local(&self) -> bool {
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.iter().any(|pending| matches!(pending, Pending::Local(_)))
     }
 
     /// Where a call that starts now goes. Support calls never make concurrent ops ambiguous.
@@ -279,14 +311,12 @@ impl Recorder {
 
     /// The reply to the oldest pending call is complete.
     pub(crate) fn finish(&self, reply: Reply) -> Result<(), ProxyError> {
-        let pending = self
-            .queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()
-            .ok_or(ProxyError::Unsupported("a reply with no pending call"))?;
-        if let Some((call, attribution)) = pending.call {
-            self.record(attribution, call, reply, pending.support);
+        let pending = self.queue.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+        let Some(Pending::Call { call, support }) = pending else {
+            return Err(ProxyError::Unsupported("a reply with no pending call"));
+        };
+        if let Some((call, attribution)) = call {
+            self.record(attribution, call, reply, support);
         }
         Ok(())
     }

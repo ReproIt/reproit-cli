@@ -243,6 +243,8 @@ async fn list_scopes_alias_and_ambiguity_warning() {
         traffic made them ambiguous. Tag calls with the op ID (see \"Attribution\" in the README).";
     let json: Value = serde_json::from_slice(&reproit(dir, &["list", "--json"]).stdout).unwrap();
     assert_eq!(json["warnings"], json!([warning]));
+    let readme = include_str!("../../../README.md");
+    assert!(readme.contains("\n## Attribution\n"), "the warning names a README section");
     assert_eq!(json["ambiguous_by_protocol"], json!({"postgres": 2, "redis": 3}));
     assert_eq!(json["dropped_ambiguous"], 3);
     assert_eq!(stdout(&reproit(dir, &["list"])).lines().next(), Some(warning));

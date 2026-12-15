@@ -126,19 +126,50 @@ Each shim also has a SQL tagger (`tagSql`, `tag_sql`, `TagSql`) that adds
 `/*reproit:<op>*/`, so that pooled connections are attributed exactly. The .NET package
 `Reproit.EfCore` adds the tag to every EF Core command.
 
-Opt-in auto-taggers add the tag to every query, so you need no `tagSql` calls. Without them,
-two operations that query at the same time are ambiguous and their captures are dropped.
-Node: `instrumentPg(pg)` once, before the first query. It covers `pg` pools and clients, class
-config objects, and submitted query objects (`pg.Query`, `pg-cursor`, `pg-query-stream`).
-Drizzle and Prisma's `@prisma/adapter-pg` call through them too (all are tested). Python:
-`PgConnection`, `PgAsyncConnection` (psycopg 3, use `.connect(url)`), and `AsyncpgConnection`
-(pass `connection_class=`).
+## Attribution
+
+Each database and cache call must carry the op ID of its request when requests overlap. A call
+without the op tag goes to the only request in flight. When two or more requests are in flight,
+an untagged call makes all of them ambiguous. Ambiguous requests write no capture and are
+counted as `dropped_ambiguous`. `reproit proxy` and `reproit list` then print a warning that
+names each protocol with untagged concurrent traffic:
+
+```text
+WARNING: 10 failed requests were dropped: untagged concurrent redis traffic made them
+ambiguous. Tag calls with the op ID (see "Attribution" in the README).
+```
+
+The fix is an opt-in auto-tagger for each driver. Set it up once at startup, before the first
+query or command. Then you need no `tagSql` calls.
+
+| Language | Postgres | Redis |
+|---|---|---|
+| Node.js | `instrumentPg(pg)` | `instrumentRedis(Redis)` (ioredis), `instrumentRedis(redis)` (node-redis module) |
+| Python | `PgConnection`, `PgAsyncConnection` (psycopg 3, `.connect(url)`), `AsyncpgConnection` (`connection_class=`) | `reproit.instrument_redis()` (redis-py, sync and asyncio) |
+
+```js
+import pg from 'pg';
+import Redis from 'ioredis';
+import * as redis from 'redis';
+import { instrumentPg, instrumentRedis } from '@reproit/node';
+
+instrumentPg(pg);
+instrumentRedis(Redis); // ioredis
+instrumentRedis(redis); // node-redis: clients and createClientPool pools
+```
+
+`instrumentPg` covers `pg` pools and clients, class config objects, and submitted query objects
+(`pg.Query`, `pg-cursor`, `pg-query-stream`). Drizzle and Prisma's `@prisma/adapter-pg` call
+through them too (all are tested).
+
+The Redis taggers send `REPROIT.OP <op>` on the same connection just before each command. The
+Redis proxy answers it itself and never sends it to the server, so Redis and managed Redis
+services never see it. The tagger drops the answer, so the app never sees it either. Pipelines,
+`MULTI` transactions, and pub/sub are not tagged. ioredis commands sent before the client is
+`ready` are not tagged. The Rust and .NET shims have no Redis tagger.
 
 MySQL uses the same SQL tag. For MongoDB, put the tag in the command's `comment` option:
 `"reproit:<op>"`, or the output of `tagSql("")`. The proxy removes it before the server sees it.
-
-When untagged calls make concurrent requests ambiguous, `reproit proxy` and `reproit list`
-print a warning that names each protocol with untagged concurrent traffic.
 
 ## Auth and redaction
 
@@ -535,9 +566,9 @@ measure the MySQL and MongoDB proxies.
 
 ## Limits
 
-- Attribution: a call without an op tag goes to the only request in flight. When two or more
-  requests are in flight, an untagged call (for example any Redis command) makes all of them
-  ambiguous. Ambiguous requests write no capture and are counted as `dropped_ambiguous`.
+- Attribution: when requests overlap, an untagged call makes them ambiguous and they write no
+  capture. Redis pipelines, `MULTI`, and pub/sub are never tagged. See
+  [Attribution](#attribution) for the taggers.
 - Not supported: Postgres COPY, Redis pub/sub and push frames, HTTP/2, and WebSocket. A
   connection that uses one of these is relayed without recording.
 - TLS to upstream Postgres (`sslmode=require` or stricter), Redis (`rediss://`), MySQL
