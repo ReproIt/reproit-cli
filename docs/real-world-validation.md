@@ -202,3 +202,20 @@ regression test.
   was used by `POST /auth/register` in an earlier record run.
 - A Flush wait after Bind or Execute, for example a `pg-cursor` batch, is still not served in
   replay. Fix 3 covers only round trips that only prepare (Parse and Describe).
+
+## Rerun on the final v2.2 build
+
+After inbound redaction became the default again, the whole run was repeated from a fresh
+clone of the parent commit, with the same wiring and commands. The token came from
+`POST /auth/register` on a plain run of the app. The same `POST /pets` request was recorded
+twice, each time as the first request of a new record process: once with the default config,
+and once with `[redact] inbound = false`. Then Postgres and Redis were stopped and their ports
+were checked closed.
+
+| Capture | Before the fix | After the upstream fix |
+|---|---|---|
+| Default config (inbound redacted) | error, exit 2: "the app answered 401 to the replayed request, whose secrets were redacted at record time, so replay cannot judge the fix. Record with `[redact] inbound = false` for this app" | the same error, exit 2 |
+| `[redact] inbound = false` | `still_fails`, status 500, `ValidationError` at `app/api/routes/pets.py:121`, `upstream_sockets` 0, exit 1 | `fixed`, status 201, `upstream_sockets` 0, exit 0 |
+
+With the default config, replay does not report a false `fixed`. With the opt-out, the result
+is the same as in the first run.
