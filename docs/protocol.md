@@ -116,7 +116,7 @@ unchanged (fail open). Postgres prepare-only round trips and Redis connection se
 2. A call with key `k` takes, in order: an `--answer k` file, else the first unused effect with
    key `k`, else a `support` effect with key `k` (reusable). Otherwise replay has diverged.
 3. On divergence the proxy sends a protocol error to the app (Postgres `ErrorResponse` with
-   SQLSTATE `XX000`, Redis `-ERR reproit diverged`, HTTP status 599), and the result is
+   SQLSTATE `XX000`, Redis `-ERR reproit replay diverged`, HTTP status 599), and the result is
    `diverged` with this JSON:
 
 ```json

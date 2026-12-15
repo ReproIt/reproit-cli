@@ -1,0 +1,156 @@
+//! One loaded project: its root, config, key, capture store, and kept checks.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result, anyhow};
+use reproit_engine::{Cipher, Redactor, S3Config, S3Sink, Sink, Store};
+use reproit_proxy::Ca;
+use reproit_record::{Capture, CaptureId};
+
+use crate::config::{self, Config, DIR, SinkKind};
+use crate::init::{CA_BUNDLE, CA_CERT, CA_KEY};
+use crate::key;
+
+pub const CHECKS: &str = "checks";
+
+pub struct Project {
+    pub root: PathBuf,
+    pub config: Config,
+    pub store: Arc<Store>,
+    cipher: Cipher,
+}
+
+impl Project {
+    /// Finds the root from the current folder and loads everything.
+    ///
+    /// # Errors
+    /// No config, a bad config, no key, or bad sink settings.
+    pub fn open() -> Result<Self> {
+        Self::at(config::root_from_cwd()?)
+    }
+
+    /// # Errors
+    /// See [`Project::open`].
+    pub fn at(root: PathBuf) -> Result<Self> {
+        let config = Config::load(&root)?;
+        let sink = sink(&root, &config)?;
+        let cipher = key::cipher(&root)?;
+        let store = Arc::new(Store::new(sink, cipher.clone()));
+        Ok(Self { root, config, store, cipher })
+    }
+
+    #[must_use]
+    pub fn redactor(&self) -> Redactor {
+        Redactor::new(&self.config.redact.headers, &self.config.redact.fields)
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.root.join(DIR)
+    }
+
+    /// The interception CA, when `reproit init` made one.
+    ///
+    /// # Errors
+    /// The CA files exist but do not load.
+    pub fn ca(&self) -> Result<Option<Arc<Ca>>> {
+        let (cert, key) = (self.dir().join(CA_CERT), self.dir().join(CA_KEY));
+        if !cert.is_file() || !key.is_file() {
+            return Ok(None);
+        }
+        let ca = Ca::from_pem(&std::fs::read_to_string(cert)?, &std::fs::read_to_string(key)?)
+            .map_err(|err| anyhow!("cannot load the CA in {DIR}: {err}"))?;
+        Ok(Some(Arc::new(ca)))
+    }
+
+    #[must_use]
+    pub fn ca_bundle(&self) -> PathBuf {
+        self.dir().join(CA_BUNDLE)
+    }
+
+    #[must_use]
+    pub fn check_path(&self, id: &CaptureId) -> PathBuf {
+        self.dir().join(CHECKS).join(format!("{id}.cap"))
+    }
+
+    /// The IDs of kept checks, sorted.
+    ///
+    /// # Errors
+    /// The folder cannot be read or holds a `.cap` file with a bad name.
+    pub fn check_ids(&self) -> Result<Vec<CaptureId>> {
+        let dir = self.dir().join(CHECKS);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err).with_context(|| format!("cannot read {}", dir.display())),
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if let Some(stem) = name.strip_suffix(".cap") {
+                ids.push(parse_id(stem)?);
+            }
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// # Errors
+    /// The file is missing, does not open with the key, or is not a valid capture.
+    pub fn load_check(&self, id: &CaptureId) -> Result<Capture> {
+        let path = self.check_path(id);
+        let sealed =
+            std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        let plain = self
+            .cipher
+            .open(&sealed)
+            .map_err(|err| anyhow!("cannot open {}: {err}", path.display()))?;
+        Capture::from_json(&plain).with_context(|| format!("invalid capture in {}", path.display()))
+    }
+
+    /// Seals `capture` into the checks folder and returns the path.
+    ///
+    /// # Errors
+    /// The capture is not valid or the file cannot be written.
+    pub fn write_check(&self, capture: &Capture) -> Result<PathBuf> {
+        let path = self.check_path(&capture.id);
+        std::fs::create_dir_all(self.dir().join(CHECKS))?;
+        let sealed = self.cipher.seal(&capture.to_json()?);
+        std::fs::write(&path, sealed)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        Ok(path)
+    }
+
+    /// # Errors
+    /// The capture is not in the store or does not load.
+    pub async fn load_capture(&self, id: &CaptureId) -> Result<Capture> {
+        self.store.load(id).await.map_err(|err| anyhow!("cannot load capture {id}: {err}"))
+    }
+}
+
+/// # Errors
+/// `text` is not a capture ID.
+pub fn parse_id(text: &str) -> Result<CaptureId> {
+    CaptureId::try_from(text.to_owned())
+        .map_err(|_| anyhow!("{text:?} is not a capture id (f-<13 digits>-<8 hex>)"))
+}
+
+fn sink(root: &Path, config: &Config) -> Result<Sink> {
+    let sink = &config.sink;
+    if sink.kind == SinkKind::Local {
+        return Ok(Sink::Local { dir: root.join(&sink.path) });
+    }
+    let env = |name: &str| std::env::var(name).with_context(|| format!("S3 sink needs ${name}"));
+    let region = sink.region.clone().unwrap_or_else(|| "us-east-1".into());
+    let endpoint =
+        sink.endpoint.clone().unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
+    Ok(Sink::S3(S3Sink::new(S3Config {
+        endpoint,
+        bucket: sink.bucket.clone().unwrap_or_default(),
+        region,
+        prefix: sink.prefix.clone().unwrap_or_default(),
+        access_key_id: env("AWS_ACCESS_KEY_ID")?,
+        secret_access_key: env("AWS_SECRET_ACCESS_KEY")?,
+        session_token: std::env::var("AWS_SESSION_TOKEN").ok(),
+    })))
+}

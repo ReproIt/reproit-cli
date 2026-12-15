@@ -1,0 +1,164 @@
+//! Arguments and dispatch. `reproit <id>` is a replay, so a first argument that looks like a
+//! capture ID goes to the replay parser and anything else goes to the subcommand parser.
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{ArgAction, Parser, Subcommand};
+use reproit_record::CaptureId;
+use serde_json::json;
+
+use crate::commands::{self, Done};
+use crate::project::{Project, parse_id};
+use crate::{init, mcp, record};
+
+/// The exit code for config, key, capture, and app start errors.
+pub const EXIT_ERROR: i32 = 2;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "reproit",
+    version,
+    about = "Record failed requests in production and replay them offline.",
+    after_help = "Replay a capture: reproit <id> [--answer <call_key> <file.json>]... [--json]"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
+pub enum Command {
+    /// Create .reproit/ with a config, a dev key, and an HTTPS interception CA.
+    Init {
+        /// Replace an existing config (the key is never replaced).
+        #[arg(long)]
+        force: bool,
+        /// The app argv to put in the config.
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
+    /// Record mode: run the proxies, and the app when an argv follows `--`.
+    Proxy {
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
+    /// List captures, newest first.
+    Bugs {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Replay a capture and keep it as a check if it is fixed.
+    Keep { id: String },
+    /// Replay every kept check.
+    Check {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a capture from the sink and from the kept checks.
+    Remove { id: String },
+    /// Serve the tools over MCP on stdio.
+    Mcp,
+}
+
+#[derive(Debug, Parser)]
+#[command(name = "reproit")]
+struct ReplayArgs {
+    id: String,
+    /// Give the call with this key the reply in this JSON file.
+    #[arg(long, num_args = 2, value_names = ["CALL_KEY", "FILE"], action = ArgAction::Append)]
+    answer: Vec<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Invocation {
+    Command(Command),
+    Replay { id: CaptureId, answers: Vec<(String, PathBuf)>, json: bool },
+}
+
+/// Parses the full argv, program name first.
+///
+/// # Errors
+/// The arguments do not parse, or help or the version was asked for.
+pub fn parse(args: &[String]) -> Result<Invocation, clap::Error> {
+    let id = args.get(1).and_then(|a| CaptureId::try_from(a.clone()).ok());
+    let Some(id) = id else {
+        return Cli::try_parse_from(args).map(|cli| Invocation::Command(cli.command));
+    };
+    let parsed = ReplayArgs::try_parse_from(args)?;
+    let answers = parsed
+        .answer
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[key, file]| (key.clone(), PathBuf::from(file)))
+        .collect();
+    Ok(Invocation::Replay { id, answers, json: parsed.json })
+}
+
+/// Runs a parsed invocation and returns the process exit code.
+#[must_use]
+pub fn run(invocation: Invocation) -> i32 {
+    let json = matches!(
+        &invocation,
+        Invocation::Replay { json: true, .. }
+            | Invocation::Command(Command::Bugs { json: true } | Command::Check { json: true })
+    );
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(err) => return fail(&err.into(), json),
+    };
+    match runtime.block_on(dispatch(invocation)) {
+        Ok(Outcome::Code(code)) => code,
+        Ok(Outcome::Done(done)) => {
+            if json {
+                println!("{}", done.json);
+            } else if !done.text.is_empty() {
+                println!("{}", done.text);
+            }
+            done.code
+        }
+        Err(err) => fail(&err, json),
+    }
+}
+
+fn fail(err: &anyhow::Error, json: bool) -> i32 {
+    eprintln!("reproit: error: {err:#}");
+    if json {
+        println!("{}", json!({"result": "error", "message": format!("{err:#}")}));
+    }
+    EXIT_ERROR
+}
+
+enum Outcome {
+    Code(i32),
+    Done(Done),
+}
+
+async fn dispatch(invocation: Invocation) -> Result<Outcome> {
+    let command = match invocation {
+        Invocation::Replay { id, answers, .. } => {
+            let project = Project::open()?;
+            return Ok(Outcome::Done(commands::replay_id(&project, &id, &answers).await?));
+        }
+        Invocation::Command(command) => command,
+    };
+    let done = match command {
+        Command::Init { force, argv } => {
+            let dir = std::env::current_dir()?;
+            init::run(&dir, force, &argv, &mut std::io::stdout())?;
+            return Ok(Outcome::Code(0));
+        }
+        Command::Proxy { argv } => {
+            return Ok(Outcome::Code(record::run(&Project::open()?, &argv).await?));
+        }
+        Command::Mcp => return Ok(Outcome::Code(mcp::serve().await)),
+        Command::Bugs { .. } => commands::bugs(&Project::open()?).await?,
+        Command::Check { .. } => commands::check(&Project::open()?).await?,
+        Command::Keep { id } => commands::keep(&Project::open()?, &parse_id(&id)?).await?,
+        Command::Remove { id } => commands::remove(&Project::open()?, &parse_id(&id)?).await?,
+    };
+    Ok(Outcome::Done(done))
+}

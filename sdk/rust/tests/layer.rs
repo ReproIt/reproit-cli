@@ -1,0 +1,222 @@
+//! Unit tests: the shim against an in-test fake control server that speaks the NDJSON protocol.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
+
+use axum::body::{Body, to_bytes};
+use axum::extract::Query;
+use axum::http::{Request, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use reproit::{Mode, ReproitLayer};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tower::ServiceExt;
+
+type Frames = Arc<Mutex<Vec<Value>>>;
+
+/// Listens on loopback, keeps every frame, answers hello itself and the rest with `reply`.
+async fn fake(reply: impl Fn(&Value) -> Option<Value> + Send + Sync + 'static) -> (String, Frames) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let (frames, reply) = (Frames::default(), Arc::new(reply));
+    let seen = frames.clone();
+    tokio::spawn(async move {
+        loop {
+            let (rd, mut wr) = listener.accept().await.unwrap().0.into_split();
+            let (seen, reply) = (seen.clone(), reply.clone());
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(rd).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let frame: Value = serde_json::from_str(&line).unwrap();
+                    seen.lock().unwrap().push(frame.clone());
+                    let hello = (frame["t"] == "hello").then(|| json!({"t": "hello"}));
+                    if let Some(mut out) = hello.or_else(|| reply(&frame)) {
+                        if out.is_object() {
+                            out["id"] = frame["id"].clone();
+                        }
+                        wr.write_all(format!("{out}\n").as_bytes()).await.unwrap();
+                    }
+                }
+            });
+        }
+    });
+    (addr, frames)
+}
+
+fn record_ok(frame: &Value) -> Option<Value> {
+    (frame["t"] != "hello").then(|| json!({"t": "ok"}))
+}
+
+async fn ticks_route() -> Json<Value> {
+    let ms = || reproit::time::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
+    Json(json!({
+        "clock": [ms(), ms()], "rand": [reproit::rand::f64(), reproit::rand::f64()],
+        "uuid": [reproit::uuid::new_v4(), reproit::uuid::new_v4()],
+        "path": reproit::env("PATH"), "shell": reproit::env("SHELL"),
+        "sql": reproit::tag_sql("S"), "header": reproit::op_header().map(|h| h.1),
+    }))
+}
+
+async fn slow(Query(q): Query<Vec<(String, u64)>>) -> String {
+    tokio::time::sleep(Duration::from_millis(q[0].1)).await;
+    reproit::tag_sql("S")
+}
+
+fn app(addr: &str, mode: Mode) -> Router {
+    Router::new()
+        .route("/echo", post(|body: String| async move { body }))
+        .route("/boom", get(|| async { panic!("boom") }))
+        .route("/five", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
+        .route("/ticks", get(ticks_route))
+        .route("/slow", get(slow))
+        .layer(ReproitLayer::new(addr, mode))
+}
+
+async fn call(app: &Router, req: Request<Body>) -> (StatusCode, Vec<u8>) {
+    let resp = app.clone().oneshot(req).await.unwrap();
+    (resp.status(), to_bytes(resp.into_body(), 1 << 20).await.unwrap().to_vec())
+}
+
+fn get_req(target: &str, op: Option<&str>) -> Request<Body> {
+    let op = op.unwrap_or("none");
+    Request::get(target).header("x-reproit-op", op).body(Body::empty()).unwrap()
+}
+
+/// The `end` frame arrives after the response, so wait for it.
+async fn frames_of(frames: &Frames, kind: &str, want: usize) -> Vec<Value> {
+    for _ in 0..200 {
+        let all = frames.lock().unwrap().clone();
+        let found: Vec<Value> = all.into_iter().filter(|f| f["t"] == kind).collect();
+        if found.len() >= want {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no {kind} frame");
+}
+
+async fn json_call(app: &Router, req: Request<Body>) -> Value {
+    serde_json::from_slice(&call(app, req).await.1).unwrap()
+}
+
+#[tokio::test]
+async fn record_sends_hello_start_end_and_keeps_the_body() {
+    let (addr, frames) = fake(record_ok).await;
+    let req = Request::post("/echo?a=1").header("x-k", "v").body(Body::from("hi")).unwrap();
+    let router = app(&addr, Mode::Record);
+    assert_eq!(call(&router, req).await, (StatusCode::OK, b"hi".to_vec()));
+    let (start, end) = (frames_of(&frames, "start", 1).await, frames_of(&frames, "end", 1).await);
+    assert_eq!(frames_of(&frames, "hello", 1).await[0]["sdk"], "rust");
+    let op = start[0]["op"].as_str().unwrap();
+    assert!(op.len() == 16 && op.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    let req = &start[0]["req"];
+    assert_eq!((&req["method"], &req["target"]), (&json!("POST"), &json!("/echo?a=1")));
+    assert_eq!(req["body"], json!({"text": "hi"}));
+    assert!(req["headers"].as_array().unwrap().contains(&json!(["x-k", "v"])));
+    assert_eq!(
+        (&end[0]["op"], &end[0]["outcome"]),
+        (&start[0]["op"], &json!({"status": 200, "error": null}))
+    );
+    // A panic is a 500 with its identity, and a 5xx response alone is a failure.
+    assert_eq!(call(&router, get_req("/boom", None)).await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(call(&router, get_req("/five", None)).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    let ends = frames_of(&frames, "end", 3).await;
+    let error = &ends[1]["outcome"]["error"];
+    assert_eq!((&error["kind"], &error["message"]), (&json!("panic"), &json!("boom")));
+    let frame = error["frame"].as_str().unwrap();
+    assert!(!frame.starts_with('/') && frame.contains("tests/layer.rs:"), "{frame}");
+    assert_eq!(ends[2]["outcome"], json!({"status": 503, "error": null}));
+}
+
+#[tokio::test]
+async fn record_keeps_ticks_and_tags_inside_the_op() {
+    let (addr, frames) = fake(record_ok).await;
+    let got = json_call(&app(&addr, Mode::Record), get_req("/ticks", None)).await;
+    let op = frames_of(&frames, "start", 1).await[0]["op"].as_str().unwrap().to_owned();
+    assert_eq!((&got["sql"], &got["header"]), (&json!(format!("/*reproit:{op}*/ S")), &json!(op)));
+    let ticks = frames_of(&frames, "end", 1).await[0]["ticks"].clone();
+    for lane in ["clock", "rand", "uuid"] {
+        assert_eq!(ticks[lane], got[lane], "{lane}");
+    }
+    assert_eq!((&ticks["env"]["PATH"], &ticks["env"]["SHELL"]), (&got["path"], &got["shell"]));
+}
+
+fn replay_with(ticks: Value) -> impl Fn(&Value) -> Option<Value> {
+    move |f| match f["t"].as_str() {
+        Some("start") => Some(json!({"t": "ticks", "ticks": ticks})),
+        _ => Some(json!({"t": "ok"})),
+    }
+}
+
+#[tokio::test]
+async fn replay_serves_ticks_in_order_then_falls_back() {
+    let uuid = "11111111-2222-4333-8444-555555555555";
+    let recorded = json!({"clock": [1_700_000_000_000.5], "rand": [0.25], "uuid": [uuid],
+                          "env": {"PATH": "/x"}});
+    let (addr, frames) = fake(replay_with(recorded)).await;
+    let router = app(&addr, Mode::Replay);
+    let first = json_call(&router, get_req("/ticks", Some("op-1"))).await;
+    assert_eq!(first["clock"], json!([1_700_000_000_000.5, 1_700_000_000_000.5]));
+    assert_eq!((&first["rand"][0], &first["uuid"][0]), (&json!(0.25), &json!(uuid)));
+    assert_eq!((&first["path"], &first["header"]), (&json!("/x"), &json!("op-1")));
+    let shell = std::env::var("SHELL").ok().map_or(Value::Null, Value::String);
+    assert_eq!(first["shell"], shell, "an unrecorded env name reads the real variable");
+    // Past the end, rand and uuid come from a PRNG seeded with the op ID.
+    let again = json_call(&router, get_req("/ticks", Some("op-1"))).await;
+    let other = json_call(&router, get_req("/ticks", Some("op-2"))).await;
+    assert_eq!((&first["rand"][1], &first["uuid"][1]), (&again["rand"][1], &again["uuid"][1]));
+    assert_ne!(first["rand"][1], other["rand"][1]);
+    let spent = first["uuid"][1].as_str().unwrap();
+    assert!(spent.len() == 36 && &spent[14..15] == "4" && "89ab".contains(&spent[19..20]));
+    let end = frames_of(&frames, "end", 1).await;
+    assert_eq!((&end[0]["op"], &end[0]["ticks"]["clock"]), (&json!("op-1"), &json!([])));
+}
+
+#[tokio::test]
+async fn replay_without_ticks_fails_closed() {
+    let (addr, _) = fake(|f| (f["t"] == "start").then(|| json!({"t": "error"}))).await;
+    let status = call(&app(&addr, Mode::Replay), get_req("/ticks", Some("op-9"))).await.0;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn fails_open_without_a_server_and_on_garbage_replies() {
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
+    let (garbage, _) = fake(|_| Some(json!("garbage"))).await;
+    for addr in [closed, garbage] {
+        let req = Request::post("/echo").body(Body::from("a")).unwrap();
+        assert_eq!(call(&app(&addr, Mode::Record), req).await, (StatusCode::OK, b"a".to_vec()));
+    }
+}
+
+#[tokio::test]
+async fn concurrent_ops_keep_separate_contexts() {
+    let (addr, frames) = fake(record_ok).await;
+    let router = app(&addr, Mode::Record);
+    let slow_call = |n: u32| call(&router, get_req(&format!("/slow?n={n}"), None));
+    let (a, b) = tokio::join!(slow_call(80), slow_call(5));
+    let starts = frames_of(&frames, "start", 2).await;
+    for (target, (_, body)) in [("/slow?n=80", a), ("/slow?n=5", b)] {
+        let start = starts.iter().find(|s| s["req"]["target"] == target).unwrap();
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            format!("/*reproit:{}*/ S", start["op"].as_str().unwrap())
+        );
+    }
+}
+
+#[tokio::test]
+async fn outside_an_op_the_real_sources_run_untouched() {
+    assert_eq!((reproit::tag_sql("SELECT 1"), reproit::op_header()), ("SELECT 1".into(), None));
+    assert_eq!(reproit::env("PATH"), std::env::var("PATH").ok());
+    assert!(reproit::time::now().elapsed().unwrap() < Duration::from_secs(1));
+    assert_ne!(reproit::uuid::new_v4(), reproit::uuid::new_v4());
+    assert!((0.0..1.0).contains(&reproit::rand::f64()));
+    if std::env::var_os("REPROIT_CONTROL").is_none() {
+        let router =
+            Router::new().route("/ticks", get(ticks_route)).layer(ReproitLayer::from_env());
+        assert_eq!(json_call(&router, get_req("/ticks", None)).await["sql"], "S");
+    }
+}

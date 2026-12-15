@@ -1,0 +1,138 @@
+//! Replay mode: serves recorded replies to the proxies and recorded ticks to the shim, and notes
+//! the first divergence.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use reproit_proxy::{Attribution, Hub, Replayed};
+use reproit_record::{
+    Answer, Call, CallKey, Capture, Effect, EngineMsg, HttpRequest, Mode, OpId, Outcome, Ticks,
+};
+use serde::Serialize;
+use tokio::sync::watch;
+
+use crate::Control;
+use crate::matcher::{KeyedCall, Lookup, Matcher, Phase};
+
+/// The first call that replay had no reply for.
+#[derive(Clone, Debug, Serialize)]
+pub struct Divergence {
+    pub actual: KeyedCall,
+    pub expected: Option<KeyedCall>,
+    /// The command that supplies the missing reply: `reproit <id> --answer <key> answer.json`.
+    pub answer: String,
+}
+
+struct State {
+    matcher: Matcher,
+    phase: Phase,
+    divergence: Option<Divergence>,
+}
+
+pub struct Replayer {
+    op_id: OpId,
+    ticks: Ticks,
+    state: Mutex<State>,
+    outcome: watch::Sender<Option<Outcome>>,
+}
+
+impl Replayer {
+    #[must_use]
+    pub fn new(capture: Capture, answers: BTreeMap<CallKey, Answer>) -> Arc<Self> {
+        Arc::new(Self {
+            op_id: capture.op_id.clone(),
+            ticks: capture.ticks.clone(),
+            state: Mutex::new(State {
+                matcher: Matcher::new(capture, answers),
+                phase: Phase::Boot,
+                divergence: None,
+            }),
+            outcome: watch::Sender::new(None),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        // A panic elsewhere must not stop replay from answering the proxies.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The outcome of the replayed request, or `None` when it did not end within `timeout`.
+    pub async fn wait_end(&self, timeout: Duration) -> Option<Outcome> {
+        let mut rx = self.outcome.subscribe();
+        let waited = tokio::time::timeout(timeout, rx.wait_for(Option::is_some)).await;
+        match waited {
+            Ok(Ok(outcome)) => outcome.clone(),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn divergence(&self) -> Option<Divergence> {
+        self.state().divergence.clone()
+    }
+
+    #[must_use]
+    pub fn phase(&self) -> Phase {
+        self.state().phase
+    }
+}
+
+impl Hub for Replayer {
+    fn attribute(&self, _tag: Option<&OpId>) -> Attribution {
+        Attribution::Dropped
+    }
+
+    fn record(&self, _attribution: Attribution, _effect: Effect, _support: bool) {}
+
+    fn replay(&self, call: &Call) -> Option<Replayed> {
+        let mut state = self.state();
+        let phase = state.phase;
+        match state.matcher.lookup(phase, call) {
+            Lookup::Hit(replayed) => Some(replayed),
+            Lookup::Miss { expected } => {
+                if phase != Phase::Ended && state.divergence.is_none() {
+                    let key = call.key();
+                    state.divergence = Some(Divergence {
+                        answer: state.matcher.answer_command(&key),
+                        actual: KeyedCall { key, call: call.clone() },
+                        expected: expected.map(|boxed| *boxed),
+                    });
+                }
+                None
+            }
+        }
+    }
+}
+
+impl Control for Replayer {
+    fn mode(&self) -> Mode {
+        Mode::Replay
+    }
+
+    fn start(&self, op: OpId, _req: HttpRequest) -> EngineMsg {
+        if op != self.op_id {
+            // Health checks and other requests run with the real clock and random source.
+            return EngineMsg::Ticks { ticks: Ticks::default() };
+        }
+        let mut state = self.state();
+        if state.phase == Phase::Boot {
+            state.phase = Phase::Op;
+        }
+        EngineMsg::Ticks { ticks: self.ticks.clone() }
+    }
+
+    fn end(&self, op: OpId, outcome: Outcome, _ticks: Ticks) -> EngineMsg {
+        if op == self.op_id {
+            self.state().phase = Phase::Ended;
+            self.outcome.send_if_modified(|current| {
+                let first = current.is_none();
+                if first {
+                    *current = Some(outcome);
+                }
+                first
+            });
+        }
+        EngineMsg::Ok
+    }
+}

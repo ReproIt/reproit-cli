@@ -1,0 +1,45 @@
+{
+  "name": "@reproit/node",
+  "version": "0.2.0",
+  "description": "Repro It shim for Node.js: records and replays failed requests through the reproit proxies.",
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc --noEmit && node --test \"test/*.test.ts\""
+  },
+  "peerDependencies": {
+    "fastify": ">=5"
+  },
+  "peerDependenciesMeta": {
+    "fastify": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "express": "^5.3.0",
+    "fastify": "^5.12.9",
+    "pg": "^8.23.1",
+    "redis": "^6.4.0",
+    "typescript": "^7.0.2"
+  }
+}

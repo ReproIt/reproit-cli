@@ -1,0 +1,343 @@
+//! Postgres protocol v3 framing: the startup packet, typed messages, the client messages that
+//! make up a round trip, the SQL tag, and the backend messages that replay writes.
+
+use reproit_record::OpId;
+
+use crate::{ProxyError, check_size};
+
+const SSL_REQUEST: u32 = 80_877_103;
+const GSSENC_REQUEST: u32 = 80_877_104;
+const CANCEL_REQUEST: u32 = 80_877_102;
+/// A startup packet is small. A bigger length means the bytes are not Postgres.
+const MAX_STARTUP_BYTES: usize = 10_000;
+const TAG_OPEN: &str = "/*reproit:";
+
+/// The first packet on a connection. `Cancel` and `Message` keep their raw bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Startup {
+    Ssl,
+    GssEnc,
+    Cancel(Vec<u8>),
+    Message(Vec<u8>),
+}
+
+/// Parses the untyped startup packet at the start of `buf`.
+///
+/// # Errors
+/// The length or the request code is not valid.
+pub fn startup_frame(buf: &[u8]) -> Result<Option<(Startup, usize)>, ProxyError> {
+    if buf.len() < 8 {
+        return Ok(None);
+    }
+    let len = be_u32(&buf[..4]) as usize;
+    if !(8..=MAX_STARTUP_BYTES).contains(&len) {
+        return Err(ProxyError::Malformed("startup length"));
+    }
+    if buf.len() < len {
+        return Ok(None);
+    }
+    let raw = buf[..len].to_vec();
+    let packet = match be_u32(&buf[4..8]) {
+        SSL_REQUEST => Startup::Ssl,
+        GSSENC_REQUEST => Startup::GssEnc,
+        CANCEL_REQUEST => Startup::Cancel(raw),
+        code if code >> 16 == 3 => Startup::Message(raw),
+        _ => return Err(ProxyError::Unsupported("postgres protocol version")),
+    };
+    Ok(Some((packet, len)))
+}
+
+/// One typed message: a tag byte, then a length that counts itself and the body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PgFrame {
+    pub tag: u8,
+    pub body: Vec<u8>,
+}
+
+/// Parses one typed message at the start of `buf`.
+///
+/// # Errors
+/// The length is below 4 or over the frame limit.
+pub fn pg_frame(buf: &[u8]) -> Result<Option<(PgFrame, usize)>, ProxyError> {
+    if buf.len() < 5 {
+        return Ok(None);
+    }
+    let len = be_u32(&buf[1..5]) as usize;
+    if len < 4 {
+        return Err(ProxyError::Malformed("message length"));
+    }
+    check_size(len)?;
+    if buf.len() < len + 1 {
+        return Ok(None);
+    }
+    let frame = PgFrame { tag: buf[0], body: buf[5..=len].to_vec() };
+    Ok(Some((frame, len + 1)))
+}
+
+/// Encodes one typed message.
+#[must_use]
+pub fn encode_msg(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len() + 5);
+    out.push(tag);
+    out.extend_from_slice(&len_u32(body.len() + 4).to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+/// A client message in the query phase. Parse keeps the bytes after its SQL (the parameter
+/// types) so that it can be encoded again after the tag is removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FrontendMsg {
+    Query { sql: String },
+    Parse { name: String, sql: String, rest: Vec<u8> },
+    Bind { portal: String, statement: String, params: Vec<Option<Vec<u8>>> },
+    Describe { kind: u8, name: String },
+    Execute { portal: String },
+    Close { kind: u8, name: String },
+    Sync,
+    Flush,
+    Terminate,
+}
+
+impl FrontendMsg {
+    /// The SQL of a Query or Parse, which may hold a tag.
+    pub fn sql_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Query { sql } | Self::Parse { sql, .. } => Some(sql),
+            _ => None,
+        }
+    }
+
+    /// Encodes a Query or Parse again, for example after its tag was removed.
+    #[must_use]
+    pub fn encode_sql_msg(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Query { sql } => Some(encode_msg(b'Q', &cstr_bytes(sql))),
+            Self::Parse { name, sql, rest } => {
+                let mut body = cstr_bytes(name);
+                body.extend(cstr_bytes(sql));
+                body.extend_from_slice(rest);
+                Some(encode_msg(b'P', &body))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Parses a client message of the query phase.
+///
+/// # Errors
+/// The body is malformed, or the message is one that the proxy does not follow (COPY data,
+/// function calls), so that record mode fails open.
+pub fn parse_frontend(frame: &PgFrame) -> Result<FrontendMsg, ProxyError> {
+    let mut cur = Cursor(&frame.body);
+    let msg = match frame.tag {
+        b'Q' => FrontendMsg::Query { sql: cur.cstr()? },
+        b'P' => FrontendMsg::Parse { name: cur.cstr()?, sql: cur.cstr()?, rest: cur.0.to_vec() },
+        b'B' => parse_bind(&mut cur)?,
+        b'D' => FrontendMsg::Describe { kind: cur.byte()?, name: cur.cstr()? },
+        b'E' => FrontendMsg::Execute { portal: cur.cstr()? },
+        b'C' => FrontendMsg::Close { kind: cur.byte()?, name: cur.cstr()? },
+        b'S' => FrontendMsg::Sync,
+        b'H' => FrontendMsg::Flush,
+        b'X' => FrontendMsg::Terminate,
+        _ => return Err(ProxyError::Unsupported("postgres client message")),
+    };
+    Ok(msg)
+}
+
+fn parse_bind(cur: &mut Cursor<'_>) -> Result<FrontendMsg, ProxyError> {
+    let portal = cur.cstr()?;
+    let statement = cur.cstr()?;
+    let formats = cur.count()?;
+    cur.take(formats * 2)?;
+    let count = cur.count()?;
+    let mut params = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        let len = cur.i32()?;
+        params.push(match usize::try_from(len) {
+            Ok(len) => Some(cur.take(len)?.to_vec()),
+            Err(_) if len == -1 => None,
+            Err(_) => return Err(ProxyError::Malformed("bind parameter length")),
+        });
+    }
+    Ok(FrontendMsg::Bind { portal, statement, params })
+}
+
+/// Removes the first `/*reproit:<op>*/` comment and one space after it, and returns the op ID.
+/// A comment with an op ID that is not valid stays in the SQL and gives no tag.
+#[must_use]
+pub fn strip_sql_tag(sql: &str) -> (Option<OpId>, String) {
+    let untouched = || (None, sql.to_owned());
+    let Some(start) = sql.find(TAG_OPEN) else {
+        return untouched();
+    };
+    let after = &sql[start + TAG_OPEN.len()..];
+    let Some(end) = after.find("*/") else {
+        return untouched();
+    };
+    let Ok(op) = OpId::try_from(after[..end].to_owned()) else {
+        return untouched();
+    };
+    let rest = &after[end + 2..];
+    let rest = rest.strip_prefix(' ').unwrap_or(rest);
+    (Some(op), format!("{}{rest}", &sql[..start]))
+}
+
+/// Backend messages that replay writes.
+pub struct Backend;
+
+impl Backend {
+    #[must_use]
+    pub fn auth_ok() -> Vec<u8> {
+        encode_msg(b'R', &0u32.to_be_bytes())
+    }
+
+    #[must_use]
+    pub fn parameter_status(name: &str, value: &str) -> Vec<u8> {
+        let mut body = cstr_bytes(name);
+        body.extend(cstr_bytes(value));
+        encode_msg(b'S', &body)
+    }
+
+    #[must_use]
+    pub fn backend_key(pid: u32, secret: u32) -> Vec<u8> {
+        let mut body = pid.to_be_bytes().to_vec();
+        body.extend_from_slice(&secret.to_be_bytes());
+        encode_msg(b'K', &body)
+    }
+
+    #[must_use]
+    pub fn ready(status: u8) -> Vec<u8> {
+        encode_msg(b'Z', &[status])
+    }
+
+    /// `RowDescription` with every column as `text` (OID 25) in text format.
+    #[must_use]
+    pub fn row_description(columns: &[String]) -> Vec<u8> {
+        let mut body = len_u16(columns.len()).to_be_bytes().to_vec();
+        for column in columns {
+            body.extend(cstr_bytes(column));
+            body.extend_from_slice(&0u32.to_be_bytes()); // table OID
+            body.extend_from_slice(&0u16.to_be_bytes()); // column number
+            body.extend_from_slice(&25u32.to_be_bytes()); // type OID: text
+            body.extend_from_slice(&(-1i16).to_be_bytes()); // type size: variable
+            body.extend_from_slice(&(-1i32).to_be_bytes()); // type modifier
+            body.extend_from_slice(&0u16.to_be_bytes()); // format: text
+        }
+        encode_msg(b'T', &body)
+    }
+
+    /// `ParameterDescription` with `count` parameters of type `text`.
+    #[must_use]
+    pub fn parameter_description(count: usize) -> Vec<u8> {
+        let mut body = len_u16(count).to_be_bytes().to_vec();
+        for _ in 0..count {
+            body.extend_from_slice(&25u32.to_be_bytes());
+        }
+        encode_msg(b't', &body)
+    }
+
+    #[must_use]
+    pub fn data_row(cells: &[Option<String>]) -> Vec<u8> {
+        let mut body = len_u16(cells.len()).to_be_bytes().to_vec();
+        for cell in cells {
+            match cell {
+                Some(text) => {
+                    body.extend_from_slice(&len_u32(text.len()).to_be_bytes());
+                    body.extend_from_slice(text.as_bytes());
+                }
+                None => body.extend_from_slice(&(-1i32).to_be_bytes()),
+            }
+        }
+        encode_msg(b'D', &body)
+    }
+
+    #[must_use]
+    pub fn command_complete(command: &str) -> Vec<u8> {
+        encode_msg(b'C', &cstr_bytes(command))
+    }
+}
+
+/// `ErrorResponse` with severity ERROR, a SQLSTATE code, and a message.
+#[must_use]
+pub fn error_response(code: &str, message: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (field, value) in [(b'S', "ERROR"), (b'V', "ERROR"), (b'C', code), (b'M', message)] {
+        body.push(field);
+        body.extend(cstr_bytes(value));
+    }
+    body.push(0);
+    encode_msg(b'E', &body)
+}
+
+/// The transaction status of the last `ReadyForQuery` in `wire`, if `wire` ends with one.
+#[must_use]
+pub fn last_ready_status(wire: &[u8]) -> Option<u8> {
+    match wire {
+        [.., b'Z', 0, 0, 0, 5, status] => Some(*status),
+        _ => None,
+    }
+}
+
+fn cstr_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() + 1);
+    out.extend_from_slice(text.as_bytes());
+    out.push(0);
+    out
+}
+
+fn be_u32(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+// Lengths come from messages that already passed the frame limit, so they fit.
+fn len_u32(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+fn len_u16(len: usize) -> u16 {
+    u16::try_from(len).unwrap_or(u16::MAX)
+}
+
+/// Reads fields from a message body.
+struct Cursor<'a>(&'a [u8]);
+
+impl Cursor<'_> {
+    fn take(&mut self, len: usize) -> Result<&[u8], ProxyError> {
+        if self.0.len() < len {
+            return Err(ProxyError::Malformed("message body"));
+        }
+        let (head, rest) = self.0.split_at(len);
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn byte(&mut self) -> Result<u8, ProxyError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn i32(&mut self) -> Result<i32, ProxyError> {
+        let b = self.take(4)?;
+        Ok(i32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    /// An Int16 count, which the protocol treats as unsigned.
+    fn count(&mut self) -> Result<usize, ProxyError> {
+        let b = self.take(2)?;
+        Ok(usize::from(u16::from_be_bytes([b[0], b[1]])))
+    }
+
+    fn cstr(&mut self) -> Result<String, ProxyError> {
+        let end = self
+            .0
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or(ProxyError::Malformed("missing string end"))?;
+        let text = std::str::from_utf8(&self.0[..end])
+            .map_err(|_| ProxyError::Malformed("string is not UTF-8"))?
+            .to_owned();
+        self.0 = &self.0[end + 1..];
+        Ok(text)
+    }
+}

@@ -1,0 +1,108 @@
+using System.Security.Cryptography;
+
+namespace ReproitSdk;
+
+// One kind of tick: record keeps the values, replay serves them in order.
+internal sealed class Lane<T>(T[]? input)
+{
+    // The engine refuses a capture over 100000 ticks. One more is kept so it sees the overflow.
+    private const int MaxTicks = 100_001;
+    private readonly List<T> _recorded = [];
+    private int _served;
+
+    public IReadOnlyList<T> Recorded => _recorded;
+
+    public T Next(Func<T> real, Func<T> exhausted)
+    {
+        if (input is not null) return _served < input.Length ? input[_served++] : exhausted();
+        var value = real();
+        if (_recorded.Count < MaxTicks) _recorded.Add(value);
+        return value;
+    }
+}
+
+// The operation of one inbound request. Record mode passes no ticks, replay passes the recorded ones.
+internal sealed class OpContext
+{
+    private static readonly AsyncLocal<OpContext?> Slot = new();
+    private readonly object _lock = new();
+    private readonly Lane<double> _clock, _rand;
+    private readonly Lane<string> _uuid;
+    private readonly SortedDictionary<string, string?> _env = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?>? _inEnv;
+    private Random? _prng;
+    private double _lastClock = double.NaN;
+
+    public OpContext(string op, JsonObject? ticks)
+    {
+        Op = op;
+        _clock = new(Read(ticks, "clock", n => (double)n!));
+        _rand = new(Read(ticks, "rand", n => (double)n!));
+        _uuid = new(Read(ticks, "uuid", n => (string)n!));
+        _inEnv = ticks is null ? null : (ticks["env"] as JsonObject)?.ToDictionary(p => p.Key, p => (string?)p.Value) ?? [];
+    }
+
+    public static OpContext? Current { get => Slot.Value; set => Slot.Value = value; }
+
+    public string Op { get; }
+    // Seeded from the op ID, so replay past the recorded ticks gives the same values every run.
+    private Random Prng => _prng ??= new Random(BitConverter.ToInt32(SHA256.HashData(Encoding.UTF8.GetBytes(Op))));
+
+    public double Clock()
+    {
+        lock (_lock)
+        {
+            static double Real() => (DateTimeOffset.UtcNow.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10000.0;
+            return _lastClock = _clock.Next(Real, () => double.IsNaN(_lastClock) ? Real() : _lastClock);
+        }
+    }
+
+    public double Rand()
+    {
+        lock (_lock) return _rand.Next(Random.Shared.NextDouble, Prng.NextDouble);
+    }
+
+    public Guid Uuid()
+    {
+        lock (_lock) return Guid.Parse(_uuid.Next(() => Guid.NewGuid().ToString(), FromPrng));
+    }
+
+    public string? Env(string name)
+    {
+        lock (_lock)
+        {
+            if (_inEnv is not null && _inEnv.TryGetValue(name, out var recorded)) return recorded;
+            var real = Environment.GetEnvironmentVariable(name);
+            if (_inEnv is null && _env.Count <= 100_000) _env[name] = real;
+            return real;
+        }
+    }
+
+    // The ticks for the end frame. Replay sends none.
+    public JsonObject TicksJson()
+    {
+        lock (_lock)
+            return _inEnv is not null ? [] : new JsonObject
+            {
+                ["clock"] = Array(_clock.Recorded),
+                ["rand"] = Array(_rand.Recorded),
+                ["uuid"] = Array(_uuid.Recorded),
+                ["env"] = new JsonObject(_env.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)p.Value))),
+            };
+    }
+
+    private static JsonArray Array<T>(IEnumerable<T> values) => new([.. values.Select(v => JsonValue.Create(v))]);
+
+    private static T[]? Read<T>(JsonObject? ticks, string name, Func<JsonNode?, T> convert) =>
+        ticks is null ? null : ticks[name] is JsonArray list ? [.. list.Select(convert)] : [];
+
+    private string FromPrng()
+    {
+        var bytes = new byte[16];
+        Prng.NextBytes(bytes);
+        bytes[6] = (byte)((bytes[6] & 0x0F) | 0x40);
+        bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80);
+        var hex = Convert.ToHexString(bytes).ToLowerInvariant();
+        return $"{hex[..8]}-{hex[8..12]}-{hex[12..16]}-{hex[16..20]}-{hex[20..]}";
+    }
+}

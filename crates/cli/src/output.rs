@@ -1,0 +1,135 @@
+//! Human text for replay results and capture lists. JSON output is the serde form of the same
+//! values, so this module holds only the text form.
+
+use reproit_record::{Body, Call, Capture, ErrorIdentity, collapse_sql};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::replay::{Report, Verdict};
+
+/// The widest call description in a divergence line.
+const MAX_CALL_CHARS: usize = 120;
+
+/// `status 500: TypeError: boom at server.js:22`, or `status 200`.
+#[must_use]
+pub fn outcome_summary(status: Option<u16>, error: Option<&ErrorIdentity>) -> String {
+    let status = match status {
+        Some(status) => format!("status {status}"),
+        None => "no status".to_owned(),
+    };
+    match error {
+        None => status,
+        Some(ErrorIdentity { kind, message, frame: None }) => {
+            format!("{status}: {kind}: {message}")
+        }
+        Some(ErrorIdentity { kind, message, frame: Some(frame) }) => {
+            format!("{status}: {kind}: {message} at {frame}")
+        }
+    }
+}
+
+/// The text for `reproit <id>`.
+#[must_use]
+pub fn report_text(report: &Report) -> String {
+    let id = &report.id;
+    match (report.result, &report.diverged) {
+        (Verdict::Diverged, Some(div)) => divergence_text(id.as_str(), div),
+        (verdict, _) => {
+            let name = match verdict {
+                Verdict::Fixed => "fixed",
+                Verdict::StillFails => "still_fails",
+                Verdict::Diverged => "diverged",
+            };
+            let summary = outcome_summary(report.status, report.error.as_ref());
+            format!("{id} {name}: {summary}")
+        }
+    }
+}
+
+fn divergence_text(id: &str, div: &Value) -> String {
+    let answer = div["answer"].as_str().unwrap_or_default();
+    format!(
+        "{id} diverged: a call had no recorded reply\n  expected: {}\n  actual:   {}\n  \
+         give it a reply: {answer}",
+        keyed_call_line(&div["expected"]),
+        keyed_call_line(&div["actual"]),
+    )
+}
+
+fn keyed_call_line(value: &Value) -> String {
+    if value.is_null() {
+        return "(no unused call of this protocol)".to_owned();
+    }
+    let key = value["key"].as_str().unwrap_or("?");
+    match serde_json::from_value::<Call>(value["call"].clone()) {
+        Ok(call) => format!("{key}  {}", call_line(&call)),
+        Err(_) => key.to_owned(),
+    }
+}
+
+/// A one-line description of a call, cut to a readable width.
+#[must_use]
+pub fn call_line(call: &Call) -> String {
+    let text = match call {
+        Call::Http { method, url, .. } => format!("{method} {url}"),
+        Call::Postgres { steps } => {
+            steps.iter().map(|s| collapse_sql(&s.sql)).collect::<Vec<_>>().join("; ")
+        }
+        Call::Redis { args } => args.iter().map(arg_text).collect::<Vec<_>>().join(" "),
+    };
+    cut(&text, MAX_CALL_CHARS)
+}
+
+fn arg_text(body: &Body) -> String {
+    match body.as_text() {
+        Some(text) => text.to_owned(),
+        None => format!("<{} bytes>", body.len()),
+    }
+}
+
+fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+/// One row of `reproit bugs`.
+#[derive(Debug, Serialize)]
+pub struct BugRow {
+    pub id: String,
+    pub recorded_at_ms: u64,
+    pub method: String,
+    pub target: String,
+    pub status: u16,
+    pub error: Option<ErrorIdentity>,
+}
+
+impl From<&Capture> for BugRow {
+    fn from(c: &Capture) -> Self {
+        Self {
+            id: c.id.to_string(),
+            recorded_at_ms: c.recorded_at_ms,
+            method: c.request.method.clone(),
+            target: c.request.target.clone(),
+            status: c.outcome.status,
+            error: c.outcome.error.clone(),
+        }
+    }
+}
+
+#[must_use]
+pub fn bug_line(row: &BugRow) -> String {
+    let error = match &row.error {
+        Some(e) => format!("{}: {}", e.kind, e.message),
+        None => "-".to_owned(),
+    };
+    format!(
+        "{}  {} {}  {}  {}",
+        row.id,
+        row.method,
+        cut(&row.target, 60),
+        row.status,
+        cut(&error, MAX_CALL_CHARS)
+    )
+}

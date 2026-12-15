@@ -1,1 +1,40 @@
-//! Engine.
+//! The Repro It engine. It runs the control server that shims talk to, turns failed operations
+//! into sealed captures in record mode, and serves recorded replies to the proxies in replay
+//! mode. The wire proxies reach it only through `reproit_proxy::Hub`.
+
+mod cipher;
+mod control;
+mod error;
+mod matcher;
+mod recorder;
+mod redact;
+mod replayer;
+mod s3;
+mod sink;
+mod store;
+
+pub use cipher::Cipher;
+pub use control::{Control, serve_control};
+pub use error::EngineError;
+pub use matcher::{KeyedCall, Lookup, Matcher, Phase};
+pub use recorder::{RecordStats, Recorder};
+pub use redact::Redactor;
+pub use replayer::{Divergence, Replayer};
+pub use s3::{S3Config, S3Sink, SigningInput, sigv4_authorization};
+pub use sink::Sink;
+pub use store::Store;
+
+/// Fills `buf` from the OS random source.
+///
+/// # Panics
+/// When the OS random source fails, which leaves no safe way to make keys or nonces.
+pub(crate) fn os_random(buf: &mut [u8]) {
+    getrandom::fill(buf).expect("the OS random source failed");
+}
+
+/// Unix time in milliseconds. A clock before 1970 reads as 0.
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}

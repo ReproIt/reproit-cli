@@ -1,0 +1,133 @@
+//! The NDJSON control server that shims talk to. See `docs/protocol.md`, "Control protocol".
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use reproit_record::Ticks;
+use reproit_record::{
+    EngineFrame, EngineMsg, HttpRequest, Mode, OpId, Outcome, ShimFrame, ShimMsg,
+};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
+
+/// The longest line a shim may send.
+const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// One connection per app process, so this bounds memory without limiting real apps.
+const MAX_CONNECTIONS: usize = 256;
+
+/// What the control server asks of the engine in either mode.
+pub trait Control: Send + Sync + 'static {
+    fn mode(&self) -> Mode;
+    /// `Ok` in record mode, `Ticks` in replay mode.
+    fn start(&self, op: OpId, req: HttpRequest) -> EngineMsg;
+    fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg;
+}
+
+/// Serves shims on `listener` until accepting fails for good. One task per connection.
+/// Invalid frames get an `error` frame with the frame ID, or 0 when the ID is unreadable.
+///
+/// # Errors
+/// Never in practice: accept errors such as too many open files are waited out.
+pub async fn serve_control(
+    listener: TcpListener,
+    control: Arc<dyn Control>,
+) -> std::io::Result<()> {
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            // Usually out of file descriptors: wait for some to close instead of spinning.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
+        let control = Arc::clone(&control);
+        tokio::spawn(async move {
+            // A broken connection only ends this shim's session.
+            let _ = serve_connection(stream, control.as_ref()).await;
+            drop(slot);
+        });
+    }
+}
+
+enum Line {
+    Full,
+    TooLong,
+    Eof,
+}
+
+/// Reads one line into `buf` without the newline. A line over the limit is skipped to its end
+/// so that memory stays bounded.
+async fn read_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Line> {
+    buf.clear();
+    let mut too_long = false;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(if buf.is_empty() && !too_long { Line::Eof } else { Line::Full });
+        }
+        let (part, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(at) => (&chunk[..at], Some(at + 1)),
+            None => (chunk, None),
+        };
+        if !too_long && buf.len() + part.len() <= MAX_LINE_BYTES {
+            buf.extend_from_slice(part);
+        } else {
+            too_long = true;
+            buf.clear();
+        }
+        let used = done.unwrap_or(chunk.len());
+        reader.consume(used);
+        if done.is_some() {
+            return Ok(if too_long { Line::TooLong } else { Line::Full });
+        }
+    }
+}
+
+async fn serve_connection(stream: TcpStream, control: &dyn Control) -> std::io::Result<()> {
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    let mut buf = Vec::new();
+    loop {
+        let reply = match read_line(&mut reader, &mut buf).await? {
+            Line::Eof => return Ok(()),
+            Line::TooLong => error_frame(0, "line is over 8 MiB"),
+            Line::Full if buf.iter().all(u8::is_ascii_whitespace) => continue,
+            Line::Full => handle_line(&buf, control),
+        };
+        let mut out = serde_json::to_vec(&reply).unwrap_or_else(|_| b"{\"id\":0}".to_vec());
+        out.push(b'\n');
+        write.write_all(&out).await?;
+    }
+}
+
+/// The reply to one line.
+fn handle_line(line: &[u8], control: &dyn Control) -> EngineFrame {
+    let frame: ShimFrame = match serde_json::from_slice(line) {
+        Ok(frame) => frame,
+        Err(err) => return error_frame(frame_id(line), &err.to_string()),
+    };
+    let msg = match frame.msg {
+        ShimMsg::Hello { .. } => EngineMsg::Hello { mode: control.mode() },
+        ShimMsg::Start { op, req } => control.start(op, req),
+        ShimMsg::End { op, outcome, ticks } => control.end(op, outcome, ticks),
+    };
+    EngineFrame { id: frame.id, msg }
+}
+
+fn frame_id(line: &[u8]) -> u64 {
+    serde_json::from_slice::<serde_json::Value>(line)
+        .ok()
+        .and_then(|v| v.get("id").and_then(serde_json::Value::as_u64))
+        .unwrap_or(0)
+}
+
+fn error_frame(id: u64, message: &str) -> EngineFrame {
+    EngineFrame { id, msg: EngineMsg::Error { message: message.to_owned() } }
+}

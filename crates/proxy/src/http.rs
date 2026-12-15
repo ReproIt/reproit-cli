@@ -1,0 +1,304 @@
+//! The HTTP/1.1 forward proxy that apps reach through `HTTP_PROXY`. Each client connection runs
+//! a keep-alive loop of requests. `CONNECT` with a CA terminates TLS with a leaf for the host
+//! and runs the same loop inside the tunnel, so HTTPS calls are recorded and replayed too.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use reproit_record::{Answer, Body, Call, Reply};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::http_codec::{
+    BodyKind, RequestHead, clean_headers, decode_chunked, encode_response, header, header_has,
+    is_bodiless, parse_request_head, request_body_kind,
+};
+use crate::pump::read_frame;
+use crate::{Ca, Hub, Parsed, ProxyError, Replayed, Stats, WireProxy, check_size, http_record};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpMode {
+    Record,
+    Replay,
+}
+
+pub struct HttpProxy {
+    pub mode: HttpMode,
+    /// The interception CA. Without it, `CONNECT` is a blind tunnel in record mode and refused
+    /// in replay mode.
+    pub ca: Option<Arc<Ca>>,
+}
+
+const DIVERGED_BODY: &[u8] = br#"{"reproit":"diverged"}"#;
+const DIVERGED_STATUS: u16 = 599;
+
+impl WireProxy for HttpProxy {
+    async fn handle(
+        self: Arc<Self>,
+        client: TcpStream,
+        hub: Arc<dyn Hub>,
+        stats: Arc<Stats>,
+    ) -> std::io::Result<()> {
+        let ctx = Ctx { mode: self.mode, ca: self.ca.clone(), hub, stats };
+        match serve_conn(&ctx, Conn::new(Box::new(client)), None).await {
+            Err(ProxyError::Io(err)) => Err(err),
+            // A request the proxy cannot follow ends only its own connection.
+            _ => Ok(()),
+        }
+    }
+}
+
+pub(crate) struct Ctx {
+    pub(crate) mode: HttpMode,
+    ca: Option<Arc<Ca>>,
+    pub(crate) hub: Arc<dyn Hub>,
+    pub(crate) stats: Arc<Stats>,
+}
+
+pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+/// A stream and the bytes read from it that no frame has used yet.
+pub(crate) struct Conn {
+    pub(crate) io: Box<dyn Io>,
+    pub(crate) buf: Vec<u8>,
+}
+
+impl Conn {
+    pub(crate) fn new(io: Box<dyn Io>) -> Self {
+        Self { io, buf: Vec::new() }
+    }
+
+    /// Reads a head. Returns it with its raw bytes, which a fail-open relay sends unchanged.
+    pub(crate) async fn head<T>(
+        &mut self,
+        parse: fn(&[u8]) -> Parsed<T>,
+    ) -> Result<Option<(T, Vec<u8>)>, ProxyError> {
+        let with_raw =
+            |buf: &[u8]| Ok(parse(buf)?.map(|(head, used)| ((head, buf[..used].to_vec()), used)));
+        read_frame(&mut self.io, &mut self.buf, with_raw).await
+    }
+
+    /// Reads a whole body. On error the unused bytes stay in `buf` for a fail-open relay.
+    pub(crate) async fn body(&mut self, kind: BodyKind) -> Result<Vec<u8>, ProxyError> {
+        let ended = ProxyError::Malformed("body ended early");
+        match kind {
+            BodyKind::Empty => Ok(Vec::new()),
+            BodyKind::Length(len) => {
+                let exact = |buf: &[u8]| Ok((buf.len() >= len).then(|| (buf[..len].to_vec(), len)));
+                read_frame(&mut self.io, &mut self.buf, exact).await?.ok_or(ended)
+            }
+            BodyKind::Chunked => {
+                read_frame(&mut self.io, &mut self.buf, decode_chunked).await?.ok_or(ended)
+            }
+            BodyKind::UntilClose => {
+                let never = |_: &[u8]| Ok(None::<((), usize)>);
+                read_frame(&mut self.io, &mut self.buf, never).await?;
+                check_size(self.buf.len())?;
+                Ok(std::mem::take(&mut self.buf))
+            }
+        }
+    }
+
+    pub(crate) async fn write_status(&mut self, status: u16) -> Result<(), ProxyError> {
+        let bytes = encode_response(status, &[], b"", false);
+        Ok(self.io.write_all(&bytes).await?)
+    }
+}
+
+/// Where a request goes. `url` is the absolute URL without a default port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub(crate) https: bool,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) path: String,
+    pub(crate) url: String,
+}
+
+impl Target {
+    fn new(https: bool, host: String, port: u16, path: &str) -> Self {
+        let scheme = if https { "https" } else { "http" };
+        let default = if https { 443 } else { 80 };
+        let shown = if host.contains(':') { format!("[{host}]") } else { host.clone() };
+        let port_part = if port == default { String::new() } else { format!(":{port}") };
+        let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
+        Self { url: format!("{scheme}://{shown}{port_part}{path}"), https, host, port, path }
+    }
+
+    /// `host:port` for a socket connect.
+    pub(crate) fn addr(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
+    /// Resolves an absolute-form target, or an origin-form one inside an intercepted tunnel
+    /// (`tls`) or with a Host header.
+    fn resolve(head: &RequestHead, tls: Option<&Target>) -> Result<Self, ProxyError> {
+        let target = head.target.as_str();
+        let lower = target.get(..8).unwrap_or(target).to_ascii_lowercase();
+        let (https, rest) = if lower.starts_with("http://") {
+            (false, &target[7..])
+        } else if lower.starts_with("https://") {
+            (true, &target[8..])
+        } else if target.starts_with('/') {
+            if let Some(origin) = tls {
+                return Ok(Self::new(true, origin.host.clone(), origin.port, target));
+            }
+            let host = header(&head.headers, "host").ok_or(ProxyError::Malformed("host"))?;
+            let (host, port) = split_host_port(host, 80)?;
+            return Ok(Self::new(false, host, port, target));
+        } else {
+            return Err(ProxyError::Malformed("request target"));
+        };
+        let split = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(split);
+        let (host, port) = split_host_port(authority, if https { 443 } else { 80 })?;
+        Ok(Self::new(https, host, port, path))
+    }
+}
+
+/// Splits `host[:port]` or `[v6][:port]`, dropping any user info.
+pub(crate) fn split_host_port(
+    authority: &str,
+    default_port: u16,
+) -> Result<(String, u16), ProxyError> {
+    let bad = ProxyError::Malformed("authority");
+    let authority = authority.rsplit('@').next().unwrap_or_default();
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']').ok_or(bad)?;
+        (host, after.strip_prefix(':'))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    let port = match port {
+        Some(text) => text.parse().map_err(|_| ProxyError::Malformed("port"))?,
+        None => default_port,
+    };
+    if host.is_empty() {
+        return Err(ProxyError::Malformed("host"));
+    }
+    Ok((host.to_ascii_lowercase(), port))
+}
+
+/// The keep-alive loop of one client connection. `tls` is the origin of an intercepted tunnel.
+fn serve_conn<'a>(
+    ctx: &'a Ctx,
+    mut conn: Conn,
+    tls: Option<&'a Target>,
+) -> Pin<Box<dyn Future<Output = Result<(), ProxyError>> + Send + 'a>> {
+    // Boxed because CONNECT handling calls back into this loop for the tunnel.
+    Box::pin(async move {
+        loop {
+            let Some((head, raw)) = conn.head(parse_request_head).await? else {
+                return Ok(());
+            };
+            if head.method.eq_ignore_ascii_case("CONNECT") && tls.is_none() {
+                return connect(ctx, conn, &head.target).await;
+            }
+            let Ok(target) = Target::resolve(&head, tls) else {
+                return conn.write_status(400).await;
+            };
+            if !request(ctx, &mut conn, &head, raw, &target).await? {
+                return Ok(());
+            }
+        }
+    })
+}
+
+/// Handles one request. Returns false when the connection must end.
+async fn request(
+    ctx: &Ctx,
+    conn: &mut Conn,
+    head: &RequestHead,
+    raw: Vec<u8>,
+    target: &Target,
+) -> Result<bool, ProxyError> {
+    if header(&head.headers, "upgrade").is_some() {
+        return match ctx.mode {
+            HttpMode::Record => http_record::tunnel(ctx, conn, &raw, target).await.map(|()| false),
+            HttpMode::Replay => conn.write_status(502).await.map(|()| false),
+        };
+    }
+    if header_has(&head.headers, "expect", "100-continue") {
+        conn.io.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+    }
+    let body = match request_body_kind(&head.headers) {
+        Ok(kind) => conn.body(kind).await,
+        Err(err) => Err(err),
+    };
+    let body = match body {
+        Ok(body) => body,
+        Err(ProxyError::Io(err)) => return Err(err.into()),
+        Err(_) => {
+            return match ctx.mode {
+                HttpMode::Record => {
+                    http_record::tunnel(ctx, conn, &raw, target).await.map(|()| false)
+                }
+                HttpMode::Replay => conn.write_status(413).await.map(|()| false),
+            };
+        }
+    };
+    let close = header_has(&head.headers, "connection", "close")
+        || header_has(&head.headers, "proxy-connection", "close")
+        || (head.version == 0 && !header_has(&head.headers, "connection", "keep-alive"));
+    let (tag, headers) = clean_headers(&head.headers);
+    let call = Call::Http {
+        method: head.method.clone(),
+        url: target.url.clone(),
+        headers,
+        body: Body::from_bytes(&body),
+    };
+    let keep = match ctx.mode {
+        HttpMode::Record => {
+            http_record::exchange(ctx, conn, target, call, body, tag.as_ref()).await?
+        }
+        HttpMode::Replay => replay(ctx, conn, &head.method, &call).await.map(|()| true)?,
+    };
+    Ok(keep && !close)
+}
+
+async fn replay(ctx: &Ctx, conn: &mut Conn, method: &str, call: &Call) -> Result<(), ProxyError> {
+    ctx.stats.add_call();
+    let reply = match ctx.hub.replay(call) {
+        Some(
+            Replayed::Recorded(Reply::Http { status, headers, body })
+            | Replayed::Answer(Answer::Http { status, headers, body }),
+        ) => body.to_bytes().ok().map(|body| (status, headers, body)),
+        _ => None,
+    };
+    let (status, headers, body) = reply.unwrap_or_else(|| {
+        ctx.stats.add_divergent();
+        let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+        (DIVERGED_STATUS, headers, DIVERGED_BODY.to_vec())
+    });
+    let bytes = encode_response(status, &headers, &body, is_bodiless(method, status));
+    Ok(conn.io.write_all(&bytes).await?)
+}
+
+/// `CONNECT host:port`: intercept with the CA, else tunnel blind (record) or refuse (replay).
+async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), ProxyError> {
+    let Ok((host, port)) = split_host_port(authority, 443) else {
+        return conn.write_status(400).await;
+    };
+    let origin = Target::new(true, host, port, "/");
+    match (&ctx.ca, ctx.mode) {
+        // A client sends nothing before the 200, so leftover bytes mean a protocol error.
+        (Some(ca), _) if conn.buf.is_empty() => {
+            let acceptor = ca.acceptor(&origin.host)?;
+            conn.io.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
+            let tls = acceptor.accept(conn.io).await?;
+            serve_conn(ctx, Conn::new(Box::new(tls)), Some(&origin)).await
+        }
+        (Some(_), _) => conn.write_status(400).await,
+        (None, HttpMode::Record) => http_record::blind_tunnel(ctx, conn, &origin).await,
+        (None, HttpMode::Replay) => conn.write_status(502).await,
+    }
+}

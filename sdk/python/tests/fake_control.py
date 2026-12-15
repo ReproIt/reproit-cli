@@ -1,0 +1,65 @@
+"""A loopback control server that speaks the NDJSON protocol, for unit tests."""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import time
+from typing import Any
+
+
+class FakeControl:
+    """`mode` is the hello reply, `ticks` the replay `start` answer, `garbage` breaks replies."""
+
+    def __init__(self, mode: str = "record", ticks: dict[str, Any] | None = None) -> None:
+        self.mode = mode
+        self.ticks = ticks or {}
+        self.garbage = False
+        self.frames: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+        self._srv = socket.socket()
+        self._srv.bind(("127.0.0.1", 0))
+        self._srv.listen()
+        self.address = f"127.0.0.1:{self._srv.getsockname()[1]}"
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def close(self) -> None:
+        self._srv.close()
+
+    def wait_for(self, kind: str, count: int = 1, timeout_s: float = 5.0) -> list[dict[str, Any]]:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            with self._lock:
+                found = [f for f in self.frames if f["t"] == kind]
+            if len(found) >= count:
+                return found
+            time.sleep(0.01)
+        raise AssertionError(f"no {kind} frame")
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                conn, _ = self._srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn: socket.socket) -> None:
+        with conn, conn.makefile("rwb") as stream:
+            for line in stream:
+                frame = json.loads(line)
+                with self._lock:
+                    self.frames.append(frame)
+                stream.write(self._reply(frame))
+                stream.flush()
+
+    def _reply(self, frame: dict[str, Any]) -> bytes:
+        if self.garbage and frame["t"] != "hello":
+            return b"not json at all\n"
+        reply: dict[str, Any] = {"id": frame["id"], "t": "ok"}
+        if frame["t"] == "hello":
+            reply = {"id": frame["id"], "t": "hello", "mode": self.mode}
+        elif frame["t"] == "start" and self.mode == "replay":
+            reply = {"id": frame["id"], "t": "ticks", "ticks": self.ticks}
+        return json.dumps(reply).encode() + b"\n"

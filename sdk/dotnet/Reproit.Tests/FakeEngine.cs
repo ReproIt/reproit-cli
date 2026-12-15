@@ -1,0 +1,80 @@
+using System.Collections.Concurrent;
+using System.Net.Sockets;
+using System.Text;
+
+namespace ReproitSdk.Tests;
+
+// A loopback listener that speaks the engine side of the NDJSON control protocol.
+internal sealed class FakeEngine : IDisposable
+{
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    private readonly ConcurrentBag<TcpClient> _clients = [];
+    private readonly ConcurrentQueue<JsonObject> _frames = [];
+    private readonly JsonObject _ticks;
+    private readonly string? _garbage;
+
+    public FakeEngine(string mode = "record", JsonObject? ticks = null, string? garbage = null)
+    {
+        (Mode, _ticks, _garbage) = (mode, ticks ?? [], garbage);
+        _listener.Start();
+        _ = Task.Run(AcceptLoop);
+    }
+
+    public string Mode { get; }
+
+    public string Address => $"127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+
+    public List<JsonObject> Of(string type) => _frames.Where(f => (string?)f["t"] == type).ToList();
+
+    // Closes every open connection, as an engine restart would.
+    public void DropConnections() => _clients.ToList().ForEach(c => c.Dispose());
+
+    public void Dispose()
+    {
+        _listener.Stop();
+        DropConnections();
+    }
+
+    private async Task AcceptLoop()
+    {
+        try
+        {
+            while (await _listener.AcceptTcpClientAsync() is { } client)
+            {
+                _clients.Add(client);
+                _ = Task.Run(() => Serve(client));
+            }
+        }
+        catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
+        {
+            // Dispose stopped the listener.
+        }
+    }
+
+    private async Task Serve(TcpClient client)
+    {
+        try
+        {
+            using var reader = new StreamReader(client.GetStream(), new UTF8Encoding(false));
+            while (await reader.ReadLineAsync() is { } line)
+            {
+                var frame = (JsonObject)JsonNode.Parse(line)!;
+                _frames.Enqueue(frame);
+                var reply = _garbage ?? Reply(frame).ToJsonString();
+                await client.GetStream().WriteAsync(Encoding.UTF8.GetBytes(reply + "\n"));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // The shim or the test closed the connection.
+        }
+    }
+
+    private JsonObject Reply(JsonObject frame) => new()
+    {
+        ["id"] = (long)frame["id"]!,
+        ["t"] = (string?)frame["t"] switch { "hello" => "hello", "start" when Mode == "replay" => "ticks", _ => "ok" },
+        ["mode"] = Mode,
+        ["ticks"] = JsonNode.Parse(_ticks.ToJsonString()),
+    };
+}

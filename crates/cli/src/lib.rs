@@ -1,0 +1,18 @@
+//! The `reproit` command. `main.rs` only parses and calls [`cli::run`], and the modules are
+//! public so that the tests in `tests/` can reach the pure parts.
+
+pub mod app;
+pub mod appenv;
+pub mod cli;
+pub mod commands;
+pub mod config;
+pub mod init;
+pub mod key;
+pub mod mcp;
+pub mod output;
+pub mod project;
+pub mod record;
+pub mod replay;
+pub mod request;
+pub mod servers;
+pub mod urls;

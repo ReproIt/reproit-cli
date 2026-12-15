@@ -1,0 +1,165 @@
+//! Tables for the pure parts: config, URLs, argument dispatch, and key resolution.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use reproit_cli::cli::{Command, Invocation, parse};
+use reproit_cli::config::{Config, SinkKind, find_root};
+use reproit_cli::init::config_text;
+use reproit_cli::key::key_hex;
+use reproit_cli::urls::DepUrl;
+
+const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+#[test]
+fn config_table() {
+    let ok: &[&str] = &[
+        "",
+        "[app]\ncommand = [\"node\", \"server.js\"]\nport_env = \"APP_PORT\"",
+        "[proxy]\ncontrol = \"127.0.0.1:0\"\nhttp = \"[::1]:7411\"",
+        "[sink]\nkind = \"s3\"\nbucket = \"b\"\nendpoint = \"http://minio:9000\"\nprefix = \"p/\"",
+        "[redact]\nheaders = [\"x-secret\"]\nfields = [\"ssn\"]",
+    ];
+    for text in ok {
+        Config::parse(text).unwrap_or_else(|err| panic!("{text:?}: {err:#}"));
+    }
+    let bad: &[(&str, &str)] = &[
+        ("[app]\nunknown = 1", "unknown field"),
+        ("[nope]", "unknown field"),
+        ("[app]\ncommand = [\"\"]", "empty argument"),
+        ("[app]\nport_env = \"1PORT\"", "environment variable name"),
+        ("[env]\ndatabase = \"DB URL\"", "environment variable name"),
+        ("[app]\nready_timeout_ms = 0", "must be 1 to"),
+        ("[app]\nrequest_timeout_ms = 600001", "must be 1 to"),
+        ("[proxy]\nhttp = \"localhost:7411\"", "not an ip:port"),
+        ("[sink]\nkind = \"s3\"", "needs a bucket"),
+        ("[sink]\nkind = \"s3\"\nbucket = \"b\"\nendpoint = \"minio\"", "http://"),
+        ("[sink]\nkind = \"ftp\"", "unknown variant"),
+        ("[sink]\nbucket = \"b\"", "need kind = \"s3\""),
+        ("[sink]\npath = \"\"", "path is empty"),
+        ("[app]\ncommand = \"node\"", "invalid type"),
+    ];
+    for (text, want) in bad {
+        let err = format!("{:#}", Config::parse(text).expect_err(text));
+        assert!(err.contains(want), "{text:?}: {err}");
+    }
+}
+
+#[test]
+fn defaults_and_template_agree() {
+    let defaults = Config::parse("").unwrap();
+    assert_eq!(defaults.app.port_env, "PORT");
+    assert_eq!(defaults.app.ready_timeout_ms, 30_000);
+    assert_eq!(defaults.env.database, "DATABASE_URL");
+    assert_eq!(defaults.proxy.control, "127.0.0.1:7410");
+    assert_eq!(defaults.sink.kind, SinkKind::Local);
+    assert_eq!(defaults.sink.path, ".reproit/captures");
+    // The template that init writes parses to the defaults plus its command.
+    let argv = vec!["node".to_owned(), "a \"b\".js".to_owned()];
+    let written = Config::parse(&config_text(&argv).unwrap()).unwrap();
+    assert_eq!(written.app.command, argv);
+    assert_eq!(Config::parse(&config_text(&[]).unwrap()).unwrap(), defaults);
+}
+
+#[test]
+fn url_rewrite_table() {
+    let proxy: SocketAddr = "127.0.0.1:7412".parse().unwrap();
+    let table: &[(&str, &str, &str)] = &[
+        (
+            "postgres://user:p%40ss@db.internal:6543/app?sslmode=disable",
+            "db.internal:6543",
+            "postgres://user:p%40ss@127.0.0.1:7412/app?sslmode=disable",
+        ),
+        ("postgresql://u@db/app", "db:5432", "postgresql://u@127.0.0.1:7412/app"),
+        ("postgres://u:p@w@[::1]:5433/db", "[::1]:5433", "postgres://u:p@w@127.0.0.1:7412/db"),
+        ("postgres://[fe80::1]/db", "[fe80::1]:5432", "postgres://127.0.0.1:7412/db"),
+        ("redis://:secret@cache:6380/2", "cache:6380", "redis://:secret@127.0.0.1:7412/2"),
+        ("redis://cache", "cache:6379", "redis://127.0.0.1:7412"),
+        ("rediss://cache?x=1#f", "cache:6379", "rediss://127.0.0.1:7412?x=1#f"),
+    ];
+    for (url, upstream, rewritten) in table {
+        let parsed = DepUrl::parse(url).unwrap_or_else(|err| panic!("{url}: {err:#}"));
+        assert_eq!(parsed.upstream(), *upstream, "{url}");
+        assert_eq!(parsed.with_addr(proxy), *rewritten, "{url}");
+    }
+    for bad in [
+        "db:5432",
+        "postgres:///db?host=/tmp",
+        "postgres://db:99999/x",
+        "postgres://db:0/x",
+        "http://web/x",
+        "postgres://[::1/db",
+        "postgres://[::1]x/db",
+    ] {
+        assert!(DepUrl::parse(bad).is_err(), "{bad} should fail");
+    }
+}
+
+fn args(list: &[&str]) -> Vec<String> {
+    std::iter::once("reproit").chain(list.iter().copied()).map(str::to_owned).collect()
+}
+
+#[test]
+fn id_versus_subcommand_dispatch() {
+    let id = "f-1797166492921-18bb0d50";
+    let replay = parse(&args(&[id, "--answer", "pg:select:3fa2c4e1b0d9", "a.json", "--json"]));
+    match replay.unwrap() {
+        Invocation::Replay { id: got, answers, json } => {
+            assert_eq!(got.as_str(), id);
+            let want = vec![("pg:select:3fa2c4e1b0d9".to_owned(), PathBuf::from("a.json"))];
+            assert_eq!(answers, want);
+            assert!(json);
+        }
+        other @ Invocation::Command(_) => panic!("{other:?}"),
+    }
+    let table: &[(&[&str], Command)] = &[
+        (&["bugs"], Command::Bugs { json: false }),
+        (&["check", "--json"], Command::Check { json: true }),
+        (&["keep", id], Command::Keep { id: id.into() }),
+        (&["remove", id], Command::Remove { id: id.into() }),
+        (&["mcp"], Command::Mcp),
+        (
+            &["proxy", "--", "node", "-e", "1"],
+            Command::Proxy { argv: vec!["node".into(), "-e".into(), "1".into()] },
+        ),
+        (&["init", "--force"], Command::Init { force: true, argv: vec![] }),
+    ];
+    for (list, want) in table {
+        assert_eq!(parse(&args(list)).unwrap(), Invocation::Command(want.clone()), "{list:?}");
+    }
+    // Near misses of an ID are not replays, and a lone --answer value is an error.
+    for list in [
+        &["f-179716649292-18bb0d50"][..],
+        &["f-1797166492921-18BB0D50"],
+        &[id, "--answer", "pg:select:3fa2c4e1b0d9"],
+        &[],
+    ] {
+        assert!(parse(&args(list)).is_err(), "{list:?}");
+    }
+}
+
+#[test]
+fn key_resolution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let nested = root.join("src/deep");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir_all(root.join(".reproit")).unwrap();
+    // No config yet: no root.
+    assert_eq!(find_root(&nested), None);
+    std::fs::write(root.join(".reproit/config.toml"), "").unwrap();
+    let found = find_root(&nested).unwrap();
+    assert_eq!(found, root);
+    // Neither source: the error names both.
+    let err = format!("{:#}", key_hex(None, &found).unwrap_err());
+    assert!(err.contains("REPROIT_KEY") && err.contains("local.key"), "{err}");
+    // The file is found from the walked-up root.
+    std::fs::write(root.join(".reproit/local.key"), format!("{KEY}\n")).unwrap();
+    assert_eq!(key_hex(None, &found).unwrap(), KEY);
+    // The environment wins over the file.
+    let env_key = "ff".repeat(32);
+    assert_eq!(key_hex(Some(env_key.clone()), &found).unwrap(), env_key);
+    // A bad key fails closed and names its source.
+    let err = format!("{:#}", key_hex(Some("abc".into()), &found).unwrap_err());
+    assert!(err.contains("REPROIT_KEY"), "{err}");
+}

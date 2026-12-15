@@ -1,0 +1,119 @@
+//! Binds the control server and the wire proxies and runs them as tasks.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use reproit_engine::{Control, serve_control};
+use reproit_proxy::{
+    Ca, HttpMode, HttpProxy, Hub, Mode, PostgresProxy, RedisProxy, Stats, WireProxy, serve,
+};
+use serde_json::{Map, Value};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+use crate::appenv::Addrs;
+
+/// What to start. A database or cache proxy with no entry does not run.
+pub struct Spec<'a> {
+    pub control: &'a str,
+    pub http: &'a str,
+    pub http_mode: HttpMode,
+    pub ca: Option<Arc<Ca>>,
+    pub postgres: Option<(&'a str, Mode)>,
+    pub redis: Option<(&'a str, Mode)>,
+}
+
+pub struct Running {
+    pub addrs: Addrs,
+    stats: Vec<(&'static str, Arc<Stats>)>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Running {
+    /// Connections the proxies opened to real servers. Replay must keep this at zero.
+    #[must_use]
+    pub fn upstream_sockets(&self) -> u64 {
+        self.stats.iter().map(|(_, s)| s.snapshot().upstream_connects).sum()
+    }
+
+    /// `{"http": {...}, "postgres": {...}}` with one stats snapshot per proxy.
+    #[must_use]
+    pub fn stats_json(&self) -> Value {
+        let map: Map<String, Value> = self
+            .stats
+            .iter()
+            .map(|(name, s)| {
+                let snap = serde_json::to_value(s.snapshot()).unwrap_or(Value::Null);
+                ((*name).to_owned(), snap)
+            })
+            .collect();
+        Value::Object(map)
+    }
+
+    pub fn stop(self) {
+        for task in self.tasks {
+            task.abort();
+        }
+    }
+}
+
+async fn bind(name: &str, addr: &str) -> Result<TcpListener> {
+    TcpListener::bind(addr).await.with_context(|| format!("cannot listen for {name} on {addr}"))
+}
+
+/// # Errors
+/// A listener cannot bind.
+pub async fn start(
+    spec: Spec<'_>,
+    hub: Arc<dyn Hub>,
+    control: Arc<dyn Control>,
+) -> Result<Running> {
+    let control_listener = bind("control", spec.control).await?;
+    let http_listener = bind("http", spec.http).await?;
+    let mut running = Running {
+        addrs: Addrs {
+            control: control_listener.local_addr()?,
+            http: http_listener.local_addr()?,
+            postgres: None,
+            redis: None,
+        },
+        stats: Vec::new(),
+        tasks: vec![tokio::spawn(async move {
+            if let Err(err) = serve_control(control_listener, control).await {
+                eprintln!("reproit: control server stopped: {err}");
+            }
+        })],
+    };
+    let http = HttpProxy { mode: spec.http_mode, ca: spec.ca };
+    running.add("http", http_listener, http, &hub);
+    if let Some((addr, mode)) = spec.postgres {
+        let listener = bind("postgres", addr).await?;
+        running.addrs.postgres = Some(listener.local_addr()?);
+        running.add("postgres", listener, PostgresProxy { mode }, &hub);
+    }
+    if let Some((addr, mode)) = spec.redis {
+        let listener = bind("redis", addr).await?;
+        running.addrs.redis = Some(listener.local_addr()?);
+        running.add("redis", listener, RedisProxy { mode }, &hub);
+    }
+    Ok(running)
+}
+
+impl Running {
+    fn add<P: WireProxy>(
+        &mut self,
+        name: &'static str,
+        listener: TcpListener,
+        proxy: P,
+        hub: &Arc<dyn Hub>,
+    ) {
+        let stats = Arc::new(Stats::default());
+        let (proxy, hub, task_stats) = (Arc::new(proxy), Arc::clone(hub), Arc::clone(&stats));
+        self.tasks.push(tokio::spawn(async move {
+            if let Err(err) = serve(listener, proxy, hub, task_stats).await {
+                eprintln!("reproit: {name} proxy stopped: {err}");
+            }
+        }));
+        self.stats.push((name, stats));
+    }
+}

@@ -1,0 +1,290 @@
+//! Record mode: attributes calls to operations and writes a sealed capture for each failed
+//! operation. Everything here fails open: bad input or a sink error costs a capture, never the
+//! app's request, and memory stays bounded.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use reproit_proxy::{Attribution, Hub, Replayed};
+use reproit_record::{
+    Call, CallKey, Capture, CaptureId, Effect, EngineMsg, FORMAT, HttpRequest, Limits, Mode, OpId,
+    Outcome, RecordError, Ticks,
+};
+use serde::Serialize;
+use tokio::sync::Notify;
+
+use crate::{Control, Redactor, Store};
+
+const MAX_IN_FLIGHT: usize = 10_000;
+const MAX_SUPPORT: usize = 1_000;
+const MAX_BOOT: usize = 500;
+/// Captures waiting for the sink. Beyond this a capture is dropped and counted as a sink error,
+/// so a slow sink cannot hold unbounded memory.
+const MAX_PENDING_WRITES: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RecordStats {
+    pub captures: u64,
+    pub dropped_ambiguous: u64,
+    pub dropped_unattributed: u64,
+    pub dropped_too_large: u64,
+    pub sink_errors: u64,
+    pub ops_started: u64,
+}
+
+struct InFlight {
+    request: HttpRequest,
+    effects: Vec<Effect>,
+    ambiguous: bool,
+    too_large: bool,
+}
+
+#[derive(Default)]
+struct State {
+    in_flight: HashMap<OpId, InFlight>,
+    started: bool,
+    boot: Vec<Effect>,
+    support: BTreeMap<CallKey, Effect>,
+}
+
+/// The parts that a background sink write needs after `end` has returned.
+struct Shared {
+    stats: Mutex<RecordStats>,
+    pending: AtomicUsize,
+    idle: Notify,
+}
+
+impl Shared {
+    fn stats(&self) -> MutexGuard<'_, RecordStats> {
+        self.stats.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_done(&self) {
+        if self.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.idle.notify_waiters();
+        }
+    }
+}
+
+pub struct Recorder {
+    store: Arc<Store>,
+    redactor: Arc<Redactor>,
+    limits: Limits,
+    state: Mutex<State>,
+    shared: Arc<Shared>,
+}
+
+impl Recorder {
+    #[must_use]
+    pub fn new(store: Arc<Store>, redactor: Redactor, limits: Limits) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            redactor: Arc::new(redactor),
+            limits,
+            state: Mutex::new(State::default()),
+            shared: Arc::new(Shared {
+                stats: Mutex::new(RecordStats::default()),
+                pending: AtomicUsize::new(0),
+                idle: Notify::new(),
+            }),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        // A panic elsewhere must not stop recording or block the app.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn stats(&self) -> RecordStats {
+        *self.shared.stats()
+    }
+
+    /// Waits until every capture handed to the sink has been written or has failed.
+    pub async fn flush(&self) {
+        loop {
+            let idle = self.shared.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if self.shared.pending.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            idle.await;
+        }
+    }
+
+    fn count(&self, add: impl FnOnce(&mut RecordStats)) {
+        add(&mut self.shared.stats());
+    }
+
+    /// Builds the capture of an ended operation, or `None` when it is not kept.
+    fn assemble(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> Option<Capture> {
+        let (flight, boot, support) = {
+            let mut state = self.state();
+            let flight = state.in_flight.remove(&op)?;
+            if !outcome.is_failure() {
+                return None;
+            }
+            (flight, state.boot.clone(), state.support.values().cloned().collect())
+        };
+        if flight.ambiguous {
+            self.count(|s| s.dropped_ambiguous += 1);
+            return None;
+        }
+        if flight.too_large {
+            self.count(|s| s.dropped_too_large += 1);
+            return None;
+        }
+        let now = crate::now_ms();
+        let mut random = [0u8; 4];
+        crate::os_random(&mut random);
+        let capture = Capture {
+            format: FORMAT,
+            id: CaptureId::new(now, u32::from_le_bytes(random)),
+            recorded_at_ms: now,
+            op_id: op,
+            request: flight.request,
+            outcome,
+            effects: flight.effects,
+            boot,
+            support,
+            ticks,
+        };
+        match capture.validate(self.limits) {
+            Ok(()) => Some(capture),
+            Err(RecordError::TooLarge { .. }) => {
+                self.count(|s| s.dropped_too_large += 1);
+                None
+            }
+            Err(_) => {
+                // The shim sent a request or ticks that no capture may hold.
+                self.count(|s| s.sink_errors += 1);
+                None
+            }
+        }
+    }
+
+    /// Redacts, seals, and writes the capture in the background.
+    fn spawn_save(&self, mut capture: Capture) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            self.count(|s| s.sink_errors += 1);
+            return;
+        };
+        let shared = Arc::clone(&self.shared);
+        let pending = shared.pending.fetch_add(1, Ordering::AcqRel);
+        if pending >= MAX_PENDING_WRITES {
+            shared.write_done();
+            self.count(|s| s.sink_errors += 1);
+            return;
+        }
+        let (store, redactor) = (Arc::clone(&self.store), Arc::clone(&self.redactor));
+        runtime.spawn(async move {
+            redactor.redact(&mut capture);
+            let saved = store.save(&capture).await;
+            {
+                let mut stats = shared.stats();
+                match saved {
+                    Ok(()) => stats.captures += 1,
+                    Err(_) => stats.sink_errors += 1,
+                }
+            }
+            shared.write_done();
+        });
+    }
+}
+
+impl Hub for Recorder {
+    fn attribute(&self, tag: Option<&OpId>) -> Attribution {
+        let mut state = self.state();
+        let attribution = match tag {
+            Some(op) if state.in_flight.contains_key(op) => Attribution::Op(op.clone()),
+            Some(_) => Attribution::Dropped,
+            None => match state.in_flight.len() {
+                0 if !state.started => Attribution::Boot,
+                0 => Attribution::Dropped,
+                1 => state
+                    .in_flight
+                    .keys()
+                    .next()
+                    .map_or(Attribution::Dropped, |op| Attribution::Op(op.clone())),
+                _ => {
+                    for flight in state.in_flight.values_mut() {
+                        flight.ambiguous = true;
+                    }
+                    return Attribution::Dropped;
+                }
+            },
+        };
+        drop(state);
+        if attribution == Attribution::Dropped {
+            self.count(|s| s.dropped_unattributed += 1);
+        }
+        attribution
+    }
+
+    fn record(&self, attribution: Attribution, effect: Effect, support: bool) {
+        let mut state = self.state();
+        if support {
+            let full = state.support.len() >= MAX_SUPPORT;
+            if !full || state.support.contains_key(&effect.key) {
+                state.support.insert(effect.key.clone(), effect);
+            }
+            return;
+        }
+        match attribution {
+            Attribution::Op(op) => {
+                if let Some(flight) = state.in_flight.get_mut(&op) {
+                    if flight.effects.len() < self.limits.max_effects {
+                        flight.effects.push(effect);
+                    } else {
+                        flight.too_large = true;
+                    }
+                }
+            }
+            Attribution::Boot => {
+                if state.boot.len() < MAX_BOOT {
+                    state.boot.push(effect);
+                }
+            }
+            Attribution::Dropped => {}
+        }
+    }
+
+    fn replay(&self, _call: &Call) -> Option<Replayed> {
+        None
+    }
+}
+
+impl Control for Recorder {
+    fn mode(&self) -> Mode {
+        Mode::Record
+    }
+
+    fn start(&self, op: OpId, req: HttpRequest) -> EngineMsg {
+        {
+            let mut state = self.state();
+            state.started = true;
+            if state.in_flight.len() < MAX_IN_FLIGHT {
+                state.in_flight.insert(
+                    op,
+                    InFlight {
+                        request: req,
+                        effects: Vec::new(),
+                        ambiguous: false,
+                        too_large: false,
+                    },
+                );
+            }
+        }
+        self.count(|s| s.ops_started += 1);
+        EngineMsg::Ok
+    }
+
+    fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg {
+        if let Some(capture) = self.assemble(op, outcome, ticks) {
+            self.spawn_save(capture);
+        }
+        EngineMsg::Ok
+    }
+}

@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+import asyncio
+import datetime
+import http.server
+import random
+import threading
+import time
+import urllib.request
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+import pytest
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route
+
+import reproit
+from fake_control import FakeControl
+
+OP = "0123456789abcdef"
+
+
+@pytest.fixture
+def ctl(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeControl]:
+    server = FakeControl()
+    monkeypatch.setenv("REPROIT_CONTROL", server.address)
+    monkeypatch.setattr(reproit, "_client", None)
+    reproit.install()
+    yield server
+    server.close()
+
+
+def make_app(handler: Any, path: str = "/x") -> Any:
+    app = Starlette(routes=[Route(path, handler, methods=["GET", "POST"])])
+    app.add_middleware(reproit.ReproItMiddleware)
+    return app
+
+
+def call(app: Any, method: str = "GET", url: str = "/x", **kw: Any) -> httpx.Response:
+    async def run() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            return await client.request(method, url, **kw)
+
+    return asyncio.run(run())
+
+
+def boom(request: Request) -> Response:
+    raise ValueError("bad price")
+
+
+def test_hello_and_failed_request_frames(ctl: FakeControl) -> None:
+    resp = call(make_app(boom), "POST", "/x?a=1", content=b"hi", headers={"x-k": "v"})
+    assert resp.status_code == 500
+    hello = ctl.wait_for("hello")[0]
+    assert (hello["sdk"], hello["version"]) == ("python", "0.2.0")
+    start = ctl.wait_for("start")[0]
+    assert len(start["op"]) == 16 and start["op"] == start["op"].lower()
+    assert start["req"]["method"] == "POST" and start["req"]["target"] == "/x?a=1"
+    assert start["req"]["body"] == {"text": "hi"}
+    assert ["x-k", "v"] in start["req"]["headers"]
+    end = ctl.wait_for("end")[0]
+    assert end["op"] == start["op"]
+    assert end["outcome"]["status"] == 500
+    error = end["outcome"]["error"]
+    assert (error["kind"], error["message"]) == ("ValueError", "bad price")
+    assert error["frame"].startswith("tests/test_shim.py:")
+    assert [f["id"] for f in ctl.frames] == sorted({f["id"] for f in ctl.frames})
+
+
+def test_binary_body_is_base64_and_app_gets_same_bytes(ctl: FakeControl) -> None:
+    async def echo(request: Request) -> Response:
+        return Response(await request.body())
+
+    resp = call(make_app(echo), "POST", content=b"\xff\xfe")
+    assert resp.content == b"\xff\xfe"
+    assert ctl.wait_for("start")[0]["req"]["body"] == {"b64": "//4="}
+    assert ctl.wait_for("end")[0]["outcome"] == {"status": 200, "error": None}
+
+
+def read_all(request: Request) -> JSONResponse:
+    stamp = time.time()
+    now = datetime.datetime.now()
+    return JSONResponse(
+        {
+            "t": stamp,
+            "ns": time.time_ns(),
+            "now": now.timestamp(),
+            "rand": random.random(),
+            "int": random.randint(0, 1000),
+            "uuid": str(uuid.uuid4()),
+            "env": reproit.env("HOME_X"),
+        }
+    )
+
+
+def test_record_collects_ticks(ctl: FakeControl, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME_X", "real")
+    seen = call(make_app(read_all)).json()
+    ticks = ctl.wait_for("end")[0]["ticks"]
+    assert ticks["clock"][0] / 1000 == pytest.approx(seen["t"], abs=0.5)
+    assert len(ticks["clock"]) == 3
+    assert ticks["rand"][0] == seen["rand"] and len(ticks["rand"]) >= 2
+    assert ticks["uuid"] == [seen["uuid"]]
+    assert ticks["env"] == {"HOME_X": "real"}
+
+
+def replay_ctl(ctl: FakeControl, ticks: dict[str, Any]) -> dict[str, str]:
+    ctl.mode, ctl.ticks = "replay", ticks
+    return {"x-reproit-op": OP}
+
+
+def test_replay_serves_ticks_in_order(ctl: FakeControl) -> None:
+    ticks = {
+        "clock": [1_765_800_000_000.5, 1_765_800_001_000.0, 1_765_800_002_000.0],
+        "rand": [0.25, 0.5],
+        "uuid": ["11111111-2222-4333-8444-555555555555"],
+        "env": {"HOME_X": "recorded", "GONE": None},
+    }
+    headers = replay_ctl(ctl, ticks)
+    seen = call(make_app(read_all), headers=headers).json()
+    assert ctl.wait_for("start")[0]["op"] == OP
+    assert seen["t"] == 1_765_800_000.0005
+    assert seen["ns"] == 1_765_800_002_000_000_000
+    assert seen["now"] == 1_765_800_001.0
+    assert seen["rand"] == 0.25
+    assert seen["uuid"] == "11111111-2222-4333-8444-555555555555"
+    assert seen["env"] == "recorded"
+    assert ctl.wait_for("end")[0]["ticks"] == {}
+
+
+def test_replay_exhaustion_rules(ctl: FakeControl, monkeypatch: pytest.MonkeyPatch) -> None:
+    headers = replay_ctl(ctl, {"clock": [5000.0]})
+    monkeypatch.setenv("HOME_X", "real")
+
+    first = call(make_app(read_all), headers=headers).json()
+    second = call(make_app(read_all), headers=headers).json()
+    assert (first["t"], first["now"], first["ns"]) == (5.0, 5.0, 5_000_000_000)  # last repeats
+    assert first == second  # PRNG seeded with the op id
+    assert uuid.UUID(first["uuid"]).version == 4
+    assert first["env"] == "real"
+
+
+def test_replay_fails_closed(ctl: FakeControl) -> None:
+    replay_ctl(ctl, {})
+    assert call(make_app(lambda r: Response("ok"))).status_code == 500  # no op header
+    ctl.garbage = True
+    resp = call(make_app(lambda r: Response("ok")), headers={"x-reproit-op": OP})
+    assert resp.status_code == 500  # no ticks reply
+
+
+class _Echo(http.server.BaseHTTPRequestHandler):
+    seen: list[str | None] = []
+
+    def do_GET(self) -> None:
+        _Echo.seen.append(self.headers.get("x-reproit-op"))
+        self.send_response(200)
+        self.send_header("content-length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+
+def test_outbound_header_and_sql_tag_inside_op_only(ctl: FakeControl) -> None:
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Echo)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}/"
+    _Echo.seen = []
+
+    tagged: list[str] = []
+
+    async def handler(request: Request) -> Response:
+        tagged.append(reproit.tag_sql("SELECT 1"))
+        urllib.request.urlopen(url).read()
+        async with httpx.AsyncClient(trust_env=False) as client:
+            await client.get(url)
+        with httpx.Client(trust_env=False) as client:
+            client.get(url)
+        return Response("ok")
+
+    call(make_app(handler))
+    op = ctl.wait_for("start")[0]["op"]
+    assert _Echo.seen == [op, op, op]
+    assert tagged == [f"/*reproit:{op}*/ SELECT 1"] and reproit.tag_sql("SELECT 1") == "SELECT 1"
+    _Echo.seen = []
+    urllib.request.urlopen(url).read()
+    assert _Echo.seen == [None]
+    srv.shutdown()
+
+
+def test_fail_open_without_server_and_passthrough_when_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("REPROIT_CONTROL", "127.0.0.1:1")
+    monkeypatch.setattr(reproit, "_client", None)
+    assert call(make_app(lambda r: Response("ok"))).text == "ok"
+    assert call(make_app(boom)).status_code == 500
+    monkeypatch.delenv("REPROIT_CONTROL")
+    monkeypatch.setattr(reproit, "_client", None)
+    assert call(make_app(lambda r: Response("ok"))).text == "ok"
+    assert reproit.get_client() is None
+
+
+def test_fail_open_on_garbage_reply(ctl: FakeControl) -> None:
+    ctl.garbage = True
+    begin = time.monotonic()
+    assert call(make_app(lambda r: Response("ok"))).text == "ok"
+    assert time.monotonic() - begin < 1.5
+
+
+def test_concurrent_ops_keep_separate_context(ctl: FakeControl) -> None:
+    async def handler(request: Request) -> JSONResponse:
+        await asyncio.sleep(0.05)
+        op = reproit.current()
+        assert op is not None
+        return JSONResponse({"op": op.id, "rand": random.random()})
+
+    async def run() -> list[httpx.Response]:
+        transport = httpx.ASGITransport(app=make_app(handler))
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            return await asyncio.gather(*(client.get("/x") for _ in range(5)))
+
+    seen = {r.json()["op"]: r.json()["rand"] for r in asyncio.run(run())}
+    starts = {f["op"] for f in ctl.wait_for("start", 5)}
+    ends = {f["op"]: f["ticks"]["rand"] for f in ctl.wait_for("end", 5)}
+    assert set(seen) == starts == set(ends)
+    assert all(ends[op] == [rand] for op, rand in seen.items())

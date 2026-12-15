@@ -1,0 +1,146 @@
+"""Pure ASGI middleware: one op per HTTP request. Works with Starlette, FastAPI, and others."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import os
+import re
+import secrets
+import sysconfig
+import traceback
+from collections import deque
+from collections.abc import Awaitable, Callable, MutableMapping
+from typing import Any
+
+from . import _op
+from ._client import Client
+from ._hooks import HEADER
+
+Scope = MutableMapping[str, Any]
+Message = MutableMapping[str, Any]
+Receive = Callable[[], Awaitable[Message]]
+Send = Callable[[Message], Awaitable[None]]
+
+MAX_BODY_BYTES = 4 * 1024 * 1024
+RECORD_START_TIMEOUT_S = 2.0
+REPLAY_START_TIMEOUT_S = 60.0
+_OP_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_NOT_APP = (os.path.dirname(__file__), sysconfig.get_paths()["stdlib"])
+_DEP_MARKERS = ("site-packages", "dist-packages", ".venv")
+
+
+def error_identity(exc: BaseException) -> dict[str, Any]:
+    """The exception type, its message, and the innermost frame in app code."""
+    cwd = os.path.realpath(os.getcwd()) + os.sep
+    frame = None
+    for entry in traceback.extract_tb(exc.__traceback__):
+        path = os.path.realpath(entry.filename)
+        vendored = any(marker in path for marker in _DEP_MARKERS)
+        if path.startswith(cwd) and not path.startswith(_NOT_APP) and not vendored:
+            frame = f"{os.path.relpath(path, cwd)}:{entry.lineno}"
+    return {"kind": type(exc).__name__, "message": str(exc), "frame": frame}
+
+
+async def _read_request(
+    scope: Scope, receive: Receive, buffered: deque[Message]
+) -> dict[str, Any] | None:
+    """Buffer the body for the app and describe the request. None means run unrecorded."""
+    body = b""
+    more = True
+    while more and len(body) <= MAX_BODY_BYTES:
+        buffered.append(msg := await receive())
+        if msg["type"] != "http.request":
+            return None
+        body += msg.get("body", b"")
+        more = msg.get("more_body", False)
+    if more or len(body) > MAX_BODY_BYTES:
+        return None
+    target = (scope.get("raw_path") or scope["path"].encode()).decode("latin-1")
+    if scope.get("query_string"):
+        target += "?" + scope["query_string"].decode("latin-1")
+    try:
+        text = {"text": body.decode("utf-8")}
+    except UnicodeDecodeError:
+        text = {"b64": base64.b64encode(body).decode("ascii")}
+    headers = [[k.decode("latin-1"), v.decode("latin-1")] for k, v in scope["headers"]]
+    return {"method": scope["method"], "target": target, "headers": headers, "body": text}
+
+
+async def _start(client: Client, request: dict[str, Any]) -> tuple[_op.Op | None, int]:
+    """The op, or None plus a status to answer with (0 means run the app without Repro It)."""
+    try:
+        replay = client.connect() == "replay"
+    except OSError:
+        replay = os.environ.get("REPROIT_MODE") == "replay"
+    refuse = 500 if replay else 0
+    headers = {k.lower(): v for k, v in request["headers"]}
+    op_id = headers.get(HEADER) if replay else secrets.token_hex(8)
+    if not op_id or not _OP_ID.fullmatch(op_id):
+        return None, refuse
+    timeout = REPLAY_START_TIMEOUT_S if replay else RECORD_START_TIMEOUT_S
+    try:
+        start = client.request({"t": "start", "op": op_id, "req": request})
+        reply = await asyncio.wait_for(asyncio.wrap_future(start), timeout)
+        if replay and reply.get("t") == "ticks":
+            return _op.Op(op_id, reply["ticks"]), 0
+        if not replay and reply.get("t") == "ok":
+            return _op.Op(op_id), 0
+    except (OSError, TimeoutError, ValueError, TypeError, AttributeError):
+        pass
+    return None, refuse
+
+
+class ReproItMiddleware:
+    def __init__(self, app: Callable[[Scope, Receive, Send], Awaitable[None]]) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        from . import get_client
+
+        client = get_client()
+        if scope["type"] != "http" or client is None:
+            return await self.app(scope, receive, send)
+        buffered: deque[Message] = deque()
+        request = await _read_request(scope, receive, buffered)
+
+        async def replay_receive() -> Message:
+            return buffered.popleft() if buffered else await receive()
+
+        op, refuse = await _start(client, request) if request else (None, 0)
+        if op is not None:
+            return await self._run(client, op, scope, replay_receive, send)
+        if refuse:
+            await send({"type": "http.response.start", "status": refuse, "headers": []})
+            return await send({"type": "http.response.body", "body": b"reproit: replay failed"})
+        return await self.app(scope, replay_receive, send)
+
+    async def _run(
+        self, client: Client, op: _op.Op, scope: Scope, recv: Receive, send: Send
+    ) -> None:
+        state: dict[str, Any] = {"status": 0, "error": None, "ended": False}
+
+        def end() -> None:
+            if not state["ended"]:
+                state["ended"] = True
+                outcome = {"status": state["status"] or 500, "error": state["error"]}
+                ticks = {} if op.replay else op.ticks
+                client.notify({"t": "end", "op": op.id, "outcome": outcome, "ticks": ticks})
+
+        async def wrapped_send(msg: Message) -> None:
+            if msg["type"] == "http.response.start":
+                state["status"] = msg["status"]
+            elif msg["type"] == "http.response.body" and not msg.get("more_body"):
+                end()  # Before the last byte, so the engine knows the outcome when the client does.
+            await send(msg)
+
+        token = _op.context.set(op)
+        try:
+            await self.app(scope, recv, wrapped_send)
+        except Exception as exc:
+            state["error"] = error_identity(exc)
+            end()
+            raise
+        finally:
+            _op.context.reset(token)
+            end()

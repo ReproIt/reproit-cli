@@ -1,0 +1,229 @@
+//! The frame loop that every proxy direction shares, the fail-open switch, and the FIFO that
+//! pairs each recorded call with its reply.
+//!
+//! A direction is a sync state machine: it gets the unread bytes, takes one complete frame, and
+//! writes what to send on. All parsing stays sync and testable, and all socket work is here.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use reproit_record::{Call, Effect, OpId, Reply};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::{Attribution, Hub, MAX_FRAME_BYTES, Parsed, ProxyError, Stats};
+
+/// Pending calls on one connection. A client that pipelines more than this without reading
+/// replies is relayed without recording.
+const MAX_PENDING: usize = 4096;
+
+/// Room for a frame header on top of the frame limit, before a buffer counts as too large.
+const BUFFER_SLACK: usize = 64 * 1024;
+
+const READ_CHUNK: usize = 16 * 1024;
+
+pub(crate) enum Step {
+    /// One frame was handled. The value is how many bytes it used.
+    Consumed(usize),
+    /// The bytes do not yet hold a complete frame.
+    More,
+    /// End the connection after the output is written.
+    Close,
+}
+
+pub(crate) trait Direction: Send {
+    /// Handles the first frame of `buf` and appends to `out` what to send on. In record mode a
+    /// direction must not append anything when it returns an error, because the pump then
+    /// relays the unconsumed bytes unchanged.
+    fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError>;
+}
+
+/// The one-way switch from recording to raw relay, shared by both directions of a connection.
+#[derive(Default)]
+pub(crate) struct Gate {
+    failed: AtomicBool,
+}
+
+impl Gate {
+    pub(crate) fn trip(&self, stats: &Stats) {
+        if !self.failed.swap(true, Ordering::AcqRel) {
+            stats.add_fail_open();
+        }
+    }
+
+    fn is_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+}
+
+enum Stop {
+    Close,
+    Fail,
+}
+
+/// Moves frames from `reader` to `writer` through `dir` until end of stream. `relay` is the
+/// record-mode gate: with it, a failed step relays the rest unchanged (fail open). Without it
+/// (replay), a failed step closes the connection after the output so far (fail closed).
+pub(crate) async fn pump<R, W, D>(
+    mut reader: R,
+    mut writer: W,
+    mut buf: Vec<u8>,
+    dir: &mut D,
+    relay: Option<(&Gate, &Stats)>,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    D: Direction,
+{
+    let mut out = Vec::new();
+    loop {
+        let (pos, stop) = run_steps(&buf, &mut out, dir, relay.map(|(gate, _)| gate));
+        writer.write_all(&out).await?;
+        out.clear();
+        buf.drain(..pos);
+        let stop = match stop {
+            None if buf.len() > MAX_FRAME_BYTES + BUFFER_SLACK => Some(Stop::Fail),
+            other => other,
+        };
+        match (stop, relay) {
+            (None, _) => {}
+            (Some(Stop::Fail), Some((gate, stats))) => {
+                gate.trip(stats);
+                return raw_relay(&buf, reader, writer).await;
+            }
+            (Some(_), _) => return writer.shutdown().await,
+        }
+        buf.reserve(READ_CHUNK);
+        if reader.read_buf(&mut buf).await? == 0 {
+            if relay.is_some() {
+                // Pass on a partial frame too: record mode never drops client bytes.
+                writer.write_all(&buf).await?;
+            }
+            return writer.shutdown().await;
+        }
+    }
+}
+
+fn run_steps<D: Direction>(
+    buf: &[u8],
+    out: &mut Vec<u8>,
+    dir: &mut D,
+    gate: Option<&Gate>,
+) -> (usize, Option<Stop>) {
+    let mut pos = 0;
+    while pos < buf.len() {
+        if gate.is_some_and(Gate::is_failed) {
+            return (pos, Some(Stop::Fail));
+        }
+        match dir.step(&buf[pos..], out) {
+            Ok(Step::Consumed(n)) => pos += n,
+            Ok(Step::More) => return (pos, None),
+            Ok(Step::Close) => return (pos, Some(Stop::Close)),
+            Err(_) => return (pos, Some(Stop::Fail)),
+        }
+    }
+    (pos, None)
+}
+
+/// Writes `pending`, then copies the rest of the stream unchanged.
+pub(crate) async fn raw_relay<R, W>(
+    pending: &[u8],
+    mut reader: R,
+    mut writer: W,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    writer.write_all(pending).await?;
+    tokio::io::copy(&mut reader, &mut writer).await?;
+    writer.shutdown().await
+}
+
+/// Reads until `parse` finds a complete frame, then removes the frame bytes from `buf`.
+/// `Ok(None)` is a clean end of stream. On error `buf` still holds the unparsed bytes.
+pub(crate) async fn read_frame<R, T>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    parse: impl Fn(&[u8]) -> Parsed<T>,
+) -> Result<Option<T>, ProxyError>
+where
+    R: AsyncRead + Unpin,
+{
+    loop {
+        if let Some((frame, used)) = parse(buf)? {
+            buf.drain(..used);
+            return Ok(Some(frame));
+        }
+        if buf.len() > MAX_FRAME_BYTES + BUFFER_SLACK {
+            return Err(ProxyError::TooLarge { size: buf.len() });
+        }
+        buf.reserve(READ_CHUNK);
+        if reader.read_buf(buf).await? == 0 {
+            return Ok(None);
+        }
+    }
+}
+
+/// A call that waits for its reply. A pending entry with no call pairs a reply that is not
+/// recorded, so that the replies after it still find their calls.
+struct Pending {
+    call: Option<(Call, Attribution)>,
+    support: bool,
+}
+
+/// The record side of one connection: attribution, the FIFO of calls that wait for a reply,
+/// and the fail-open gate.
+pub(crate) struct Recorder {
+    hub: Arc<dyn Hub>,
+    pub(crate) stats: Arc<Stats>,
+    pub(crate) gate: Gate,
+    queue: Mutex<VecDeque<Pending>>,
+}
+
+impl Recorder {
+    pub(crate) fn new(hub: Arc<dyn Hub>, stats: Arc<Stats>) -> Self {
+        Self { hub, stats, gate: Gate::default(), queue: Mutex::new(VecDeque::new()) }
+    }
+
+    /// A call is complete on the client side. It is attributed now, while its operation is
+    /// still in flight, and waits for its reply.
+    pub(crate) fn push(
+        &self,
+        call: Option<Call>,
+        tag: Option<&OpId>,
+        support: bool,
+    ) -> Result<(), ProxyError> {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if queue.len() >= MAX_PENDING {
+            return Err(ProxyError::Unsupported("too many pipelined calls"));
+        }
+        // Support calls belong to no operation, so they must not make concurrent ops ambiguous.
+        let call = call.map(|call| {
+            let attribution = if support { Attribution::Dropped } else { self.hub.attribute(tag) };
+            (call, attribution)
+        });
+        queue.push_back(Pending { call, support });
+        Ok(())
+    }
+
+    /// The reply to the oldest pending call is complete.
+    pub(crate) fn finish(&self, reply: Reply) -> Result<(), ProxyError> {
+        let pending = self
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .ok_or(ProxyError::Unsupported("a reply with no pending call"))?;
+        if let Some((call, attribution)) = pending.call {
+            self.record(attribution, call, reply, pending.support);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record(&self, attribution: Attribution, call: Call, reply: Reply, support: bool) {
+        self.stats.add_call();
+        self.hub.record(attribution, Effect::new(call, reply), support);
+    }
+}

@@ -1,0 +1,126 @@
+//! `reproit init`: make `.reproit/` with a config, a dev key, and a CA for HTTPS interception.
+
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use anyhow::{Context, Result, anyhow};
+use reproit_engine::Cipher;
+use reproit_proxy::Ca;
+
+use crate::config::{DIR, FILE};
+use crate::key;
+
+pub const CA_CERT: &str = "ca.pem";
+pub const CA_KEY: &str = "ca.key";
+pub const CA_BUNDLE: &str = "ca-bundle.pem";
+
+const SYSTEM_BUNDLES: [&str; 2] = ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"];
+
+const TEMPLATE: &str = r#"# Repro It project settings. See docs/protocol.md.
+
+[app]
+# The argv that starts your app (no shell). Replay needs it.
+command = __COMMAND__
+# Replay sets this variable to a free port, and the app must listen on it.
+port_env = "PORT"
+ready_timeout_ms = 30000
+request_timeout_ms = 30000
+
+[env]
+# The variables that hold the database and cache URLs.
+database = "DATABASE_URL"
+redis = "REDIS_URL"
+
+[proxy]
+# Record-mode listen addresses. Port 0 picks a free port.
+control = "127.0.0.1:7410"
+http = "127.0.0.1:7411"
+postgres = "127.0.0.1:7412"
+redis = "127.0.0.1:7413"
+no_proxy = ""
+
+[sink]
+# "local" keeps captures in `path`. "s3" uses bucket, endpoint, region, and prefix, with
+# credentials from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and AWS_SESSION_TOKEN.
+kind = "local"
+path = ".reproit/captures"
+
+[redact]
+# Extra header names and JSON field names to remove from captures.
+headers = []
+fields = []
+"#;
+
+/// The config text with `argv` as the app command.
+///
+/// # Errors
+/// Never in practice: a string list always serializes.
+pub fn config_text(argv: &[String]) -> Result<String> {
+    let command = toml::Value::Array(argv.iter().cloned().map(toml::Value::String).collect());
+    Ok(TEMPLATE.replace("__COMMAND__", &command.to_string()))
+}
+
+/// # Errors
+/// A file cannot be written, or key or CA generation fails.
+pub fn run(dir: &Path, force: bool, argv: &[String], out: &mut impl Write) -> Result<()> {
+    let base = dir.join(DIR);
+    std::fs::create_dir_all(&base).with_context(|| format!("cannot create {}", base.display()))?;
+    let config = base.join(FILE);
+    if force || !config.exists() {
+        std::fs::write(&config, config_text(argv)?)
+            .with_context(|| format!("cannot write {}", config.display()))?;
+        writeln!(out, "wrote {}", config.display())?;
+    } else {
+        writeln!(out, "kept {} (use --force to replace)", config.display())?;
+    }
+    // A new key would make every stored capture unreadable, so an existing key always stays.
+    if write_new(&base.join(key::FILE), Cipher::generate().to_hex().as_bytes(), 0o600)? {
+        writeln!(out, "wrote {}", base.join(key::FILE).display())?;
+    }
+    write_ca(&base, out)?;
+    write_new(&base.join(".gitignore"), b"local.key\nca.key\ncaptures/\n", 0o644)?;
+    Ok(())
+}
+
+fn write_ca(base: &Path, out: &mut impl Write) -> Result<()> {
+    let cert = base.join(CA_CERT);
+    let bundle = base.join(CA_BUNDLE);
+    if !cert.exists() || !base.join(CA_KEY).exists() {
+        let ca = Ca::generate().map_err(|err| anyhow!("cannot make the CA: {err}"))?;
+        replace_file(&base.join(CA_KEY), ca.key_pem.as_bytes(), 0o600)?;
+        replace_file(&cert, ca.cert_pem.as_bytes(), 0o644)?;
+        writeln!(out, "wrote {}", cert.display())?;
+    }
+    let mut text = std::fs::read_to_string(&cert)?;
+    if let Some(system) = SYSTEM_BUNDLES.iter().find(|p| Path::new(p).is_file()) {
+        text.push('\n');
+        text.push_str(&std::fs::read_to_string(system)?);
+    }
+    replace_file(&bundle, text.as_bytes(), 0o644)
+}
+
+/// Writes `path` only if it does not exist. Returns whether it wrote.
+fn write_new(path: &Path, data: &[u8], mode: u32) -> Result<bool> {
+    match write_file(path, data, mode, false) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(err).with_context(|| format!("cannot write {}", path.display())),
+    }
+}
+
+fn write_file(path: &Path, data: &[u8], mode: u32, replace: bool) -> std::io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).mode(mode);
+    if replace {
+        options.create(true).truncate(true);
+    } else {
+        options.create_new(true);
+    }
+    options.open(path)?.write_all(data)
+}
+
+fn replace_file(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+    write_file(path, data, mode, true).with_context(|| format!("cannot write {}", path.display()))
+}

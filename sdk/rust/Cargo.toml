@@ -7,9 +7,27 @@ publish.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
-
 [dependencies]
-tokio.workspace = true
+base64 = "0.22"
+bytes = "1"
+futures = "0.3"
+getrandom = "0.3"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tower-layer = "0.3"
+tower-service = "0.3"
+
+[dev-dependencies]
+axum = "0.8"
+redis = { version = "0.32", features = ["tokio-comp"] }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tokio = { version = "1", features = ["full"] }
+tokio-postgres = "0.7"
+tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

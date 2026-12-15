@@ -1,0 +1,89 @@
+"""The operation context and the deterministic sources that read it.
+
+The real functions are captured at import time, so the shim itself never reads a patched source.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import os
+import random
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+real_time = time.time
+real_uuid4 = uuid.uuid4
+
+context: contextvars.ContextVar[Op | None] = contextvars.ContextVar("reproit_op", default=None)
+
+
+class Op:
+    """One inbound request. Record mode collects ticks, replay mode serves them in order."""
+
+    def __init__(self, op_id: str, replay: dict[str, Any] | None = None) -> None:
+        self.id = op_id
+        self.replay = replay is not None
+        src = replay or {}
+        self.ticks: dict[str, Any] = {
+            "clock": [float(v) for v in src.get("clock", [])],
+            "rand": [float(v) for v in src.get("rand", [])],
+            "uuid": [str(uuid.UUID(v)) for v in src.get("uuid", [])],
+            "env": dict(src.get("env", {})),
+        }
+        self._pos = {"clock": 0, "rand": 0, "uuid": 0}
+        self._lock = threading.Lock()
+        self._prng = random.Random(op_id)  # Seeded by the op id, so replays agree with each other.
+
+    def _next(self, kind: str, real: Callable[[], Any], fallback: Callable[[], Any]) -> Any:
+        with self._lock:
+            values: list[Any] = self.ticks[kind]
+            if not self.replay:
+                values.append(value := real())
+                return value
+            if self._pos[kind] < len(values):
+                self._pos[kind] += 1
+                return values[self._pos[kind] - 1]
+            return fallback()
+
+    def now_ms(self) -> float:
+        clock: list[float] = self.ticks["clock"]
+        real: Callable[[], float] = lambda: real_time() * 1000.0  # noqa: E731
+        # An exhausted list repeats its last value. An empty one has nothing to repeat.
+        return float(self._next("clock", real, lambda: clock[-1] if clock else real()))
+
+    def next_rand(self, real: float) -> float:
+        return float(self._next("rand", lambda: real, lambda: self._prng.random()))
+
+    def next_uuid(self) -> uuid.UUID:
+        def seeded() -> str:
+            return str(uuid.UUID(int=self._prng.getrandbits(128), version=4))
+
+        return uuid.UUID(self._next("uuid", lambda: str(real_uuid4()), seeded))
+
+    def read_env(self, name: str) -> str | None:
+        env: dict[str, str | None] = self.ticks["env"]
+        with self._lock:
+            if self.replay and name in env:
+                return env[name]
+            value = os.environ.get(name)
+            return env.setdefault(name, value) if not self.replay else value
+
+
+def current() -> Op | None:
+    return context.get()
+
+
+def env(name: str, default: str | None = None) -> str | None:
+    """Read an environment variable. Inside an op the value is recorded or replayed."""
+    op = context.get()
+    value = op.read_env(name) if op else os.environ.get(name)
+    return default if value is None else value
+
+
+def tag_sql(sql: str) -> str:
+    """Prefix SQL with the op comment so the Postgres proxy can attribute the query."""
+    op = context.get()
+    return f"/*reproit:{op.id}*/ {sql}" if op else sql

@@ -1,0 +1,146 @@
+//! `reproit mcp`: the commands as MCP tools over stdio, JSON-RPC 2.0, one message per line.
+//! Only JSON-RPC goes to stdout. The app that replay starts writes to stderr.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, anyhow};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+use crate::commands::{self, Done};
+use crate::project::{Project, parse_id};
+
+const PROTOCOL_VERSION: &str = "2025-06-18";
+/// The longest request line. A longer one is refused, not buffered.
+const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Serves until stdin closes. Returns the exit code.
+pub async fn serve() -> i32 {
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    let mut stdout = tokio::io::stdout();
+    loop {
+        let mut line = String::new();
+        let read = (&mut stdin).take(MAX_LINE_BYTES + 1).read_line(&mut line).await;
+        let (reply, last) = match read {
+            Ok(0) => return 0,
+            // The rest of a long line would parse as junk, so the session ends after the reply.
+            Ok(n) if n as u64 > MAX_LINE_BYTES => {
+                (Some(error(&Value::Null, -32600, "request line is too long")), true)
+            }
+            Ok(_) => (handle_line(&line).await, false),
+            Err(err) => (Some(error(&Value::Null, -32700, &err.to_string())), true),
+        };
+        if let Some(reply) = reply {
+            let text = format!("{reply}\n");
+            if stdout.write_all(text.as_bytes()).await.is_err() || stdout.flush().await.is_err() {
+                return 2;
+            }
+        }
+        if last {
+            return 2;
+        }
+    }
+}
+
+/// The reply to one line, or `None` for a notification or a blank line.
+pub async fn handle_line(line: &str) -> Option<Value> {
+    if line.trim().is_empty() {
+        return None;
+    }
+    let Ok(message) = serde_json::from_str::<Value>(line) else {
+        return Some(error(&Value::Null, -32700, "parse error"));
+    };
+    let id = message.get("id")?.clone();
+    let method = message["method"].as_str().unwrap_or_default();
+    let params = &message["params"];
+    let result = match method {
+        "initialize" => Ok(initialize(params)),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": tools()})),
+        "tools/call" => Ok(call_tool(params).await),
+        _ => Err(format!("method not found: {method}")),
+    };
+    Some(match result {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(message) => error(&id, -32601, &message),
+    })
+}
+
+fn error(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn initialize(params: &Value) -> Value {
+    let version = params["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION);
+    json!({
+        "protocolVersion": version,
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": "reproit", "version": env!("CARGO_PKG_VERSION")},
+    })
+}
+
+fn tools() -> Value {
+    let id = json!({"type": "string", "description": "capture id, f-<13 digits>-<8 hex>"});
+    let answers = json!({
+        "type": "array",
+        "description": "replies for calls the capture does not hold",
+        "items": {"type": "object", "required": ["key", "file"], "properties": {
+            "key": {"type": "string", "description": "call key, e.g. pg:select:3fa2c4e1b0d9"},
+            "file": {"type": "string", "description": "path to the answer JSON file"},
+        }},
+    });
+    let empty = json!({"type": "object", "properties": {}});
+    json!([
+        {"name": "bugs", "description": "List captured failures, newest first.",
+         "inputSchema": empty},
+        {"name": "replay", "description":
+            "Replay a capture offline. result is fixed, still_fails, or diverged.",
+         "inputSchema": {"type": "object", "required": ["id"],
+                         "properties": {"id": id, "answers": answers}}},
+        {"name": "keep", "description": "Replay a capture and keep it as a check if fixed.",
+         "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id}}},
+        {"name": "check", "description": "Replay every kept check.", "inputSchema": empty},
+    ])
+}
+
+async fn call_tool(params: &Value) -> Value {
+    let name = params["name"].as_str().unwrap_or_default();
+    let args = &params["arguments"];
+    let (text, is_error) = match run_tool(name, args).await {
+        Ok(done) => (done.json.to_string(), done.code == 2),
+        Err(err) => (json!({"result": "error", "message": format!("{err:#}")}).to_string(), true),
+    };
+    json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+}
+
+async fn run_tool(name: &str, args: &Value) -> Result<Done> {
+    let id = || args["id"].as_str().context("argument id is required").and_then(parse_id);
+    match name {
+        "bugs" => commands::bugs(&Project::open()?).await,
+        "check" => commands::check(&Project::open()?).await,
+        "keep" => commands::keep(&Project::open()?, &id()?).await,
+        "replay" => {
+            let id = id()?;
+            let answers = answer_args(&args["answers"])?;
+            commands::replay_id(&Project::open()?, &id, &answers).await
+        }
+        _ => Err(anyhow!("unknown tool {name:?}")),
+    }
+}
+
+fn answer_args(value: &Value) -> Result<Vec<(String, PathBuf)>> {
+    let Some(items) = value.as_array() else {
+        return match value {
+            Value::Null => Ok(Vec::new()),
+            _ => Err(anyhow!("answers must be an array")),
+        };
+    };
+    items
+        .iter()
+        .map(|item| {
+            let key = item["key"].as_str().context("each answer needs a key")?;
+            let file = item["file"].as_str().context("each answer needs a file")?;
+            Ok((key.to_owned(), PathBuf::from(file)))
+        })
+        .collect()
+}
