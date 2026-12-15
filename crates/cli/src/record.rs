@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use nix::sys::signal::Signal;
-use reproit_engine::{Notifier, RecordStats, Recorder, Store};
+use reproit_engine::{DEFAULT_COOLDOWN, Notifier, RecordStats, Recorder, Store};
 use reproit_proxy::{HttpMode, Mode, UpstreamTls};
 use reproit_record::Limits;
 use serde_json::json;
@@ -38,6 +38,9 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let bundle = project.ca_bundle();
     let bundle = (ca.is_some() && bundle.is_file()).then_some(bundle);
     let recorder = Recorder::new(project.store.clone(), project.redactor(), Limits::DEFAULT);
+    if let Some(service) = config.service_name(&project.root) {
+        recorder.set_service(service);
+    }
     let ca_pem = match &config.proxy.upstream_ca {
         Some(path) => Some(std::fs::read(project.root.join(path)).context("[proxy] upstream_ca")?),
         None => None,
@@ -47,7 +50,8 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let mysql = tls_mode(&config.env.mysql, &inherited, ca_pem.as_deref())?;
     let mongodb = tls_mode(&config.env.mongodb, &inherited, ca_pem.as_deref())?;
     let targets = config.notify.targets(inherited)?;
-    let notifier = Notifier::attach(&recorder, targets)?;
+    let cooldown = config.notify.cooldown_secs.map_or(DEFAULT_COOLDOWN, Duration::from_secs);
+    let notifier = Notifier::attach(&recorder, targets, cooldown)?;
     // Saving zero counts at start clears the warning of an earlier run on this host.
     let source = source();
     save(&project.store, &source, &recorder.stats()).await;
@@ -57,6 +61,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         http: &config.proxy.http,
         http_mode: HttpMode::Record,
         ca,
+        routes: Arc::new([]),
         postgres: pg.map(|mode| (config.proxy.postgres.as_str(), mode)),
         redis: redis.map(|mode| (config.proxy.redis.as_str(), mode)),
         mysql: mysql.map(|mode| (config.proxy.mysql.as_str(), mode)),
@@ -64,7 +69,9 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     };
     let running = servers::start(spec, recorder.clone(), recorder.clone()).await?;
     let mode = EnvMode::Record { no_proxy: &config.proxy.no_proxy };
-    let env = appenv::app_env(&mode, &running.addrs, &config.env, &inherited, bundle.as_deref())?;
+    let mut env =
+        appenv::app_env(&mode, &running.addrs, &config.env, &inherited, bundle.as_deref())?;
+    env.extend(appenv::trace_env(&config.trace, None));
     // Handlers go in before the spawn: a child inherits an ignored SIGINT (as in a background
     // shell job), and Python, for one, then never stops on the forwarded signal.
     let mut signals = Signals::new()?;
@@ -87,9 +94,10 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     if let Some(notifier) = &notifier {
         notifier.drain().await;
     }
-    let notify = notifier.map(|n| n.errors());
-    let stats =
-        json!({"record": &record, "notify_errors": notify, "proxies": running.stats_json()});
+    let notify = notifier.as_ref().map(|n| n.errors());
+    let suppressed = notifier.map(|n| n.suppressed());
+    let stats = json!({"record": &record, "notify_errors": notify, "notify_suppressed": suppressed,
+            "proxies": running.stats_json()});
     eprintln!("{stats}");
     if let Some(warning) = output::warning(&record) {
         eprintln!("{warning}");

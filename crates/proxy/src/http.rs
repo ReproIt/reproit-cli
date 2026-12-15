@@ -14,6 +14,7 @@ use crate::http_codec::{
     BodyKind, RequestHead, clean_headers, decode_chunked, encode_response, header, header_has,
     is_bodiless, parse_request_head, request_body_kind,
 };
+use crate::http_hop::{Route, hop};
 use crate::pump::read_frame;
 use crate::{Ca, Hub, Io, Parsed, ProxyError, Replayed, Stats, WireProxy, check_size, http_record};
 
@@ -28,6 +29,8 @@ pub struct HttpProxy {
     /// The interception CA. Without it, `CONNECT` is a blind tunnel in record mode and refused
     /// in replay mode.
     pub ca: Option<Arc<Ca>>,
+    /// Replay of a trace: calls to these services go live to their local replay apps.
+    pub routes: Arc<[Route]>,
 }
 
 const DIVERGED_BODY: &[u8] = br#"{"reproit":"diverged"}"#;
@@ -40,7 +43,8 @@ impl WireProxy for HttpProxy {
         hub: Arc<dyn Hub>,
         stats: Arc<Stats>,
     ) -> std::io::Result<()> {
-        let ctx = Ctx { mode: self.mode, ca: self.ca.clone(), hub, stats };
+        let routes = Arc::clone(&self.routes);
+        let ctx = Ctx { mode: self.mode, ca: self.ca.clone(), hub, stats, routes };
         match serve_conn(&ctx, Conn::new(Box::new(client)), None).await {
             Err(ProxyError::Io(err)) => Err(err),
             // A request the proxy cannot follow ends only its own connection.
@@ -54,6 +58,7 @@ pub(crate) struct Ctx {
     ca: Option<Arc<Ca>>,
     pub(crate) hub: Arc<dyn Hub>,
     pub(crate) stats: Arc<Stats>,
+    routes: Arc<[Route]>,
 }
 
 /// A stream and the bytes read from it that no frame has used yet.
@@ -247,6 +252,12 @@ async fn request(
         || header_has(&head.headers, "proxy-connection", "close")
         || (head.version == 0 && !header_has(&head.headers, "connection", "keep-alive"));
     let (tag, headers) = clean_headers(&head.headers);
+    let live = ctx.routes.iter().find(|r| r.host == target.host && r.port == target.port);
+    if let (HttpMode::Replay, Some(route)) = (ctx.mode, live) {
+        let request = (head.method.as_str(), target, headers, body);
+        hop(ctx, conn, route, request, tag.as_ref()).await?;
+        return Ok(false);
+    }
     let call = Call::Http {
         method: head.method.clone(),
         url: target.url.clone(),

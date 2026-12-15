@@ -67,7 +67,7 @@ pub(crate) async fn exchange(
 
 type Response = (u16, Vec<(String, String)>, Vec<u8>);
 
-async fn read_response(up: &mut Conn, method: &str) -> Result<Response, ProxyError> {
+pub(crate) async fn read_response(up: &mut Conn, method: &str) -> Result<Response, ProxyError> {
     let (head, raw) = loop {
         let (head, raw) = up
             .head(parse_response_head)

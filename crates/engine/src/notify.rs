@@ -1,9 +1,10 @@
 //! Failure notices to Slack, Linear, or Jira after a capture is in the sink. They fail open:
 //! they run in the background with a timeout and a bound on posts in flight, and errors count.
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use reproit_record::Capture;
 use reqwest::{Client, RequestBuilder};
@@ -16,6 +17,49 @@ use crate::{EngineError, Recorder, Redactor};
 const MAX_POSTS: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CHARS: usize = 1_000;
+/// Failure kinds that the dedup remembers. Past this, expired kinds are pruned first.
+const MAX_KINDS: usize = 10_000;
+/// The default `[notify] cooldown_secs`.
+pub const DEFAULT_COOLDOWN: Duration = Duration::from_secs(300);
+
+/// What makes two failures the same for notices: method, path without the query, status, and
+/// error kind. The message is left out, because it often holds IDs that change per request.
+type Kind = (String, String, u16, Option<String>);
+
+/// Lets one notice per failure kind through in each cooldown, so that a failure loop posts
+/// once and not once per request.
+pub struct Dedup {
+    cooldown: Duration,
+    sent: Mutex<HashMap<Kind, Instant>>,
+}
+
+impl Dedup {
+    #[must_use]
+    pub fn new(cooldown: Duration) -> Self {
+        Self { cooldown, sent: Mutex::new(HashMap::new()) }
+    }
+
+    /// True when a notice for `capture` may go out at `now`. A true answer starts the cooldown.
+    pub fn admit(&self, capture: &Capture, now: Instant) -> bool {
+        let (request, outcome) = (&capture.request, &capture.outcome);
+        let path = request.target.split('?').next().unwrap_or_default().to_owned();
+        let kind = outcome.error.as_ref().map(|e| e.kind.clone());
+        let key = (request.method.clone(), path, outcome.status, kind);
+        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = |at: &Instant| now.saturating_duration_since(*at) < self.cooldown;
+        if sent.get(&key).is_some_and(live) {
+            return false;
+        }
+        if sent.len() >= MAX_KINDS {
+            sent.retain(|_, at| live(at));
+        }
+        // With the map still full the notice goes out untracked: a lost notice costs more.
+        if sent.len() < MAX_KINDS {
+            sent.insert(key, now);
+        }
+        true
+    }
+}
 
 /// Where a notice goes: a Slack incoming webhook, a Linear GraphQL `issueCreate`, or a Jira
 /// REST v2 issue with basic auth. There is no `Debug`, so that no log can show a secret.
@@ -53,13 +97,19 @@ pub struct Notifier {
     client: Client,
     slots: Arc<Semaphore>,
     errors: AtomicU64,
+    dedup: Dedup,
+    suppressed: AtomicU64,
 }
 
 impl Notifier {
     /// Sends notices for the saved captures of `to`, with its redactor. `None` without targets.
     /// # Errors
     /// The HTTP client cannot be built (TLS setup).
-    pub fn attach(to: &Recorder, targets: Vec<Target>) -> Result<Option<Arc<Self>>, EngineError> {
+    pub fn attach(
+        to: &Recorder,
+        targets: Vec<Target>,
+        cooldown: Duration,
+    ) -> Result<Option<Arc<Self>>, EngineError> {
         let client = Client::builder().connect_timeout(TIMEOUT).timeout(TIMEOUT).build();
         let client = client.map_err(|e| EngineError::Transport(e.to_string()))?;
         let slots = Arc::new(Semaphore::new(MAX_POSTS));
@@ -67,7 +117,9 @@ impl Notifier {
             return Ok(None);
         }
         let redactor = Arc::clone(&to.redactor);
-        let this = Arc::new(Self { targets, redactor, client, slots, errors: AtomicU64::new(0) });
+        let (errors, dedup, suppressed) =
+            (AtomicU64::new(0), Dedup::new(cooldown), AtomicU64::new(0));
+        let this = Arc::new(Self { targets, redactor, client, slots, errors, dedup, suppressed });
         to.set_notifier(Arc::clone(&this));
         Ok(Some(this))
     }
@@ -78,8 +130,18 @@ impl Notifier {
         self.errors.load(Ordering::Relaxed)
     }
 
+    /// The notices that the dedup held back in a cooldown.
+    #[must_use]
+    pub fn suppressed(&self) -> u64 {
+        self.suppressed.load(Ordering::Relaxed)
+    }
+
     /// Posts a notice for a saved capture to every target in the background. It never waits.
     pub fn notify(self: &Arc<Self>, capture: &Capture) {
+        if !self.dedup.admit(capture, Instant::now()) {
+            self.suppressed.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let (title, text) = message(&self.redactor, capture);
         for target in &self.targets {
             let Ok(slot) = Arc::clone(&self.slots).try_acquire_owned() else {

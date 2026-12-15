@@ -5,7 +5,9 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::config::EnvNames;
+use reproit_record::Capture;
+
+use crate::config::{EnvNames, Trace};
 use crate::urls::DepUrl;
 
 /// Where the engine and proxies listen. A proxy that is not running has no address.
@@ -77,6 +79,21 @@ pub fn app_env(
         env.push((name.clone(), url.app_url(addr)));
     }
     Ok(env)
+}
+
+/// The trace and job variables of docs/protocol.md, "Traces, jobs, and forced captures".
+/// `job` is the capture of a job replay.
+#[must_use]
+pub fn trace_env(trace: &Trace, job: Option<&Capture>) -> Vec<(String, String)> {
+    let mut env = vec![("REPROIT_INTERNAL_HOSTS".to_owned(), trace.internal_hosts.join(","))];
+    if let Some(name) = job.and_then(Capture::job_name) {
+        env.push(("REPROIT_REPLAY_JOB".to_owned(), name.to_owned()));
+        env.push((
+            "REPROIT_REPLAY_OP".to_owned(),
+            job.map(|c| c.op_id.to_string()).unwrap_or_default(),
+        ));
+    }
+    env
 }
 
 fn db_suffix(fallback: &str) -> &'static str {

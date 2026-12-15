@@ -7,6 +7,7 @@
 
 mod http;
 mod http_codec;
+mod http_hop;
 mod http_record;
 mod hub;
 mod mongo;
@@ -38,6 +39,7 @@ pub use http_codec::{
     encode_response, header, header_has, is_bodiless, parse_request_head, parse_response_head,
     request_body_kind, response_body_kind,
 };
+pub use http_hop::Route;
 pub use hub::{Attribution, Hub, Replayed};
 pub use mongo::MongoProxy;
 pub use mysql::MysqlProxy;

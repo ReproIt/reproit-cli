@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use reproit_engine::{Control, Replayer};
 use reproit_proxy::{Hub, Replayed};
-use reproit_record::{Answer, Body, Call, Effect, EngineMsg, Protocol, RedisValue, Reply, Ticks};
+use reproit_record::{
+    Answer, Body, Call, Effect, EngineMsg, Protocol, RedisValue, Reply, Ticks, TraceLink,
+};
 use serde_json::{Value, json};
 
 use crate::common::{capture, http_call, op, outcome, redis, redis_call, request};
@@ -109,8 +111,8 @@ fn matching_and_divergence() {
         let replayer = Replayer::new(cap, answers);
         for step in case.steps {
             match *step {
-                Start => drop(replayer.start(op("op1"), request())),
-                StartOther => drop(replayer.start(op("health"), request())),
+                Start => drop(replayer.start(op("op1"), request(), TraceLink::default())),
+                StartOther => drop(replayer.start(op("health"), request(), TraceLink::default())),
                 End => drop(replayer.end(op("op1"), outcome(500), Ticks::default())),
                 Send(args, want) => {
                     let got = replayer.replay(&redis_call(args));
@@ -189,10 +191,30 @@ async fn ticks_go_to_the_capture_op_and_wait_end_sees_the_outcome() {
     assert_eq!(replayer.wait_end(Duration::from_millis(20)).await, None);
     let cases = [("health", Ticks::default()), ("op1", ticks)];
     for (id, want) in cases {
-        assert_eq!(replayer.start(op(id), request()), EngineMsg::Ticks { ticks: want }, "{id}");
+        assert_eq!(
+            replayer.start(op(id), request(), TraceLink::default()),
+            EngineMsg::Ticks { ticks: want, payload: None },
+            "{id}"
+        );
     }
     let waiter = std::sync::Arc::clone(&replayer);
     let wait = tokio::spawn(async move { waiter.wait_end(Duration::from_secs(5)).await });
     assert_eq!(replayer.end(op("op1"), outcome(502), Ticks::default()), EngineMsg::Ok);
     assert_eq!(wait.await.unwrap(), Some(outcome(502)));
+}
+
+#[test]
+fn a_job_capture_gives_its_payload_to_its_own_op_only() {
+    let mut cap = capture(vec![], vec![], vec![]);
+    cap.request.method = "JOB".to_owned();
+    cap.request.target = "/charge".to_owned();
+    cap.request.body = Body::from_bytes(br#"{"order":7}"#);
+    assert_eq!(cap.job_name(), Some("charge"));
+    let replayer = Replayer::new(cap, BTreeMap::new());
+    let payload = |id| match replayer.start(op(id), request(), TraceLink::default()) {
+        EngineMsg::Ticks { payload, .. } => payload,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(payload("other"), None);
+    assert_eq!(payload("op1"), Some(Body::from_bytes(br#"{"order":7}"#)));
 }

@@ -52,6 +52,15 @@ validated_id!(
 );
 
 validated_id!(
+    /// A trace ID: the same shape as an op ID. It travels in the `x-reproit-trace` header, and
+    /// every service that a request reaches writes it into its capture.
+    TraceId,
+    "trace id",
+    |v| (1..=64).contains(&v.len())
+        && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+);
+
+validated_id!(
     /// A capture ID: `f-<13-digit unix ms>-<8 hex>`, for example `f-1797166492921-18bb0d50`.
     CaptureId,
     "capture id",

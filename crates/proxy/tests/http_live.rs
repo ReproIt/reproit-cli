@@ -42,7 +42,8 @@ async fn record_then_replay() {
             .await;
     assert_eq!(upstream.len(), placeholder.len(), "ephemeral ports have five digits");
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) = start(HttpProxy { mode: HttpMode::Record, ca: None }, &hub).await;
+    let (addr, stats) =
+        start(HttpProxy { mode: HttpMode::Record, ca: None, routes: Arc::new([]) }, &hub).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(request(&upstream).as_bytes()).await.unwrap();
     assert_eq!(read_http(&mut client).await, RESPONSE);
@@ -75,7 +76,9 @@ async fn record_then_replay() {
     assert_eq!((snap.upstream_connects, snap.calls, snap.fail_open), (1, 1, 0));
 
     let replay_hub = FakeHub::replaying(&hub);
-    let (addr, stats) = start(HttpProxy { mode: HttpMode::Replay, ca: None }, &replay_hub).await;
+    let (addr, stats) =
+        start(HttpProxy { mode: HttpMode::Replay, ca: None, routes: Arc::new([]) }, &replay_hub)
+            .await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(request(&upstream).as_bytes()).await.unwrap();
     assert_eq!(read_http(&mut client).await, RESPONSE);
@@ -107,7 +110,7 @@ async fn connect_interception_in_replay() {
     };
     let answer = Answer::Http { status: 200, headers: vec![], body: Body::Text("hi".into()) };
     hub.answer(&call, Replayed::Answer(answer));
-    let proxy = HttpProxy { mode: HttpMode::Replay, ca: Some(Arc::new(ca)) };
+    let proxy = HttpProxy { mode: HttpMode::Replay, ca: Some(Arc::new(ca)), routes: Arc::new([]) };
     let (addr, stats) = start(proxy, &hub).await;
 
     let mut tcp = TcpStream::connect(addr).await.unwrap();

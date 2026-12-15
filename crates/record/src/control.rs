@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{HttpRequest, OpId, Outcome, Ticks};
+use crate::{Body, HttpRequest, OpId, Outcome, Ticks, TraceId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,7 +27,12 @@ pub enum ShimMsg {
     Hello { sdk: String, version: String },
     /// An inbound request started. The shim waits for the reply before the handler runs, so the
     /// engine knows the operation before any of its calls reach a proxy.
-    Start { op: OpId, req: HttpRequest },
+    Start {
+        op: OpId,
+        req: HttpRequest,
+        #[serde(default, flatten)]
+        link: TraceLink,
+    },
     /// The inbound request ended. In record mode `ticks` holds every value the operation read.
     End {
         op: OpId,
@@ -52,7 +57,21 @@ pub enum EngineMsg {
     /// The reply to `start` and `end` in record mode, and to `end` in replay mode.
     Ok,
     /// The reply to `start` in replay mode: the values the operation read in production.
-    Ticks { ticks: Ticks },
+    Ticks {
+        ticks: Ticks,
+        /// The recorded payload of a job capture, which `runOp` gives to the job in replay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Body>,
+    },
     /// The engine refused the frame. A shim in record mode goes on without Repro It.
     Error { message: String },
+}
+
+/// Where an op sits in a trace: the trace ID and the op of the calling service.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceLink {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<TraceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<OpId>,
 }

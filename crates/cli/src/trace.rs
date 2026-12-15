@@ -1,0 +1,205 @@
+//! `reproit trace <trace_id>`: replays one request across services. Each service with a capture
+//! in the trace runs behind its own replay proxies. A call from one service to another goes live
+//! to the local app of the callee, and every other call replays from the capture. See
+//! docs/protocol.md, "Trace replay".
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::{Result, anyhow, bail};
+use reproit_proxy::{Route, header};
+use reproit_record::{Answer, CallKey, Capture, TraceId};
+use serde_json::{Value, json};
+
+use crate::output;
+use crate::project::Project;
+use crate::replay::{Report, Service, Verdict, free_port};
+use crate::system::ServiceSpec;
+
+/// The most captures that `trace` reads from one sink to find the trace.
+const MAX_SCAN: usize = 10_000;
+
+/// One capture of the trace with the project of its service.
+pub struct Member {
+    pub name: String,
+    pub project: Project,
+    pub capture: Capture,
+}
+
+pub struct TraceRun {
+    pub verdict: Verdict,
+    pub json: Value,
+    pub text: String,
+}
+
+/// The folder of a kept trace inside the checks folder.
+#[must_use]
+pub fn kept_dir(project: &Project, trace: &TraceId) -> std::path::PathBuf {
+    project.checks_dir().join(format!("trace-{trace}"))
+}
+
+/// Finds the captures of `trace` in the sink of each service, newest captures first.
+///
+/// # Errors
+/// A service does not load, its sink cannot be listed, or no capture has the trace.
+pub async fn find(services: &[ServiceSpec], trace: &TraceId) -> Result<Vec<Member>> {
+    let mut members = Vec::new();
+    for spec in services {
+        let project = spec.open()?;
+        let ids = project.store.list().await.map_err(|e| anyhow!("{}: {e}", spec.name))?;
+        let mut found = Vec::new();
+        for id in ids.iter().rev().take(MAX_SCAN) {
+            // A capture this key cannot open belongs to no trace that this command can replay.
+            if let Ok(capture) = project.load_capture(id).await
+                && capture.trace_id.as_ref() == Some(trace)
+            {
+                found.push(capture);
+            }
+        }
+        members.extend(one_per_service(&spec.name, found)?.map(|capture| Member {
+            name: spec.name.clone(),
+            project,
+            capture,
+        }));
+    }
+    if members.is_empty() {
+        let names: Vec<_> = services.iter().map(|s| s.name.as_str()).collect();
+        bail!("no capture has trace {trace} in the sinks of {}", names.join(", "));
+    }
+    Ok(members)
+}
+
+/// Loads a kept trace: one `<service>.cap` per service, sealed with that service's key.
+///
+/// # Errors
+/// The folder cannot be read, or a file names an unknown service or does not open.
+pub fn load_kept(dir: &Path, services: &[ServiceSpec]) -> Result<Vec<Member>> {
+    let mut members = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()?.strip_suffix(".cap")) else {
+            continue;
+        };
+        let spec = services
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| anyhow!("{} names no service of the system", path.display()))?;
+        let project = spec.open()?;
+        let capture = project.read_sealed(&path)?;
+        members.push(Member { name: name.to_owned(), project, capture });
+    }
+    members.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(members)
+}
+
+fn one_per_service(name: &str, mut found: Vec<Capture>) -> Result<Option<Capture>> {
+    if found.len() > 1 {
+        bail!("service {name} has {} captures in this trace: trace replay takes one", found.len());
+    }
+    Ok(found.pop())
+}
+
+/// Where the caller sent a hop in production: the recorded `host` header.
+fn route_of(member: &Member, port: u16) -> Result<Route> {
+    let capture = &member.capture;
+    let host = header(&capture.request.headers, "host")
+        .ok_or_else(|| anyhow!("the capture of {} has no host header", member.name))?;
+    let (host, port_text) = host.rsplit_once(':').unwrap_or((host, "80"));
+    let bad = || anyhow!("the host header {host:?} of {} has no valid port", member.name);
+    Ok(Route {
+        host: host.trim_matches(['[', ']']).to_ascii_lowercase(),
+        port: port_text.parse().map_err(|_| bad())?,
+        addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        op: capture.op_id.clone(),
+        trace: capture.trace_id.clone(),
+    })
+}
+
+/// Replays the members together and gives one line per service.
+///
+/// # Errors
+/// A service does not start or its root request fails without an outcome.
+pub async fn replay(
+    trace: &TraceId,
+    members: &[Member],
+    answers: &BTreeMap<CallKey, Answer>,
+) -> Result<TraceRun> {
+    let ops: HashMap<_, _> = members.iter().map(|m| (&m.capture.op_id, m.name.as_str())).collect();
+    let caller = |m: &Member| m.capture.parent_op_id.as_ref().and_then(|p| ops.get(p).copied());
+    let ports = members.iter().map(|_| free_port()).collect::<Result<Vec<_>>>()?;
+    let mut routes = Vec::new();
+    for (member, port) in members.iter().zip(&ports) {
+        if caller(member).is_some_and(|c| c != member.name) {
+            routes.push(route_of(member, *port)?);
+        }
+    }
+    let routes: Arc<[Route]> = routes.into();
+    let mut started = Vec::new();
+    for (member, port) in members.iter().zip(&ports) {
+        let (project, capture) = (&member.project, member.capture.clone());
+        match Service::start(project, capture, answers.clone(), Arc::clone(&routes), *port).await {
+            Ok(service) => started.push(service),
+            Err(err) => return Err(stop_all(started, err).await),
+        }
+    }
+    for service in &mut started {
+        if let Err(err) = service.ready().await {
+            return Err(stop_all(started, err).await);
+        }
+    }
+    let mut outcomes = Vec::new();
+    for (service, member) in started.iter_mut().zip(members) {
+        let is_hop = routes.iter().any(|r| r.op == member.capture.op_id);
+        outcomes.push(if is_hop { Ok(service.hop_outcome().await) } else { service.drive().await });
+    }
+    let mut reports = Vec::new();
+    for (service, outcome) in started.into_iter().zip(outcomes) {
+        reports.push(service.finish(outcome).await?);
+    }
+    Ok(summary(trace, members, &reports, caller))
+}
+
+/// Stops the services that started, so that no app outlives the command, and keeps `err`.
+async fn stop_all(started: Vec<Service>, err: anyhow::Error) -> anyhow::Error {
+    for service in started {
+        let _ = service.finish(Ok(None)).await;
+    }
+    err
+}
+
+fn summary<'a>(
+    trace: &TraceId,
+    members: &'a [Member],
+    reports: &[Report],
+    caller: impl Fn(&'a Member) -> Option<&'a str>,
+) -> TraceRun {
+    let has = |v: Verdict| reports.iter().any(|r| r.result == v);
+    let verdict = if has(Verdict::Diverged) {
+        Verdict::Diverged
+    } else if has(Verdict::StillFails) {
+        Verdict::StillFails
+    } else {
+        Verdict::Fixed
+    };
+    let sockets: u64 = reports.iter().map(|r| r.upstream_sockets).sum();
+    let mut lines = vec![format!(
+        "trace {trace}: {} ({} services, upstream_sockets {sockets})",
+        verdict.name(),
+        members.len()
+    )];
+    let mut services = Vec::new();
+    for (member, report) in members.iter().zip(reports) {
+        let from = caller(member).unwrap_or("client");
+        let status = report.status.map_or("no response".to_owned(), |s| s.to_string());
+        lines.push(format!("{from} -> {}: {status} -> {}", member.name, report.result.name()));
+        if report.result != Verdict::Fixed && report.result != Verdict::NotCalled {
+            lines.push(format!("  {}", output::report_text(report)));
+        }
+        services.push(json!({"service": member.name, "caller": from, "report": report}));
+    }
+    let json = json!({"result": verdict, "trace_id": trace, "upstream_sockets": sockets,
+        "services": services});
+    TraceRun { verdict, json, text: lines.join("\n") }
+}

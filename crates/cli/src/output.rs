@@ -36,11 +36,7 @@ pub fn report_text(report: &Report) -> String {
     match (report.result, &report.diverged) {
         (Verdict::Diverged, Some(div)) => divergence_text(id.as_str(), div),
         (verdict, _) => {
-            let name = match verdict {
-                Verdict::Fixed => "fixed",
-                Verdict::StillFails => "still_fails",
-                Verdict::Diverged => "diverged",
-            };
+            let name = verdict.name();
             let summary = outcome_summary(report.status, report.error.as_ref());
             let crashed = match report.capture_status {
                 CaptureStatus::ProcessCrashed => " (recorded as process_crashed)",

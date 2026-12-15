@@ -1,0 +1,111 @@
+//! The services of a system, for `reproit trace`, `keep <trace_id>`, and `check`: the
+//! `--service name=path[:command]` flags, else `.reproit/system.toml` of the current project.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use crate::config::{self, DIR, is_service_name};
+use crate::project::Project;
+
+pub const SYSTEM_FILE: &str = "system.toml";
+/// More services than this in one trace is almost always a wrong path or a loop.
+const MAX_SERVICES: usize = 32;
+
+/// One service: its name in reports, its project root, and its app command (empty: the
+/// `[app] command` of its own config).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceSpec {
+    pub name: String,
+    pub path: PathBuf,
+    pub command: Vec<String>,
+}
+
+impl ServiceSpec {
+    /// Loads the service's project with its own config, key, and sink.
+    ///
+    /// # Errors
+    /// The path is not a project, or its config or key does not load.
+    pub fn open(&self) -> Result<Project> {
+        let root = self.path.canonicalize().with_context(|| {
+            format!("service {}: {} is not a folder", self.name, self.path.display())
+        })?;
+        let mut project = Project::at(root).with_context(|| format!("service {}", self.name))?;
+        if !self.command.is_empty() {
+            project.config.app.command.clone_from(&self.command);
+        }
+        Ok(project)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SystemFile {
+    service: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    name: String,
+    path: String,
+    #[serde(default)]
+    command: Vec<String>,
+}
+
+/// Parses `name=path` or `name=path:command words`. The path is relative to `base`.
+///
+/// # Errors
+/// The text does not have that shape.
+pub fn parse_flag(base: &Path, text: &str) -> Result<ServiceSpec> {
+    let (name, rest) = text
+        .split_once('=')
+        .with_context(|| format!("--service {text:?} is not name=path[:command]"))?;
+    let (path, command) = rest.split_once(':').unwrap_or((rest, ""));
+    let command = command.split_whitespace().map(str::to_owned).collect();
+    Ok(ServiceSpec { name: name.to_owned(), path: base.join(path), command })
+}
+
+/// The services from the flags, else from `system.toml` of the project at or above `cwd`.
+///
+/// # Errors
+/// No flags and no system file, or a name, path, or command is not valid.
+pub fn load(cwd: &Path, flags: &[String]) -> Result<Vec<ServiceSpec>> {
+    let services = if flags.is_empty() {
+        let root = config::find_root(cwd)
+            .with_context(|| format!("no --service flags and no {DIR}/{SYSTEM_FILE} found"))?;
+        let path = root.join(DIR).join(SYSTEM_FILE);
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("no --service flags and cannot read {}", path.display()))?;
+        let file: SystemFile =
+            toml::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+        let to_spec =
+            |e: Entry| ServiceSpec { name: e.name, path: root.join(e.path), command: e.command };
+        file.service.into_iter().map(to_spec).collect()
+    } else {
+        flags.iter().map(|f| parse_flag(cwd, f)).collect::<Result<Vec<_>>>()?
+    };
+    validate(&services)?;
+    Ok(services)
+}
+
+fn validate(services: &[ServiceSpec]) -> Result<()> {
+    if services.is_empty() || services.len() > MAX_SERVICES {
+        bail!("a system needs 1 to {MAX_SERVICES} services, not {}", services.len());
+    }
+    let mut names = BTreeSet::new();
+    for service in services {
+        if !is_service_name(&service.name) {
+            bail!("service name {:?} must be 1 to 64 of A-Z a-z 0-9 _ . -", service.name);
+        }
+        if !names.insert(&service.name) {
+            bail!("service {} is named twice", service.name);
+        }
+        if service.command.iter().any(String::is_empty) {
+            bail!("service {} has an empty command argument", service.name);
+        }
+    }
+    Ok(())
+}

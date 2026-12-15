@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use reproit_engine::{Cipher, Control, RecordStats, Recorder, Redactor, Sink, Store};
 use reproit_proxy::{Attribution, Hub};
-use reproit_record::{Limits, Protocol, Ticks};
+use reproit_record::{Limits, Protocol, Ticks, TraceLink};
 
 use crate::common::{capture, http, op, outcome, redis, request, temp_dir};
 use Step::{Call, End, Start};
@@ -82,7 +82,7 @@ async fn attribution_follows_the_protocol_rules() {
         let recorder = Recorder::new(store(), Redactor::new(&[], &[]), limits);
         for step in *steps {
             match *step {
-                Start(id) => drop(recorder.start(op(id), request())),
+                Start(id) => drop(recorder.start(op(id), request(), TraceLink::default())),
                 End(id, status) => drop(recorder.end(op(id), outcome(status), Ticks::default())),
                 Call(tag, expect) => {
                     let tag = tag.map(op);
@@ -124,7 +124,7 @@ async fn saved_capture_holds_boot_support_effects_and_is_redacted() {
     recorder.record(Attribution::Dropped, redis(&["HELLO", "3"], "h"), true);
     let mut req = request();
     req.headers.push(("authorization".to_owned(), "Basic abc".to_owned()));
-    recorder.start(op("a"), req);
+    recorder.start(op("a"), req, TraceLink::default());
     let call = http("http://api/x", &[("cookie", "s=1")], "{\"token\":\"t\"}");
     recorder.record(recorder.attribute(Protocol::Redis, Some(&op("a"))), call, false);
     let ticks = capture(vec![], vec![], vec![]).ticks;

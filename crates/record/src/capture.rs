@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::id::{CaptureId, OpId};
+pub use crate::id::{CaptureId, OpId, TraceId};
 use crate::{Body, Effect, RecordError};
 
 /// The capture format this build writes and reads.
@@ -48,13 +48,24 @@ pub struct ErrorIdentity {
 pub struct Outcome {
     pub status: u16,
     pub error: Option<ErrorIdentity>,
+    /// Set by `captureNow`: the app found a silent error, so the op is a failure at any status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_reason: Option<String>,
 }
 
+/// The longest `capture_reason`. Shims cut at 1,000 characters, which is at most 4,000 bytes.
+const MAX_REASON_BYTES: usize = 4_000;
+
 impl Outcome {
-    /// A 5xx status or an unhandled exception.
+    #[must_use]
+    pub fn new(status: u16, error: Option<ErrorIdentity>) -> Self {
+        Self { status, error, capture_reason: None }
+    }
+
+    /// A 5xx status, an unhandled exception, or a reason from `captureNow`.
     #[must_use]
     pub fn is_failure(&self) -> bool {
-        self.status >= 500 || self.error.is_some()
+        self.status >= 500 || self.error.is_some() || self.capture_reason.is_some()
     }
 
     /// The outcome of a request that was open when the app process ended.
@@ -62,7 +73,7 @@ impl Outcome {
     pub fn process_crashed() -> Self {
         let message = "the app process ended with the request open".to_owned();
         let error = ErrorIdentity { kind: "process_crashed".to_owned(), message, frame: None };
-        Self { status: 500, error: Some(error) }
+        Self::new(500, Some(error))
     }
 }
 
@@ -148,9 +159,33 @@ pub struct Capture {
     pub boot: Vec<Effect>,
     pub support: Vec<Effect>,
     pub ticks: Ticks,
+    /// The trace that the op was part of, from `x-reproit-trace` or minted at the edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<TraceId>,
+    /// The op of the service that called this one, from `x-reproit-parent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_op_id: Option<OpId>,
+    /// The service that recorded the capture, from `[trace] service`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
 }
 
+/// The method of a job capture, which `runOp` records in place of an inbound request.
+pub const JOB_METHOD: &str = "JOB";
+
 impl Capture {
+    /// True for a job capture: replay starts the app and waits for the job, with no request.
+    #[must_use]
+    pub fn is_job(&self) -> bool {
+        self.request.method == JOB_METHOD
+    }
+
+    /// The job name, for a job capture.
+    #[must_use]
+    pub fn job_name(&self) -> Option<&str> {
+        self.is_job().then(|| self.request.target.trim_start_matches('/'))
+    }
+
     /// Reads and validates a capture. The format is checked first so that an old or new
     /// capture gets a clear message instead of a field error.
     ///
@@ -192,6 +227,18 @@ impl Capture {
         }
         if !(100..=599).contains(&self.outcome.status) {
             return Err(RecordError::invalid("outcome.status", self.outcome.status.to_string()));
+        }
+        if let Some(reason) =
+            self.outcome.capture_reason.as_ref().filter(|r| r.len() > MAX_REASON_BYTES)
+        {
+            return Err(RecordError::TooLarge {
+                what: "capture_reason",
+                size: reason.len(),
+                limit: MAX_REASON_BYTES,
+            });
+        }
+        if self.service.as_ref().is_some_and(|s| s.is_empty() || s.len() > 64) {
+            return Err(RecordError::invalid("service", self.service.clone().unwrap_or_default()));
         }
         let count = self.effects.len() + self.boot.len() + self.support.len();
         if count > limits.max_effects {

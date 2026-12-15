@@ -24,6 +24,37 @@ pub struct Config {
     pub sink: Sink,
     pub redact: Redact,
     pub notify: Notify,
+    pub trace: Trace,
+}
+
+/// Multi-service traces. See "Traces, jobs, and forced captures" in docs/protocol.md.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Trace {
+    /// The service name in captures. Default: the name of the project folder.
+    pub service: Option<String>,
+    /// `host` or `host:port` of the services that this app calls and that record too. Calls to
+    /// them carry the trace headers. The shim gets them in `REPROIT_INTERNAL_HOSTS`.
+    pub internal_hosts: Vec<String>,
+}
+
+/// The longest `[notify] cooldown_secs`: one week.
+const MAX_COOLDOWN_SECS: u64 = 604_800;
+
+/// A service name: 1 to 64 characters of `[A-Za-z0-9_.-]`.
+#[must_use]
+pub fn is_service_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+impl Config {
+    /// The service name for captures: `[trace] service`, else the project folder name.
+    #[must_use]
+    pub fn service_name(&self, root: &Path) -> Option<String> {
+        let folder = root.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.trace.service.clone().or(folder).filter(|n| is_service_name(n))
+    }
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -140,6 +171,8 @@ pub struct Redact {
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Notify {
+    /// Seconds in which a second failure of the same kind sends no notice.
+    pub cooldown_secs: Option<u64>,
     pub slack_webhook_env: Option<String>,
     pub linear: Option<Linear>,
     pub jira: Option<Jira>,
@@ -257,6 +290,16 @@ impl Config {
                 .with_context(|| format!("[proxy] {name} = {addr:?} is not an ip:port"))?;
         }
         self.validate_sink()?;
+        if let Some(name) = self.trace.service.as_ref().filter(|n| !is_service_name(n)) {
+            bail!("[trace] service = {name:?} must be 1 to 64 of A-Z a-z 0-9 _ . -");
+        }
+        let bad_host = |h: &&String| h.is_empty() || h.contains([',', ' ', '/']);
+        if let Some(host) = self.trace.internal_hosts.iter().find(bad_host) {
+            bail!("[trace] internal_hosts entry {host:?} is not a host or host:port");
+        }
+        if self.notify.cooldown_secs.is_some_and(|s| s > MAX_COOLDOWN_SECS) {
+            bail!("[notify] cooldown_secs must be at most {MAX_COOLDOWN_SECS}");
+        }
         self.notify.targets(|_| Some("https://stand-in".to_owned())).map(drop)
     }
 

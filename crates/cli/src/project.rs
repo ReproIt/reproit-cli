@@ -98,14 +98,39 @@ impl Project {
     /// # Errors
     /// The file is missing, does not open with the key, or is not a valid capture.
     pub fn load_check(&self, id: &CaptureId) -> Result<Capture> {
-        let path = self.check_path(id);
+        self.read_sealed(&self.check_path(id))
+    }
+
+    /// Reads a capture file sealed with this project's key.
+    ///
+    /// # Errors
+    /// The file is missing, does not open with the key, or is not a valid capture.
+    pub fn read_sealed(&self, path: &Path) -> Result<Capture> {
         let sealed =
-            std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+            std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
         let plain = self
             .cipher
             .open(&sealed)
             .map_err(|err| anyhow!("cannot open {}: {err}", path.display()))?;
         Capture::from_json(&plain).with_context(|| format!("invalid capture in {}", path.display()))
+    }
+
+    /// Seals `capture` with this project's key into `path`, making its folder.
+    ///
+    /// # Errors
+    /// The capture is not valid or the file cannot be written.
+    pub fn write_sealed(&self, path: &Path, capture: &Capture) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let sealed = self.cipher.seal(&capture.to_json()?);
+        std::fs::write(path, sealed).with_context(|| format!("cannot write {}", path.display()))
+    }
+
+    /// The folder of kept checks. A kept trace is the subfolder `trace-<trace_id>`.
+    #[must_use]
+    pub fn checks_dir(&self) -> PathBuf {
+        self.dir().join(CHECKS)
     }
 
     /// Seals `capture` into the checks folder and returns the path.
@@ -114,10 +139,7 @@ impl Project {
     /// The capture is not valid or the file cannot be written.
     pub fn write_check(&self, capture: &Capture) -> Result<PathBuf> {
         let path = self.check_path(&capture.id);
-        std::fs::create_dir_all(self.dir().join(CHECKS))?;
-        let sealed = self.cipher.seal(&capture.to_json()?);
-        std::fs::write(&path, sealed)
-            .with_context(|| format!("cannot write {}", path.display()))?;
+        self.write_sealed(&path, capture)?;
         Ok(path)
     }
 

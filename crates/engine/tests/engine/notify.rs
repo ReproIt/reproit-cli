@@ -1,13 +1,15 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reproit_engine::{Cipher, Control, Notifier, Recorder, Redactor, Sink, Store, Target};
-use reproit_record::{Body, ErrorIdentity, Limits, Outcome, Ticks};
+use reproit_engine::{
+    Cipher, Control, DEFAULT_COOLDOWN, Dedup, Notifier, Recorder, Redactor, Sink, Store, Target,
+};
+use reproit_record::{Body, ErrorIdentity, Limits, Outcome, Ticks, TraceLink};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use crate::common::{op, request, temp_dir};
+use crate::common::{capture, op, request, temp_dir};
 
 /// A local HTTP server that sends (request line, head, JSON body) for each request. It answers
 /// 200, or never when `silent`.
@@ -61,16 +63,16 @@ async fn notices_are_exact_redacted_and_never_block_recording() {
         Target::Slack { webhook: format!("{silent}/hook") },
         Target::Slack { webhook: format!("http://{closed}/hook") },
     ];
-    let notifier = Notifier::attach(&recorder, targets).unwrap().unwrap();
+    let notifier = Notifier::attach(&recorder, targets, DEFAULT_COOLDOWN).unwrap().unwrap();
     let mut req = request();
     "/orders/1?card=4111".clone_into(&mut req.target);
     req.headers.push(("x-trace".to_owned(), "trace-secret".to_owned()));
     req.body = Body::Text("body-secret".to_owned());
     let started = Instant::now();
-    recorder.start(op("a"), req);
+    recorder.start(op("a"), req, TraceLink::default());
     let (kind, message) = ("TypeError".to_owned(), "auth Bearer sekrit failed".to_owned());
     let error = ErrorIdentity { kind, message, frame: Some("server.js:22".to_owned()) };
-    recorder.end(op("a"), Outcome { status: 500, error: Some(error) }, Ticks::default());
+    recorder.end(op("a"), Outcome::new(500, Some(error)), Ticks::default());
     recorder.flush().await;
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     assert_eq!(recorder.stats().captures, 1);
@@ -107,4 +109,30 @@ async fn notices_are_exact_redacted_and_never_block_recording() {
     // drain returns, so no notice in flight is cut off without a count.
     notifier.drain().await;
     assert_eq!(notifier.errors(), 2);
+}
+
+#[test]
+fn dedup_lets_one_notice_per_kind_through_each_cooldown() {
+    let dedup = Dedup::new(Duration::from_secs(300));
+    let t0 = Instant::now();
+    let failure = |target: &str, status: u16, kind: Option<&str>| {
+        let mut c = capture(vec![], vec![], vec![]);
+        c.request.target = target.to_owned();
+        let error =
+            kind.map(|k| ErrorIdentity { kind: k.into(), message: target.into(), frame: None });
+        c.outcome = Outcome::new(status, error);
+        c
+    };
+    assert!(dedup.admit(&failure("/pay?a=1", 500, Some("TypeError")), t0));
+    // Same method, path (the query does not count), status, and kind: held back.
+    assert!(
+        !dedup.admit(&failure("/pay?a=2", 500, Some("TypeError")), t0 + Duration::from_secs(299))
+    );
+    // A different path, status, or kind is a new failure.
+    assert!(dedup.admit(&failure("/refund", 500, Some("TypeError")), t0));
+    assert!(dedup.admit(&failure("/pay", 502, Some("TypeError")), t0));
+    assert!(dedup.admit(&failure("/pay", 500, None), t0));
+    // After the cooldown the same failure notifies again, once.
+    assert!(dedup.admit(&failure("/pay", 500, Some("TypeError")), t0 + Duration::from_secs(300)));
+    assert!(!dedup.admit(&failure("/pay", 500, Some("TypeError")), t0 + Duration::from_secs(301)));
 }

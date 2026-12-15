@@ -18,7 +18,7 @@ pub use cipher::Cipher;
 pub use control::{Closing, Control, serve_control};
 pub use error::EngineError;
 pub use matcher::{KeyedCall, Lookup, Matcher, Phase};
-pub use notify::{Notifier, Target};
+pub use notify::{DEFAULT_COOLDOWN, Dedup, Notifier, Target};
 pub use recorder::{RecordStats, Recorder};
 pub use redact::Redactor;
 pub use replayer::{Divergence, Replayer};

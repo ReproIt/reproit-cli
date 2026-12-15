@@ -55,7 +55,7 @@ pub fn request() -> HttpRequest {
 }
 
 pub fn outcome(status: u16) -> Outcome {
-    Outcome { status, error: None }
+    Outcome::new(status, None)
 }
 
 pub fn capture(effects: Vec<Effect>, boot: Vec<Effect>, support: Vec<Effect>) -> Capture {
@@ -71,6 +71,9 @@ pub fn capture(effects: Vec<Effect>, boot: Vec<Effect>, support: Vec<Effect>) ->
         boot,
         support,
         ticks: Ticks { clock: vec![1_765_800_000_000.5], rand: vec![0.25], ..Ticks::default() },
+        trace_id: None,
+        parent_op_id: None,
+        service: None,
     }
 }
 

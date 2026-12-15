@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use reproit_record::Ticks;
 use reproit_record::{
-    EngineFrame, EngineMsg, HttpRequest, Mode, OpId, Outcome, ShimFrame, ShimMsg,
+    EngineFrame, EngineMsg, HttpRequest, Mode, OpId, Outcome, ShimFrame, ShimMsg, TraceLink,
 };
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -28,7 +28,7 @@ pub type Closing<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 pub trait Control: Send + Sync + 'static {
     fn mode(&self) -> Mode;
     /// `Ok` in record mode, `Ticks` in replay mode.
-    fn start(&self, op: OpId, req: HttpRequest) -> EngineMsg;
+    fn start(&self, op: OpId, req: HttpRequest, link: TraceLink) -> EngineMsg;
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg;
     /// The shim connection closed with `open` ops started and not ended. A shim keeps its
     /// connection for the life of its process, so these requests ended with the process.
@@ -143,11 +143,11 @@ fn handle_line(line: &[u8], control: &dyn Control, open: &mut HashSet<OpId>) -> 
     };
     let msg = match frame.msg {
         ShimMsg::Hello { .. } => EngineMsg::Hello { mode: control.mode() },
-        ShimMsg::Start { op, req } => {
+        ShimMsg::Start { op, req, link } => {
             if open.len() < MAX_OPEN_OPS {
                 open.insert(op.clone());
             }
-            control.start(op, req)
+            control.start(op, req, link)
         }
         ShimMsg::End { op, outcome, ticks } => {
             open.remove(&op);

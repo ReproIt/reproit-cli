@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
-    Answer, Call, CallKey, Capture, Effect, EngineMsg, HttpRequest, Mode, OpId, Outcome, Protocol,
-    Ticks,
+    Answer, Body, Call, CallKey, Capture, Effect, EngineMsg, HttpRequest, Mode, OpId, Outcome,
+    Protocol, Ticks, TraceLink,
 };
 use serde::Serialize;
 use tokio::sync::watch;
@@ -34,6 +34,8 @@ struct State {
 pub struct Replayer {
     op_id: OpId,
     ticks: Ticks,
+    /// The recorded payload of a job capture, for `runOp` in replay.
+    payload: Option<Body>,
     state: Mutex<State>,
     outcome: watch::Sender<Option<Outcome>>,
 }
@@ -44,6 +46,7 @@ impl Replayer {
         Arc::new(Self {
             op_id: capture.op_id.clone(),
             ticks: capture.ticks.clone(),
+            payload: capture.is_job().then(|| capture.request.body.clone()),
             state: Mutex::new(State {
                 matcher: Matcher::new(capture, answers),
                 phase: Phase::Boot,
@@ -111,16 +114,16 @@ impl Control for Replayer {
         Mode::Replay
     }
 
-    fn start(&self, op: OpId, _req: HttpRequest) -> EngineMsg {
+    fn start(&self, op: OpId, _req: HttpRequest, _link: TraceLink) -> EngineMsg {
         if op != self.op_id {
             // Health checks and other requests run with the real clock and random source.
-            return EngineMsg::Ticks { ticks: Ticks::default() };
+            return EngineMsg::Ticks { ticks: Ticks::default(), payload: None };
         }
         let mut state = self.state();
         if state.phase == Phase::Boot {
             state.phase = Phase::Op;
         }
-        EngineMsg::Ticks { ticks: self.ticks.clone() }
+        EngineMsg::Ticks { ticks: self.ticks.clone(), payload: self.payload.clone() }
     }
 
     fn end(&self, op: OpId, outcome: Outcome, _ticks: Ticks) -> EngineMsg {

@@ -10,7 +10,7 @@ use std::time::Duration;
 use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
     Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineMsg, FORMAT, HttpRequest,
-    Limits, Mode, OpId, Outcome, Protocol, RecordError, Ticks,
+    Limits, Mode, OpId, Outcome, Protocol, RecordError, Ticks, TraceLink,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -49,6 +49,7 @@ pub struct RecordStats {
 
 struct InFlight {
     request: HttpRequest,
+    link: TraceLink,
     effects: Vec<Effect>,
     /// Calls attributed to the op whose reply is not recorded yet.
     open_calls: usize,
@@ -90,6 +91,7 @@ pub struct Recorder {
     state: Mutex<State>,
     shared: Arc<Shared>,
     notifier: OnceLock<Arc<Notifier>>,
+    service: OnceLock<String>,
 }
 
 impl Recorder {
@@ -106,7 +108,13 @@ impl Recorder {
                 idle: Notify::new(),
             }),
             notifier: OnceLock::new(),
+            service: OnceLock::new(),
         })
+    }
+
+    /// Names the service in every capture, so that `reproit trace` can show it.
+    pub fn set_service(&self, name: String) {
+        let _ = self.service.set(name);
     }
 
     /// Sends a notice after each successful capture write. Only the first call counts.
@@ -205,6 +213,9 @@ impl Recorder {
             boot,
             support,
             ticks,
+            trace_id: flight.link.trace,
+            parent_op_id: flight.link.parent,
+            service: self.service.get().cloned(),
         };
         match capture.validate(self.limits) {
             Ok(()) => Some(capture),
@@ -327,7 +338,7 @@ impl Control for Recorder {
         Mode::Record
     }
 
-    fn start(&self, op: OpId, req: HttpRequest) -> EngineMsg {
+    fn start(&self, op: OpId, req: HttpRequest, link: TraceLink) -> EngineMsg {
         {
             let mut state = self.state();
             state.started = true;
@@ -336,6 +347,7 @@ impl Control for Recorder {
                     op,
                     InFlight {
                         request: req,
+                        link,
                         effects: Vec::new(),
                         open_calls: 0,
                         ambiguous: false,

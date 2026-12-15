@@ -2,20 +2,20 @@
 //! recorded request, and a verdict from the shim's outcome.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use reproit_engine::Replayer;
-use reproit_proxy::{HttpMode, Mode};
+use reproit_proxy::{HttpMode, Mode, Route};
 use reproit_record::{Answer, CallKey, Capture, CaptureId, CaptureStatus, ErrorIdentity, Outcome};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::app::{App, Output};
-use crate::appenv::{EnvMode, app_env};
+use crate::appenv::{EnvMode, app_env, trace_env};
 use crate::project::Project;
 use crate::request;
 use crate::servers::{self, Running, Spec};
@@ -32,13 +32,25 @@ pub enum Verdict {
     Fixed,
     StillFails,
     Diverged,
+    /// Trace replay only: no request reached this service, so its failure cannot occur.
+    NotCalled,
 }
 
 impl Verdict {
     #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::StillFails => "still_fails",
+            Self::Diverged => "diverged",
+            Self::NotCalled => "not_called",
+        }
+    }
+
+    #[must_use]
     pub fn exit_code(self) -> i32 {
         match self {
-            Self::Fixed => 0,
+            Self::Fixed | Self::NotCalled => 0,
             Self::StillFails => 1,
             Self::Diverged => 3,
         }
@@ -88,77 +100,166 @@ pub async fn replay(
     capture: Capture,
     answers: BTreeMap<CallKey, Answer>,
 ) -> Result<Report> {
-    let ca = project.ca()?;
-    let bundle = project.ca_bundle();
-    let bundle = (ca.is_some() && bundle.is_file()).then_some(bundle);
-    let replayer = Replayer::new(capture.clone(), answers);
-    let spec = Spec {
-        control: LOOPBACK_ANY,
-        http: LOOPBACK_ANY,
-        http_mode: HttpMode::Replay,
-        ca,
-        postgres: Some((LOOPBACK_ANY, Mode::Replay)),
-        redis: Some((LOOPBACK_ANY, Mode::Replay)),
-        mysql: Some((LOOPBACK_ANY, Mode::Replay)),
-        mongodb: Some((LOOPBACK_ANY, Mode::Replay)),
-    };
-    let running = servers::start(spec, replayer.clone(), replayer.clone()).await?;
-    let outcome = run_app(project, &capture, &replayer, &running, bundle.as_deref()).await;
-    finish(&capture, outcome, &replayer, running)
-}
-
-/// Starts the app, drives the request, and always kills the app's process group.
-async fn run_app(
-    project: &Project,
-    capture: &Capture,
-    replayer: &Arc<Replayer>,
-    running: &Running,
-    bundle: Option<&Path>,
-) -> Result<Option<Outcome>> {
-    let port = free_port()?;
-    let app_cfg = &project.config.app;
-    let mode = EnvMode::Replay { port_env: &app_cfg.port_env, port };
-    let inherited = |name: &str| std::env::var(name).ok();
-    let env = app_env(&mode, &running.addrs, &project.config.env, &inherited, bundle)?;
-    let mut app = App::spawn(&app_cfg.command, &project.root, &env, Output::Stderr)?;
-    let outcome = drive(&mut app, project, capture, replayer, port).await;
-    app.kill().await;
-    outcome
-}
-
-async fn drive(
-    app: &mut App,
-    project: &Project,
-    capture: &Capture,
-    replayer: &Arc<Replayer>,
-    port: u16,
-) -> Result<Option<Outcome>> {
-    let app_cfg = &project.config.app;
-    app.wait_ready(port, Duration::from_millis(app_cfg.ready_timeout_ms)).await?;
-    let timeout = Duration::from_millis(app_cfg.request_timeout_ms);
-    let sent = tokio::select! {
-        // An answer that came in just before the exit still counts as the answer.
-        biased;
-        sent = request::send(&capture.request, &capture.op_id, port, timeout) => sent,
-        status = app.wait() => return Ok(Some(app_exited(status?))),
-    };
-    if sent.is_err()
-        && let Ok(status) = tokio::time::timeout(EXIT_WAIT, app.wait()).await
-    {
-        return Ok(Some(app_exited(status?)));
-    }
-    if let Some(outcome) = replayer.wait_end(END_WAIT).await {
-        return Ok(Some(outcome));
-    }
-    match sent {
-        Ok(status) => Ok(Some(Outcome { status, error: None })),
-        // A divergence can make the app drop the request, which is still a verdict.
-        Err(_) if replayer.divergence().is_some() => Ok(None),
-        // The recorded request got no answer either, so no answer is the same failure.
-        Err(err) if capture.status == CaptureStatus::ProcessCrashed => {
-            Ok(Some(failed("no_response", format!("{err:#}"))))
-        }
+    let mut service = Service::start(project, capture, answers, Arc::new([]), free_port()?).await?;
+    let outcome = match service.ready().await {
+        Ok(()) => service.drive().await,
         Err(err) => Err(err),
+    };
+    service.finish(outcome).await
+}
+
+/// One app under replay: its proxies with no upstream, its replayer, and the app process.
+pub struct Service {
+    pub capture: Capture,
+    replayer: Arc<Replayer>,
+    running: Running,
+    app: App,
+    port: u16,
+    ready_timeout: Duration,
+    request_timeout: Duration,
+}
+
+impl Service {
+    /// Starts the proxies and the app on `port`. `routes` send calls to other services of a
+    /// trace live to their apps.
+    ///
+    /// # Errors
+    /// A listener cannot bind, the CA does not load, or the app does not start.
+    pub async fn start(
+        project: &Project,
+        capture: Capture,
+        answers: BTreeMap<CallKey, Answer>,
+        routes: Arc<[Route]>,
+        port: u16,
+    ) -> Result<Self> {
+        let ca = project.ca()?;
+        let bundle = project.ca_bundle();
+        let bundle = (ca.is_some() && bundle.is_file()).then_some(bundle);
+        let replayer = Replayer::new(capture.clone(), answers);
+        let any = || Some((LOOPBACK_ANY, Mode::Replay));
+        let spec = Spec {
+            control: LOOPBACK_ANY,
+            http: LOOPBACK_ANY,
+            http_mode: HttpMode::Replay,
+            ca,
+            routes,
+            postgres: any(),
+            redis: any(),
+            mysql: any(),
+            mongodb: any(),
+        };
+        let running = servers::start(spec, replayer.clone(), replayer.clone()).await?;
+        let cfg = &project.config;
+        let mode = EnvMode::Replay { port_env: &cfg.app.port_env, port };
+        let inherited = |name: &str| std::env::var(name).ok();
+        let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle.as_deref())?;
+        env.extend(trace_env(&cfg.trace, capture.is_job().then_some(&capture)));
+        let app = App::spawn(&cfg.app.command, &project.root, &env, Output::Stderr)?;
+        let ready_timeout = Duration::from_millis(cfg.app.ready_timeout_ms);
+        let request_timeout = Duration::from_millis(cfg.app.request_timeout_ms);
+        Ok(Self { capture, replayer, running, app, port, ready_timeout, request_timeout })
+    }
+
+    /// Waits until the app listens. A job has no port to wait for.
+    ///
+    /// # Errors
+    /// The app exits or does not listen in `[app] ready_timeout_ms`.
+    pub async fn ready(&mut self) -> Result<()> {
+        if self.capture.is_job() {
+            return Ok(());
+        }
+        self.app.wait_ready(self.port, self.ready_timeout).await
+    }
+
+    /// Sends the recorded request, or waits for the job, and returns the outcome.
+    ///
+    /// # Errors
+    /// The request fails and no outcome or divergence explains it.
+    pub async fn drive(&mut self) -> Result<Option<Outcome>> {
+        if self.capture.is_job() {
+            return self.drive_job().await;
+        }
+        let (capture, timeout) = (&self.capture, self.request_timeout);
+        let sent = tokio::select! {
+            // An answer that came in just before the exit still counts as the answer.
+            biased;
+            sent = request::send(&capture.request, &capture.op_id, self.port, timeout) => sent,
+            status = self.app.wait() => return Ok(Some(app_exited(status?))),
+        };
+        if sent.is_err()
+            && let Ok(status) = tokio::time::timeout(EXIT_WAIT, self.app.wait()).await
+        {
+            return Ok(Some(app_exited(status?)));
+        }
+        if let Some(outcome) = self.replayer.wait_end(END_WAIT).await {
+            return Ok(Some(outcome));
+        }
+        match sent {
+            Ok(status) => Ok(Some(Outcome::new(status, None))),
+            // A divergence can make the app drop the request, which is still a verdict.
+            Err(_) if self.replayer.divergence().is_some() => Ok(None),
+            // The recorded request got no answer either, so no answer is the same failure.
+            Err(err) if capture.status == CaptureStatus::ProcessCrashed => {
+                Ok(Some(failed("no_response", format!("{err:#}"))))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// A job sends `end` without waiting, so an app that exits right after it still counts.
+    async fn drive_job(&mut self) -> Result<Option<Outcome>> {
+        let name = self.capture.job_name().unwrap_or_default().to_owned();
+        tokio::select! {
+            biased;
+            outcome = self.replayer.wait_end(self.request_timeout) => Ok(Some(outcome.unwrap_or_else(
+                || failed("no_response", format!("the app did not run job {name:?} in time")),
+            ))),
+            status = self.app.wait() => {
+                let status = status?;
+                Ok(Some(self.replayer.wait_end(END_WAIT).await.unwrap_or_else(|| app_exited(status))))
+            }
+        }
+    }
+
+    /// The outcome of a hop that another service called, if one came.
+    pub async fn hop_outcome(&self) -> Option<Outcome> {
+        self.replayer.wait_end(END_WAIT).await
+    }
+
+    /// Stops the app and the proxies and gives the verdict. `None` with no divergence means that
+    /// no request reached the app, which only a trace hop allows.
+    ///
+    /// # Errors
+    /// `outcome` is an error, or a divergence cannot be encoded.
+    pub async fn finish(self, outcome: Result<Option<Outcome>>) -> Result<Report> {
+        self.app.kill().await;
+        let upstream_sockets = self.running.upstream_sockets();
+        self.running.stop();
+        let outcome = outcome?;
+        let diverged = self
+            .replayer
+            .divergence()
+            .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
+            .transpose()?;
+        // A crash capture is fixed only by a real answer, so it needs a 2xx status.
+        let crashed = self.capture.status == CaptureStatus::ProcessCrashed;
+        let fails = |o: &Outcome| o.is_failure() || (crashed && !(200..300).contains(&o.status));
+        let result = match (&diverged, &outcome) {
+            (Some(_), _) => Verdict::Diverged,
+            (None, Some(o)) if fails(o) => Verdict::StillFails,
+            (None, Some(_)) => Verdict::Fixed,
+            (None, None) => Verdict::NotCalled,
+        };
+        let capture = self.capture;
+        Ok(Report {
+            result,
+            id: capture.id,
+            capture_status: capture.status,
+            status: outcome.as_ref().map(|o| o.status),
+            error: outcome.and_then(|o| o.error),
+            upstream_sockets,
+            diverged,
+        })
     }
 }
 
@@ -169,47 +270,12 @@ fn app_exited(status: ExitStatus) -> Outcome {
 
 fn failed(kind: &str, message: String) -> Outcome {
     let error = ErrorIdentity { kind: kind.to_owned(), message, frame: None };
-    Outcome { status: 500, error: Some(error) }
+    Outcome::new(500, Some(error))
 }
 
-fn finish(
-    capture: &Capture,
-    outcome: Result<Option<Outcome>>,
-    replayer: &Replayer,
-    running: Running,
-) -> Result<Report> {
-    let upstream_sockets = running.upstream_sockets();
-    running.stop();
-    let outcome = outcome?;
-    let diverged = replayer
-        .divergence()
-        .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
-        .transpose()?;
-    // A crash capture is fixed only by a real answer, so it needs a 2xx status.
-    let crashed = capture.status == CaptureStatus::ProcessCrashed;
-    let fails = |o: &Outcome| o.is_failure() || (crashed && !(200..300).contains(&o.status));
-    let result = match (&diverged, &outcome) {
-        (Some(_), _) => Verdict::Diverged,
-        (None, Some(o)) if fails(o) => Verdict::StillFails,
-        (None, Some(_)) => Verdict::Fixed,
-        (None, None) => unreachable_outcome()?,
-    };
-    Ok(Report {
-        result,
-        id: capture.id.clone(),
-        capture_status: capture.status,
-        status: outcome.as_ref().map(|o| o.status),
-        error: outcome.and_then(|o| o.error),
-        upstream_sockets,
-        diverged,
-    })
-}
-
-fn unreachable_outcome() -> Result<Verdict> {
-    Err(anyhow!("the app sent no response and replay saw no divergence"))
-}
-
-fn free_port() -> Result<u16> {
+/// # Errors
+/// No loopback port is free.
+pub fn free_port() -> Result<u16> {
     let listener = std::net::TcpListener::bind(LOOPBACK_ANY).context("no free port")?;
     Ok(listener.local_addr()?.port())
 }

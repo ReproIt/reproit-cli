@@ -15,4 +15,6 @@ pub mod record;
 pub mod replay;
 pub mod request;
 pub mod servers;
+pub mod system;
+pub mod trace;
 pub mod urls;

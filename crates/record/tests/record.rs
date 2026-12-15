@@ -1,6 +1,7 @@
 use reproit_record::{
-    Answer, Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, FORMAT, HttpRequest,
-    OpId, Outcome, PgStep, Protocol, RecordError, RedisValue, Reply, ShimFrame, ShimMsg, Ticks,
+    Answer, Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineFrame, EngineMsg,
+    FORMAT, HttpRequest, JOB_METHOD, OpId, Outcome, PgStep, Protocol, RecordError, RedisValue,
+    Reply, ShimFrame, ShimMsg, Ticks, TraceId,
 };
 use serde_json::json;
 
@@ -99,7 +100,7 @@ fn capture() -> Capture {
             headers: vec![("host".to_owned(), "app".to_owned())],
             body: Body::default(),
         },
-        outcome: Outcome { status: 500, error: None },
+        outcome: Outcome::new(500, None),
         effects: vec![Effect::new(
             pg("SELECT 1", &[]),
             Reply::Postgres { wire: Body::from_bytes(&[0x5a, 0, 0, 0, 5, b'I']) },
@@ -112,6 +113,9 @@ fn capture() -> Capture {
             uuid: vec!["0b9c3f6e-8d2a-4c1e-9f7a-2e5d8c4b1a03".to_owned()],
             env: [("A".to_owned(), None)].into_iter().collect(),
         },
+        trace_id: Some(TraceId::try_from("4bf92f3577b34da6a3ce929d0e0e4736".to_owned()).unwrap()),
+        parent_op_id: Some(OpId::try_from("fedcba9876543210".to_owned()).unwrap()),
+        service: Some("billing".to_owned()),
     }
 }
 
@@ -122,10 +126,16 @@ fn captures_round_trip_floats_exactly() {
     assert_eq!(back, original);
     assert_eq!(back.ticks.clock[1].to_bits(), (0.1_f64 + 0.2).to_bits());
     // A capture from before the status field reads as an ordinary failure.
+    // A capture from before the status and trace fields reads as an ordinary failure.
     let mut old: serde_json::Value = serde_json::from_slice(&original.to_json().unwrap()).unwrap();
-    assert_eq!(old.as_object_mut().unwrap().remove("status"), Some(json!("process_crashed")));
+    let fields = old.as_object_mut().unwrap();
+    assert_eq!(fields.remove("status"), Some(json!("process_crashed")));
+    for name in ["trace_id", "parent_op_id", "service"] {
+        assert!(fields.remove(name).is_some(), "{name}");
+    }
     let old = Capture::from_json(&serde_json::to_vec(&old).unwrap()).unwrap();
     assert_eq!(old.status, CaptureStatus::Failed);
+    assert_eq!((old.trace_id, old.parent_op_id, old.service), (None, None, None));
 }
 
 #[test]
@@ -216,4 +226,20 @@ fn control_frames_use_the_documented_json() {
     let frame: ShimFrame = serde_json::from_str(line).unwrap();
     assert_eq!(frame.id, 3);
     assert!(matches!(frame.msg, ShimMsg::End { ref ticks, .. } if ticks.is_empty()));
+    let line = r#"{"id":4,"t":"end","op":"ab","outcome":{"status":200,"error":null,
+        "capture_reason":"total mismatch"}}"#;
+    let frame: ShimFrame = serde_json::from_str(line).unwrap();
+    assert!(matches!(frame.msg, ShimMsg::End { ref outcome, .. } if outcome.is_failure()));
+    let line = r#"{"id":5,"t":"start","op":"ab","trace":"t1","parent":"p1",
+        "req":{"method":"JOB","target":"/charge","headers":[],"body":{"text":"{}"}}}"#;
+    let ShimMsg::Start { link, req, .. } = serde_json::from_str::<ShimFrame>(line).unwrap().msg
+    else {
+        panic!("not a start frame");
+    };
+    assert_eq!((link.trace.unwrap().as_str(), link.parent.unwrap().as_str()), ("t1", "p1"));
+    assert_eq!(req.method, JOB_METHOD);
+    let reply =
+        EngineMsg::Ticks { ticks: Ticks::default(), payload: Some(Body::from_bytes(b"{}")) };
+    let reply = serde_json::to_value(EngineFrame { id: 5, msg: reply }).unwrap();
+    assert_eq!(reply["payload"], json!({"text": "{}"}));
 }

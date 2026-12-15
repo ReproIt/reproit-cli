@@ -193,8 +193,8 @@ fn id_versus_subcommand_dispatch() {
         (&["list"], Command::List { kept: false, all: false, json: false }),
         (&["bugs", "--kept"], Command::List { kept: true, all: false, json: false }),
         (&["list", "--all", "--json"], Command::List { kept: false, all: true, json: true }),
-        (&["check", "--json"], Command::Check { json: true }),
-        (&["keep", id], Command::Keep { id: id.into() }),
+        (&["check", "--json"], Command::Check { json: true, services: vec![] }),
+        (&["keep", id], Command::Keep { id: id.into(), services: vec![] }),
         (&["remove", id], Command::Remove { id: id.into() }),
         (&["mcp"], Command::Mcp),
         (

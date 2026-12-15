@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
-use reproit_record::CaptureId;
+use reproit_record::{CaptureId, TraceId};
 use serde_json::{Value, json};
 
 use crate::output::{self, BugRow};
 use crate::project::Project;
 use crate::replay::{self, Report, Verdict};
+use crate::{system, trace};
 
 pub struct Done {
     pub json: Value,
@@ -120,52 +121,154 @@ pub async fn keep(project: &Project, id: &CaptureId) -> Result<Done> {
     Ok(done)
 }
 
-/// Replays every kept check.
+/// Replays every kept check, and every kept trace with the services of the system.
 ///
 /// # Errors
-/// The checks folder cannot be read.
-pub async fn check(project: &Project) -> Result<Done> {
+/// The checks folder cannot be read, or kept traces exist and the system does not load.
+pub async fn check(project: &Project, services: &[String]) -> Result<Done> {
     let ids = project.check_ids()?;
+    let traces = kept_traces(project)?;
     let (mut results, mut lines) = (Vec::new(), Vec::new());
-    let (mut fails, mut diverged, mut errors) = (0_u32, 0_u32, 0_u32);
+    let mut tally = Tally::default();
     for id in &ids {
         let replayed = match project.load_check(id) {
             Ok(capture) => replay::replay(project, capture, BTreeMap::new()).await,
             Err(err) => Err(err),
         };
+        let replayed = replayed.map(|report| {
+            let summary = output::outcome_summary(report.status, report.error.as_ref());
+            let json = serde_json::to_value(&report).unwrap_or(Value::Null);
+            (report.result, json, summary, output::report_text(&report))
+        });
+        tally.add(id.as_str(), replayed, &mut lines, &mut results);
+    }
+    if !traces.is_empty() {
+        let system = system::load(&std::env::current_dir()?, services)?;
+        for (trace, dir) in &traces {
+            let replayed = match trace::load_kept(dir, &system) {
+                Ok(members) => trace::replay(trace, &members, &BTreeMap::new()).await,
+                Err(err) => Err(err),
+            };
+            let replayed = replayed.map(|run| (run.verdict, run.json, run.text.clone(), run.text));
+            tally.add(&format!("trace {trace}"), replayed, &mut lines, &mut results);
+        }
+    }
+    let (result, code) = tally.result();
+    if code == 0 {
+        lines.push(format!("PASS ({} checks)", ids.len() + traces.len()));
+    }
+    Ok(Done { json: json!({"result": result, "checks": results}), text: lines.join("\n"), code })
+}
+
+#[derive(Default)]
+struct Tally {
+    fails: u32,
+    diverged: u32,
+    errors: u32,
+}
+
+impl Tally {
+    /// Notes one replayed check: its verdict, JSON, outcome summary, and full text.
+    fn add(
+        &mut self,
+        name: &str,
+        replayed: Result<(Verdict, Value, String, String)>,
+        lines: &mut Vec<String>,
+        results: &mut Vec<Value>,
+    ) {
         match replayed {
-            Ok(report) => {
-                let summary = output::outcome_summary(report.status, report.error.as_ref());
-                match report.result {
-                    Verdict::Fixed => {}
+            Ok((verdict, json, summary, text)) => {
+                match verdict {
+                    Verdict::Fixed | Verdict::NotCalled => {}
                     Verdict::StillFails => {
-                        fails += 1;
-                        lines.push(format!("REGRESSION {id}: {summary}"));
+                        self.fails += 1;
+                        lines.push(format!("REGRESSION {name}: {summary}"));
                     }
                     Verdict::Diverged => {
-                        diverged += 1;
-                        lines.push(output::report_text(&report));
+                        self.diverged += 1;
+                        lines.push(text);
                     }
                 }
-                results.push(serde_json::to_value(&report).unwrap_or(Value::Null));
+                results.push(json);
             }
             Err(err) => {
-                errors += 1;
-                lines.push(format!("ERROR {id}: {err:#}"));
-                results.push(json!({"id": id, "result": "error", "message": format!("{err:#}")}));
+                self.errors += 1;
+                lines.push(format!("ERROR {name}: {err:#}"));
+                results.push(json!({"id": name, "result": "error", "message": format!("{err:#}")}));
             }
         }
     }
-    let (result, code) = match (fails, diverged, errors) {
-        (0, 0, 0) => ("pass", 0),
-        (1.., _, _) => ("regression", 1),
-        (0, 1.., _) => ("diverged", 3),
-        (0, 0, 1..) => ("error", 2),
-    };
-    if code == 0 {
-        lines.push(format!("PASS ({} checks)", ids.len()));
+
+    fn result(&self) -> (&'static str, i32) {
+        match (self.fails, self.diverged, self.errors) {
+            (0, 0, 0) => ("pass", 0),
+            (1.., _, _) => ("regression", 1),
+            (0, 1.., _) => ("diverged", 3),
+            (0, 0, 1..) => ("error", 2),
+        }
     }
-    Ok(Done { json: json!({"result": result, "checks": results}), text: lines.join("\n"), code })
+}
+
+/// The kept traces: `trace-<trace_id>` folders in the checks folder, sorted.
+fn kept_traces(project: &Project) -> Result<Vec<(TraceId, PathBuf)>> {
+    let entries = match std::fs::read_dir(project.checks_dir()) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut traces = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Some(id) = name.strip_prefix("trace-").filter(|_| path.is_dir()) {
+            let id =
+                TraceId::try_from(id.to_owned()).map_err(|e| anyhow!("{}: {e}", path.display()))?;
+            traces.push((id, path));
+        }
+    }
+    traces.sort();
+    Ok(traces)
+}
+
+/// `reproit trace <trace_id>`: replays every capture of the trace together.
+///
+/// # Errors
+/// The system or a capture does not load, or a service does not start.
+pub async fn trace(
+    trace: &TraceId,
+    services: &[String],
+    answers: &[(String, PathBuf)],
+) -> Result<Done> {
+    let answers = replay::load_answers(answers)?;
+    let system = system::load(&std::env::current_dir()?, services)?;
+    let members = trace::find(&system, trace).await?;
+    let run = trace::replay(trace, &members, &answers).await?;
+    Ok(Done { json: run.json, text: run.text, code: run.verdict.exit_code() })
+}
+
+/// Replays the trace and keeps it as a check only when it is `fixed`. Each capture stays sealed
+/// with the key of its own service, in `.reproit/checks/trace-<trace_id>/<service>.cap`.
+///
+/// # Errors
+/// As for [`trace`], there is no current project, or a file cannot be written.
+pub async fn keep_trace(trace: &TraceId, services: &[String]) -> Result<Done> {
+    let project = Project::open()?;
+    let system = system::load(&std::env::current_dir()?, services)?;
+    let members = trace::find(&system, trace).await?;
+    let run = trace::replay(trace, &members, &BTreeMap::new()).await?;
+    let mut done = Done { json: run.json, text: run.text, code: run.verdict.exit_code() };
+    if run.verdict != Verdict::Fixed {
+        done.text.push_str("\nnot kept: only a fixed trace becomes a check");
+        return Ok(done);
+    }
+    let dir = trace::kept_dir(&project, trace);
+    for member in &members {
+        member.project.write_sealed(&dir.join(format!("{}.cap", member.name)), &member.capture)?;
+    }
+    let shown = dir.strip_prefix(&project.root).unwrap_or(&dir).display().to_string();
+    done.text = format!("{}\nkept {shown} (commit it with .reproit/system.toml)", done.text);
+    done.json["kept"] = json!(shown);
+    Ok(done)
 }
 
 /// Deletes the capture from the sink and from the kept checks.

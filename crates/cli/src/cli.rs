@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{ArgAction, Parser, Subcommand};
-use reproit_record::CaptureId;
+use reproit_record::{CaptureId, TraceId};
 use serde_json::json;
 
 use crate::commands::{self, Done, Scope};
@@ -55,10 +55,28 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Replay a capture and keep it as a check if it is fixed.
-    Keep { id: String },
-    /// Replay every kept check.
+    /// Replay a capture or a trace and keep it as a check if it is fixed.
+    Keep {
+        id: String,
+        /// A service of the system as name=path[:command] (default: .reproit/system.toml).
+        #[arg(long = "service")]
+        services: Vec<String>,
+    },
+    /// Replay every kept check and kept trace.
     Check {
+        #[arg(long)]
+        json: bool,
+        #[arg(long = "service")]
+        services: Vec<String>,
+    },
+    /// Replay one request across services: every capture with this trace ID.
+    Trace {
+        id: String,
+        #[arg(long = "service")]
+        services: Vec<String>,
+        /// Give the call with this key the reply in this JSON file.
+        #[arg(long, num_args = 2, value_names = ["CALL_KEY", "FILE"], action = ArgAction::Append)]
+        answer: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -95,14 +113,11 @@ pub fn parse(args: &[String]) -> Result<Invocation, clap::Error> {
         return Cli::try_parse_from(args).map(|cli| Invocation::Command(cli.command));
     };
     let parsed = ReplayArgs::try_parse_from(args)?;
-    let answers = parsed
-        .answer
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|[key, file]| (key.clone(), PathBuf::from(file)))
-        .collect();
-    Ok(Invocation::Replay { id, answers, json: parsed.json })
+    Ok(Invocation::Replay { id, answers: answer_pairs(&parsed.answer), json: parsed.json })
+}
+
+fn answer_pairs(flat: &[String]) -> Vec<(String, PathBuf)> {
+    flat.as_chunks::<2>().0.iter().map(|[key, file]| (key.clone(), PathBuf::from(file))).collect()
 }
 
 /// Runs a parsed invocation and returns the process exit code.
@@ -111,7 +126,11 @@ pub fn run(invocation: Invocation) -> i32 {
     let json = matches!(
         &invocation,
         Invocation::Replay { json: true, .. }
-            | Invocation::Command(Command::List { json: true, .. } | Command::Check { json: true })
+            | Invocation::Command(
+                Command::List { json: true, .. }
+                    | Command::Check { json: true, .. }
+                    | Command::Trace { json: true, .. }
+            )
     );
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
@@ -165,8 +184,15 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::List { kept, all, .. } => {
             commands::list(&Project::open()?, Scope::from_flags(kept, all)).await?
         }
-        Command::Check { .. } => commands::check(&Project::open()?).await?,
-        Command::Keep { id } => commands::keep(&Project::open()?, &parse_id(&id)?).await?,
+        Command::Check { services, .. } => commands::check(&Project::open()?, &services).await?,
+        Command::Keep { id, services } => match TraceId::try_from(id.clone()) {
+            Ok(trace) if parse_id(&id).is_err() => commands::keep_trace(&trace, &services).await?,
+            _ => commands::keep(&Project::open()?, &parse_id(&id)?).await?,
+        },
+        Command::Trace { id, services, answer, .. } => {
+            let trace = TraceId::try_from(id).map_err(|e| anyhow::anyhow!("{e}"))?;
+            commands::trace(&trace, &services, &answer_pairs(&answer)).await?
+        }
         Command::Remove { id } => commands::remove(&Project::open()?, &parse_id(&id)?).await?,
     };
     Ok(Outcome::Done(done))
