@@ -37,7 +37,9 @@ pub(crate) async fn mock(
                 if silent {
                     std::future::pending::<()>().await;
                 }
-                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .await;
             });
         }
     });
