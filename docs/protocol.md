@@ -129,6 +129,8 @@ mode: any shim or socket error makes it run the handler as if Repro It were abse
   `[proxy] upstream_ca`, a PEM file relative to the project root, when it is set. The host name
   in the URL must match the certificate. The proxy checks the certificate also for
   `sslmode=require`, which libpq does not check. Replay never opens TLS or TCP upstream.
+- Idle timeout: `[proxy] idle_timeout_secs` (default 300) closes both sockets of a connection
+  that moves no byte in either direction for that long.
 - MongoDB `OP_MSG`: one call is one command and its reply, paired by `requestID` and
   `responseTo`. The op tag is the command's `comment` field: `reproit:<op>`, or a value that
   starts with `/*reproit:<op>*/`, so `tagSql("")` works as the comment. The proxy removes that

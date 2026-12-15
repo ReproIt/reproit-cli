@@ -5,8 +5,9 @@
 //! writes what to send on. All parsing stays sync and testable, and all socket work is here.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use reproit_record::{Call, Effect, OpId, Protocol, Reply};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -22,6 +23,37 @@ const MAX_PENDING: usize = 4096;
 const BUFFER_SLACK: usize = 64 * 1024;
 
 const READ_CHUNK: usize = 16 * 1024;
+
+/// Process-wide: the CLI sets it once at load, and passing it through every loop costs more.
+static IDLE_MS: AtomicU64 = AtomicU64::new(300_000);
+
+pub fn set_idle_timeout_ms(ms: u64) {
+    IDLE_MS.store(ms, Ordering::Relaxed);
+}
+
+/// Shared by both directions of a connection, which closes after one to two idle times without a
+/// byte. `read` then reports `Ok(0)`, as at end of stream.
+#[derive(Default)]
+pub(crate) struct Activity(AtomicBool);
+
+impl Activity {
+    pub(crate) async fn read<R: AsyncRead + Unpin>(
+        &self,
+        reader: &mut R,
+        buf: &mut Vec<u8>,
+    ) -> std::io::Result<usize> {
+        let idle = Duration::from_millis(IDLE_MS.load(Ordering::Relaxed));
+        loop {
+            if let Ok(read) = tokio::time::timeout(idle, reader.read_buf(buf)).await {
+                self.0.store(true, Ordering::Relaxed);
+                return read;
+            }
+            if !self.0.swap(false, Ordering::Relaxed) {
+                return Ok(0);
+            }
+        }
+    }
+}
 
 pub(crate) enum Step {
     /// One frame was handled. The value is how many bytes it used.
@@ -71,12 +103,15 @@ pub(crate) async fn pump<R, W, D>(
     mut buf: Vec<u8>,
     dir: &mut D,
     relay: Option<(&Gate, &Stats)>,
+    shared: Option<&Activity>,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
     D: Direction,
 {
+    let own = Activity::default();
+    let act = shared.unwrap_or(&own);
     let mut out = Vec::new();
     loop {
         let (pos, stop) = run_steps(&buf, &mut out, dir, relay.map(|(gate, _)| gate));
@@ -91,12 +126,12 @@ where
             (None, _) => {}
             (Some(Stop::Fail), Some((gate, stats))) => {
                 gate.trip(stats);
-                return raw_relay(&buf, reader, writer).await;
+                return raw_relay(&buf, reader, writer, act).await;
             }
             (Some(_), _) => return writer.shutdown().await,
         }
         buf.reserve(READ_CHUNK);
-        if reader.read_buf(&mut buf).await? == 0 {
+        if act.read(&mut reader, &mut buf).await? == 0 {
             if relay.is_some() {
                 // Pass on a partial frame too: record mode never drops client bytes.
                 writer.write_all(&buf).await?;
@@ -117,9 +152,10 @@ pub(crate) async fn pump_both(
     let (client_read, client_write) = client.into_split();
     let (server_read, server_write) = tokio::io::split(server);
     let relay = Some((&rec.gate, &*rec.stats));
+    let act = Activity::default();
     let (a, b) = tokio::join!(
-        pump(client_read, server_write, cbuf, up, relay),
-        pump(server_read, client_write, sbuf, down, relay),
+        pump(client_read, server_write, cbuf, up, relay, Some(&act)),
+        pump(server_read, client_write, sbuf, down, relay, Some(&act)),
     );
     a.and(b)
 }
@@ -145,19 +181,30 @@ fn run_steps<D: Direction>(
     (pos, None)
 }
 
-/// Writes `pending`, then copies the rest of the stream unchanged.
+/// Writes `pending`, then copies the rest of the stream unchanged, until the idle time ends it.
 pub(crate) async fn raw_relay<R, W>(
     pending: &[u8],
     mut reader: R,
     mut writer: W,
+    act: &Activity,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     writer.write_all(pending).await?;
-    tokio::io::copy(&mut reader, &mut writer).await?;
+    let mut buf = Vec::new();
+    while act.read(&mut reader, &mut buf).await? > 0 {
+        writer.write_all(&buf).await?;
+        buf.clear();
+    }
     writer.shutdown().await
+}
+
+/// Copies both ways between two sockets until both sides end or sit idle.
+pub(crate) async fn relay_pair(a: impl Io, b: impl Io) -> std::io::Result<()> {
+    let (act, (ar, aw), (br, bw)) = (Activity::default(), tokio::io::split(a), tokio::io::split(b));
+    tokio::try_join!(raw_relay(&[], ar, bw, &act), raw_relay(&[], br, aw, &act)).map(drop)
 }
 
 /// Reads until `parse` finds a complete frame, then removes the frame bytes from `buf`.
@@ -179,7 +226,7 @@ where
             return Err(ProxyError::TooLarge { size: buf.len() });
         }
         buf.reserve(READ_CHUNK);
-        if reader.read_buf(buf).await? == 0 {
+        if Activity::default().read(reader, buf).await? == 0 {
             return Ok(None);
         }
     }

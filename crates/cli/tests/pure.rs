@@ -36,6 +36,8 @@ fn config_table() {
         ("[env]\ndatabase = \"DB URL\"", "environment variable name"),
         ("[app]\nready_timeout_ms = 0", "must be 1 to"),
         ("[app]\nrequest_timeout_ms = 600001", "must be 1 to"),
+        ("[proxy]\nidle_timeout_secs = 0", "must be 1 to"),
+        ("[proxy]\nidle_timeout_secs = 604801", "must be 1 to"),
         ("[proxy]\nhttp = \"localhost:7411\"", "not an ip:port"),
         ("[sink]\nkind = \"s3\"", "needs a bucket"),
         ("[sink]\nkind = \"s3\"\nbucket = \"b\"\nendpoint = \"minio\"", "http://"),
@@ -63,6 +65,9 @@ fn defaults_and_template_agree() {
     assert_eq!(defaults.app.ready_timeout_ms, 30_000);
     assert_eq!(defaults.env.database, "DATABASE_URL");
     assert_eq!(defaults.proxy.control, "127.0.0.1:7410");
+    assert_eq!(defaults.proxy.idle_timeout_secs, 300);
+    let set = Config::parse("[proxy]\nidle_timeout_secs = 9").unwrap();
+    assert_eq!(set.proxy.idle_timeout_secs, 9);
     assert_eq!(defaults.sink.kind, SinkKind::Local);
     assert_eq!(defaults.sink.path, ".reproit/captures");
     // The template that init writes parses to the defaults plus its command.

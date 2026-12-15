@@ -34,6 +34,7 @@ impl Project {
     /// See [`Project::open`].
     pub fn at(root: PathBuf) -> Result<Self> {
         let config = Config::load(&root)?;
+        reproit_proxy::set_idle_timeout_ms(config.proxy.idle_timeout_secs * 1000);
         let sink = sink(&root, &config, &redactor(&config))?;
         let cipher = key::cipher(&root)?;
         let store = Arc::new(Store::new(sink, cipher.clone()));
