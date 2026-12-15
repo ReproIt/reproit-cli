@@ -89,7 +89,8 @@ pub enum CaptureStatus {
 }
 
 /// Values the app read from the clock, the random source, and the environment, in read order.
-/// `clock` is Unix time in milliseconds. `rand` values are in `[0, 1)`.
+/// `clock` is Unix time in milliseconds. `rand` values are in `[0, 1)`. `auth` holds the claims
+/// that each auth verification returned at record time (`null` when it failed), never a token.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Ticks {
@@ -97,12 +98,14 @@ pub struct Ticks {
     pub rand: Vec<f64>,
     pub uuid: Vec<String>,
     pub env: BTreeMap<String, Option<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub auth: Vec<serde_json::Value>,
 }
 
 impl Ticks {
     #[must_use]
     pub fn len(&self) -> usize {
-        self.clock.len() + self.rand.len() + self.uuid.len() + self.env.len()
+        self.clock.len() + self.rand.len() + self.uuid.len() + self.env.len() + self.auth.len()
     }
 
     #[must_use]
