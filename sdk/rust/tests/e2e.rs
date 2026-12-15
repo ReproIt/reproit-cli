@@ -59,6 +59,18 @@ fn built() -> &'static Built {
     })
 }
 
+/// Points `app` at a built app with a symlink. A copy would open `app` for writing, and a
+/// process that another test thread forks in that moment inherits the write handle until it
+/// execs: starting `app` then fails with "Text file busy" (ETXTBSY) on Linux.
+fn use_app(built: &Path, app: &Path) {
+    match fs::remove_file(app) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => panic!("cannot replace {}: {err}", app.display()),
+    }
+    std::os::unix::fs::symlink(built, app).unwrap();
+}
+
 fn get_status(port: u16, path: &str) -> Option<u16> {
     let mut sock = TcpStream::connect(("127.0.0.1", port)).ok()?;
     write!(sock, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").ok()?;
@@ -173,7 +185,7 @@ impl Flow {
         let proj = tmp.join("proj");
         let (app, config) = (proj.join("app"), proj.join(".reproit/config.toml"));
         fs::create_dir_all(&proj).unwrap();
-        fs::copy(&built.buggy, &app).unwrap();
+        use_app(&built.buggy, &app);
         let flow = Self { tmp, rig, db_url, redis_url, proj, app, built };
         assert!(flow.run("", &["init", "--", flow.app.to_str().unwrap()]).status.success());
         // Port 0 for every proxy address, so runs never collide on the default ports.
@@ -231,13 +243,13 @@ fn golden_flow_record_replay_fix_keep_check() {
     assert_eq!(replay["error"]["kind"], "panic", "{replay}");
     assert!(replay["error"]["message"].as_str().unwrap().contains("price_cents is NULL"));
 
-    fs::copy(&flow.built.fixed, &flow.app).unwrap();
+    use_app(&flow.built.fixed, &flow.app);
     assert_eq!(json_of(&run(&[&id, "--json"]))["result"], "fixed");
     assert!(run(&["keep", &id]).status.success());
     let check = run(&["check"]);
     assert!(check.status.success() && String::from_utf8_lossy(&check.stdout).contains("PASS"));
 
-    fs::copy(&flow.built.buggy, &flow.app).unwrap();
+    use_app(&flow.built.buggy, &flow.app);
     let check = run(&["check"]);
     assert!(
         check.status.code() == Some(1)
@@ -301,7 +313,7 @@ fn crash_record_replay_fix_keep_check() {
     );
     assert!(replay["error"]["message"].as_str().unwrap().contains("SIGKILL"), "{replay}");
 
-    fs::copy(&flow.built.fixed, &flow.app).unwrap();
+    use_app(&flow.built.fixed, &flow.app);
     assert_eq!(json_of(&run(&[&id, "--json"]))["result"], "fixed");
     assert!(run(&["keep", &id]).status.success());
     assert!(String::from_utf8_lossy(&run(&["check"]).stdout).contains("PASS"));
@@ -329,7 +341,7 @@ fn authored_create_verifies_then_seals() {
     let tmp = std::env::temp_dir().join(format!("reproit-rust-authored-{}", std::process::id()));
     let (proj, app) = (tmp.join("proj"), tmp.join("proj/app"));
     fs::create_dir_all(&proj).unwrap();
-    fs::copy(&built.buggy, &app).unwrap();
+    use_app(&built.buggy, &app);
     let run = |args: &[&str]| reproit(&built.bin, &proj, "http://127.0.0.1:9", args);
     assert!(run(&["init", "--", app.to_str().unwrap()]).status.success());
     let mut spec = serde_json::json!({"request": {"method": "GET", "path": "/discount/7"},
@@ -388,7 +400,7 @@ fn authored_create_verifies_then_seals() {
     let replay = json_of(&run(&[&id, "--json"]));
     let want = (&"still_fails".into(), &0.into(), &"panic".into());
     assert_eq!((&replay["result"], &replay["upstream_sockets"], &replay["error"]["kind"]), want);
-    fs::copy(&built.fixed, &app).unwrap();
+    use_app(&built.fixed, &app);
     assert_eq!(json_of(&run(&[&id, "--json"]))["result"], "fixed");
     assert!(run(&["keep", &id]).status.success());
     assert!(String::from_utf8_lossy(&run(&["check"]).stdout).contains("PASS (1 checks)"));
