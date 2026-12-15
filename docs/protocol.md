@@ -27,8 +27,8 @@ app --REDIS_URL---------->  Redis proxy     /
 | `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | `http://127.0.0.1:<port>` |
 | `NO_PROXY`, `no_proxy` | empty in replay. In record: `[proxy] no_proxy`, default empty |
 | `NODE_USE_ENV_PROXY` | `1`, so Node.js `fetch` and `http` use `HTTP_PROXY` |
-| `<[env] database>` (default `DATABASE_URL`) | the upstream URL with host and port of the Postgres proxy |
-| `<[env] redis>` (default `REDIS_URL`) | the upstream URL with host and port of the Redis proxy |
+| `<[env] database>` (default `DATABASE_URL`) | the upstream URL with host and port of the Postgres proxy. `sslmode=require`, `verify-ca`, or `verify-full` becomes `sslmode=disable` |
+| `<[env] redis>` (default `REDIS_URL`) | the upstream URL with host and port of the Redis proxy. `rediss://` becomes `redis://` |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` | `.reproit/ca-bundle.pem`, when HTTPS interception is on |
 | `PORT` (`[app] port_env`) | replay only: the free port the app must listen on |
 
@@ -93,6 +93,14 @@ mode: any shim or socket error makes it run the handler as if Repro It were abse
 - Redis RESP2 and RESP3: one call is one command and its reply frame.
 - HTTP/1.1 forward proxy, and `CONNECT` with interception when `.reproit/ca.pem` exists. The
   proxy reads and removes the `x-reproit-op` header.
+- Upstream TLS in record mode: a Postgres URL with `sslmode=require`, `verify-ca`, or
+  `verify-full`, or a `rediss://` Redis URL, makes the proxy open TLS to the real server. The
+  app still talks plaintext to the proxy on loopback. For Postgres the proxy sends an
+  `SSLRequest` and stops with an `ErrorResponse` (code `08001`) when the server answers `N`.
+  The proxy checks the server certificate against the system roots and against
+  `[proxy] upstream_ca`, a PEM file relative to the project root, when it is set. The host name
+  in the URL must match the certificate. The proxy checks the certificate also for
+  `sslmode=require`, which libpq does not check. Replay never opens TLS or TCP upstream.
 
 ### Attribution in record mode
 

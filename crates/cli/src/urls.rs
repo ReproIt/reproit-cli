@@ -1,6 +1,7 @@
 //! Database and cache URLs. Record mode reads the upstream address from them, and both modes
 //! give the app the same URL with only the host and port changed, so the user, password,
-//! database, and query reach the real server unchanged.
+//! database, and query reach the real server unchanged. When the proxy opens TLS to the real
+//! server, the app URL also asks for plaintext to the proxy.
 
 use std::net::SocketAddr;
 
@@ -57,6 +58,60 @@ impl DepUrl {
     pub fn with_addr(&self, addr: SocketAddr) -> String {
         format!("{}{addr}{}", self.head, self.tail)
     }
+
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The real server needs TLS: `rediss://`, or a Postgres `sslmode` of `require`,
+    /// `verify-ca`, or `verify-full`. A client with `prefer` or `allow` accepts plaintext, so
+    /// the proxy uses plaintext for them too.
+    #[must_use]
+    pub fn wants_tls(&self) -> bool {
+        match self.head.split_once("://").map(|(scheme, _)| scheme) {
+            Some("rediss") => true,
+            Some("postgres" | "postgresql") => {
+                let mode = query_pairs(&self.tail).filter(|(key, _)| *key == "sslmode").last();
+                matches!(mode, Some((_, "require" | "verify-ca" | "verify-full")))
+            }
+            _ => false,
+        }
+    }
+
+    /// The URL for the app, pointed at the proxy at `addr`. The app talks plaintext to the
+    /// proxy on loopback, and the proxy opens TLS to the real server itself.
+    #[must_use]
+    pub fn app_url(&self, addr: SocketAddr) -> String {
+        if !self.wants_tls() {
+            return self.with_addr(addr);
+        }
+        let head = match self.head.strip_prefix("rediss://") {
+            Some(rest) => format!("redis://{rest}"),
+            None => self.head.clone(),
+        };
+        let tail = match self.tail.split_once('?') {
+            Some((path, rest)) => {
+                let (query, fragment) =
+                    rest.split_once('#').map_or((rest, None), |(q, f)| (q, Some(f)));
+                let pairs: Vec<&str> = query
+                    .split('&')
+                    .map(|pair| if pair.starts_with("sslmode=") { "sslmode=disable" } else { pair })
+                    .collect();
+                let fragment = fragment.map(|f| format!("#{f}")).unwrap_or_default();
+                format!("{path}?{}{fragment}", pairs.join("&"))
+            }
+            None => self.tail.clone(),
+        };
+        format!("{head}{addr}{tail}")
+    }
+}
+
+/// The `key=value` pairs of the query in `tail`, before any fragment.
+fn query_pairs(tail: &str) -> impl Iterator<Item = (&str, &str)> {
+    let query = tail.split_once('?').map_or("", |(_, rest)| rest);
+    let query = query.split_once('#').map_or(query, |(query, _)| query);
+    query.split('&').filter_map(|pair| pair.split_once('='))
 }
 
 fn bracket(host: &str) -> String {

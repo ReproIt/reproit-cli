@@ -5,16 +5,20 @@
 use std::sync::Arc;
 
 use reproit_record::{Body, Call, Protocol, Reply};
-use tokio::io::{AsyncWriteExt, copy_bidirectional};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::TcpStream;
 
-use crate::pg_codec::startup_frame;
 use crate::pg_codec::{FrontendMsg, PgFrame, Startup, encode_msg, parse_frontend, pg_frame};
+use crate::pg_codec::{error_response, startup_frame};
 use crate::pg_trip::Trip;
 use crate::pump::{Direction, Recorder, Step, pump, read_frame};
 use crate::{
-    Attribution, Hub, Mode, ProxyError, Stats, WireProxy, check_size, connect_upstream, pg_replay,
+    Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size,
+    connect_upstream, pg_replay,
 };
+
+/// The `SSLRequest` packet: length 8, then the code 80877103.
+const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
 
 pub struct PostgresProxy {
     pub mode: Mode,
@@ -28,15 +32,34 @@ impl WireProxy for PostgresProxy {
         stats: Arc<Stats>,
     ) -> std::io::Result<()> {
         match &self.mode {
-            Mode::Record { upstream, .. } => record(client, upstream, hub, stats).await,
+            Mode::Record { upstream, tls } => {
+                record(client, upstream, tls.as_deref(), hub, stats).await
+            }
             Mode::Replay => pg_replay::replay(client, hub, stats).await,
         }
+    }
+}
+
+/// Opens the upstream socket. With `tls`, it asks the server for TLS first and refuses to go on
+/// in plaintext, as a client with `sslmode=require` does.
+async fn open_upstream(
+    upstream: &str,
+    tls: Option<&UpstreamTls>,
+    stats: &Stats,
+) -> Result<Box<dyn Io>, ProxyError> {
+    let mut tcp = connect_upstream(upstream, stats).await?;
+    let Some(tls) = tls else { return Ok(Box::new(tcp)) };
+    tcp.write_all(&SSL_REQUEST).await?;
+    match tcp.read_u8().await? {
+        b'S' => Ok(Box::new(tls.connect(tcp).await?)),
+        _ => Err(ProxyError::Tls("the server does not support SSL, but SSL is required".into())),
     }
 }
 
 async fn record(
     mut client: TcpStream,
     upstream: &str,
+    tls: Option<&UpstreamTls>,
     hub: Arc<dyn Hub>,
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
@@ -49,9 +72,23 @@ async fn record(
             Err(_) => break None,
         }
     };
-    let mut server = connect_upstream(upstream, &stats).await?;
+    let mut server = match open_upstream(upstream, tls, &stats).await {
+        Ok(server) => server,
+        Err(err) => {
+            // The app waits for an answer to its startup packet, so it gets the reason.
+            if tls.is_some() && matches!(startup, Some(Startup::Message(_))) {
+                let text = format!("reproit: upstream TLS failed: {err}");
+                client.write_all(&error_response("08001", &text)).await?;
+            }
+            return Err(std::io::Error::other(err));
+        }
+    };
     let raw = match startup {
-        Some(Startup::Cancel(raw)) => return server.write_all(&raw).await,
+        Some(Startup::Cancel(raw)) => {
+            // The shutdown flushes TLS records that would be lost when the stream drops.
+            server.write_all(&raw).await?;
+            return server.shutdown().await;
+        }
         Some(Startup::Message(raw)) => raw,
         _ => {
             stats.add_fail_open();
@@ -74,7 +111,7 @@ async fn record(
         }
     }
     let (client_read, client_write) = client.into_split();
-    let (server_read, server_write) = server.into_split();
+    let (server_read, server_write) = tokio::io::split(server);
     let mut up = ClientSide { rec: Arc::clone(&rec), trip: Trip::default() };
     let mut down = ServerSide { rec: Arc::clone(&rec), reply: Vec::new() };
     let relay = Some((&rec.gate, &*rec.stats));
@@ -89,7 +126,7 @@ async fn record(
 /// `BackendKeyData`, and `ReadyForQuery` bytes, or `None` when authentication did not finish.
 async fn relay_auth(
     client: &mut TcpStream,
-    server: &mut TcpStream,
+    server: &mut Box<dyn Io>,
     cbuf: &mut Vec<u8>,
     sbuf: &mut Vec<u8>,
 ) -> Result<Option<Vec<u8>>, ProxyError> {
@@ -126,7 +163,7 @@ fn auth_needs_reply(frame: &PgFrame) -> bool {
 
 async fn relay_both(
     mut client: TcpStream,
-    mut server: TcpStream,
+    mut server: Box<dyn Io>,
     to_server: &[u8],
     to_client: &[u8],
 ) -> std::io::Result<()> {
