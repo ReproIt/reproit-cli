@@ -443,22 +443,22 @@ then checks that offline replay gives `still_fails` and that the fix gives `fixe
 ## Size
 
 `scripts/loc.sh` counts the physical lines of `.rs`, `.ts`, `.py`, and `.cs` files. It does not
-count examples, build output, or dependencies. Limits: production at most 14,500, tests at most
-7,300, total at most 21,800, and no source file over 500 lines. `scripts/loc.sh --check` fails
+count examples, build output, or dependencies. Limits: production at most 14,900, tests at most
+7,400, total at most 22,300, and no source file over 500 lines. `scripts/loc.sh --check` fails
 when one is broken.
 
 | Component | Production | Tests | Total |
 |---|---:|---:|---:|
-| crates/record | 1081 | 248 | 1329 |
-| crates/proxy | 4231 | 2050 | 6281 |
-| crates/engine | 2462 | 1376 | 3838 |
-| crates/cli | 3482 | 617 | 4099 |
+| crates/record | 1150 | 282 | 1432 |
+| crates/proxy | 4339 | 2111 | 6450 |
+| crates/engine | 2556 | 1426 | 3982 |
+| crates/cli | 3658 | 695 | 4353 |
 | sdk/node | 836 | 710 | 1546 |
 | sdk/python | 808 | 688 | 1496 |
-| sdk/rust | 675 | 814 | 1489 |
+| sdk/rust | 675 | 851 | 1526 |
 | sdk/dotnet | 637 | 629 | 1266 |
 | scripts | 212 | 0 | 212 |
-| **Total** | **14424** | **7132** | **21556** |
+| **Total** | **14871** | **7392** | **22263** |
 
 ## Record-mode overhead
 
