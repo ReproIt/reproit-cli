@@ -83,8 +83,9 @@ the only request in flight.
 reproit init -- sh -c 'exec uv run --no-sync uvicorn app.main:app --host 127.0.0.1 --port "$PORT"'
 ```
 
-The app checks a bearer token, so replay needs the exact inbound request. With the current
-build, add this to `.reproit/config.toml` (the run behaved this way, see fix 2):
+The app checks a bearer token. This first run kept the inbound request exact with this line in
+`.reproit/config.toml` (see fix 2). From v2.2.1 the verify-auth hook replaces it, see
+[Rerun on v2.2.1](#rerun-on-v221-auth-hook-with-default-redaction):
 
 ```toml
 [redact]
@@ -219,3 +220,42 @@ were checked closed.
 
 With the default config, replay does not report a false `fixed`. With the opt-out, the result
 is the same as in the first run.
+
+## Rerun on v2.2.1: auth hook with default redaction
+
+v2.2.1 stores each secret as a keyed placeholder `tok_<16 hex>` and adds the verify-auth hook
+to the shims. The run was repeated with `scripts/prepare-demo.sh`, from a fresh clone of the
+parent commit, with the default config (no `[redact]` opt-out). One change was added to the
+wiring above, in `app/api/deps.py`:
+
+```diff
+-        user_id = verify_token(
++        claims = reproit.verify_auth(
+             credentials.credentials,
+-            TOKEN_TYPE_ACCESS
++            lambda token: verify_token_payload(token, TOKEN_TYPE_ACCESS),
+         )
++        user_id = uuid.UUID(claims["sub"])
+```
+
+Postgres 17 and Redis 8 ran in Docker. The token came from `POST /auth/register` on a plain
+run, with a random password and a random `JWT_SECRET`. `POST /pets` was recorded once, as the
+first request of the record process. Then Docker was stopped and the ports were checked closed.
+
+The decrypted capture held none of the token, the password, or `JWT_SECRET`. Its inbound header
+was `authorization: Bearer tok_a32f590f5c2db2c3`, and `ticks.auth` held only the claims
+`{"exp", "iat", "jti", "sub", "type"}`.
+
+| Step | Result |
+|---|---|
+| `reproit <id>` on the parent | `still_fails`, status 500, `ValidationError` at `app/api/routes/pets.py:121`, `upstream_sockets` 0, exit 1 |
+| `reproit <id>` with the upstream fix | `fixed`, status 201, `upstream_sockets` 0, exit 0 |
+| `reproit keep <id>`, `reproit check` | kept, `PASS (1 checks)`, exit 0 |
+| `reproit check` on the parent again | `REGRESSION <id>: status 500: ValidationError ...`, exit 1 |
+
+With the hook, the default config gives the same verdicts as the opt-out did, and no live
+secret is stored. The same capture was replayed once more with the hook taken out of
+`deps.py`. The app answered 401 to the placeholder, and replay refused a verdict with exit 2:
+"the app answered 401 to the replayed request, whose secrets were redacted at record time, so
+replay cannot judge the fix. Wrap the token check in the shim verify-auth hook, or record with
+`[redact] inbound = false`". The steps are in [stage-demo.md](stage-demo.md).

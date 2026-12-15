@@ -78,6 +78,33 @@ MySQL uses the same SQL tag. For MongoDB, put the tag in the command's `comment`
 When untagged calls make concurrent requests ambiguous, `reproit proxy` and `reproit list`
 print a warning that names each protocol with untagged concurrent traffic.
 
+## Auth and redaction
+
+Redaction is on by default. Each secret becomes a placeholder `tok_<16 hex>`, an HMAC of the
+secret under a random key that exists only while one capture is redacted. Secrets are the
+values of auth headers and cookies, JSON fields such as `password` and `token`, and bearer
+tokens, JWTs, AWS keys, and private keys in text. A secret from the inbound request or an HTTP
+reply gets the same placeholder in every place of the capture, also in the Postgres, MySQL,
+Redis, and HTTP calls that hold it. Call keys are computed again, so a session or API-key lookup
+replays: the app gets the placeholder and sends it to the same lookup. No live token is stored.
+
+A placeholder fails real verification. Wrap an in-process JWT or token check in the shim's
+verify-auth hook. In record mode it runs the real check and records only the claims that it
+returns. In replay it returns those claims and never calls the check, so the signing secret is
+not needed and an expired token still replays.
+
+| Language | Hook |
+|---|---|
+| Node.js | `verifyAuth(token, (t) => jwt.verify(t, secret))` |
+| Python | `reproit.verify_auth(token, lambda t: jwt.decode(t, secret, algorithms=["HS256"]))` |
+| Rust | `reproit::verify_auth(token, \|t\| decode(t))` gives `Result<T, AuthError<E>>` |
+| .NET | `Reproit.VerifyAuth(token, t => Validate(t))` |
+
+A failed check in record mode is recorded as `null`, and replay then throws the shim's auth
+replay error. An app without the hook may answer 401 or 403 to the replayed request. Replay
+then refuses to say `fixed` and exits with an error. `[redact] inbound = false` in
+`.reproit/config.toml` keeps the inbound request exact (encrypted, not redacted).
+
 ## Jobs and forced captures
 
 A failure outside an inbound HTTP request, such as a queue worker, a cron run, or a webhook
@@ -177,8 +204,9 @@ method, path (without the query), status, and error kind send no notice for
 
 ## CI
 
-`.github/workflows/reproit-check.yml` builds `reproit` and runs `reproit check` on each push
-and pull request. Set the repository secret `REPROIT_KEY`.
+`.github/workflows/reproit-check.yml` has two jobs. `ci` runs `./scripts/ci.sh`, the checks of
+this repository. `check` runs `reproit check` when the repository has `.reproit/checks`. Copy it
+into an app repository and set the repository secret `REPROIT_KEY`.
 
 ## Claude Code
 
@@ -211,21 +239,25 @@ args = ["mcp"]
 | `crates/engine` | Control server, capture assembly, matcher, redaction, sealing, local and S3 sinks |
 | `crates/cli` | The `reproit` binary |
 | `sdk/*` | The four shims, each with unit tests and one end-to-end golden test |
-| `scripts` | `e2e-services.sh` (test Postgres and Redis), `latency.py`, `loc.sh` |
+| `scripts` | `ci.sh` (every check), `prepare-demo.sh` (stage demo), `e2e-services.sh` (test Postgres and Redis), `latency.py`, `loc.sh` |
 | `examples/demo-outage` | Two services (Node.js and Python) for the trace demo and its golden test |
-| `docs` | `protocol.md` (the contract), `demo.md`, `real-world-validation.md` (a real upstream fix: still_fails, then fixed) |
+| `docs` | `protocol.md` (the contract), `demo.md`, `stage-demo.md` (a real FastAPI fix in four offline commands), `real-world-validation.md` (a real upstream fix: still_fails, then fixed) |
 
 ## Checks
+
+`./scripts/ci.sh` runs every check and stops at the first failure:
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings   # unsafe_code forbid, all + pedantic deny
 cargo test --workspace                                  # includes the Rust e2e golden test
-(cd sdk/node && npm install && npm test)
-(cd sdk/python && uv run ruff check . && uv run mypy --strict src && uv run pytest -q)
+(cd sdk/node && npm ci && npm test)
+(cd sdk/python && uv run ruff check . && uv run ruff format --check . \
+  && uv run mypy --strict && uv run pytest -q)
 (cd sdk/dotnet && dotnet format Reproit.sln --verify-no-changes \
   && dotnet build Reproit.sln -warnaserror && dotnet test Reproit.Tests)
 examples/demo-outage/demo.sh                            # golden test of trace replay
+scripts/loc.sh --check                                  # size limits
 ```
 
 Each SDK's golden test records a real failing request against a real Postgres, a real Redis,
@@ -247,21 +279,22 @@ then checks that offline replay gives `still_fails` and that the fix gives `fixe
 ## Size
 
 `scripts/loc.sh` counts the physical lines of `.rs`, `.ts`, `.py`, and `.cs` files. It does not
-count examples, build output, or dependencies. Limits: production at most 13,500, tests at most
-6,500, total at most 20,000, and no source file over 500 lines.
+count examples, build output, or dependencies. Limits: production at most 13,600, tests at most
+6,900, total at most 20,500, and no source file over 500 lines. `scripts/loc.sh --check` fails
+when one is broken.
 
 | Component | Production | Tests | Total |
 |---|---:|---:|---:|
-| crates/record | 973 | 245 | 1218 |
+| crates/record | 976 | 246 | 1222 |
 | crates/proxy | 4097 | 1912 | 6009 |
-| crates/engine | 1831 | 1060 | 2891 |
+| crates/engine | 2000 | 1103 | 3103 |
 | crates/cli | 3064 | 511 | 3575 |
-| sdk/node | 798 | 662 | 1460 |
-| sdk/python | 757 | 627 | 1384 |
-| sdk/rust | 620 | 668 | 1288 |
-| sdk/dotnet | 595 | 579 | 1174 |
+| sdk/node | 826 | 696 | 1522 |
+| sdk/python | 787 | 664 | 1451 |
+| sdk/rust | 662 | 709 | 1371 |
+| sdk/dotnet | 627 | 612 | 1239 |
 | scripts | 212 | 0 | 212 |
-| **Total** | **12947** | **6264** | **19211** |
+| **Total** | **13251** | **6453** | **19704** |
 
 ## Record-mode overhead
 
@@ -309,13 +342,13 @@ measure the MySQL and MongoDB proxies.
   With upstream TLS, a `caching_sha2_password` login works only when the server has the
   password in its cache (fast authentication): the full exchange needs the app to send the
   password in clear text, and it does not do that to a plaintext proxy.
-- Redaction covers the inbound request and outbound HTTP calls and replies: headers, JSON
-  fields, and a small regex pass. Call keys and database and cache bytes are not redacted,
-  because replay needs them exact. Encryption protects them, and notices never hold headers or
-  bodies. A masked inbound `authorization` header or `password` field can make the app answer
-  401 or 403 in replay. Replay then refuses to say `fixed` and exits with an error. For an app
-  that replay must authenticate, `[redact] inbound = false` keeps the inbound request exact
-  (encrypted, not redacted).
+- Redaction: database, cache, and MongoDB wire bytes and binary bodies are not changed, because
+  drivers parse their lengths. A token that a database reply holds stays there, encrypted.
+  Secrets that the app reads from its own config stay exact in keyed call fields, because
+  replay sends them again. A lookup by a value derived from the token (for example its hash)
+  gives `diverged` in replay. Placeholders cover secrets of 8 characters or more in other
+  text. A shorter secret is replaced only where it was found. Notices never hold headers or
+  bodies.
 - Postgres: a prepare that the client flushes and waits on before Sync (asyncpg) is recorded
   and replayed as its own call. A client that sends Flush after Bind or Execute and then waits
   (for example `pg-cursor`) is not served in replay.
@@ -347,3 +380,8 @@ measure the MySQL and MongoDB proxies.
 - Excluded by design: seeded database replay, on-disk crash journals, SQL-AST
   redaction, card-number detection, source rewriting, lockfile scanning, and native SDK
   packages.
+
+## License
+
+The `reproit` binary and the crates in `crates/` are under the Elastic License 2.0 (`Elastic-2.0`, [LICENSE](LICENSE)). The four shims in `sdk/` are under the MIT license
+(`sdk/*/LICENSE`), so apps can embed them freely.

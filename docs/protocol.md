@@ -53,7 +53,9 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
 
 - `ticks` is `{"clock":[1765800000000.5],"rand":[0.25],"uuid":["..."],"env":{"NAME":"v"}}`.
   `clock` is Unix milliseconds as a float. `rand` values are in `[0, 1)`. An `env` value of
-  `null` means the variable was not set. Every field may be left out.
+  `null` means the variable was not set. `auth` (left out when empty) is a list of JSON values:
+  the claims of each verify-auth call in order, `null` for a failed check. Every field may be
+  left out.
 - A body is `{"text":"..."}` for valid UTF-8, else `{"b64":"..."}`. Bodies are at most 4 MiB.
   A shim truncates nothing: over the limit it sends no `start` and the request runs unrecorded.
 - The shim waits for the `start` reply before the handler runs. In record mode it waits at most
@@ -89,6 +91,10 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
    - Record appends each value. Replay serves the recorded values in order. When a replay list
      runs out: clock repeats its last value, random and UUID come from a PRNG seeded with the
      op ID, and env reads the real variable.
+   - Verify-auth (`verifyAuth`, `verify_auth`, `VerifyAuth`, `reproit::verify_auth`): record
+     runs the app's check and appends its claims (never the token), or `null` and the original
+     error. Replay returns the next recorded claims and never calls the check. A `null` or an
+     exhausted list throws the shim's auth replay error.
 3. Outbound: add header `x-reproit-op: <op>` to HTTP calls made inside an operation, and
    offer `tagSql(sql)` (name per language) that returns `/*reproit:<op>*/ <sql>` inside an
    operation and `sql` unchanged outside.
