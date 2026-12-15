@@ -122,7 +122,7 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
             let flag = |name: &str| args[name].as_bool().unwrap_or(false);
             commands::list(&Project::open()?, Scope::from_flags(flag("kept"), flag("all"))).await
         }
-        "check" => commands::check(&Project::open()?, &[]).await,
+        "check" => commands::check(&Project::open()?, &[], false).await,
         "keep" => commands::keep(&Project::open()?, &id()?).await,
         "replay" => {
             let id = id()?;

@@ -25,7 +25,10 @@ impl Store {
     /// The capture is not valid, or the sink write failed.
     pub async fn save(&self, capture: &Capture) -> Result<(), EngineError> {
         let sealed = self.cipher.seal(&capture.to_json()?);
-        self.sink.put(&object_name(&capture.id), sealed).await
+        match &self.sink {
+            Sink::Cloud(cloud) => cloud.save(capture, sealed).await,
+            sink => sink.put(&object_name(&capture.id), sealed).await,
+        }
     }
 
     /// # Errors

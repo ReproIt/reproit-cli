@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
-use reproit_engine::{Cipher, Redactor, S3Config, S3Sink, Sink, Store};
+use reproit_engine::{Cipher, Cloud, CloudSink, Redactor, S3Config, S3Sink, Sink, Store};
 use reproit_proxy::Ca;
 use reproit_record::{Capture, CaptureId};
 
@@ -34,7 +34,7 @@ impl Project {
     /// See [`Project::open`].
     pub fn at(root: PathBuf) -> Result<Self> {
         let config = Config::load(&root)?;
-        let sink = sink(&root, &config)?;
+        let sink = sink(&root, &config, &redactor(&config))?;
         let cipher = key::cipher(&root)?;
         let store = Arc::new(Store::new(sink, cipher.clone()));
         Ok(Self { root, config, store, cipher })
@@ -42,8 +42,15 @@ impl Project {
 
     #[must_use]
     pub fn redactor(&self) -> Redactor {
-        let redactor = Redactor::new(&self.config.redact.headers, &self.config.redact.fields);
-        if self.config.redact.inbound { redactor } else { redactor.keep_inbound() }
+        redactor(&self.config)
+    }
+
+    /// The Repro It Cloud client from `[sink] cloud_url` and the API key variable.
+    ///
+    /// # Errors
+    /// The API key variable is not set.
+    pub fn cloud(&self) -> Result<Cloud> {
+        cloud(&self.config)
     }
 
     fn dir(&self) -> PathBuf {
@@ -158,10 +165,30 @@ pub fn parse_id(text: &str) -> Result<CaptureId> {
         .map_err(|_| anyhow!("{text:?} is not a capture id (f-<13 digits>-<8 hex>)"))
 }
 
-fn sink(root: &Path, config: &Config) -> Result<Sink> {
+fn redactor(config: &Config) -> Redactor {
+    let redactor = Redactor::new(&config.redact.headers, &config.redact.fields);
+    if config.redact.inbound { redactor } else { redactor.keep_inbound() }
+}
+
+fn cloud(config: &Config) -> Result<Cloud> {
+    let name = &config.sink.api_key_env;
+    let key = std::env::var(name).ok().filter(|k| !k.is_empty());
+    let key = key.with_context(|| format!("Repro It Cloud needs ${name} (an org API key)"))?;
+    Ok(Cloud::new(&config.sink.cloud_url, key))
+}
+
+/// Where Cloud blobs are cached. Git ignores it.
+pub const CACHE: &str = "cache";
+
+fn sink(root: &Path, config: &Config, redactor: &Redactor) -> Result<Sink> {
     let sink = &config.sink;
-    if sink.kind == SinkKind::Local {
-        return Ok(Sink::Local { dir: root.join(&sink.path) });
+    match sink.kind {
+        SinkKind::Local => return Ok(Sink::Local { dir: root.join(&sink.path) }),
+        SinkKind::Cloud => {
+            let cache = root.join(DIR).join(CACHE);
+            return Ok(Sink::Cloud(CloudSink::new(cloud(config)?, cache, redactor.clone())));
+        }
+        SinkKind::S3 => {}
     }
     let env = |name: &str| std::env::var(name).with_context(|| format!("S3 sink needs ${name}"));
     let region = sink.region.clone().unwrap_or_else(|| "us-east-1".into());

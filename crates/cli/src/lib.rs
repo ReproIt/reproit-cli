@@ -13,6 +13,7 @@ pub mod output;
 pub mod project;
 pub mod record;
 pub mod replay;
+pub mod report;
 pub mod request;
 pub mod servers;
 pub mod system;

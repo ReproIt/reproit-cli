@@ -1,0 +1,46 @@
+//! `reproit check` results to Repro It Cloud: `POST /v1/checks/report` with the commit and branch
+//! from git. Cloud closes the tickets of checks that pass on `main`.
+
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use reproit_engine::CheckReport;
+
+use crate::project::Project;
+
+/// Reads one line of `git <args>` output in `root`.
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let out =
+        Command::new("git").args(args).current_dir(root).output().context("cannot run git")?;
+    if !out.status.success() {
+        bail!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// The commit and the branch. CI checks out a detached HEAD, so the branch then comes from the
+/// GitHub Actions variables.
+///
+/// # Errors
+/// The folder is not in a git repository, or no branch is known.
+pub fn commit_and_branch(root: &Path) -> Result<(String, String)> {
+    let commit = git(root, &["rev-parse", "HEAD"])?;
+    let mut branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    if branch == "HEAD" {
+        let ci = ["GITHUB_HEAD_REF", "GITHUB_REF_NAME"].iter().find_map(|n| std::env::var(n).ok());
+        branch = ci.filter(|b| !b.is_empty()).context("detached HEAD and no CI branch variable")?;
+    }
+    Ok((commit, branch))
+}
+
+/// Posts the results and returns the line to print.
+///
+/// # Errors
+/// git, the API key, or the request fails.
+pub async fn send(project: &Project, results: &[CheckReport]) -> Result<String> {
+    let (commit, branch) = commit_and_branch(&project.root)?;
+    let cloud = project.cloud()?;
+    cloud.report(&commit, &branch, results).await.context("cannot report to Repro It Cloud")?;
+    Ok(format!("reported {} checks to Repro It Cloud ({branch} at {commit})", results.len()))
+}

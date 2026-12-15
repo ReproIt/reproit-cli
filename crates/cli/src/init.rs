@@ -44,6 +44,8 @@ no_proxy = ""
 [sink]
 # "local" keeps captures in `path`. "s3" uses bucket, endpoint, region, and prefix, with
 # credentials from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and AWS_SESSION_TOKEN.
+# "cloud" sends sealed captures to Repro It Cloud (cloud_url = "https://cloud.reproit.com",
+# api_key_env = "REPROIT_API_KEY"). The capture key never leaves this machine.
 kind = "local"
 path = ".reproit/captures"
 
@@ -80,7 +82,7 @@ pub fn run(dir: &Path, force: bool, argv: &[String], out: &mut impl Write) -> Re
         writeln!(out, "wrote {}", base.join(key::FILE).display())?;
     }
     write_ca(&base, out)?;
-    write_new(&base.join(".gitignore"), b"local.key\nca.key\ncaptures/\n", 0o644)?;
+    write_new(&base.join(".gitignore"), b"local.key\nca.key\ncaptures/\ncache/\n", 0o644)?;
     Ok(())
 }
 

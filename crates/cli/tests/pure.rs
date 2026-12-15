@@ -194,7 +194,7 @@ fn id_versus_subcommand_dispatch() {
         (&["list"], Command::List { kept: false, all: false, json: false }),
         (&["bugs", "--kept"], Command::List { kept: true, all: false, json: false }),
         (&["list", "--all", "--json"], Command::List { kept: false, all: true, json: true }),
-        (&["check", "--json"], Command::Check { json: true, services: vec![] }),
+        (&["check", "--json"], Command::Check { json: true, report: false, services: vec![] }),
         (&["keep", id], Command::Keep { id: id.into(), services: vec![] }),
         (&["remove", id], Command::Remove { id: id.into() }),
         (&["mcp"], Command::Mcp),
@@ -292,4 +292,23 @@ fn services_come_from_flags_or_system_toml_and_are_checked() {
     }
     let ok = Config::parse("[trace]\nservice = \"gw\"\ninternal_hosts = [\"billing:8102\"]");
     assert_eq!(ok.unwrap().trace.internal_hosts, ["billing:8102"]);
+}
+
+#[test]
+fn cloud_sink_config() {
+    let cloud = Config::parse("[sink]\nkind = \"cloud\"").unwrap();
+    assert_eq!(cloud.sink.kind, SinkKind::Cloud);
+    assert_eq!(cloud.sink.cloud_url, "https://cloud.reproit.com");
+    assert_eq!(cloud.sink.api_key_env, "REPROIT_API_KEY");
+    let local =
+        "[sink]\nkind = \"cloud\"\ncloud_url = \"http://127.0.0.1:8080\"\napi_key_env = \"K\"";
+    assert_eq!(Config::parse(local).unwrap().sink.cloud_url, "http://127.0.0.1:8080");
+    for (text, want) in [
+        ("[sink]\nkind = \"cloud\"\nbucket = \"b\"", "need kind = \"s3\""),
+        ("[sink]\ncloud_url = \"http://cloud.example\"", "cloud_url must start with https://"),
+        ("[sink]\napi_key_env = \"A-B\"", "not an environment variable name"),
+    ] {
+        let err = format!("{:#}", Config::parse(text).unwrap_err());
+        assert!(err.contains(want), "{text:?}: {err}");
+    }
 }

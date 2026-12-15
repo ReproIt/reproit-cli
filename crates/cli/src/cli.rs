@@ -66,6 +66,9 @@ pub enum Command {
     Check {
         #[arg(long)]
         json: bool,
+        /// Send the results to Repro It Cloud (always on with `[sink] kind = "cloud"`).
+        #[arg(long)]
+        report: bool,
         #[arg(long = "service")]
         services: Vec<String>,
     },
@@ -184,7 +187,9 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::List { kept, all, .. } => {
             commands::list(&Project::open()?, Scope::from_flags(kept, all)).await?
         }
-        Command::Check { services, .. } => commands::check(&Project::open()?, &services).await?,
+        Command::Check { services, report, .. } => {
+            commands::check(&Project::open()?, &services, report).await?
+        }
         Command::Keep { id, services } => match TraceId::try_from(id.clone()) {
             Ok(trace) if parse_id(&id).is_err() => commands::keep_trace(&trace, &services).await?,
             _ => commands::keep(&Project::open()?, &parse_id(&id)?).await?,

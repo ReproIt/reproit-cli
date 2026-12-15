@@ -18,6 +18,8 @@ pub enum EngineError {
     Io(#[from] std::io::Error),
     #[error("S3 request failed with status {status}: {message}")]
     S3 { status: u16, message: String },
+    #[error("Repro It Cloud refused the request with status {status}: {message}")]
+    Cloud { status: u16, message: String },
     #[error("HTTP transport error: {0}")]
     Transport(String),
 }

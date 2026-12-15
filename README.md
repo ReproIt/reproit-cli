@@ -1,5 +1,13 @@
 # Repro It v2
 
+Install (macOS on Apple silicon, Linux x86_64 and arm64). The script downloads the release
+archive and verifies its SHA-256 checksum:
+
+```sh
+curl -fsSL https://github.com/ReproIt/reproit-cli/releases/latest/download/install.sh | sh
+reproit init -- node server.js
+```
+
 Repro It replays a failed production request on your machine. You fix the bug, then you prove
 the fix with the real request, offline, with no database, cache, or network.
 
@@ -22,7 +30,7 @@ app --HTTP_PROXY / DATABASE_URL / REDIS_URL / MYSQL_URL / MONGODB_URL--> reproit
   or with an unhandled exception, becomes a capture. A request that is open when the app
   process ends (crash, SIGKILL, OOM kill) becomes a `process_crashed` capture with the calls
   recorded before the end. Captures are redacted, encrypted (XChaCha20-Poly1305), and written
-  to a local folder or an S3-compatible bucket. Every proxy or shim fault fails open: the app
+  to a local folder, an S3-compatible bucket, or Repro It Cloud. Every proxy or shim fault fails open: the app
   runs as if Repro It were absent.
 - Replay (`reproit <id>`): the proxies answer from the capture and open no upstream socket.
   A call that the capture does not hold stops replay with a `diverged` result. The result
@@ -43,7 +51,7 @@ reproit <id> --answer <call_key> answer.json   # give a reply for a new call
 reproit keep <id>                   # keep the fixed replay as a check (commit .reproit/checks)
 reproit trace <trace_id>            # replay one request across all services of the system
 reproit keep <trace_id>             # keep a fixed trace as a check
-reproit check                       # in CI: PASS, or REGRESSION <id> / REGRESSION trace <id>
+reproit check [--report]            # in CI: PASS, or REGRESSION <id> / REGRESSION trace <id>
 reproit remove <id>
 reproit mcp                         # MCP server for coding agents
 ```
@@ -202,6 +210,35 @@ method, path (without the query), status, and error kind send no notice for
 `[notify] cooldown_secs` (default 300, at most one week). The exit stats count them in
 `notify_suppressed`.
 
+## Repro It Cloud
+
+With the cloud sink, a team shares captures through Repro It Cloud. Cloud groups failures,
+opens Slack, Linear, and Jira tickets, and closes them when a kept check passes on `main`.
+
+```toml
+[sink]
+kind = "cloud"
+cloud_url = "https://cloud.reproit.com"   # the default
+api_key_env = "REPROIT_API_KEY"           # the default: an org API key from Cloud settings
+```
+
+- Record: `reproit proxy` seals each capture with the local key, writes it to `.reproit/cache/`,
+  gets a presigned upload URL (`POST /v1/captures/upload-url`), and puts the sealed blob
+  straight into the org bucket. Then it posts only redacted metadata (`POST /v1/captures`):
+  method and path without the query, status, error kind, message, and frame, with the
+  built-in secret patterns masked. No header, body, call, or key goes to Cloud. A Cloud or
+  network error fails open: the app request is not changed, the capture stays in the cache,
+  and the exit stats count a `sink_errors`.
+- Read: `reproit list`, `reproit <id>`, `reproit trace <id>`, and `reproit keep <id>` list
+  captures with `GET /v1/captures` and get blobs with `GET /v1/captures/{id}/download-url`.
+  Blobs are cached in `.reproit/cache/`, so a folder with no captures can replay any capture of
+  the org. It needs the same capture key (`REPROIT_KEY`).
+- Check: `reproit check` with the cloud sink, or `reproit check --report` with any sink, posts
+  the commit, the branch (from git, or the GitHub Actions variables on a detached HEAD), and each
+  result to `POST /v1/checks/report`. A failed report prints a warning and does not change the
+  result.
+- `reproit remove` cannot delete a capture in Cloud.
+
 ## CI
 
 `.github/workflows/reproit-check.yml` has two jobs. `ci` runs `./scripts/ci.sh`, the checks of
@@ -236,7 +273,7 @@ args = ["mcp"]
 |---|---|
 | `crates/record` | Capture schema, call keys, answers, control messages, strict validation |
 | `crates/proxy` | Postgres v3, Redis RESP2/3, MySQL, MongoDB `OP_MSG`, HTTP/1.1 and CONNECT proxies (`WireProxy` trait) |
-| `crates/engine` | Control server, capture assembly, matcher, redaction, sealing, local and S3 sinks |
+| `crates/engine` | Control server, capture assembly, matcher, redaction, sealing, local, S3, and Cloud sinks |
 | `crates/cli` | The `reproit` binary |
 | `sdk/*` | The four shims, each with unit tests and one end-to-end golden test |
 | `scripts` | `ci.sh` (every check), `prepare-demo.sh` (stage demo), `e2e-services.sh` (test Postgres and Redis), `latency.py`, `loc.sh` |
@@ -279,22 +316,22 @@ then checks that offline replay gives `still_fails` and that the fix gives `fixe
 ## Size
 
 `scripts/loc.sh` counts the physical lines of `.rs`, `.ts`, `.py`, and `.cs` files. It does not
-count examples, build output, or dependencies. Limits: production at most 13,600, tests at most
-6,900, total at most 20,500, and no source file over 500 lines. `scripts/loc.sh --check` fails
+count examples, build output, or dependencies. Limits: production at most 14,000, tests at most
+7,000, total at most 21,000, and no source file over 500 lines. `scripts/loc.sh --check` fails
 when one is broken.
 
 | Component | Production | Tests | Total |
 |---|---:|---:|---:|
 | crates/record | 976 | 246 | 1222 |
 | crates/proxy | 4097 | 1912 | 6009 |
-| crates/engine | 2000 | 1103 | 3103 |
-| crates/cli | 3064 | 511 | 3575 |
+| crates/engine | 2277 | 1144 | 3421 |
+| crates/cli | 3180 | 530 | 3710 |
 | sdk/node | 826 | 696 | 1522 |
 | sdk/python | 787 | 664 | 1451 |
 | sdk/rust | 662 | 709 | 1371 |
 | sdk/dotnet | 627 | 612 | 1239 |
 | scripts | 212 | 0 | 212 |
-| **Total** | **13251** | **6453** | **19704** |
+| **Total** | **13644** | **6513** | **20157** |
 
 ## Record-mode overhead
 
@@ -368,7 +405,8 @@ measure the MySQL and MongoDB proxies.
   - A service that did not fail in production has no capture, so its reply comes from the
     caller's capture and a change in it does not show.
   - To find a trace, `reproit trace` opens the newest 10,000 captures of each sink. With an S3
-    sink that is one read per capture.
+    sink that is one read per capture. With the cloud sink it is the newest 200 captures of the
+    org, each downloaded once into the cache.
   - The services run on one machine. Each needs its key there (`.reproit/local.key` of its
     project, or one `REPROIT_KEY` for all).
 - A fix that makes the replayed request take a new path with new calls gives `diverged` for

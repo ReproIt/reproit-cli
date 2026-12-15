@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::EngineError;
 
 /// The largest object or listing page the sink reads, so a bad server cannot exhaust memory.
-const MAX_RESPONSE_BYTES: usize = 512 * 1024 * 1024;
+pub(crate) const MAX_RESPONSE_BYTES: usize = 512 * 1024 * 1024;
 /// Listing pages hold up to 1,000 keys each, so this allows 10 million objects.
 const MAX_LIST_PAGES: usize = 10_000;
 
@@ -152,7 +152,7 @@ impl S3Sink {
             .await
             .map_err(|e| EngineError::Transport(e.to_string()))?;
         let status = response.status().as_u16();
-        let bytes = read_bounded(response).await?;
+        let bytes = read_bounded(response, MAX_RESPONSE_BYTES).await?;
         match status {
             200..=299 => Ok(bytes),
             404 => Err(EngineError::NotFound(path.to_owned())),
@@ -172,12 +172,15 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-async fn read_bounded(mut response: reqwest::Response) -> Result<Vec<u8>, EngineError> {
+pub(crate) async fn read_bounded(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, EngineError> {
     let mut out = Vec::new();
     while let Some(chunk) =
         response.chunk().await.map_err(|e| EngineError::Transport(e.to_string()))?
     {
-        if out.len() + chunk.len() > MAX_RESPONSE_BYTES {
+        if out.len() + chunk.len() > max_bytes {
             return Err(EngineError::Transport("the response is too large".to_owned()));
         }
         out.extend_from_slice(&chunk);

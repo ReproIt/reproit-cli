@@ -134,7 +134,12 @@ pub enum SinkKind {
     #[default]
     Local,
     S3,
+    Cloud,
 }
+
+/// The default Repro It Cloud URL and the variable that holds the org API key.
+pub const CLOUD_URL: &str = "https://cloud.reproit.com";
+pub const CLOUD_KEY_ENV: &str = "REPROIT_API_KEY";
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
@@ -145,6 +150,9 @@ pub struct Sink {
     pub endpoint: Option<String>,
     pub region: Option<String>,
     pub prefix: Option<String>,
+    /// Repro It Cloud: `kind = "cloud"`, and `reproit check --report` with any kind.
+    pub cloud_url: String,
+    pub api_key_env: String,
 }
 
 impl Default for Sink {
@@ -156,6 +164,8 @@ impl Default for Sink {
             endpoint: None,
             region: None,
             prefix: None,
+            cloud_url: CLOUD_URL.into(),
+            api_key_env: CLOUD_KEY_ENV.into(),
         }
     }
 }
@@ -280,6 +290,7 @@ impl Config {
             ("[env] redis", &self.env.redis),
             ("[env] mysql", &self.env.mysql),
             ("[env] mongodb", &self.env.mongodb),
+            ("[sink] api_key_env", &self.sink.api_key_env),
         ] {
             if !is_env_name(value) {
                 bail!("{name} = {value:?} is not an environment variable name");
@@ -313,12 +324,18 @@ impl Config {
 
     fn validate_sink(&self) -> Result<()> {
         let sink = &self.sink;
+        check_url("[sink] cloud_url", &sink.cloud_url)?;
+        let s3_only = sink.bucket.is_some() || sink.endpoint.is_some() || sink.region.is_some();
         match sink.kind {
+            SinkKind::Cloud if s3_only => {
+                bail!("[sink] bucket, endpoint, and region need kind = \"s3\"")
+            }
+            SinkKind::Cloud => {}
             SinkKind::Local => {
                 if sink.path.is_empty() {
                     bail!("[sink] path is empty");
                 }
-                if sink.bucket.is_some() || sink.endpoint.is_some() || sink.region.is_some() {
+                if s3_only {
                     bail!("[sink] bucket, endpoint, and region need kind = \"s3\"");
                 }
             }

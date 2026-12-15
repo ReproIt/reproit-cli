@@ -3,6 +3,7 @@
 //! mode. The wire proxies reach it only through `reproit_proxy::Hub`.
 
 mod cipher;
+mod cloud;
 mod control;
 mod error;
 mod matcher;
@@ -15,6 +16,7 @@ mod sink;
 mod store;
 
 pub use cipher::Cipher;
+pub use cloud::{CheckReport, Cloud, CloudSink, metadata};
 pub use control::{Closing, Control, serve_control};
 pub use error::EngineError;
 pub use matcher::{KeyedCall, Lookup, Matcher, Phase};

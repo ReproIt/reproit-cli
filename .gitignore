@@ -8,3 +8,4 @@ dist/
 .reproit/local.key
 .reproit/ca.key
 .reproit/captures/
+.ruff_cache/

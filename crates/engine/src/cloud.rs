@@ -1,0 +1,252 @@
+//! Repro It Cloud: sealed blobs go straight to the org bucket through presigned URLs, and the
+//! Cloud API gets only redacted metadata. The capture key never leaves this process. Read blobs
+//! are cached in a local folder, so a second replay needs no network.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use reproit_record::Capture;
+use serde_json::{Value, json};
+
+use crate::s3::read_bounded;
+use crate::sink::{check_name, list_dir};
+use crate::{EngineError, Redactor};
+
+/// The Cloud API limits for metadata text, in characters.
+const MAX_FINGERPRINT: usize = 128;
+const MAX_TEXT: usize = 500;
+/// The largest JSON reply the client reads from the Cloud API.
+const MAX_API_BYTES: usize = 8 * 1024 * 1024;
+
+/// One check result for `POST /v1/checks/report`.
+pub struct CheckReport {
+    pub id: String,
+    /// `capture` or `trace`.
+    pub kind: &'static str,
+    pub pass: bool,
+}
+
+/// An API client for one org: the base URL and the org API key.
+pub struct Cloud {
+    url: String,
+    api_key: String,
+    client: Result<reqwest::Client, String>,
+}
+
+impl std::fmt::Debug for Cloud {
+    // The API key must never reach a log through a debug print.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Cloud({})", self.url)
+    }
+}
+
+impl Cloud {
+    /// A client failure (TLS setup) surfaces on the first request, so that this stays infallible.
+    #[must_use]
+    pub fn new(url: &str, api_key: String) -> Self {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(300))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| e.to_string());
+        Self { url: url.trim_end_matches('/').to_owned(), api_key, client }
+    }
+
+    fn client(&self) -> Result<&reqwest::Client, EngineError> {
+        self.client.as_ref().map_err(|e| EngineError::Transport(e.clone()))
+    }
+
+    /// Calls the Cloud API and returns the JSON reply. A 409 (the capture exists) is success,
+    /// so a retried upload is not an error.
+    async fn api(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, EngineError> {
+        let mut request = self.client()?.request(method, format!("{}{path}", self.url));
+        request = request.bearer_auth(&self.api_key);
+        if let Some(body) = body {
+            request = request.header("content-type", "application/json").body(body.to_string());
+        }
+        let response = request.send().await.map_err(|e| EngineError::Transport(e.to_string()))?;
+        let status = response.status().as_u16();
+        let bytes = read_bounded(response, MAX_API_BYTES).await?;
+        match status {
+            200..=299 | 409 => Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null)),
+            404 => Err(EngineError::NotFound(path.to_owned())),
+            _ => Err(EngineError::Cloud {
+                status,
+                message: String::from_utf8_lossy(&bytes).chars().take(300).collect(),
+            }),
+        }
+    }
+
+    /// The URL of a presigned reply. Only http(s) URLs are followed.
+    fn presigned(reply: &Value) -> Result<String, EngineError> {
+        let url = reply["url"].as_str().unwrap_or_default();
+        if url.starts_with("https://") || url.starts_with("http://") {
+            return Ok(url.to_owned());
+        }
+        Err(EngineError::Transport("the Cloud API gave no presigned URL".to_owned()))
+    }
+
+    async fn transfer(&self, put: Option<Vec<u8>>, url: &str) -> Result<Vec<u8>, EngineError> {
+        let client = self.client()?;
+        let request = match put {
+            Some(bytes) => client.put(url).body(bytes),
+            None => client.get(url),
+        };
+        let response = request.send().await.map_err(|e| EngineError::Transport(e.to_string()))?;
+        let status = response.status().as_u16();
+        let bytes = read_bounded(response, crate::s3::MAX_RESPONSE_BYTES).await?;
+        if !(200..300).contains(&status) {
+            let message = String::from_utf8_lossy(&bytes).chars().take(300).collect();
+            return Err(EngineError::S3 { status, message });
+        }
+        Ok(bytes)
+    }
+
+    /// Uploads the sealed blob, then posts the redacted metadata.
+    async fn upload(&self, meta: &Value, sealed: Vec<u8>) -> Result<(), EngineError> {
+        let id = &meta["id"];
+        let reply = self
+            .api(reqwest::Method::POST, "/v1/captures/upload-url", Some(&json!({"id": id})))
+            .await?;
+        self.transfer(Some(sealed), &Self::presigned(&reply)?).await?;
+        self.api(reqwest::Method::POST, "/v1/captures", Some(meta)).await.map(drop)
+    }
+
+    /// The capture IDs of the org, newest first (the Cloud API returns at most 200).
+    async fn list(&self) -> Result<Vec<String>, EngineError> {
+        let rows = self.api(reqwest::Method::GET, "/v1/captures", None).await?;
+        let rows = rows.as_array().ok_or_else(|| {
+            EngineError::Transport("the Cloud API capture list is not an array".to_owned())
+        })?;
+        Ok(rows.iter().filter_map(|r| r["id"].as_str().map(str::to_owned)).collect())
+    }
+
+    async fn download(&self, id: &str) -> Result<Vec<u8>, EngineError> {
+        let path = format!("/v1/captures/{id}/download-url");
+        let reply = self.api(reqwest::Method::GET, &path, None).await?;
+        self.transfer(None, &Self::presigned(&reply)?).await
+    }
+
+    /// Posts the results of `reproit check` for one commit.
+    ///
+    /// # Errors
+    /// The request fails or the Cloud API refuses it.
+    pub async fn report(
+        &self,
+        commit: &str,
+        branch: &str,
+        results: &[CheckReport],
+    ) -> Result<(), EngineError> {
+        let results: Vec<Value> = results
+            .iter()
+            .map(|r| {
+                let result = if r.pass { "pass" } else { "regression" };
+                json!({"id": r.id, "kind": r.kind, "result": result})
+            })
+            .collect();
+        let body = json!({"commit": commit, "branch": branch, "results": results});
+        self.api(reqwest::Method::POST, "/v1/checks/report", Some(&body)).await.map(drop)
+    }
+}
+
+/// The cloud sink: the API client, the local blob cache, and the redactor for metadata.
+pub struct CloudSink {
+    inner: Box<(Cloud, PathBuf, Redactor)>,
+}
+
+impl std::fmt::Debug for CloudSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CloudSink({:?})", self.inner.0)
+    }
+}
+
+impl CloudSink {
+    #[must_use]
+    pub fn new(cloud: Cloud, cache: PathBuf, redactor: Redactor) -> Self {
+        Self { inner: Box::new((cloud, cache, redactor)) }
+    }
+
+    fn cache(&self) -> &PathBuf {
+        &self.inner.1
+    }
+
+    /// Caches the sealed blob, then uploads it with its metadata. The cache write comes first,
+    /// so that a Cloud outage still leaves the capture on this host.
+    pub(crate) async fn save(&self, capture: &Capture, sealed: Vec<u8>) -> Result<(), EngineError> {
+        let name = format!("{}.cap", capture.id);
+        crate::sink::write_atomic(self.cache(), &name, &sealed).await?;
+        self.inner.0.upload(&metadata(&self.inner.2, capture), sealed).await
+    }
+
+    /// Other objects (record stats) stay in the local cache only.
+    pub(crate) async fn put(&self, name: &str, bytes: &[u8]) -> Result<(), EngineError> {
+        crate::sink::write_atomic(self.cache(), name, bytes).await
+    }
+
+    pub(crate) async fn get(&self, name: &str) -> Result<Vec<u8>, EngineError> {
+        match tokio::fs::read(self.cache().join(name)).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            Err(_) => {}
+        }
+        let Some(id) = name.strip_suffix(".cap") else {
+            return Err(EngineError::NotFound(name.to_owned()));
+        };
+        let bytes = self.inner.0.download(id).await.map_err(|err| match err {
+            EngineError::NotFound(_) => EngineError::NotFound(id.to_owned()),
+            other => other,
+        })?;
+        crate::sink::write_atomic(self.cache(), name, &bytes).await?;
+        Ok(bytes)
+    }
+
+    /// Captures come from the Cloud API, other objects from the local cache.
+    pub(crate) async fn list(&self, ext: &str) -> Result<Vec<String>, EngineError> {
+        if ext != "cap" {
+            return list_dir(self.cache()).await;
+        }
+        let ids = self.inner.0.list().await?;
+        Ok(ids
+            .into_iter()
+            .map(|id| format!("{id}.cap"))
+            .filter(|n| check_name(n).is_ok())
+            .collect())
+    }
+}
+
+/// The redacted metadata of a capture: method and path without the query, status, error kind,
+/// message, and frame. No header, body, call, or key. The redactor masks secret patterns before
+/// each cut, so that a cut cannot break a secret out of its pattern.
+#[must_use]
+pub fn metadata(redactor: &Redactor, capture: &Capture) -> Value {
+    let clean = |mut text: String, max: usize| {
+        redactor.text(&mut text);
+        text.chars().take(max).collect::<String>()
+    };
+    let (request, outcome) = (&capture.request, &capture.outcome);
+    let path = request.target.split('?').next().unwrap_or_default();
+    let route = clean(format!("{} {path}", request.method), MAX_TEXT);
+    let error = outcome.error.as_ref();
+    // The message often holds IDs, so it stays out of the fingerprint that groups failures.
+    let fingerprint = match error {
+        Some(e) => format!("{}@{}", e.kind, e.frame.as_deref().unwrap_or(&route)),
+        None => format!("{}@{route}", outcome.status),
+    };
+    json!({
+        "id": capture.id,
+        "error_fingerprint": clean(fingerprint, MAX_FINGERPRINT),
+        "status": capture.status,
+        "service": capture.service,
+        "trace_id": capture.trace_id,
+        "http_status": outcome.status,
+        "route": route,
+        "error_kind": error.map(|e| clean(e.kind.clone(), MAX_TEXT)),
+        "error_message": error.map(|e| clean(e.message.clone(), MAX_TEXT)),
+    })
+}

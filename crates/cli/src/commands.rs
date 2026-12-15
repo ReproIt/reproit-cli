@@ -5,13 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
+use reproit_engine::CheckReport;
 use reproit_record::{CaptureId, TraceId};
 use serde_json::{Value, json};
 
+use crate::config::SinkKind;
 use crate::output::{self, BugRow};
 use crate::project::Project;
 use crate::replay::{self, Report, Verdict};
-use crate::{system, trace};
+use crate::{report, system, trace};
 
 pub struct Done {
     pub json: Value,
@@ -121,15 +123,21 @@ pub async fn keep(project: &Project, id: &CaptureId) -> Result<Done> {
     Ok(done)
 }
 
-/// Replays every kept check, and every kept trace with the services of the system.
+/// Replays every kept check, and every kept trace with the services of the system. With the
+/// cloud sink or `report`, it sends the results to Repro It Cloud. A failed report is printed
+/// and does not change the result.
 ///
 /// # Errors
 /// The checks folder cannot be read, or kept traces exist and the system does not load.
-pub async fn check(project: &Project, services: &[String]) -> Result<Done> {
+pub async fn check(project: &Project, services: &[String], report: bool) -> Result<Done> {
     let ids = project.check_ids()?;
     let traces = kept_traces(project)?;
     let (mut results, mut lines) = (Vec::new(), Vec::new());
     let mut tally = Tally::default();
+    let mut reports = Vec::new();
+    let passed = |r: &Result<(Verdict, Value, String, String)>| {
+        matches!(r, Ok((Verdict::Fixed | Verdict::NotCalled, ..)))
+    };
     for id in &ids {
         let replayed = match project.load_check(id) {
             Ok(capture) => replay::replay(project, capture, BTreeMap::new()).await,
@@ -140,6 +148,8 @@ pub async fn check(project: &Project, services: &[String]) -> Result<Done> {
             let json = serde_json::to_value(&report).unwrap_or(Value::Null);
             (report.result, json, summary, output::report_text(&report))
         });
+        let pass = passed(&replayed);
+        reports.push(CheckReport { id: id.to_string(), kind: "capture", pass });
         tally.add(id.as_str(), replayed, &mut lines, &mut results);
     }
     if !traces.is_empty() {
@@ -153,6 +163,8 @@ pub async fn check(project: &Project, services: &[String]) -> Result<Done> {
                 let lines = run.text.split_once('\n').map_or("", |(_, rest)| rest).to_owned();
                 (run.verdict, run.json, format!("\n{lines}"), run.text)
             });
+            let pass = passed(&replayed);
+            reports.push(CheckReport { id: trace.to_string(), kind: "trace", pass });
             tally.add(&format!("trace {trace}"), replayed, &mut lines, &mut results);
         }
     }
@@ -160,7 +172,13 @@ pub async fn check(project: &Project, services: &[String]) -> Result<Done> {
     if code == 0 {
         lines.push(format!("PASS ({} checks)", ids.len() + traces.len()));
     }
-    Ok(Done { json: json!({"result": result, "checks": results}), text: lines.join("\n"), code })
+    let mut json = json!({"result": result, "checks": results});
+    if report || project.config.sink.kind == SinkKind::Cloud {
+        let sent = report::send(project, &reports).await;
+        json["reported"] = json!(sent.is_ok());
+        lines.push(sent.unwrap_or_else(|err| format!("WARNING: {err:#}")));
+    }
+    Ok(Done { json, text: lines.join("\n"), code })
 }
 
 #[derive(Default)]
