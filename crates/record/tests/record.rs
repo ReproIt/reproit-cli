@@ -1,0 +1,213 @@
+use reproit_record::{
+    Answer, Body, Call, CallKey, Capture, CaptureId, Effect, FORMAT, HttpRequest, OpId, Outcome,
+    PgStep, Protocol, RecordError, RedisValue, Reply, ShimFrame, ShimMsg, Ticks,
+};
+use serde_json::json;
+
+fn pg(sql: &str, params: &[Option<&str>]) -> Call {
+    Call::Postgres {
+        steps: vec![PgStep {
+            sql: sql.to_owned(),
+            params: params.iter().map(|p| p.map(|t| Body::Text(t.to_owned()))).collect(),
+            execute: true,
+        }],
+    }
+}
+
+fn http(method: &str, url: &str, body: &str) -> Call {
+    Call::Http {
+        method: method.to_owned(),
+        url: url.to_owned(),
+        headers: vec![("x-trace".to_owned(), "abc".to_owned())],
+        body: Body::Text(body.to_owned()),
+    }
+}
+
+fn redis(args: &[&str]) -> Call {
+    Call::Redis { args: args.iter().map(|a| Body::Text((*a).to_owned())).collect() }
+}
+
+#[test]
+fn call_keys_name_the_verb_and_ignore_noise() {
+    // (call, same-key call, expected key prefix)
+    let cases = [
+        (pg("SELECT 1", &[]), pg("  SELECT\n 1 ", &[]), "pg:select:"),
+        (
+            pg("UPDATE t SET a=$1", &[Some("1")]),
+            pg("UPDATE t  SET a=$1", &[Some("1")]),
+            "pg:update:",
+        ),
+        (http("GET", "http://a/x?b=2&a=1", ""), http("get", "http://a/x?a=1&b=2", ""), "http:get:"),
+        (redis(&["GET", "k"]), redis(&["GET", "k"]), "redis:get:"),
+        (Call::Postgres { steps: vec![] }, Call::Postgres { steps: vec![] }, "pg:startup:"),
+    ];
+    for (call, same, prefix) in cases {
+        let key = call.key();
+        assert!(key.as_str().starts_with(prefix), "{key}");
+        assert_eq!(key, same.key(), "{call:?}");
+        assert_eq!(CallKey::try_from(key.to_string()), Ok(key.clone()));
+    }
+}
+
+#[test]
+fn call_keys_differ_when_identity_differs() {
+    let pairs = [
+        (pg("SELECT $1", &[Some("1")]), pg("SELECT $1", &[Some("2")])),
+        (pg("SELECT $1", &[Some("1")]), pg("SELECT $1", &[None])),
+        (http("GET", "http://a/x", ""), http("POST", "http://a/x", "")),
+        (http("POST", "http://a/x", "1"), http("POST", "http://a/x", "2")),
+        (redis(&["GET", "a"]), redis(&["GET", "b"])),
+    ];
+    for (a, b) in pairs {
+        assert_ne!(a.key(), b.key(), "{a:?} vs {b:?}");
+    }
+}
+
+#[test]
+fn http_keys_ignore_headers() {
+    let mut other = http("GET", "http://a/x", "");
+    if let Call::Http { headers, .. } = &mut other {
+        headers.push(("authorization".to_owned(), "secret".to_owned()));
+    }
+    assert_eq!(http("GET", "http://a/x", "").key(), other.key());
+}
+
+#[test]
+fn invalid_ids_and_keys_are_refused() {
+    for bad in ["", "pg:select", "xx:select:0123456789ab", "pg:SELECT:0123456789ab", "pg:a:0123"] {
+        assert!(CallKey::try_from(bad.to_owned()).is_err(), "{bad}");
+    }
+    for bad in ["", "has space", &"a".repeat(65), "semi;colon"] {
+        assert!(OpId::try_from(bad.to_owned()).is_err(), "{bad}");
+    }
+    for bad in ["f-1-2", "f-1797166492921-18BB0D50", "x-1797166492921-18bb0d50"] {
+        assert!(CaptureId::try_from(bad.to_owned()).is_err(), "{bad}");
+    }
+    assert_eq!(CaptureId::new(1_797_166_492_921, 0x18bb_0d50).as_str(), "f-1797166492921-18bb0d50");
+}
+
+fn capture() -> Capture {
+    Capture {
+        format: FORMAT,
+        id: CaptureId::new(1_797_166_492_921, 7),
+        recorded_at_ms: 1_797_166_492_921,
+        op_id: OpId::try_from("0123456789abcdef".to_owned()).unwrap(),
+        request: HttpRequest {
+            method: "GET".to_owned(),
+            target: "/orders/7".to_owned(),
+            headers: vec![("host".to_owned(), "app".to_owned())],
+            body: Body::default(),
+        },
+        outcome: Outcome { status: 500, error: None },
+        effects: vec![Effect::new(
+            pg("SELECT 1", &[]),
+            Reply::Postgres { wire: Body::from_bytes(&[0x5a, 0, 0, 0, 5, b'I']) },
+        )],
+        boot: vec![],
+        support: vec![],
+        ticks: Ticks {
+            clock: vec![1_765_800_000_000.123_4, 0.1 + 0.2],
+            rand: vec![0.123_456_789_012_345_67, 0.0],
+            uuid: vec!["0b9c3f6e-8d2a-4c1e-9f7a-2e5d8c4b1a03".to_owned()],
+            env: [("A".to_owned(), None)].into_iter().collect(),
+        },
+    }
+}
+
+#[test]
+fn captures_round_trip_floats_exactly() {
+    let original = capture();
+    let back = Capture::from_json(&original.to_json().unwrap()).unwrap();
+    assert_eq!(back, original);
+    assert_eq!(back.ticks.clock[1].to_bits(), (0.1_f64 + 0.2).to_bits());
+}
+
+#[test]
+fn invalid_captures_are_refused() {
+    type Mutate = fn(&mut Capture);
+    let cases: [(&str, Mutate); 8] = [
+        ("format", |c| c.format = 99),
+        ("method", |c| c.request.method = "get".to_owned()),
+        ("target", |c| c.request.target = "orders".to_owned()),
+        ("status", |c| c.outcome.status = 42),
+        ("rand", |c| c.ticks.rand.push(1.0)),
+        ("clock", |c| c.ticks.clock.push(f64::NAN)),
+        ("uuid", |c| c.ticks.uuid.push("nope".to_owned())),
+        ("key", |c| c.effects[0].key = redis(&["GET"]).key()),
+    ];
+    for (name, mutate) in cases {
+        let mut bad = capture();
+        mutate(&mut bad);
+        assert!(bad.validate(reproit_record::Limits::DEFAULT).is_err(), "{name}");
+    }
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&capture().to_json().unwrap()).unwrap();
+    json["format"] = json!(2);
+    let err = Capture::from_json(json.to_string().as_bytes()).unwrap_err();
+    assert_eq!(err, RecordError::Format { found: 2, expected: FORMAT });
+    json["format"] = json!(FORMAT);
+    json["surprise"] = json!(1);
+    assert!(Capture::from_json(json.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn answers_parse_per_protocol() {
+    let cases = [
+        (
+            Protocol::Http,
+            json!({"status": 201, "headers": {"a": "b"}, "body": {"ok": true}}),
+            Answer::Http {
+                status: 201,
+                headers: vec![("a".to_owned(), "b".to_owned())],
+                body: Body::Text("{\"ok\":true}".to_owned()),
+            },
+        ),
+        (
+            Protocol::Postgres,
+            json!({"columns": ["id", "p"], "rows": [[1, null], [true, "x"]]}),
+            Answer::Rows {
+                columns: vec!["id".to_owned(), "p".to_owned()],
+                rows: vec![
+                    vec![Some("1".to_owned()), None],
+                    vec![Some("t".to_owned()), Some("x".to_owned())],
+                ],
+                command: "SELECT 2".to_owned(),
+            },
+        ),
+        (
+            Protocol::Postgres,
+            json!({"error": {"code": "23505", "message": "dup"}}),
+            Answer::PgError { code: "23505".to_owned(), message: "dup".to_owned() },
+        ),
+        (
+            Protocol::Redis,
+            json!(["a", 2, null, {"status": "OK"}, {"error": "ERR x"}]),
+            Answer::Redis(RedisValue::Array(vec![
+                RedisValue::Bulk(b"a".to_vec()),
+                RedisValue::Int(2),
+                RedisValue::Null,
+                RedisValue::Simple("OK".to_owned()),
+                RedisValue::Error("ERR x".to_owned()),
+            ])),
+        ),
+    ];
+    for (protocol, value, expected) in cases {
+        assert_eq!(Answer::parse(protocol, &value).unwrap(), expected);
+    }
+    let bad = [
+        (Protocol::Http, json!({"status": 700})),
+        (Protocol::Postgres, json!({"columns": ["a"], "rows": [[1, 2]]})),
+        (Protocol::Redis, json!({"other": 1})),
+    ];
+    for (protocol, value) in bad {
+        assert!(Answer::parse(protocol, &value).is_err(), "{value}");
+    }
+}
+
+#[test]
+fn control_frames_use_the_documented_json() {
+    let line = r#"{"id":3,"t":"end","op":"ab","outcome":{"status":500,"error":null}}"#;
+    let frame: ShimFrame = serde_json::from_str(line).unwrap();
+    assert_eq!(frame.id, 3);
+    assert!(matches!(frame.msg, ShimMsg::End { ref ticks, .. } if ticks.is_empty()));
+}

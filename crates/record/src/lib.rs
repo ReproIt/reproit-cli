@@ -8,6 +8,7 @@ mod capture;
 mod control;
 mod effect;
 mod error;
+mod id;
 
 pub use answer::{Answer, RedisValue};
 pub use body::Body;

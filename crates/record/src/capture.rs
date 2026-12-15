@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::id::{CaptureId, OpId};
 use crate::{Body, Effect, RecordError};
 
 /// The capture format this build writes and reads.
@@ -18,97 +19,8 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub const DEFAULT: Self = Self {
-        max_effects: 2_000,
-        max_body_bytes: 4 * 1024 * 1024,
-        max_ticks: 100_000,
-    };
-}
-
-/// An operation ID: 1 to 64 characters of `[A-Za-z0-9_-]`. Shims make it, and it travels in the
-/// `x-reproit-op` header and in `/*reproit:<op>*/` SQL comments.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct OpId(String);
-
-impl OpId {
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for OpId {
-    type Error = RecordError;
-
-    fn try_from(value: String) -> Result<Self, RecordError> {
-        let ok = (1..=64).contains(&value.len())
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        if ok {
-            Ok(Self(value))
-        } else {
-            Err(RecordError::invalid("op id", value))
-        }
-    }
-}
-
-impl From<OpId> for String {
-    fn from(id: OpId) -> Self {
-        id.0
-    }
-}
-
-/// A capture ID: `f-<13-digit unix ms>-<8 hex>`, for example `f-1797166492921-18bb0d50`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct CaptureId(String);
-
-impl CaptureId {
-    /// The ID for a capture recorded at `unix_ms` with 32 random bits.
-    #[must_use]
-    pub fn new(unix_ms: u64, random: u32) -> Self {
-        Self(format!("f-{unix_ms:013}-{random:08x}"))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for CaptureId {
-    type Error = RecordError;
-
-    fn try_from(value: String) -> Result<Self, RecordError> {
-        let parts: Vec<&str> = value.split('-').collect();
-        let ok = parts.len() == 3
-            && parts[0] == "f"
-            && parts[1].len() == 13
-            && parts[1].bytes().all(|b| b.is_ascii_digit())
-            && parts[2].len() == 8
-            && parts[2]
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        if ok {
-            Ok(Self(value))
-        } else {
-            Err(RecordError::invalid("capture id", value))
-        }
-    }
-}
-
-impl From<CaptureId> for String {
-    fn from(id: CaptureId) -> Self {
-        id.0
-    }
-}
-
-impl std::fmt::Display for CaptureId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
+    pub const DEFAULT: Self =
+        Self { max_effects: 2_000, max_body_bytes: 4 * 1024 * 1024, max_ticks: 100_000 };
 }
 
 /// The inbound request. `target` is the path and query, as on the request line.
@@ -230,10 +142,7 @@ impl Capture {
         }
         let head: Head = serde_json::from_slice(bytes)?;
         if head.format != FORMAT {
-            return Err(RecordError::Format {
-                found: head.format,
-                expected: FORMAT,
-            });
+            return Err(RecordError::Format { found: head.format, expected: FORMAT });
         }
         let capture: Self = serde_json::from_slice(bytes)?;
         capture.validate(Limits::DEFAULT)?;
@@ -251,10 +160,7 @@ impl Capture {
     /// A field is not valid or the capture is over a limit.
     pub fn validate(&self, limits: Limits) -> Result<(), RecordError> {
         if self.format != FORMAT {
-            return Err(RecordError::Format {
-                found: self.format,
-                expected: FORMAT,
-            });
+            return Err(RecordError::Format { found: self.format, expected: FORMAT });
         }
         let req = &self.request;
         if req.method.is_empty() || !req.method.bytes().all(|b| b.is_ascii_uppercase()) {
@@ -264,10 +170,7 @@ impl Capture {
             return Err(RecordError::invalid("request.target", req.target.clone()));
         }
         if !(100..=599).contains(&self.outcome.status) {
-            return Err(RecordError::invalid(
-                "outcome.status",
-                self.outcome.status.to_string(),
-            ));
+            return Err(RecordError::invalid("outcome.status", self.outcome.status.to_string()));
         }
         let count = self.effects.len() + self.boot.len() + self.support.len();
         if count > limits.max_effects {
@@ -307,11 +210,7 @@ fn effect_bodies(effect: &Effect) -> Vec<&Body> {
 
 fn check_body(what: &'static str, body: &Body, limits: Limits) -> Result<(), RecordError> {
     if body.len() > limits.max_body_bytes {
-        return Err(RecordError::TooLarge {
-            what,
-            size: body.len(),
-            limit: limits.max_body_bytes,
-        });
+        return Err(RecordError::TooLarge { what, size: body.len(), limit: limits.max_body_bytes });
     }
     body.to_bytes().map(drop)
 }

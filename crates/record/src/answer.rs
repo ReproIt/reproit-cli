@@ -16,20 +16,9 @@ use crate::{Body, Protocol, RecordError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
-    Http {
-        status: u16,
-        headers: Vec<(String, String)>,
-        body: Body,
-    },
-    Rows {
-        columns: Vec<String>,
-        rows: Vec<Vec<Option<String>>>,
-        command: String,
-    },
-    PgError {
-        code: String,
-        message: String,
-    },
+    Http { status: u16, headers: Vec<(String, String)>, body: Body },
+    Rows { columns: Vec<String>, rows: Vec<Vec<Option<String>>>, command: String },
+    PgError { code: String, message: String },
     Redis(RedisValue),
 }
 
@@ -65,9 +54,7 @@ impl Answer {
 }
 
 fn object(value: &Value) -> Result<&serde_json::Map<String, Value>, RecordError> {
-    value
-        .as_object()
-        .ok_or_else(|| RecordError::invalid("answer", "expected a JSON object"))
+    value.as_object().ok_or_else(|| RecordError::invalid("answer", "expected a JSON object"))
 }
 
 fn parse_http(value: &Value) -> Result<Answer, RecordError> {
@@ -92,11 +79,7 @@ fn parse_http(value: &Value) -> Result<Answer, RecordError> {
         Some(Value::String(text)) => Body::Text(text.clone()),
         Some(other) => Body::Text(other.to_string()),
     };
-    Ok(Answer::Http {
-        status,
-        headers,
-        body,
-    })
+    Ok(Answer::Http { status, headers, body })
 }
 
 fn parse_pg(value: &Value) -> Result<Answer, RecordError> {
@@ -110,10 +93,7 @@ fn parse_pg(value: &Value) -> Result<Answer, RecordError> {
                 .map(str::to_owned)
                 .ok_or_else(|| RecordError::invalid("answer.error", field))
         };
-        return Ok(Answer::PgError {
-            code: text("code")?,
-            message: text("message")?,
-        });
+        return Ok(Answer::PgError { code: text("code")?, message: text("message")? });
     }
     let columns: Vec<String> = obj
         .get("columns")
@@ -124,16 +104,9 @@ fn parse_pg(value: &Value) -> Result<Answer, RecordError> {
         .collect::<Option<_>>()
         .ok_or_else(|| RecordError::invalid("answer.columns", "expected strings"))?;
     let mut rows = Vec::new();
-    for row in obj
-        .get("rows")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let cells = row
-            .as_array()
-            .filter(|cells| cells.len() == columns.len())
-            .ok_or_else(|| {
+    for row in obj.get("rows").and_then(Value::as_array).into_iter().flatten() {
+        let cells =
+            row.as_array().filter(|cells| cells.len() == columns.len()).ok_or_else(|| {
                 RecordError::invalid("answer.rows", "each row needs one value per column")
             })?;
         rows.push(cells.iter().map(pg_text).collect());
@@ -142,11 +115,7 @@ fn parse_pg(value: &Value) -> Result<Answer, RecordError> {
         Some(command) => command.to_owned(),
         None => format!("SELECT {}", rows.len()),
     };
-    Ok(Answer::Rows {
-        columns,
-        rows,
-        command,
-    })
+    Ok(Answer::Rows { columns, rows, command })
 }
 
 fn pg_text(value: &Value) -> Option<String> {
@@ -174,10 +143,7 @@ fn parse_redis(value: &Value) -> Result<RedisValue, RecordError> {
             (Some(Value::String(s)), None) => RedisValue::Simple(s.clone()),
             (None, Some(Value::String(e))) => RedisValue::Error(e.clone()),
             _ => {
-                return Err(RecordError::invalid(
-                    "answer",
-                    "expected {\"status\"} or {\"error\"}",
-                ));
+                return Err(RecordError::invalid("answer", "expected {\"status\"} or {\"error\"}"));
             }
         },
     })

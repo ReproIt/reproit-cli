@@ -33,9 +33,9 @@ impl Body {
     pub fn to_bytes(&self) -> Result<Vec<u8>, RecordError> {
         match self {
             Self::Text(text) => Ok(text.as_bytes().to_vec()),
-            Self::B64(b64) => STANDARD
-                .decode(b64)
-                .map_err(|err| RecordError::invalid("body", err.to_string())),
+            Self::B64(b64) => {
+                STANDARD.decode(b64).map_err(|err| RecordError::invalid("body", err.to_string()))
+            }
         }
     }
 
