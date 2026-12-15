@@ -83,6 +83,14 @@ the only request in flight.
 reproit init -- sh -c 'exec uv run --no-sync uvicorn app.main:app --host 127.0.0.1 --port "$PORT"'
 ```
 
+The app checks a bearer token, so replay needs the exact inbound request. With the current
+build, add this to `.reproit/config.toml` (the run behaved this way, see fix 2):
+
+```toml
+[redact]
+inbound = false
+```
+
 A user was registered, and a token was taken from `POST /auth/login` on a plain run of the
 app (no `reproit`). Then the app ran behind the proxies:
 
@@ -150,9 +158,13 @@ regression test.
 2. Engine: redaction masked the inbound request. The `authorization` header was stored as
    `[REDACTED]`, so replay sent a request with no valid token. The app answered 401, and
    replay reported `fixed` for a bug that never ran. The same happens to a masked `password`
-   field on a login request. Fix: the inbound request stays exact in the sealed capture, as
-   database and cache bytes already do. Outbound HTTP call headers and HTTP replies are still
-   redacted (`crates/engine/src/redact.rs`, test `inbound_request_stays_exact_for_replay`).
+   field on a login request. The run recorded the inbound request exact (sealed, as database
+   and cache bytes are). After the run, inbound redaction became the default again, with an
+   opt-out for such apps: `[redact] inbound = false` in `.reproit/config.toml` keeps the inbound
+   request exact. With inbound redaction on, replay now refuses a `fixed` verdict when the app
+   answers 401 or 403 to a request with masked values, and says to use the opt-out. Outbound
+   HTTP call headers and HTTP replies are always redacted (`crates/engine/src/redact.rs`, test
+   `inbound_request_is_redacted_unless_kept_and_the_mask_is_seen`).
 3. Postgres proxy: asyncpg prepares a statement with Parse, Describe, and Flush, and waits for
    the description before it sends Bind, Execute, and Sync. Replay answered only at Sync, so
    the app hung on its first statement and replay ended with "the app did not answer within
@@ -188,8 +200,5 @@ regression test.
   incomplete at this commit).
 - The run used local Postgres 17 and Redis 8 on macOS. `POST /pets` used only Postgres. Redis
   was used by `POST /auth/register` in an earlier record run.
-- The README still says that redaction covers request data, and that a Postgres client that
-  sends Flush and waits before Sync is not served. Fix 2 changes the first statement. Fix 3
-  changes the second one only for round trips that only prepare (Parse and Describe). A Flush
-  wait after Bind or Execute, for example a `pg-cursor` batch, is still not served. This
-  branch does not edit the README.
+- A Flush wait after Bind or Execute, for example a `pg-cursor` batch, is still not served in
+  replay. Fix 3 covers only round trips that only prepare (Parse and Describe).

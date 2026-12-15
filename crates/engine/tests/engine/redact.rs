@@ -1,4 +1,4 @@
-use reproit_engine::Redactor;
+use reproit_engine::{Redactor, masked_inbound};
 use reproit_record::{Body, Call, Effect, Reply};
 
 use crate::common::{capture, http, http_call, pg, redis};
@@ -59,9 +59,9 @@ fn blocked_headers_are_masked_case_insensitively() {
 }
 
 #[test]
-fn inbound_request_stays_exact_for_replay() {
-    // Regression: replay sends the recorded request to the app again. A masked bearer token
-    // made the app answer 401, and replay reported `fixed` for a bug that never ran.
+fn inbound_request_is_redacted_unless_kept_and_the_mask_is_seen() {
+    // Replay sends the recorded request to the app again. A masked bearer token made the app
+    // answer 401, so replay must see the mask, and `[redact] inbound = false` keeps it exact.
     let headers = vec![
         ("authorization".to_owned(), "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln".to_owned()),
         ("cookie".to_owned(), "sid=1".to_owned()),
@@ -70,9 +70,14 @@ fn inbound_request_stays_exact_for_replay() {
     let mut cap = capture(vec![], vec![], vec![]);
     cap.request.headers.clone_from(&headers);
     cap.request.body = body.clone();
-    Redactor::new(&["cookie".to_owned()], &["email".to_owned()]).redact(&mut cap);
-    assert_eq!(cap.request.headers, headers);
-    assert_eq!(cap.request.body, body);
+    let mut masked = cap.clone();
+    assert!(!masked_inbound(&cap));
+    let redactor = Redactor::new(&["cookie".to_owned()], &["email".to_owned()]);
+    redactor.clone().redact(&mut masked);
+    assert_eq!(masked.request.headers[0].1, "[REDACTED]");
+    assert!(masked_inbound(&masked));
+    redactor.keep_inbound().redact(&mut cap);
+    assert_eq!((cap.request.headers, cap.request.body), (headers, body));
 }
 
 #[test]

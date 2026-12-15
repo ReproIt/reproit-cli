@@ -160,11 +160,19 @@ impl Default for Sink {
     }
 }
 
-#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Redact {
     pub headers: Vec<String>,
     pub fields: Vec<String>,
+    /// Redact the inbound request too. Off only for apps that replay needs to authenticate.
+    pub inbound: bool,
+}
+
+impl Default for Redact {
+    fn default() -> Self {
+        Self { headers: Vec::new(), fields: Vec::new(), inbound: true }
+    }
 }
 
 /// Failure notices. Secrets (keys, tokens, the Slack webhook URL) are named by env variable.

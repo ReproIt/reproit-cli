@@ -135,8 +135,7 @@ async fn saved_capture_holds_boot_support_effects_and_is_redacted() {
     let saved = store.load(&ids[0]).await.unwrap();
     assert_eq!((saved.boot.len(), saved.support.len(), saved.effects.len()), (1, 1, 1));
     assert_eq!(saved.ticks, ticks);
-    // The inbound request stays exact, because replay sends it to the app again.
-    assert!(saved.request.headers.contains(&("authorization".into(), "Basic abc".into())));
+    assert!(saved.request.headers.contains(&("authorization".into(), "[REDACTED]".into())));
     let json = String::from_utf8(saved.to_json().unwrap()).unwrap();
     assert!(!json.contains("s=1") && !json.contains("\\\"t\\\""), "{json}");
 }

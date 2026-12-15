@@ -20,7 +20,7 @@ pub use error::EngineError;
 pub use matcher::{KeyedCall, Lookup, Matcher, Phase};
 pub use notify::{DEFAULT_COOLDOWN, Dedup, Notifier, Target};
 pub use recorder::{RecordStats, Recorder};
-pub use redact::Redactor;
+pub use redact::{Redactor, masked_inbound};
 pub use replayer::{Divergence, Replayer};
 pub use s3::{S3Config, S3Sink, SigningInput, sigv4_authorization};
 pub use sink::Sink;

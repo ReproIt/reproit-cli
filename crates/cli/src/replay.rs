@@ -7,8 +7,8 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
-use reproit_engine::Replayer;
+use anyhow::{Context, Result, anyhow, bail};
+use reproit_engine::{Replayer, masked_inbound};
 use reproit_proxy::{HttpMode, Mode, Route};
 use reproit_record::{Answer, CallKey, Capture, CaptureId, CaptureStatus, ErrorIdentity, Outcome};
 use serde::Serialize;
@@ -244,6 +244,20 @@ impl Service {
         // A crash capture is fixed only by a real answer, so it needs a 2xx status.
         let crashed = self.capture.status == CaptureStatus::ProcessCrashed;
         let fails = |o: &Outcome| o.is_failure() || (crashed && !(200..300).contains(&o.status));
+        // A request without its secrets that the app refuses proves nothing about the fix.
+        let refused = |o: &Outcome| matches!(o.status, 401 | 403) && masked_inbound(&self.capture);
+        if let (None, Some(o)) = (&diverged, &outcome)
+            && !fails(o)
+            && refused(o)
+        {
+            bail!(
+                "{}: the app answered {} to the replayed request, whose secrets were redacted at \
+                 record time, so replay cannot judge the fix. Record with \
+                 `[redact] inbound = false` for this app",
+                self.capture.id,
+                o.status
+            );
+        }
         let result = match (&diverged, &outcome) {
             (Some(_), _) => Verdict::Diverged,
             (None, Some(o)) if fails(o) => Verdict::StillFails,

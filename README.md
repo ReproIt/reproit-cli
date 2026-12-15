@@ -254,14 +254,14 @@ count examples, build output, or dependencies. Limits: production at most 13,500
 |---|---:|---:|---:|
 | crates/record | 973 | 245 | 1218 |
 | crates/proxy | 4097 | 1912 | 6009 |
-| crates/engine | 1808 | 1056 | 2864 |
-| crates/cli | 3041 | 511 | 3552 |
+| crates/engine | 1831 | 1060 | 2891 |
+| crates/cli | 3064 | 511 | 3575 |
 | sdk/node | 798 | 662 | 1460 |
 | sdk/python | 757 | 627 | 1384 |
 | sdk/rust | 620 | 668 | 1288 |
 | sdk/dotnet | 595 | 579 | 1174 |
 | scripts | 212 | 0 | 212 |
-| **Total** | **12901** | **6260** | **19161** |
+| **Total** | **12947** | **6264** | **19211** |
 
 ## Record-mode overhead
 
@@ -309,12 +309,13 @@ measure the MySQL and MongoDB proxies.
   With upstream TLS, a `caching_sha2_password` login works only when the server has the
   password in its cache (fast authentication): the full exchange needs the app to send the
   password in clear text, and it does not do that to a plaintext proxy.
-- Redaction covers outbound HTTP call headers, and HTTP reply headers and bodies (headers, JSON
-  fields, and a small regex pass). The inbound request is not redacted: replay sends it to the
-  app again, and a masked `authorization` header or `password` field made the app answer 401,
-  so replay reported `fixed` for a bug that never ran. Call keys and database and cache bytes
-  are not redacted either, because replay needs them exact. Encryption protects all of them,
-  and notices never hold headers or bodies.
+- Redaction covers the inbound request and outbound HTTP calls and replies: headers, JSON
+  fields, and a small regex pass. Call keys and database and cache bytes are not redacted,
+  because replay needs them exact. Encryption protects them, and notices never hold headers or
+  bodies. A masked inbound `authorization` header or `password` field can make the app answer
+  401 or 403 in replay. Replay then refuses to say `fixed` and exits with an error. For an app
+  that replay must authenticate, `[redact] inbound = false` keeps the inbound request exact
+  (encrypted, not redacted).
 - Postgres: a prepare that the client flushes and waits on before Sync (asyncpg) is recorded
   and replayed as its own call. A client that sends Flush after Bind or Execute and then waits
   (for example `pg-cursor`) is not served in replay.

@@ -42,7 +42,8 @@ impl Project {
 
     #[must_use]
     pub fn redactor(&self) -> Redactor {
-        Redactor::new(&self.config.redact.headers, &self.config.redact.fields)
+        let redactor = Redactor::new(&self.config.redact.headers, &self.config.redact.fields);
+        if self.config.redact.inbound { redactor } else { redactor.keep_inbound() }
     }
 
     fn dir(&self) -> PathBuf {
