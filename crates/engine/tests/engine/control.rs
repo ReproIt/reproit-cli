@@ -76,6 +76,10 @@ async fn ndjson_frames_get_replies_with_their_ids() {
     }
     // The connection still works after the oversized line.
     assert_eq!(exchange(&mut conns[0], hello).await["t"], "hello");
+    // A bad op ID and a NUL in the target are refused with the frame ID.
+    for bad in [START.replace("op1", "a b"), START.replace("/x?a=1", "/x\\u0000")] {
+        assert_eq!(exchange(&mut conns[0], bad.as_bytes()).await, json!({"id":2,"t":"error"}));
+    }
 }
 
 fn frame(t: &str, op: &str) -> Vec<u8> {

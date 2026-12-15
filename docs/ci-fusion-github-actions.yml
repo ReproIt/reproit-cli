@@ -14,6 +14,16 @@
 # repositories). Replay is fully offline: it opens no upstream socket (upstream_sockets 0),
 # so you need no database, cache, or network service container.
 #
+# One key for all services. Each `reproit init` makes its own key, and a kept check is sealed
+# with the key of the service that kept it. `reproit check` opens every check with the one
+# REPROIT_KEY of this job, so a check sealed with another key fails with "cannot open sealed
+# data: wrong key". Before you keep traces, choose one 64 hex character key, store it as the
+# secret REPROIT_KEY, and put the same value in .reproit/local.key (or REPROIT_KEY) of each
+# service on the machines where you run `reproit proxy` and `reproit keep`.
+#
+# The services come from SERVICE_ORG below. Set it to your GitHub organization or user. The
+# name of each [[service]] must be the name of its repository.
+#
 # Sender side. Add a step like this to the workflow of each service repository. It tells this
 # system repository that the service changed:
 #   - name: Start the Fusion check
@@ -52,10 +62,12 @@ jobs:
 
       # Each [[service]] of .reproit/system.toml with a path other than "." is the repository
       # $SERVICE_ORG/<name>, checked out into its path: at the dispatched sha when it is the
-      # service that changed, else at its default branch.
+      # service that changed, else at its default branch. The step reads the file with python3,
+      # which the ubuntu-latest runner has (3.11 or later, for tomllib), so it needs no setup.
       - name: Check out the services of .reproit/system.toml
         env:
-          SERVICE_ORG: acme
+          # The owner of the service repositories. Change it to your organization or user.
+          SERVICE_ORG: ${{ github.repository_owner }}
           TOKEN: ${{ secrets.FUSION_TOKEN }}
         run: |
           python3 -c 'import tomllib
@@ -71,18 +83,26 @@ jobs:
             echo "$name: $repo at $(git -C "$path" rev-parse --short HEAD)"
           done
 
+      # No release archive exists yet, so build the CLI from source. cargo puts the binary in
+      # $HOME/.cargo/bin, which is on the PATH of the runner. When a release exists, you can
+      # use its install.sh instead (see docs/releasing.md).
       - name: Install reproit
         run: |
-          curl -fsSL https://github.com/ReproIt/reproit-cli/releases/latest/download/install.sh | sh
-          # install.sh puts the binary in $HOME/.local/bin
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          rustup update stable
+          cargo install --locked --git https://github.com/ReproIt/reproit-cli reproit-cli
 
-      # Install the runtime of each service here. This example is for Node.js.
+      # Install the runtime of each service here. Keep only the blocks that your services need.
+      # Node.js services:
       # - uses: actions/setup-node@v4
       #   with:
-      #     node-version: 22
+      #     node-version: 24
       # - run: npm ci
       # - run: npm ci --prefix services/billing
+      # Python services:
+      # - uses: actions/setup-python@v5
+      #   with:
+      #     python-version: "3.12"
+      # - run: pip install -r requirements.txt
 
       - name: Replay the kept checks and traces
         env:

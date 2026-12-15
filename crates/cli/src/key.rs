@@ -22,7 +22,8 @@ pub fn key_hex(env_value: Option<String>, root: &Path) -> Result<String> {
         None => match std::fs::read_to_string(&path) {
             Ok(text) => (text, path.display().to_string()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                bail!("no capture key: set {ENV} or create {} with `reproit init`", path.display())
+                // A clone has the config but no key, and a new `init` key cannot open its checks.
+                bail!("no key in {}: export {ENV}=<the key your team shares>", path.display())
             }
             Err(err) => return Err(err).with_context(|| format!("cannot read {}", path.display())),
         },

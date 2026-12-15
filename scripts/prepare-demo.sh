@@ -170,7 +170,8 @@ status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$port
 kill -INT "${pids[0]}"
 wait "${pids[0]}" 2>/dev/null || true
 pids=()
-id="$(reproit list | awk '/POST \/pets/ {print $1; exit}')"
+# A list row starts `[bug] <id>  POST /pets`, so the ID is the second column.
+id="$(reproit list | awk '/POST \/pets/ {print $2; exit}')"
 [ -n "$id" ] || fail "no capture of POST /pets, see $demo/record.log"
 
 say "stop Docker"

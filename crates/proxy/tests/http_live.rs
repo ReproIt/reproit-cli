@@ -4,9 +4,10 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{FakeHub, read_http, scripted, start};
-use reproit_proxy::{Attribution, Ca, HttpMode, HttpProxy, Replayed};
+use reproit_proxy::{Attribution, Ca, HttpMode, HttpProxy, Replayed, WireProxy};
 use reproit_record::{Answer, Body, Call, Reply};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -165,24 +166,46 @@ async fn plain_http_inside_an_intercepted_connect_is_served() {
 }
 
 #[tokio::test]
-async fn a_client_that_gives_up_ends_the_wait_on_a_hung_upstream() {
-    // An upstream that reads the request and never answers.
+async fn a_hung_upstream_ends_when_the_client_gives_up_or_at_the_upstream_timeout() {
+    reproit_proxy::set_upstream_timeout_ms(1000);
+    // An upstream that reads each request and never answers.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream = listener.local_addr().unwrap().to_string();
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buf = vec![0u8; 4096];
-        // Read until the proxy closes the upstream socket. Before the fix it never did.
-        while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            // Read until the proxy closes the upstream socket. Before the fix it never did.
+            while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
+        }
     });
     let hub = Arc::new(FakeHub::default());
     let (addr, _) =
         start(HttpProxy { mode: HttpMode::Record, ca: None, routes: Arc::new([]) }, &hub).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(request(&upstream).as_bytes()).await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
     // The app's own timeout fires and it closes the connection.
     drop(client);
-    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
-    assert!(closed.is_ok(), "the proxy kept the hung upstream socket open");
+    // An app that waits gets a 504 after the upstream timeout, far before its own 100 s.
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(request(&upstream).as_bytes()).await.unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(10), read_http(&mut client)).await;
+    assert!(reply.expect("no reply from the proxy").starts_with("HTTP/1.1 504"));
+    let closed = tokio::time::timeout(Duration::from_secs(5), server).await;
+    assert!(closed.is_ok(), "the proxy kept a hung upstream socket open");
+}
+
+#[tokio::test]
+async fn a_connection_over_the_cap_is_closed_at_once() {
+    let hub = Arc::new(FakeHub::default());
+    let (addr, _) =
+        start(HttpProxy { mode: HttpMode::Record, ca: None, routes: Arc::new([]) }, &hub).await;
+    let mut held = Vec::new();
+    for _ in 0..<HttpProxy as WireProxy>::MAX_CONNECTIONS {
+        held.push(TcpStream::connect(addr).await.unwrap());
+    }
+    let mut extra = TcpStream::connect(addr).await.unwrap();
+    let read = tokio::time::timeout(Duration::from_secs(5), extra.read(&mut [0u8; 1])).await;
+    assert_eq!(read.expect("the proxy held a connection over the cap").unwrap(), 0);
 }

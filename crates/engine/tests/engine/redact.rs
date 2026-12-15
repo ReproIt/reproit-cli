@@ -1,6 +1,6 @@
 use regex::Regex;
 use reproit_engine::{Redactor, masked_inbound};
-use reproit_record::{Body, Call, Capture, Effect, Reply};
+use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, Reply};
 
 use crate::common::{capture, http, http_call, pg, redis};
 
@@ -216,4 +216,33 @@ fn mask_call_hides_secrets_of_a_shown_call_and_keeps_the_rest() {
         redis,
         Call::Redis { args: vec![Body::Text("GET".into()), Body::Text(MASK.into())] }
     );
+}
+
+/// Each free-text secret class, in a notice, in a diverged call, and in Cloud metadata. The
+/// canaries carry no real key shape, so the leak check reads only the CANARY marker.
+#[test]
+fn free_text_secret_classes_are_masked_in_text_shown_calls_and_cloud_metadata() {
+    let secrets = [
+        "sk_test_CANARYAAAA1111",
+        "rk_live_CANARYBBBB2222",
+        "sk-CANARYCCCC3333",
+        "Cookie: session=CANARYDDDD4444",
+        "password=CANARYEEEE5555",
+        "REPROIT_KEY=CANARYFFFF6666",
+        "token=CANARYGGGG7777",
+    ];
+    let redactor = Redactor::new(&[], &[]);
+    let mut text = secrets.join(" and ");
+    redactor.text(&mut text);
+    assert!(!text.contains("CANARY"), "{text}");
+    let mut call = http_call("http://api/x?password=CANARYHHHH8888", &[], &secrets.join("&"));
+    redactor.mask_call(&mut call);
+    let shown = format!("{call:?}");
+    assert!(!shown.contains("CANARY"), "{shown}");
+    let mut cap = capture(Vec::new(), Vec::new(), Vec::new());
+    cap.name = Some(secrets.join(" "));
+    let error = ErrorIdentity { kind: "E".into(), message: secrets.join(" "), frame: None };
+    cap.outcome.error = Some(error);
+    let meta = reproit_engine::metadata(&redactor, &cap).to_string();
+    assert!(!meta.contains("CANARY"), "{meta}");
 }

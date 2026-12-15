@@ -31,6 +31,22 @@ pub fn set_idle_timeout_ms(ms: u64) {
     IDLE_MS.store(ms, Ordering::Relaxed);
 }
 
+/// `[record] upstream_timeout_secs`, set like the idle time.
+static UPSTREAM_MS: AtomicU64 = AtomicU64::new(30_000);
+
+pub fn set_upstream_timeout_ms(ms: u64) {
+    UPSTREAM_MS.store(ms, Ordering::Relaxed);
+}
+
+/// Bounds an HTTP wait on the upstream (connect, send, response head), so that a server that
+/// accepts and never answers costs the app one error response, not a stalled call.
+pub(crate) async fn within<T>(
+    work: impl Future<Output = Result<T, ProxyError>>,
+) -> Result<T, ProxyError> {
+    let limit = Duration::from_millis(UPSTREAM_MS.load(Ordering::Relaxed));
+    tokio::time::timeout(limit, work).await.map_err(|_| ProxyError::Timeout)?
+}
+
 /// Shared by both directions of a connection, which closes after one to two idle times without a
 /// byte. `read` then reports `Ok(0)`, as at end of stream.
 #[derive(Default)]

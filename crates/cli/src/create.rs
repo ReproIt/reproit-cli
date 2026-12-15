@@ -203,7 +203,8 @@ fn diverged(report: &Report) -> Done {
     let text = format!(
         "diverged: the app made a call that the spec does not answer\n  call: {}\nAdd this to \
          \"calls\" in the spec, fill in the reply, and run reproit create again:\n  {}: {snippet}",
-        actual["call"],
+        serde_json::from_value(actual["call"].clone())
+            .map_or_else(|_| actual["call"].to_string(), |call| output::call_line(&call)),
         Value::from(key),
     );
     let json = json!({"result": "diverged", "call_key": key, "call": actual["call"],

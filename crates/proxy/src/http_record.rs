@@ -10,7 +10,7 @@ use crate::http_codec::{
     clean_headers, encode_request, encode_response, is_bodiless, parse_response_head,
     response_body_kind,
 };
-use crate::pump::{Activity, relay_pair};
+use crate::pump::{Activity, relay_pair, within};
 use crate::tls::connect_tls;
 use crate::{Io, MAX_FRAME_BYTES};
 use crate::{ProxyError, connect_upstream};
@@ -39,14 +39,14 @@ pub(crate) async fn exchange(
         return Err(ProxyError::Unsupported("not an HTTP call"));
     };
     let upstream = async {
-        let Ok(io) = open(ctx, target).await else { return None };
+        let Ok(io) = within(open(ctx, target)).await else { return None };
         let mut up = Conn::new(io);
         let mut sent = headers.clone();
         sent.push(("connection".to_owned(), "close".to_owned()));
         let request = encode_request(method, &target.path, &sent, &body);
-        let response = match up.io.write_all(&request).await {
+        let response = match within(async { Ok(up.io.write_all(&request).await?) }).await {
             Ok(()) => read_response(&mut up, method).await,
-            Err(err) => Err(err.into()),
+            Err(err) => Err(err),
         };
         Some((up, response))
     };
@@ -59,6 +59,7 @@ pub(crate) async fn exchange(
     let (status, reply_headers, reply_body) = match response {
         Ok(response) => response,
         Err(ProxyError::Io(err)) => return Err(err.into()),
+        Err(ProxyError::Timeout) => return conn.write_status(504).await.map(|()| true),
         Err(_) => {
             // Not followable: `up.buf` holds every byte of the response so far, so pass them
             // on and relay the rest unchanged.
@@ -102,16 +103,19 @@ async fn until_client_closes<T>(conn: &mut Conn, work: impl Future<Output = T>) 
 type Response = (u16, Vec<(String, String)>, Vec<u8>);
 
 pub(crate) async fn read_response(up: &mut Conn, method: &str) -> Result<Response, ProxyError> {
-    let (head, raw) = loop {
-        let (head, raw) = up
-            .head(parse_response_head)
-            .await?
-            .ok_or(ProxyError::Malformed("upstream closed before a response"))?;
-        // Interim responses (100 Continue): the proxy already answered the client itself.
-        if !(100..200).contains(&head.status) || head.status == 101 {
-            break (head, raw);
+    let (head, raw) = within(async {
+        loop {
+            let (head, raw) = up
+                .head(parse_response_head)
+                .await?
+                .ok_or(ProxyError::Malformed("upstream closed before a response"))?;
+            // Interim responses (100 Continue): the proxy already answered the client itself.
+            if !(100..200).contains(&head.status) || head.status == 101 {
+                return Ok((head, raw));
+            }
         }
-    };
+    })
+    .await?;
     let body = if (200..=599).contains(&head.status) {
         match response_body_kind(method, head.status, &head.headers) {
             Ok(kind) => up.body(kind).await,
@@ -138,7 +142,7 @@ pub(crate) async fn tunnel(
     target: &Target,
 ) -> Result<(), ProxyError> {
     ctx.stats.add_fail_open();
-    let mut up = open(ctx, target).await?;
+    let mut up = within(open(ctx, target)).await?;
     up.write_all(raw_head).await?;
     up.write_all(&conn.buf).await?;
     relay_pair(&mut conn.io, &mut up).await?;

@@ -38,6 +38,9 @@ const DIVERGED_BODY: &[u8] = br#"{"reproit":"diverged"}"#;
 const DIVERGED_STATUS: u16 = 599;
 
 impl WireProxy for HttpProxy {
+    // Above the outbound calls one app has in flight, and a hung storm holds about 1,000 sockets.
+    const MAX_CONNECTIONS: usize = 512;
+
     async fn handle(
         self: Arc<Self>,
         client: TcpStream,

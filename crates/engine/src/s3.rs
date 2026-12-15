@@ -154,12 +154,17 @@ impl S3Sink {
             .map_err(|e| EngineError::Transport(e.to_string()))?;
         let status = response.status().as_u16();
         let bytes = read_bounded(response, MAX_RESPONSE_BYTES).await?;
+        let text: String = String::from_utf8_lossy(&bytes).chars().take(300).collect();
+        let code = xml_values(&text, "Code").into_iter().next();
+        // Only a missing object is "not found" (a HEAD reply has no code). A missing bucket is a
+        // storage error that names the bucket.
+        let missing = status == 404 && code.as_ref().is_none_or(|c| c == "NoSuchKey");
         match status {
             200..=299 => Ok(bytes),
-            404 => Err(EngineError::NotFound(path.to_owned())),
+            _ if missing => Err(EngineError::NotFound(path.to_owned())),
             _ => Err(EngineError::S3 {
                 status,
-                message: String::from_utf8_lossy(&bytes).chars().take(300).collect(),
+                message: format!("bucket {}: {}", self.inner.config.bucket, code.unwrap_or(text)),
             }),
         }
     }

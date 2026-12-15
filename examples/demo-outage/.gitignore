@@ -6,3 +6,4 @@ node_modules/
 **/.reproit/ca-bundle.pem
 **/.reproit/captures/
 **/.reproit/checks/
+**/.reproit/record-source

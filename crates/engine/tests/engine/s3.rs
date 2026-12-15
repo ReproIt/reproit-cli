@@ -117,4 +117,7 @@ async fn s3_sink_and_store_against_minio() {
     wrong.secret_access_key = "wrong".to_owned();
     let denied = Sink::S3(S3Sink::new(wrong)).get("b.cap").await;
     assert!(matches!(denied, Err(EngineError::S3 { status: 403, .. })), "{denied:?}");
+    // A missing bucket is a storage error that names the bucket, never a missing capture.
+    let err = Sink::S3(S3Sink::new(base("nobkt"))).get("b.cap").await.unwrap_err().to_string();
+    assert_eq!(err, "S3 request failed with status 404: bucket nobkt: NoSuchBucket");
 }

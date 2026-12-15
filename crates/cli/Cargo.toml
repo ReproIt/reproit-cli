@@ -21,7 +21,7 @@ reproit-proxy.workspace = true
 reproit-engine.workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-nix = { version = "0.30", features = ["hostname", "signal", "process"] }
+nix = { version = "0.30", features = ["signal", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

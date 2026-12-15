@@ -19,6 +19,10 @@ impl Control for Recorder {
         // The request still runs. With no op in flight it can neither be ambiguous nor
         // make another op ambiguous, and its `end` finds no op and writes nothing.
         if self.ignores(&req.target) {
+            let mut state = self.state();
+            if state.ignored.len() < MAX_IN_FLIGHT {
+                state.ignored.insert(op);
+            }
             self.count(|s| s.ignored_requests += 1);
             return EngineMsg::Ok;
         }
@@ -65,6 +69,9 @@ impl Control for Recorder {
         // Count as a pending write while ops leave `in_flight`, so that `flush` after `settle`
         // also waits for the captures made here.
         self.shared.pending.fetch_add(1, Ordering::AcqRel);
+        for op in &open {
+            self.state().ignored.remove(op);
+        }
         Box::pin(async move {
             self.await_replies(&open, CRASH_REPLY_WAIT).await;
             for op in open {

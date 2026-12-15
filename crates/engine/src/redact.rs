@@ -66,7 +66,11 @@ const PATTERNS: &[&str] = &[
     r"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]+)",
     r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*",
     r"\bAKIA[0-9A-Z]{16}\b",
-    r"\bsk(?:_live_|-)[A-Za-z0-9_-]{8,}",
+    r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9_-]+",
+    r"\bsk-[A-Za-z0-9_-]{8,}",
+    // The whole header value after `Cookie:` in free text, such as a failure notice.
+    r"(?i)\bcookie:\s*([^\r\n]+)",
+    r#"(?i)\b(?:password|passwd|pwd|secret|api_key|apikey|token|reproit_key)\s*=\s*([^\s&;"']+)"#,
 ];
 
 /// Removes secrets from a capture.

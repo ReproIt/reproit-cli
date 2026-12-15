@@ -13,6 +13,7 @@ use crate::init::{CA_BUNDLE, CA_CERT, CA_KEY};
 use crate::key;
 
 pub const CHECKS: &str = "checks";
+const RECORD_SOURCE: &str = "record-source";
 
 pub struct Project {
     pub root: PathBuf,
@@ -35,6 +36,7 @@ impl Project {
     pub fn at(root: PathBuf) -> Result<Self> {
         let config = Config::load(&root)?;
         reproit_proxy::set_idle_timeout_ms(config.proxy.idle_timeout_secs * 1000);
+        reproit_proxy::set_upstream_timeout_ms(config.record.upstream_timeout_secs * 1000);
         let sink = sink(&root, &config, &redactor(&config))?;
         let cipher = key::cipher(&root)?;
         let store =
@@ -143,6 +145,35 @@ impl Project {
         self.dir().join(CHECKS)
     }
 
+    /// The opaque ID that names this project's record stats in the sink. It is random and kept
+    /// in the project, so a restart replaces the old stats object, and no host name leaves
+    /// the machine.
+    ///
+    /// # Errors
+    /// The file cannot be read or written, or it holds something other than an ID.
+    pub fn record_source(&self) -> Result<String> {
+        let path = self.dir().join(RECORD_SOURCE);
+        match std::fs::read_to_string(&path) {
+            Ok(id) => {
+                let id = id.trim();
+                let valid = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
+                if !valid {
+                    return Err(anyhow!("{} does not hold a record ID", path.display()));
+                }
+                Ok(id.to_owned())
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let mut bytes = [0u8; 8];
+                reproit_engine::os_random(&mut bytes);
+                let id = format!("{:016x}", u64::from_le_bytes(bytes));
+                std::fs::write(&path, &id)
+                    .with_context(|| format!("cannot write {}", path.display()))?;
+                Ok(id)
+            }
+            Err(err) => Err(err).with_context(|| format!("cannot read {}", path.display())),
+        }
+    }
+
     /// Seals `capture` into the checks folder and returns the path.
     ///
     /// # Errors
@@ -156,7 +187,13 @@ impl Project {
     /// # Errors
     /// The capture is not in the store or does not load.
     pub async fn load_capture(&self, id: &CaptureId) -> Result<Capture> {
-        self.store.load(id).await.map_err(|err| anyhow!("cannot load capture {id}: {err}"))
+        self.store.load(id).await.map_err(|err| match err {
+            // The sink error names its object file, which the user never typed.
+            reproit_engine::EngineError::NotFound(_) => {
+                anyhow!("no capture {id} in the sink (see `reproit list`)")
+            }
+            err => anyhow!("cannot load capture {id}: {err}"),
+        })
     }
 }
 

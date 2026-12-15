@@ -71,7 +71,7 @@ pub enum Command {
     /// Replay a capture or a trace and keep it as a check if it is fixed.
     Keep {
         id: String,
-        /// A display name for the kept check; empty clears it. Commands still take the ID.
+        /// A display name for the kept check or trace. Empty clears it. Commands take the ID.
         #[arg(long)]
         name: Option<String>,
         /// Give the call with this key the reply in this JSON file. The kept check stores it.
@@ -85,6 +85,9 @@ pub enum Command {
         services: Vec<String>,
     },
     /// Replay every kept check and kept trace.
+    #[command(
+        after_help = "Exit codes: 0 pass, 1 regression, 3 diverged (no regression), 2 error."
+    )]
     Check {
         #[arg(long)]
         json: bool,
@@ -118,7 +121,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Set the display name of a kept check (and in Cloud with the cloud sink); "" clears it.
+    /// Set the display name of a kept check or trace (and in Cloud with the cloud sink). "" clears.
     Rename { id: String, name: String },
     /// Delete a capture from the sink (also from Repro It Cloud) and from the kept checks.
     Remove {
@@ -242,12 +245,11 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::Keep { id, name, services, answer, update } => {
             let mode = if update { KeepMode::Update } else { KeepMode::New };
             match TraceId::try_from(id.clone()) {
-                Ok(_) if name.is_some() && parse_id(&id).is_err() => bail!("a trace has no name"),
                 Ok(_) if (update || !answer.is_empty()) && parse_id(&id).is_err() => {
                     bail!("--answer and --update are for a capture, not a trace")
                 }
                 Ok(trace) if parse_id(&id).is_err() => {
-                    commands::keep_trace(&trace, &services).await?
+                    commands::keep_trace(&trace, &services, name.as_deref()).await?
                 }
                 _ => {
                     let (project, id) = (Project::open()?, parse_id(&id)?);
@@ -263,9 +265,10 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::Create { spec, name, success, .. } => {
             create::create(&Project::open()?, &create::read_spec(&spec)?, name, success).await?
         }
-        Command::Rename { id, name } => {
-            commands::rename(&Project::open()?, &parse_id(&id)?, &name).await?
-        }
+        Command::Rename { id, name } => match (parse_id(&id), TraceId::try_from(id.clone())) {
+            (Err(_), Ok(trace)) => commands::rename_trace(&Project::open()?, &trace, &name)?,
+            (id, _) => commands::rename(&Project::open()?, &id?, &name).await?,
+        },
         Command::Remove { id, kept_only, .. } => {
             commands::remove(&Project::open()?, &parse_id(&id)?, kept_only).await?
         }

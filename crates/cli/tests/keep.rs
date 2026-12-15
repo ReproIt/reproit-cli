@@ -43,7 +43,7 @@ async fn project(dir: &Path, recorded: &[&str]) -> (Project, CaptureId) {
     let mut capture: Capture = serde_json::from_value(json!({"format": FORMAT,
         "id": CaptureId::new(ms, 1), "recorded_at_ms": ms, "op_id": "op", "request": request,
         "outcome": {"status": 500, "error": null}, "effects": [], "boot": [], "support": [],
-        "ticks": Ticks::default()}))
+        "ticks": Ticks::default(), "trace_id": "t-cascade"}))
     .unwrap();
     for path in recorded {
         let call = Call::Http {
@@ -157,10 +157,35 @@ async fn keep_update_answers_a_refactored_call_and_remove_kept_only() {
     assert!(project.load_capture(&id).await.is_ok(), "the sink capture stays");
 }
 
+#[tokio::test]
+async fn startup_crash_shows_its_reason_and_kept_traces_take_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let id = project(dir, &["/a"]).await.1.to_string();
+    assert_eq!(reproit(dir, "/a", &["keep", &id]).status.code(), Some(0));
+    // The app exits before it listens. Replay and check name the reason from its stderr.
+    for args in [&[id.as_str()][..], &["check"]] {
+        let out = reproit(dir, "crash", args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(text(&out).contains("app output:\n    KeyError: 'STRIPE_URL'"), "{out:?}");
+    }
+    let rename = |name: &str| text(&reproit(dir, "", &["rename", "t-cascade", name]));
+    assert!(rename("cascade").contains("trace t-cascade is not kept"));
+    std::fs::create_dir_all(dir.join(".reproit/checks/trace-t-cascade")).unwrap();
+    assert!(rename("cascade").contains("renamed trace cascade (t-cascade)"));
+    assert!(text(&reproit(dir, "", &["list"])).contains("  trace cascade (t-cascade)"));
+    assert!(rename("").contains("unnamed trace t-cascade"));
+    assert!(text(&reproit(dir, "", &["list"])).contains("  trace t-cascade"));
+}
+
 /// The app under replay. It runs only when `reproit` starts this binary with `CALLS_ENV` set.
 #[test]
 fn fake_app() {
     let Ok(calls) = std::env::var(CALLS_ENV) else { return };
+    if calls == "crash" {
+        eprintln!("KeyError: 'STRIPE_URL'");
+        std::process::exit(1);
+    }
     let var = |name: &str| std::env::var(name).unwrap();
     let mut control = Shim::connect(&var("REPROIT_CONTROL"));
     let proxy = var("HTTP_PROXY").trim_start_matches("http://").to_owned();

@@ -67,7 +67,10 @@ pub fn call_line(call: &Call) -> String {
     let text = match call {
         Call::Http { method, url, .. } => format!("{method} {url}"),
         Call::Postgres { steps } => {
-            steps.iter().map(|s| collapse_sql(&s.sql)).collect::<Vec<_>>().join("; ")
+            // Parse, Bind, and Execute of one statement are steps with the same SQL.
+            let mut sql: Vec<_> = steps.iter().map(|s| collapse_sql(&s.sql)).collect();
+            sql.dedup();
+            sql.join("; ")
         }
         Call::Redis { args } => args.iter().map(arg_text).collect::<Vec<_>>().join(" "),
         Call::Mysql { sql, .. } => collapse_sql(sql),
@@ -103,6 +106,9 @@ pub struct BugRow {
     pub kept: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
+    /// The name of the kept trace that the capture belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_name: Option<String>,
 }
 
 impl From<&Capture> for BugRow {
@@ -119,6 +125,7 @@ impl From<&Capture> for BugRow {
             error: c.outcome.shown_error(),
             kept: false,
             trace_id: c.trace_id.as_ref().map(ToString::to_string),
+            trace_name: None,
         }
     }
 }
@@ -126,11 +133,14 @@ impl From<&Capture> for BugRow {
 #[must_use]
 pub fn bug_line(row: &BugRow) -> String {
     let error = row.error.as_ref().map_or("-".to_owned(), |e| format!("{}: {}", e.kind, e.message));
-    let trace = row.trace_id.as_ref().map_or(String::new(), |t| format!("  trace {t}"));
+    let trace = row
+        .trace_id
+        .as_ref()
+        .map_or(String::new(), |t| format!("  trace {}", label(row.trace_name.as_deref(), t)));
     format!(
         "{} {}{}  {} {}  {}  {}{trace}",
         row.kind.tag(),
-        row.name.as_ref().map_or_else(|| row.id.clone(), |name| format!("{name} ({})", row.id)),
+        label(row.name.as_deref(), &row.id),
         if row.kept { "  kept" } else { "" },
         row.method,
         cut(&row.target, 60),
@@ -156,4 +166,12 @@ pub fn warning(stats: &RecordStats) -> Option<String> {
              README)."
         )
     })
+}
+
+/// The warning for repeated failures that `[record] cooldown_secs` held back.
+#[must_use]
+pub fn suppressed(stats: &RecordStats) -> Option<String> {
+    let n = stats.suppressed_duplicates;
+    let why = "matched a capture within [record] cooldown_secs (0 captures every failure)";
+    (n > 0).then(|| format!("WARNING: {n} repeated failures were not captured: they {why}"))
 }

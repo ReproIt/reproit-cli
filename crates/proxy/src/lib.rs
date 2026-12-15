@@ -55,7 +55,7 @@ pub use pg_codec::{
 };
 pub use pg_replay::{AnswerRows, encode_answer_rows};
 pub use pg_trip::{Trip, TripCall, placeholder_count};
-pub use pump::set_idle_timeout_ms;
+pub use pump::{set_idle_timeout_ms, set_upstream_timeout_ms};
 pub use redis::RedisProxy;
 pub use resp::{ReplyFrame, encode_command, encode_value, parse_command, reply_frame};
 pub use tls::{Ca, GeneratedCa, UpstreamTls};
@@ -135,6 +135,8 @@ pub enum Mode {
 }
 
 pub trait WireProxy: Send + Sync + 'static {
+    /// Connections served at once. `serve` closes one over the cap, so memory stays bounded.
+    const MAX_CONNECTIONS: usize = tokio::sync::Semaphore::MAX_PERMITS;
     fn handle(
         self: Arc<Self>,
         client: TcpStream,
@@ -153,15 +155,18 @@ pub async fn serve<P: WireProxy>(
     hub: Arc<dyn Hub>,
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
+    let slots = Arc::new(tokio::sync::Semaphore::new(P::MAX_CONNECTIONS));
     loop {
         match listener.accept().await {
             Ok((client, _)) => {
+                let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else { continue };
                 // Small frames go out at once. Latency matters more than packet count here.
                 let _ = client.set_nodelay(true);
                 let task = Arc::clone(&proxy).handle(client, Arc::clone(&hub), Arc::clone(&stats));
                 tokio::spawn(async move {
                     // A broken connection concerns that connection only.
                     let _ = task.await;
+                    drop(slot);
                 });
             }
             // A pause so that a lasting accept error (no file descriptors) does not spin.
@@ -182,6 +187,8 @@ pub enum ProxyError {
     Cert(String),
     #[error("tls: {0}")]
     Tls(String),
+    #[error("the upstream did not answer in time")]
+    Timeout,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

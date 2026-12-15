@@ -250,7 +250,7 @@ pub fn clean_name(raw: &str) -> Result<Option<String>, RecordError> {
 
 /// `name (id)` with a name, else the ID.
 #[must_use]
-pub fn label(name: Option<&str>, id: &CaptureId) -> String {
+pub fn label(name: Option<&str>, id: &impl std::fmt::Display) -> String {
     name.map_or_else(|| id.to_string(), |name| format!("{name} ({id})"))
 }
 

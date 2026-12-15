@@ -143,6 +143,10 @@ fn handle_line(line: &[u8], control: &dyn Control, open: &mut HashSet<OpId>) -> 
     };
     let msg = match frame.msg {
         ShimMsg::Hello { .. } => EngineMsg::Hello { mode: control.mode() },
+        // A request line never holds a control byte, and a NUL could cut the path in a log.
+        ShimMsg::Start { req, .. } if req.target.contains(|c: char| c.is_ascii_control()) => {
+            return error_frame(frame.id, "start target has a control character");
+        }
         ShimMsg::Start { op, req, link } => {
             if open.len() < MAX_OPEN_OPS {
                 open.insert(op.clone());

@@ -4,13 +4,14 @@
 //! docs/protocol.md, "Trace replay".
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use reproit_proxy::{Route, header};
-use reproit_record::{Answer, CallKey, Capture, TraceId, label};
+use reproit_record::{Answer, CallKey, Capture, TraceId, clean_name, label};
 use serde_json::{Value, json};
 
 use crate::config::SinkKind;
@@ -39,6 +40,30 @@ pub struct TraceRun {
 #[must_use]
 pub fn kept_dir(project: &Project, trace: &TraceId) -> std::path::PathBuf {
     project.checks_dir().join(format!("trace-{trace}"))
+}
+
+/// Sets the display name of the kept trace in `dir`. Empty clears it. The file is plain text,
+/// so naming needs none of the service keys.
+///
+/// # Errors
+/// The file cannot be written.
+pub fn set_kept_name(dir: &Path, name: Option<&str>) -> Result<()> {
+    let path = dir.join("name");
+    std::fs::write(&path, name.unwrap_or_default())
+        .with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// The display name of the kept trace in `dir`. An empty or missing file means none.
+///
+/// # Errors
+/// The file cannot be read or holds no valid name.
+pub fn kept_name(dir: &Path) -> Result<Option<String>> {
+    let path = dir.join("name");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => clean_name(&text).map_err(|e| anyhow!("{}: {e}", path.display())),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("cannot read {}", path.display())),
+    }
 }
 
 /// Finds the captures of `trace` in the sink of each service, newest captures first.

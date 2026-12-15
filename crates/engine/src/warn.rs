@@ -79,4 +79,15 @@ mod tests {
         assert!(text.starts_with("reproit: could not save capture c1 to S3 bucket: "), "{text}");
         assert!(text.ends_with("(3 more failures since the last warning)"), "{text}");
     }
+
+    #[test]
+    fn masks_each_free_text_secret_class_on_stderr() {
+        let err = EngineError::Transport(
+            "Cookie: session=CANARYAAAA1 password=CANARYBBBB2 REPROIT_KEY=CANARYCCCC3 \
+             sk_test_CANARYDDDD4 rk_live_CANARYEEEE5 sk-CANARYFFFF6"
+                .to_owned(),
+        );
+        let text = line(&Redactor::new(&[], &[]), "c1", "S3 bucket", &err, 0);
+        assert!(!text.contains("CANARY"), "{text}");
+    }
 }

@@ -67,6 +67,12 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
   is never in flight, never makes a call ambiguous, and writes no capture. It is counted in
   `ignored_requests`. Each entry starts with `/`, has no `?`, `#`, or space, and is at most 256
   bytes. The list has at most 64 entries. An empty list tracks every request.
+- `[record] cooldown_secs` (default 60, 0 turns it off) writes one capture per failure shape in
+  each cooldown. The shape is the method, the path without the query, the status, the error
+  kind, the `reproit.assert` reason, and the trace ID. So each trace keeps the capture of every
+  service, and only failures with no trace or the same trace are held back. The exit stats
+  count them in `suppressed_duplicates`, and the exit prints a warning when the count is not 0.
+  Notices ignore the trace ID, so a traced storm sends one notice per shape.
 - `end` is fire-and-forget. Record mode sends the ticks the operation read. Replay mode sends
   `"ticks":{}`.
 - A closed connection (EOF, reset, or read error) means that the app process ended. In record

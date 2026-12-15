@@ -58,8 +58,8 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let targets = config.notify.targets(inherited)?;
     let cooldown = config.notify.cooldown_secs.map_or(DEFAULT_COOLDOWN, Duration::from_secs);
     let notifier = Notifier::attach(&recorder, targets, cooldown)?;
-    // Saving zero counts at start clears the warning of an earlier run on this host.
-    let source = source();
+    // Saving zero counts at start clears the warning of an earlier run of this project.
+    let source = project.record_source()?;
     save(&project.store, &source, &recorder.stats()).await;
     let watcher = tokio::spawn(watch(recorder.clone(), project.store.clone(), source.clone()));
     let spec = Spec {
@@ -116,7 +116,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let stats = json!({"record": &record, "notify_errors": notify, "notify_suppressed": suppressed,
             "proxies": running.stats_json()});
     eprintln!("{stats}");
-    if let Some(warning) = output::warning(&record) {
+    for warning in output::warning(&record).into_iter().chain(output::suppressed(&record)) {
         eprintln!("{warning}");
     }
     running.stop();
@@ -178,13 +178,6 @@ async fn supervise(app: &mut App, signals: &mut Signals) -> Result<i32> {
             sig = signals.next() => app.signal(sig),
         }
     }
-}
-
-/// The stats object name of this process: the host name, so that a restart on the same host
-/// replaces the old object and clears its warning.
-fn source() -> String {
-    let host = nix::unistd::gethostname().ok().and_then(|h| h.into_string().ok());
-    host.filter(|h| !h.is_empty()).unwrap_or_else(|| "local".to_owned())
 }
 
 /// Saves the stats. A sink error costs only the warning in `reproit list`, so it fails open.

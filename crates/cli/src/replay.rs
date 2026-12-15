@@ -199,7 +199,23 @@ impl Service {
         if self.capture.is_job() {
             return Ok(());
         }
-        self.app.wait_ready(self.port, self.ready_timeout).await
+        let Err(err) = self.app.wait_ready(self.port, self.ready_timeout).await else {
+            return Ok(());
+        };
+        Err(anyhow!("{err:#}{}", self.last_output().await))
+    }
+
+    /// The redacted tail of the app's output, which often names the cause of a crash.
+    async fn last_output(&mut self) -> String {
+        let mut tail = self.app.tail().await;
+        self.redactor.text(&mut tail);
+        if tail.is_empty() { tail } else { format!("\n  app output:\n    {tail}") }
+    }
+
+    /// The app ended before it answered: the same kind of failure as a crash.
+    async fn exited(&mut self, status: ExitStatus) -> Outcome {
+        let output = self.last_output().await;
+        failed("app_exited", format!("the app exited before it answered ({status}){output}"))
     }
 
     /// Sends the recorded request, or waits for the job, and returns the outcome.
@@ -215,12 +231,12 @@ impl Service {
             // An answer that came in just before the exit still counts as the answer.
             biased;
             sent = request::send(&capture.request, &capture.op_id, self.port, timeout) => sent,
-            status = self.app.wait() => return Ok(Some(app_exited(status?))),
+            status = self.app.wait() => return Ok(Some(self.exited(status?).await)),
         };
         if sent.is_err()
             && let Ok(status) = tokio::time::timeout(EXIT_WAIT, self.app.wait()).await
         {
-            return Ok(Some(app_exited(status?)));
+            return Ok(Some(self.exited(status?).await));
         }
         if let Some(outcome) = self.replayer.wait_end(END_WAIT).await {
             return Ok(Some(outcome));
@@ -230,7 +246,7 @@ impl Service {
             // A divergence can make the app drop the request, which is still a verdict.
             Err(_) if self.replayer.divergence().is_some() => Ok(None),
             // The recorded request got no answer either, so no answer is the same failure.
-            Err(err) if capture.status == CaptureStatus::ProcessCrashed => {
+            Err(err) if self.capture.status == CaptureStatus::ProcessCrashed => {
                 Ok(Some(failed("no_response", format!("{err:#}"))))
             }
             Err(err) => Err(err),
@@ -247,7 +263,10 @@ impl Service {
             ))),
             status = self.app.wait() => {
                 let status = status?;
-                Ok(Some(self.replayer.wait_end(END_WAIT).await.unwrap_or_else(|| app_exited(status))))
+                match self.replayer.wait_end(END_WAIT).await {
+                    Some(outcome) => Ok(Some(outcome)),
+                    None => Ok(Some(self.exited(status).await)),
+                }
             }
         }
     }
@@ -313,11 +332,6 @@ impl Service {
             diverged,
         })
     }
-}
-
-/// The app ended before it answered: the same kind of failure as a crash.
-fn app_exited(status: ExitStatus) -> Outcome {
-    failed("app_exited", format!("the app exited before it answered ({status})"))
 }
 
 fn failed(kind: &str, message: String) -> Outcome {

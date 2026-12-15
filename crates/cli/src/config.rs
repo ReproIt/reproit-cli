@@ -41,12 +41,16 @@ pub struct Record {
     /// Request paths (exact, without the query) that open no op and write no capture, so that
     /// health probes never make concurrent calls ambiguous. An empty list turns this off.
     pub ignore_paths: Vec<String>,
+    /// Seconds the HTTP proxy waits for an upstream to connect, take, and start to answer a
+    /// request. Then the app gets a 504, so a hung upstream never stalls app traffic.
+    pub upstream_timeout_secs: u64,
 }
 
 impl Default for Record {
     fn default() -> Self {
         let paths = ["/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics"];
-        Self { cooldown_secs: 60, ignore_paths: paths.map(str::to_owned).to_vec() }
+        let ignore_paths = paths.map(str::to_owned).to_vec();
+        Self { cooldown_secs: 60, ignore_paths, upstream_timeout_secs: 30 }
     }
 }
 
@@ -342,6 +346,8 @@ impl Config {
             ("[app] ready_timeout_ms", self.app.ready_timeout_ms, MAX_TIMEOUT_MS),
             ("[app] request_timeout_ms", self.app.request_timeout_ms, MAX_TIMEOUT_MS),
             ("[proxy] idle_timeout_secs", self.proxy.idle_timeout_secs, MAX_IDLE_SECS),
+            // One hour: a longer wait for an answer is almost surely a typo.
+            ("[record] upstream_timeout_secs", self.record.upstream_timeout_secs, 3600),
         ] {
             if n == 0 || n > max {
                 bail!("{name} = {n} must be 1 to {max}");

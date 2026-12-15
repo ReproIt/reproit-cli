@@ -54,6 +54,10 @@ pub async fn list(project: &Project, scope: Scope, success: bool) -> Result<Done
     let stats = project.store.load_stats().await.map_err(err)?;
     let warnings: Vec<String> = output::warning(&stats).into_iter().collect();
     let (mut rows, mut lines, mut unreadable) = (Vec::new(), warnings.clone(), Vec::new());
+    let mut trace_names = BTreeMap::new();
+    for (trace, dir) in kept_traces(project)? {
+        trace_names.insert(trace.to_string(), trace::kept_name(&dir)?);
+    }
     // The ID starts with the record time, so reverse ID order is newest first.
     for id in ids.iter().rev() {
         let loaded = if in_sink.contains(id) {
@@ -64,7 +68,8 @@ pub async fn list(project: &Project, scope: Scope, success: bool) -> Result<Done
         match loaded {
             Ok(capture) if success && capture.kind != Kind::Success => {}
             Ok(capture) => {
-                let row = BugRow { kept: kept.contains(id), ..BugRow::from(&capture) };
+                let mut row = BugRow { kept: kept.contains(id), ..BugRow::from(&capture) };
+                row.trace_name = row.trace_id.as_ref().and_then(|t| trace_names.get(t)?.clone());
                 lines.push(output::bug_line(&row));
                 rows.push(row);
             }
@@ -194,15 +199,19 @@ pub async fn check(project: &Project, services: &[String], report: bool) -> Resu
     if !traces.is_empty() {
         let system = system::load(&std::env::current_dir()?, services)?;
         for (trace, dir) in &traces {
-            let replayed = match trace::load_kept(dir, &system) {
+            let name = trace::kept_name(dir);
+            let shown =
+                format!("trace {}", label(name.as_ref().ok().and_then(Option::as_deref), trace));
+            let replayed = match name.and_then(|_| trace::load_kept(dir, &system)) {
                 Ok(members) => trace::replay(trace, &members, &BTreeMap::new()).await,
                 Err(err) => Err(err),
             };
+            // The summary is the trace text after `trace <id>: `: the verdict, then each service.
             let replayed = replayed.map(|run| {
-                let lines = run.text.split_once('\n').map_or("", |(_, rest)| rest).to_owned();
-                (run.verdict, run.json, format!("\n{lines}"), run.text)
+                let summary = run.text.split_once(": ").map_or(&*run.text, |(_, rest)| rest);
+                (run.verdict, run.json, summary.to_owned(), run.text)
             });
-            let pass = tally.add(&format!("trace {trace}"), replayed, &mut lines, &mut results);
+            let pass = tally.add(&shown, replayed, &mut lines, &mut results);
             reports.push(CheckReport { id: trace.to_string(), kind: "trace", pass });
         }
     }
@@ -310,11 +319,14 @@ pub async fn trace(
 }
 
 /// Replays the trace and keeps it as a check only when it is `fixed`. Each capture stays sealed
-/// with the key of its own service, in `.reproit/checks/trace-<trace_id>/<service>.cap`.
+/// with the key of its own service, in `.reproit/checks/trace-<trace_id>/<service>.cap`. A
+/// `name` (empty clears it) is set on the kept trace.
 ///
 /// # Errors
-/// As for [`trace`], there is no current project, or a file cannot be written.
-pub async fn keep_trace(trace: &TraceId, services: &[String]) -> Result<Done> {
+/// As for [`trace`], the name is not valid, there is no current project, or a file cannot be
+/// written.
+pub async fn keep_trace(trace: &TraceId, services: &[String], name: Option<&str>) -> Result<Done> {
+    let name = name.map(clean_name).transpose()?;
     let project = Project::open()?;
     let system = system::load(&std::env::current_dir()?, services)?;
     let members = trace::find(&system, trace).await?;
@@ -328,6 +340,7 @@ pub async fn keep_trace(trace: &TraceId, services: &[String]) -> Result<Done> {
     for member in &members {
         member.project.write_sealed(&dir.join(format!("{}.cap", member.name)), &member.capture)?;
     }
+    name.map(|name| trace::set_kept_name(&dir, name.as_deref())).transpose()?;
     let shown = dir.strip_prefix(&project.root).unwrap_or(&dir).display().to_string();
     done.text = format!("{}\nkept {shown} (commit it with .reproit/system.toml)", done.text);
     done.json["kept"] = json!(shown);
@@ -356,6 +369,22 @@ pub async fn rename(project: &Project, id: &CaptureId, name: &str) -> Result<Don
     let shown = label(name.as_deref(), id);
     let text = if name.is_some() { format!("renamed {shown}") } else { format!("unnamed {id}") };
     Ok(Done { json: json!({"id": id, "name": name, "kept": kept, "cloud": cloud}), text, code: 0 })
+}
+
+/// Sets the display name of a kept trace, or clears it with an empty `name`.
+///
+/// # Errors
+/// The name is not valid, the trace is not kept, or the write fails.
+pub fn rename_trace(project: &Project, trace: &TraceId, name: &str) -> Result<Done> {
+    let name = clean_name(name)?;
+    let dir = trace::kept_dir(project, trace);
+    if !dir.is_dir() {
+        bail!("trace {trace} is not kept, and only kept traces have names");
+    }
+    trace::set_kept_name(&dir, name.as_deref())?;
+    let verb = if name.is_some() { "renamed" } else { "unnamed" };
+    let text = format!("{verb} trace {}", label(name.as_deref(), trace));
+    Ok(Done { json: json!({"trace_id": trace, "name": name, "kept": true}), text, code: 0 })
 }
 
 async fn cloud_rename(project: &Project, id: &CaptureId, name: Option<&str>) -> Result<()> {

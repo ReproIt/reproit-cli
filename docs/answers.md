@@ -115,6 +115,16 @@ Npgsql reads the type catalog of the server when it connects. A capture that you
 `reproit create` does not hold that reply. Set `ServerCompatibilityMode = NoTypeLoading` in the
 connection string for replay.
 
+### `numeric` and `timestamptz`
+
+`types` has no `numeric` or `timestamptz`, and a column with these values is not typed. Their
+binary forms need encoders for base-10000 digits and for microsecond timestamps, which replay does
+not have. Send the value as a string in a `text` column, for example `"19.99"` or
+`"2026-01-05T10:00:00Z"`. The driver gives your code a string. A real `numeric` column is also a
+string in node-postgres, but a real `timestamptz` column is a `Date` there, so the app must accept
+the string. When the query allows it, cast in the SQL (`amount::float8`) or keep the amount in
+`int4` cents, so that the column has a real type.
+
 ## MySQL
 
 Rows, a result with no rows, an error, and the reply to a prepare:
@@ -185,6 +195,13 @@ refused. For an integer reply, write the integer itself, not an object:
 ```json
 42
 ```
+
+A client may send commands of its own when it connects. Replay answers `HELLO`, `AUTH`, `SELECT`,
+`CLIENT`, `PING`, and `READONLY` with a neutral reply, so the client can connect. It does not do
+this for `INFO`. ioredis sends `INFO` as a ready check after it connects, and replay reports the
+call as `diverged` until you answer it. Give a string for the key `redis:info:<12 hex digits>`
+(the `diverged` output prints the key), for example `"redis_version:7.2.0\r\n"`. You can also
+turn the check off in the client with `enableReadyCheck: false`.
 
 Your Redis client reads the reply type, so an `INCR` answer must be an integer, not a string and
 not `{"status": ...}`. The `diverged` output gives a reply of the right type for common

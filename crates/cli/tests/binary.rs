@@ -47,6 +47,8 @@ fn init_then_empty_list_and_check() {
     for line in ["local.key", "ca.key", "captures/"] {
         assert!(ignore.lines().any(|l| l == line), "{ignore}");
     }
+    // Kept checks are committed, so no rule may cover checks/.
+    assert!(!ignore.lines().any(|l| ["*", "/", "checks/", "checks"].contains(&l)), "{ignore}");
 
     // A second init keeps the config and the key. --force replaces only the config.
     std::fs::write(base.join("config.toml"), "[app]\ncommand = [\"x\"]\n").unwrap();
@@ -118,7 +120,11 @@ fn errors_exit_two() {
     assert_eq!(reproit(dir, &["keep", "nope"]).status.code(), Some(2));
     let out = reproit(dir, &["f-1797166492921-18bb0d50", "--json"]);
     assert_eq!(out.status.code(), Some(2));
-    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"], "error");
+    let json = serde_json::from_slice::<Value>(&out.stdout).unwrap();
+    assert_eq!(json["result"], "error");
+    // The error names the ID that was typed, not the sink file.
+    let message = json["message"].as_str().unwrap();
+    assert!(message.contains("no capture f-1797166492921-18bb0d50 ") && !message.contains(".cap"));
     assert_eq!(reproit(dir, &["frobnicate"]).status.code(), Some(2));
 }
 

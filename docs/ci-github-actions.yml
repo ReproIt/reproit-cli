@@ -16,11 +16,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # No release archive exists yet, so build the CLI from source. cargo puts the binary in
+      # $HOME/.cargo/bin, which is on the PATH of the runner.
       - name: Install reproit
         run: |
-          curl -fsSL https://github.com/ReproIt/reproit-cli/releases/latest/download/install.sh | sh
-          # install.sh puts the binary in $HOME/.local/bin
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          rustup update stable
+          cargo install --locked --git https://github.com/ReproIt/reproit-cli reproit-cli
 
       # Replay starts the app from [app] command in .reproit/config.toml.
       # Set up the runtime of your app here. This example is for Node.js.

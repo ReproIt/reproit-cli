@@ -111,13 +111,14 @@ async fn quota_evicts_oldest_first_and_spares_checks() {
     );
     assert_eq!(store.evicted(), 3);
 
-    // A sink folder that holds the checks folder is never pruned.
+    // A sink folder that holds the checks folder still keeps its cap, and no check is evicted.
     std::fs::create_dir_all(dir.join("checks")).unwrap();
+    seed(&dir.join("checks"), "k.cap", 900);
     seed(&dir, "o5.cap", 500);
     let tiny = Store::new(Sink::Local { dir: dir.clone() }, Cipher::generate()).with_max_bytes(1);
     tiny.save(&cap).await.unwrap();
-    assert!(left("o5.cap") && left("o4.cap") && left("checks"));
-    assert_eq!(tiny.evicted(), 0);
+    assert!(!left("o5.cap") && !left("o4.cap") && left("checks/k.cap"));
+    assert_eq!(tiny.evicted(), 2);
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&probe).unwrap();
 }

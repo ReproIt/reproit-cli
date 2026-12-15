@@ -25,6 +25,7 @@ fn config_table() {
         "[proxy]\ncontrol = \"127.0.0.1:0\"\nhttp = \"[::1]:7411\"",
         "[sink]\nkind = \"s3\"\nbucket = \"b\"\nendpoint = \"http://minio:9000\"\nprefix = \"p/\"",
         "[redact]\nheaders = [\"x-secret\"]\nfields = [\"ssn\"]",
+        "[record]\nupstream_timeout_secs = 3600",
         NOTIFY,
     ];
     for text in ok {
@@ -40,6 +41,7 @@ fn config_table() {
         ("[app]\nrequest_timeout_ms = 600001", "must be 1 to"),
         ("[proxy]\nidle_timeout_secs = 0", "must be 1 to"),
         ("[proxy]\nidle_timeout_secs = 604801", "must be 1 to"),
+        ("[record]\nupstream_timeout_secs = 3601", "must be 1 to 3600"),
         ("[proxy]\nhttp = \"localhost:7411\"", "not an ip:port"),
         ("[sink]\nkind = \"s3\"", "needs a bucket"),
         ("[sink]\nkind = \"s3\"\nbucket = \"b\"\nendpoint = \"minio\"", "http://"),
@@ -76,7 +78,16 @@ fn defaults_and_template_agree() {
     let argv = vec!["node".to_owned(), "a \"b\".js".to_owned()];
     let written = Config::parse(&config_text(&argv).unwrap()).unwrap();
     assert_eq!(written.app.command, argv);
-    assert_eq!(Config::parse(&config_text(&[]).unwrap()).unwrap(), defaults);
+    // Init writes six distinct ports that were free, so two projects do not collide.
+    let mut written = Config::parse(&config_text(&[]).unwrap()).unwrap();
+    let p = &written.proxy;
+    let ports = [&p.control, &p.http, &p.postgres, &p.redis, &p.mysql, &p.mongodb];
+    let ports: std::collections::BTreeSet<u16> =
+        ports.iter().map(|a| a.parse::<SocketAddr>().unwrap().port()).collect();
+    assert!(ports.len() == 6 && !ports.contains(&0), "{ports:?}");
+    assert!(ports.iter().all(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok()));
+    written.proxy = Config::parse("").unwrap().proxy;
+    assert_eq!(written, defaults);
 }
 
 #[test]
@@ -300,9 +311,10 @@ fn key_resolution() {
     std::fs::write(root.join(".reproit/config.toml"), "").unwrap();
     let found = find_root(&nested).unwrap();
     assert_eq!(found, root);
-    // Neither source: the error names both.
+    // Neither source: the error names both and asks for the shared key, never a new one.
     let err = format!("{:#}", key_hex(None, &found).unwrap_err());
-    assert!(err.contains("REPROIT_KEY") && err.contains("local.key"), "{err}");
+    assert!(err.contains("export REPROIT_KEY=") && err.contains("local.key"), "{err}");
+    assert!(!err.contains("reproit init"), "{err}");
     // The file is found from the walked-up root.
     std::fs::write(root.join(".reproit/local.key"), format!("{KEY}\n")).unwrap();
     assert_eq!(key_hex(None, &found).unwrap(), KEY);
@@ -451,6 +463,10 @@ fn diverged_snippets_are_valid_answers_of_the_right_type() {
     let key = CallKey::try_from("pg:select:0123456789ab".to_owned()).unwrap();
     let rows = Answer::parse(key.protocol(), &snippet(&key, &serde_json::Value::Null)).unwrap();
     assert!(matches!(rows, Answer::Rows { types, .. } if types == [PgType::Int4]));
+    // Parse and Bind of one statement are two steps, and the call line shows the SQL once.
+    let step = |execute| reproit_record::PgStep { sql: "SELECT 1".into(), params: vec![], execute };
+    let call = reproit_record::Call::Postgres { steps: vec![step(false), step(true)] };
+    assert_eq!(reproit_cli::output::call_line(&call), "SELECT 1");
 }
 
 /// Kutt reads the host to find a custom domain. Replay once sent `127.0.0.1:<port>`, so the app

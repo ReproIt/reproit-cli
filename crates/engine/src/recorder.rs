@@ -2,7 +2,7 @@
 //! operation. Everything here fails open: bad input or a sink error costs a capture, never the
 //! app's request, and memory stays bounded.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -92,6 +92,8 @@ struct State {
     started: bool,
     boot: Vec<Effect>,
     support: BTreeMap<CallKey, Effect>,
+    /// Ignored requests in flight. Their calls are dropped on purpose, not unattributed.
+    ignored: HashSet<OpId>,
 }
 
 /// The parts that a background sink write needs after `end` has returned.
@@ -268,6 +270,7 @@ impl Recorder {
     ) -> Option<Capture> {
         let flight = {
             let mut state = self.state();
+            state.ignored.remove(&op);
             let flight = state.in_flight.remove(&op)?;
             state.bytes -= flight.bytes;
             flight
@@ -373,6 +376,10 @@ impl Recorder {
 impl Hub for Recorder {
     fn attribute(&self, protocol: Protocol, tag: Option<&OpId>) -> Attribution {
         let mut state = self.state();
+        let ignored = match tag {
+            Some(op) => state.ignored.contains(op),
+            None => state.in_flight.is_empty() && !state.ignored.is_empty(),
+        };
         let attribution = match tag {
             Some(op) if state.in_flight.contains_key(op) => Attribution::Op(op.clone()),
             Some(_) => Attribution::Dropped,
@@ -398,7 +405,7 @@ impl Hub for Recorder {
             flight.open_calls += 1;
         }
         drop(state);
-        if attribution == Attribution::Dropped {
+        if attribution == Attribution::Dropped && !ignored {
             self.count(|s| s.dropped_unattributed += 1);
         }
         attribution

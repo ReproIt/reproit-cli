@@ -121,6 +121,19 @@ async fn attribution_follows_the_protocol_rules() {
 }
 
 #[tokio::test]
+async fn calls_of_an_ignored_request_are_not_unattributed() {
+    let recorder = Recorder::new(store(), Redactor::new(&[], &[]), Limits::DEFAULT);
+    recorder.set_ignore_paths(vec!["/health".to_owned()]);
+    recorder.start(op("a"), request(), TraceLink::default());
+    recorder.end(op("a"), outcome(200), Ticks::default());
+    let health = reproit_record::HttpRequest { target: "/health".to_owned(), ..request() };
+    recorder.start(op("h"), health, TraceLink::default());
+    assert_eq!(recorder.attribute(Protocol::Postgres, None), Attribution::Dropped);
+    assert_eq!(recorder.attribute(Protocol::Http, Some(&op("h"))), Attribution::Dropped);
+    assert_eq!(recorder.stats().dropped_unattributed, 0);
+}
+
+#[tokio::test]
 async fn saved_capture_holds_boot_support_effects_and_is_redacted() {
     let store = store();
     let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
@@ -188,6 +201,24 @@ async fn zero_cooldown_writes_every_failure() {
     recorder.flush().await;
     let stats = recorder.stats();
     assert_eq!((stats.captures, stats.suppressed_duplicates), (3, 0));
+}
+
+#[tokio::test]
+async fn cooldown_keeps_the_capture_of_each_trace() {
+    let recorder = Recorder::new(store(), Redactor::new(&[], &[]), Limits::DEFAULT);
+    recorder.set_cooldown(Duration::from_secs(60));
+    for i in 0..10 {
+        fail(&recorder, &format!("s{i}"), 500, None);
+    }
+    for id in ["t1", "t2", "t1"] {
+        let trace = reproit_record::TraceId::try_from(format!("trace-{id}")).ok();
+        recorder.start(op(&format!("op-{id}")), request(), TraceLink { trace, parent: None });
+        recorder.end(op(&format!("op-{id}")), outcome(500), Ticks::default());
+    }
+    recorder.flush().await;
+    let stats = recorder.stats();
+    // One untraced capture, one per distinct trace, and a repeat of trace t1 held back.
+    assert_eq!((stats.captures, stats.suppressed_duplicates), (3, 10));
 }
 
 #[tokio::test]

@@ -34,11 +34,14 @@ database = "DATABASE_URL"
 redis = "REDIS_URL"
 
 [proxy]
-# Record-mode listen addresses. Port 0 picks a free port.
-control = "127.0.0.1:7410"
-http = "127.0.0.1:7411"
-postgres = "127.0.0.1:7412"
-redis = "127.0.0.1:7413"
+# Record-mode listen addresses. Init picked ports that were free, so that two projects on one
+# machine do not collide. Port 0 picks a free port at each start.
+control = "127.0.0.1:__PORT__"
+http = "127.0.0.1:__PORT__"
+postgres = "127.0.0.1:__PORT__"
+redis = "127.0.0.1:__PORT__"
+mysql = "127.0.0.1:__PORT__"
+mongodb = "127.0.0.1:__PORT__"
 no_proxy = ""
 
 [sink]
@@ -55,13 +58,22 @@ headers = []
 fields = []
 "#;
 
-/// The config text with `argv` as the app command.
+/// The config text with `argv` as the app command and free loopback ports for the proxies.
 ///
 /// # Errors
-/// Never in practice: a string list always serializes.
+/// No loopback port is free.
 pub fn config_text(argv: &[String]) -> Result<String> {
     let command = toml::Value::Array(argv.iter().cloned().map(toml::Value::String).collect());
-    Ok(TEMPLATE.replace("__COMMAND__", &command.to_string()))
+    let mut text = TEMPLATE.replace("__COMMAND__", &command.to_string());
+    // All listeners stay bound until every port is read, so that the ports differ.
+    let held: Vec<_> = (0..TEMPLATE.matches("__PORT__").count())
+        .map(|_| std::net::TcpListener::bind("127.0.0.1:0"))
+        .collect::<std::io::Result<_>>()
+        .context("no free loopback port")?;
+    for listener in &held {
+        text = text.replacen("__PORT__", &listener.local_addr()?.port().to_string(), 1);
+    }
+    Ok(text)
 }
 
 /// # Errors
@@ -82,7 +94,11 @@ pub fn run(dir: &Path, force: bool, argv: &[String], out: &mut impl Write) -> Re
         writeln!(out, "wrote {}", base.join(key::FILE).display())?;
     }
     write_ca(&base, out)?;
-    write_new(&base.join(".gitignore"), b"local.key\nca.key\ncaptures/\ncache/\n", 0o644)?;
+    write_new(
+        &base.join(".gitignore"),
+        b"local.key\nca.key\ncaptures/\ncache/\nrecord-source\n",
+        0o644,
+    )?;
     Ok(())
 }
 

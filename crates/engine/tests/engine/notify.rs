@@ -190,3 +190,36 @@ async fn notices_name_the_failed_assert() {
     assert!(text.contains("\nError: assertion failed: total mismatch\n"), "{text}");
     assert!(!text.contains("Capture: "), "{text}");
 }
+
+/// Free-text secrets of each class leave neither the Slack notice nor the stored capture, in the
+/// error message or in the assert reason. Each canary has its own class.
+#[tokio::test]
+async fn notices_and_stored_captures_mask_each_free_text_secret_class() {
+    let secrets = [
+        "sk_test_CANARYAAAA1111",
+        "rk_live_CANARYBBBB2222",
+        "sk-CANARYCCCC3333",
+        "Cookie: session=CANARYDDDD4444",
+        "password=CANARYEEEE5555",
+        "REPROIT_KEY=CANARYFFFF6666",
+        "token=CANARYGGGG7777",
+    ];
+    let (base, mut seen) = mock(false).await;
+    let store =
+        Arc::new(Store::new(Sink::Local { dir: temp_dir("free-text") }, Cipher::generate()));
+    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    let target = Target::Slack { webhook: format!("{base}/hook") };
+    let _notifier = Notifier::attach(&recorder, vec![target], DEFAULT_COOLDOWN).unwrap().unwrap();
+    recorder.start(op("a"), request(), TraceLink::default());
+    let error =
+        ErrorIdentity { kind: "TypeError".to_owned(), message: secrets.join(" and "), frame: None };
+    let mut outcome = Outcome::new(500, Some(error));
+    outcome.capture_reason = Some(secrets.join(" "));
+    recorder.end(op("a"), outcome, Ticks::default());
+    recorder.flush().await;
+    let got = tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.unwrap().unwrap();
+    let id = &store.list().await.unwrap()[0];
+    let stored = String::from_utf8(store.load(id).await.unwrap().to_json().unwrap()).unwrap();
+    assert!(!got.2.to_string().contains("CANARY"), "{}", got.2);
+    assert!(!stored.contains("CANARY"), "{stored}");
+}

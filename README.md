@@ -1,7 +1,8 @@
 # Repro It v2
 
 Install (macOS on Apple silicon, Linux x86_64 and arm64). The script downloads the release
-archive and verifies its SHA-256 checksum:
+archive and verifies its SHA-256 checksum. It works only after the first release is published.
+Until then, build the CLI from source (see [Build from source](#build-from-source)).
 
 ```sh
 curl -fsSL https://github.com/ReproIt/reproit-cli/releases/latest/download/install.sh | sh
@@ -40,7 +41,12 @@ npm install ../reproit-cli/sdk/node
 uv add --editable ../reproit-cli/sdk/python
 cargo add reproit --path ../reproit-cli/sdk/rust
 dotnet add reference ../reproit-cli/sdk/dotnet/Reproit/Reproit.csproj
+dotnet add reference ../reproit-cli/sdk/dotnet/Reproit.EfCore/Reproit.EfCore.csproj   # EF Core only
 ```
+
+`dotnet` is not on the `PATH` after a default .NET install with the `dotnet-install` script. It
+installs to `~/.dotnet`, so call `~/.dotnet/dotnet` or add that folder to `PATH`. The CI of this
+repository uses `$HOME/.dotnet/dotnet`.
 
 `reproit init` writes `.reproit/local.key`, the capture key. It also writes a development
 HTTPS CA for the proxy: `.reproit/ca.pem` (certificate), `.reproit/ca.key` (its private key),
@@ -126,6 +132,52 @@ Add the shim to the app:
 Each shim also has a SQL tagger (`tagSql`, `tag_sql`, `TagSql`) that adds
 `/*reproit:<op>*/`, so that pooled connections are attributed exactly. The .NET package
 `Reproit.EfCore` adds the tag to every EF Core command.
+
+### Setup in Rust and .NET
+
+Rust (axum). `ReproitLayer::from_env()` reads `REPROIT_CONTROL` and `REPROIT_MODE`, and does
+nothing when they are unset. `ReproitLayer::new(addr, mode)` takes the control address and a
+`reproit::Mode` (`Record` or `Replay`). `OutboundLayer` is a unit struct, so write
+`.layer(OutboundLayer)`. It wraps a tower HTTP client service and adds the op headers.
+
+```rust
+use reproit::{Mode, OutboundLayer, ReproitLayer};
+
+let app = axum::Router::new().route("/orders", handler).layer(ReproitLayer::from_env());
+// or: .layer(ReproitLayer::new("127.0.0.1:7410", Mode::Record))
+let client = tower::ServiceBuilder::new().layer(OutboundLayer).service(http_client);
+
+// Without a layer, add the header by hand. It is None outside an op.
+if let Some((name, op_id)) = reproit::op_header() { /* name is "x-reproit-op" */ }
+// The claims type needs serde::Serialize and serde::de::DeserializeOwned.
+let claims: Claims = reproit::verify_auth(token, |t| decode::<Claims>(t))?;
+let now: std::time::SystemTime = reproit::time::now(); // a SystemTime, not a number
+```
+
+`reproit::time::now()` returns a `SystemTime`. Use `reproit::rand::f64()`, `reproit::uuid::new_v4()`,
+and `reproit::env(name)` for the other deterministic values.
+
+The proxy hands the app a CA through `SSL_CERT_FILE` (see [docs/security.md](docs/security.md)).
+reqwest with its default TLS backend does not read `SSL_CERT_FILE`, so an HTTPS call through the
+proxy fails (the upstream answers 502). Use a backend that reads the system roots, or pass the CA
+yourself with `reqwest::ClientBuilder::add_root_certificate` from `.reproit/ca.pem`.
+
+.NET 8. The namespace is `ReproitSdk`, and the static class is `Reproit`:
+
+```csharp
+using ReproitSdk;
+using ReproitSdk.EfCore;                     // EF Core only: Reproit.EfCore package
+
+builder.Services.AddReproit();               // IHttpClientFactory headers and the clock
+var app = builder.Build();
+app.UseReproit();                            // call it first, before other middleware
+
+Reproit.Assert(balance >= 0, "negative balance");
+var total = await Reproit.RunOp("nightly-close", payload, async p => await CloseAsync(p));
+
+// EF Core has no UseReproit(). Add the command interceptor to the DbContext options:
+options.UseNpgsql(connectionString).AddInterceptors(new ReproitCommandInterceptor());
+```
 
 ## Attribution
 
@@ -424,7 +476,7 @@ api_key_env = "REPROIT_API_KEY"           # the default: an org API key from Clo
 this repository. `check` runs `reproit check` when the repository has `.reproit/checks`. Copy it
 into an app repository and set the repository secret `REPROIT_KEY`.
 
-Two smaller templates use the prebuilt binary (`install.sh`):
+Two smaller templates install the CLI with `cargo install --git` (no release archive exists yet):
 
 - [docs/ci-github-actions.yml](docs/ci-github-actions.yml): per-service check on each pull
   request. It runs `reproit check --report`.

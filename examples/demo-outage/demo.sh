@@ -130,15 +130,19 @@ diff -u "$state/app.py" "$billing/app.py" || true
 expect 0 reproit trace "$trace"
 grep -q 'checkout-api -> billing-svc: 200 -> fixed' "$state/out" || fail "billing is not fixed"
 
-say "Keep the trace as a check, and run the checks as CI would"
-expect 0 reproit keep "$trace"
+say "Keep the trace as a named check, and run the checks as CI would"
+expect 0 reproit keep "$trace" --name "billing cascade"
 expect 0 reproit check
+grep -qF "PASS trace billing cascade ($trace)" "$state/out" || fail "check did not name the trace"
 
 say "Revert the fix: the check catches the regression"
 cp "$state/app.py" "$billing/app.py"
 expect 1 reproit check
-grep -q "REGRESSION trace $trace" "$state/out" || fail "check did not report the regression"
+grep -qF "REGRESSION trace billing cascade ($trace): still_fails" "$state/out" ||
+  fail "check did not report the regression"
 grep -q 'checkout-api -> billing-svc: 500 -> still_fails' "$state/out" || fail "no billing line"
+expect 0 reproit rename "$trace" ""
+grep -qF "unnamed trace $trace" "$state/out" || fail "rename did not clear the trace name"
 rm -rf "${checkout:?}/.reproit/checks"
 
 say "DEMO PASSED in $SECONDS s"

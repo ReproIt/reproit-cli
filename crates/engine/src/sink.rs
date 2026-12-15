@@ -115,8 +115,9 @@ pub(crate) async fn list_dir(dir: &Path) -> Result<Vec<String>, EngineError> {
 
 /// Deletes the oldest files of `dir` down to `max_bytes`, never `keep`. Returns the count.
 pub(crate) async fn prune(dir: &Path, keep: &str, max_bytes: u64) -> Result<u64, EngineError> {
-    // A sink path that is or holds the kept checks must never lose a file to the quota.
-    if dir.ends_with("checks") || dir.join("checks").exists() {
+    // A sink path that is the kept checks folder must never lose a file to the quota. A
+    // `checks/` folder inside the sink is safe, since only files at the top level are pruned.
+    if dir.ends_with("checks") {
         return Ok(0);
     }
     let (mut total, mut old) = (0u64, Vec::new());

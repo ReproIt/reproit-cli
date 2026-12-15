@@ -27,7 +27,8 @@ the first surprise:
 6. It decrypts the capture and fails if the token, the password, or the JWT secret is in it.
    The stored header is `authorization: Bearer tok_<16 hex>`, and the hook recorded only the
    claims (`sub`, `exp`, `iat`, `jti`, `type`).
-7. It writes `/tmp/reproit-stage-demo/env.sh` and prints the capture ID.
+7. It writes `/tmp/reproit-stage-demo/env.sh` and prints the capture ID. It reads the ID from
+   the second column of `reproit list`, because a row starts `[bug] <id>`.
 
 The wiring in the app is 4 lines in `app/main.py` and this change in `app/api/deps.py`:
 
@@ -50,7 +51,7 @@ source /tmp/reproit-stage-demo/env.sh       # PATH, and URLs of the stopped serv
 | 1 | `git checkout fix~1` then `reproit <id>` | `still_fails`, status 500, `ValidationError` at `app/api/routes/pets.py:121`, `upstream_sockets: 0`, exit 1 |
 | 2 | `git checkout fix`, `git diff fix~1 fix`, then `reproit <id>` | `fixed`, status 201, `upstream_sockets: 0`, exit 0 |
 | 3 | `reproit keep <id>` then `reproit check` | `kept .reproit/checks/<id>.cap`, then `PASS (1 checks)`, exit 0 |
-| 4 | `git checkout fix~1` then `reproit check` | `REGRESSION <id>: status 500: ValidationError: ...`, exit 1 |
+| 4 | `git checkout fix~1` then `reproit check` | `REGRESSION [bug] <id>: status 500: ValidationError: ...`, exit 1 |
 
 Add `--json` to `reproit <id>` to show `upstream_sockets`.
 
