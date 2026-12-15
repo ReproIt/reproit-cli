@@ -137,7 +137,8 @@ impl Redactor {
         }
     }
 
-    fn text(&self, text: &mut String) {
+    /// Masks the secret patterns in free text, for example in a failure notice.
+    pub fn text(&self, text: &mut String) {
         for (re, with) in &self.patterns {
             if re.is_match(text) {
                 *text = re.replace_all(text, *with).into_owned();

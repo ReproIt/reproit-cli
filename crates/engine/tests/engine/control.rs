@@ -113,6 +113,7 @@ async fn a_closed_connection_turns_its_open_ops_into_crash_captures() {
         dropped_ambiguous: 2,
         ops_started: 4,
         crashed: 3,
+        ambiguous_by_protocol: [(Protocol::Redis, 1)].into(),
         ..RecordStats::default()
     };
     assert_eq!(recorder.stats(), want);

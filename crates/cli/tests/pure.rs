@@ -9,6 +9,9 @@ use reproit_cli::init::config_text;
 use reproit_cli::key::key_hex;
 use reproit_cli::urls::DepUrl;
 
+const NOTIFY: &str = "[notify]\nslack_webhook_env = \"SLACK\"\n\
+    [notify.linear]\napi_key_env = \"K\"\nteam_id = \"t\"\n\
+    [notify.jira]\nurl = \"https://x.io\"\nproject = \"P\"\nemail = \"e\"\ntoken_env = \"T\"";
 const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
 #[test]
@@ -19,6 +22,7 @@ fn config_table() {
         "[proxy]\ncontrol = \"127.0.0.1:0\"\nhttp = \"[::1]:7411\"",
         "[sink]\nkind = \"s3\"\nbucket = \"b\"\nendpoint = \"http://minio:9000\"\nprefix = \"p/\"",
         "[redact]\nheaders = [\"x-secret\"]\nfields = [\"ssn\"]",
+        NOTIFY,
     ];
     for text in ok {
         Config::parse(text).unwrap_or_else(|err| panic!("{text:?}: {err:#}"));
@@ -38,6 +42,12 @@ fn config_table() {
         ("[sink]\nbucket = \"b\"", "need kind = \"s3\""),
         ("[sink]\npath = \"\"", "path is empty"),
         ("[app]\ncommand = \"node\"", "invalid type"),
+        ("[notify]\nslack_webhook = \"https://hooks\"", "unknown field"),
+        ("[notify]\nslack_webhook_env = \"A B\"", "environment variable name"),
+        (
+            "[notify.linear]\napi_key_env = \"K\"\nteam_id = \"t\"\nurl = \"http://x.io\"",
+            "https://",
+        ),
     ];
     for (text, want) in bad {
         let err = format!("{:#}", Config::parse(text).expect_err(text));
@@ -157,7 +167,9 @@ fn id_versus_subcommand_dispatch() {
         other @ Invocation::Command(_) => panic!("{other:?}"),
     }
     let table: &[(&[&str], Command)] = &[
-        (&["bugs"], Command::Bugs { json: false }),
+        (&["list"], Command::List { kept: false, all: false, json: false }),
+        (&["bugs", "--kept"], Command::List { kept: true, all: false, json: false }),
+        (&["list", "--all", "--json"], Command::List { kept: false, all: true, json: true }),
         (&["check", "--json"], Command::Check { json: true }),
         (&["keep", id], Command::Keep { id: id.into() }),
         (&["remove", id], Command::Remove { id: id.into() }),
@@ -176,6 +188,7 @@ fn id_versus_subcommand_dispatch() {
         &["f-179716649292-18bb0d50"][..],
         &["f-1797166492921-18BB0D50"],
         &[id, "--answer", "pg:select:3fa2c4e1b0d9"],
+        &["list", "--kept", "--all"],
         &[],
     ] {
         assert!(parse(&args(list)).is_err(), "{list:?}");
@@ -206,4 +219,18 @@ fn key_resolution() {
     // A bad key fails closed and names its source.
     let err = format!("{:#}", key_hex(Some("abc".into()), &found).unwrap_err());
     assert!(err.contains("REPROIT_KEY"), "{err}");
+}
+
+#[test]
+fn notify_targets_read_secrets_from_env_and_never_echo_them() {
+    let notify = Config::parse(NOTIFY).unwrap().notify;
+    let env = |slack: &'static str| {
+        let vars = [("SLACK", slack), ("K", "k"), ("T", "t")];
+        move |n: &str| vars.iter().find(|v| v.0 == n && !v.1.is_empty()).map(|v| v.1.to_owned())
+    };
+    assert_eq!(notify.targets(env("https://hooks.slack.com/s")).unwrap().len(), 3);
+    let err = format!("{:#}", notify.targets(env("")).err().unwrap());
+    assert!(err.contains("$SLACK"), "{err}");
+    let err = format!("{:#}", notify.targets(env("http://hooks.slack.com/secret")).err().unwrap());
+    assert!(err.contains("https://") && !err.contains("secret"), "{err}");
 }

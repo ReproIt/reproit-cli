@@ -57,18 +57,17 @@ impl Sink {
         }
     }
 
-    /// The names of all objects that end in `.cap`, sorted.
+    /// The names of all objects with the extension `ext`, for example `cap`, sorted.
     ///
     /// # Errors
     /// The listing failed. A local directory that does not exist lists as empty.
-    pub async fn list(&self) -> Result<Vec<String>, EngineError> {
+    pub async fn list(&self, ext: &str) -> Result<Vec<String>, EngineError> {
         let mut names = match self {
             Self::Local { dir } => list_dir(dir).await?,
             Self::S3(s3) => s3.list().await?,
         };
-        names.retain(|n| {
-            n.rsplit_once('.').is_some_and(|(_, ext)| ext == "cap") && check_name(n).is_ok()
-        });
+        names
+            .retain(|n| n.rsplit_once('.').is_some_and(|(_, e)| e == ext) && check_name(n).is_ok());
         names.sort();
         Ok(names)
     }

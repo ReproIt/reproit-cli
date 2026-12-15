@@ -1,0 +1,106 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use reproit_engine::{Cipher, Control, Notifier, Recorder, Redactor, Sink, Store, Target};
+use reproit_record::{Body, ErrorIdentity, Limits, Outcome, Ticks};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
+
+use crate::common::{op, request, temp_dir};
+
+/// A local HTTP server that sends (request line, head, JSON body) for each request. It answers
+/// 200, or never when `silent`.
+async fn mock(silent: bool) -> (String, mpsc::UnboundedReceiver<(String, String, Value)>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (base, (tx, rx)) =
+        (format!("http://{}", listener.local_addr().unwrap()), mpsc::unbounded_channel());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (tx, mut buf) = (tx.clone(), Vec::new());
+            tokio::spawn(async move {
+                let (head, body) = loop {
+                    sock.read_buf(&mut buf).await.unwrap();
+                    let text = String::from_utf8(buf.clone()).unwrap();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                    if body.len() >= header(head, "content-length").unwrap().parse().unwrap() {
+                        break (head.to_owned(), serde_json::from_str(body).unwrap());
+                    }
+                };
+                let _ = tx.send((head.lines().next().unwrap().to_owned(), head, body));
+                if silent {
+                    std::future::pending::<()>().await;
+                }
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+            });
+        }
+    });
+    (base, rx)
+}
+
+fn header(head: &str, name: &str) -> Option<String> {
+    let mut lines = head.lines().filter_map(|line| line.split_once(": "));
+    lines.find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_owned())
+}
+
+/// A failed request with secrets in query, header, body, and error. Three targets use the mock,
+/// one a server that never answers, one a closed port. Recording must wait for none of them.
+#[tokio::test]
+async fn notices_are_exact_redacted_and_never_block_recording() {
+    let ((base, mut seen), (silent, _held)) = (mock(false).await, mock(true).await);
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (url, team_id) = (format!("{base}/graphql"), "t1".to_owned());
+    let (jira, project, email, token) =
+        (format!("{base}/jira/"), "OPS".into(), "me@x.io".into(), "tok".into());
+    let store = Arc::new(Store::new(Sink::Local { dir: temp_dir("notify") }, Cipher::generate()));
+    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    let targets = vec![
+        Target::Slack { webhook: format!("{base}/slack/hook") },
+        Target::Linear { url, api_key: "lin".into(), team_id },
+        Target::Jira { url: jira, project, email, token },
+        Target::Slack { webhook: format!("{silent}/hook") },
+        Target::Slack { webhook: format!("http://{closed}/hook") },
+    ];
+    let notifier = Notifier::attach(&recorder, targets).unwrap().unwrap();
+    let mut req = request();
+    "/orders/1?card=4111".clone_into(&mut req.target);
+    req.headers.push(("x-trace".to_owned(), "trace-secret".to_owned()));
+    req.body = Body::Text("body-secret".to_owned());
+    let started = Instant::now();
+    recorder.start(op("a"), req);
+    let (kind, message) = ("TypeError".to_owned(), "auth Bearer sekrit failed".to_owned());
+    let error = ErrorIdentity { kind, message, frame: Some("server.js:22".to_owned()) };
+    recorder.end(op("a"), Outcome { status: 500, error: Some(error) }, Ticks::default());
+    recorder.flush().await;
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    assert_eq!(recorder.stats().captures, 1);
+    let mut got = Vec::new();
+    while got.len() < 3 {
+        got.push(tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.unwrap().unwrap());
+    }
+    got.sort_by(|a, b| a.0.cmp(&b.0));
+    let lines: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
+    let jira_line = "POST /jira/rest/api/2/issue HTTP/1.1";
+    assert_eq!(lines, ["POST /graphql HTTP/1.1", jira_line, "POST /slack/hook HTTP/1.1"]);
+    let auth: Vec<_> = got.iter().map(|g| header(&g.1, "authorization")).collect();
+    assert_eq!(auth, [Some("lin".into()), Some("Basic bWVAeC5pbzp0b2s=".into()), None]);
+    let title = "reproit: GET /orders/1 failed with status 500";
+    let id = &store.list().await.unwrap()[0];
+    let error = "TypeError: auth Bearer [REDACTED] failed at server.js:22";
+    let text = format!("{title}\nError: {error}\nReplay it: reproit {id}");
+    let mutation = "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success } }";
+    let input = json!({"teamId": "t1", "title": title, "description": text});
+    assert_eq!(got[0].2, json!({"query": mutation, "variables": {"input": input}}));
+    let (issue, bug) = (json!({"key": "OPS"}), json!({"name": "Bug"}));
+    let fields = json!({"project": issue, "summary": title, "description": text, "issuetype": bug});
+    assert_eq!((&got[1].2, &got[2].2), (&json!({"fields": fields}), &json!({"text": text})));
+    for (_, head, body) in &got {
+        assert_eq!(header(head, "content-type").as_deref(), Some("application/json"));
+        for secret in ["4111", "trace-secret", "body-secret", "sekrit"] {
+            assert!(!head.contains(secret) && !body.to_string().contains(secret), "{secret}");
+        }
+    }
+    // Only the closed port has failed. The silent server still holds its post.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(notifier.errors(), 1);
+}

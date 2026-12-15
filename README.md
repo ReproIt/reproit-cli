@@ -33,7 +33,7 @@ The full contract is in [docs/protocol.md](docs/protocol.md).
 ```sh
 reproit init -- node server.js      # writes .reproit/config.toml and the local key
 reproit proxy -- node server.js     # record: runs the app behind the proxies
-reproit bugs                        # list failed requests
+reproit list [--kept|--all] [--json]   # list failed requests (or kept checks, or both)
 reproit <id>                        # replay: still_fails, then fixed after your fix
 reproit <id> --answer <call_key> answer.json   # give a reply for a new call
 reproit keep <id>                   # keep the fixed replay as a check (commit .reproit/checks)
@@ -61,8 +61,60 @@ Each shim also has a SQL tagger (`tagSql`, `tag_sql`, `TagSql`) that adds
 Opt-in auto-taggers add the tag to every query, so you need no `tagSql` calls. Without them,
 two operations that query at the same time are ambiguous and their captures are dropped.
 Node: `instrumentPg(pg)` once, before the first query. It covers `pg` pools and clients. Drizzle
-and Prisma's `@prisma/adapter-pg` call through them too (both are tested). Python: `PgConnection`, `PgAsyncConnection`
-(psycopg 3, use `.connect(url)`), and `AsyncpgConnection` (pass `connection_class=`).
+and Prisma's `@prisma/adapter-pg` call through them too (both are tested). Python:
+`PgConnection`, `PgAsyncConnection` (psycopg 3, use `.connect(url)`), and `AsyncpgConnection`
+(pass `connection_class=`).
+
+## Notifications
+
+`reproit proxy` can post each new capture to Slack, Linear, or Jira. Add the targets you want
+to `.reproit/config.toml`. Secrets stay in environment variables: the config holds only their
+names.
+
+```toml
+[notify]
+slack_webhook_env = "SLACK_WEBHOOK_URL"   # the Slack incoming webhook URL is itself a secret
+
+[notify.linear]
+api_key_env = "LINEAR_API_KEY"
+team_id = "your-team-id"
+
+[notify.jira]
+url = "https://your-site.atlassian.net"
+project = "OPS"
+email = "bot@example.com"
+token_env = "JIRA_TOKEN"
+```
+
+A notice holds the method, path, status, and redacted error, and the command `reproit <id>`.
+It never holds request bodies or headers. A failed post never stops recording.
+
+## CI
+
+`.github/workflows/reproit-check.yml` builds `reproit` and runs `reproit check` on each push
+and pull request. Set the repository secret `REPROIT_KEY`.
+
+## Claude Code
+
+```sh
+claude mcp add reproit -- reproit mcp
+```
+
+Or add this to `.mcp.json` in the project:
+
+```json
+{"mcpServers": {"reproit": {"command": "reproit", "args": ["mcp"]}}}
+```
+
+## Codex
+
+Add this to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.reproit]
+command = "reproit"
+args = ["mcp"]
+```
 
 ## Layout
 

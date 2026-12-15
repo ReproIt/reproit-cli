@@ -1,4 +1,4 @@
-use reproit_engine::{Cipher, EngineError, Sink, Store};
+use reproit_engine::{Cipher, EngineError, RecordStats, Sink, Store};
 
 use crate::common::{capture, redis, temp_dir};
 
@@ -52,11 +52,11 @@ async fn local_sink_and_store_round_trip() {
         assert_eq!(sink.put(name, b"v".to_vec()).await.is_ok(), *ok, "{name}");
     }
     assert_eq!(sink.get("a.cap").await.unwrap(), b"v");
-    assert_eq!(sink.list().await.unwrap(), ["a.cap"]);
+    assert_eq!(sink.list("cap").await.unwrap(), ["a.cap"]);
     sink.delete("a.cap").await.unwrap();
     assert!(matches!(sink.get("a.cap").await, Err(EngineError::NotFound(_))));
     let empty = Sink::Local { dir: dir.join("missing") };
-    assert_eq!(empty.list().await.unwrap(), Vec::<String>::new());
+    assert_eq!(empty.list("cap").await.unwrap(), Vec::<String>::new());
 
     let cipher = Cipher::generate();
     let store = Store::new(Sink::Local { dir: dir.clone() }, cipher.clone());
@@ -68,6 +68,13 @@ async fn local_sink_and_store_round_trip() {
     assert!(raw.starts_with(b"RPIT1") && !String::from_utf8_lossy(&raw).contains("GET"));
     let other = Store::new(Sink::Local { dir: dir.clone() }, Cipher::generate());
     assert!(matches!(other.load(&cap.id).await, Err(EngineError::Sealed(_))));
+    // Stats are sealed next to the captures, replaced per source, and never listed as captures.
+    let stats = RecordStats { dropped_ambiguous: 2, ..RecordStats::default() };
+    store.save_stats("host-a", &RecordStats::default()).await.unwrap();
+    store.save_stats("host-a", &stats).await.unwrap();
+    std::fs::write(dir.join("stats-junk.json.sealed"), b"junk").unwrap();
+    assert_eq!(store.load_stats().await.unwrap(), stats);
+    assert_eq!(store.list().await.unwrap(), std::slice::from_ref(&cap.id));
     store.remove(&cap.id).await.unwrap();
     assert_eq!(store.list().await.unwrap().len(), 0);
     std::fs::remove_dir_all(&dir).unwrap();

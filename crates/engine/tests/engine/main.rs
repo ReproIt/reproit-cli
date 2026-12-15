@@ -2,6 +2,7 @@
 
 mod common;
 mod control;
+mod notify;
 mod recorder;
 mod redact;
 mod replayer;

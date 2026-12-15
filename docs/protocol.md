@@ -124,6 +124,24 @@ A call goes to an operation as follows:
    it is dropped and counted as `unattributed`.
 4. No tag and two or more operations in flight: every operation in flight is marked
    ambiguous. Ambiguous operations write no capture and are counted as `dropped_ambiguous`.
+   The untagged call is counted in `ambiguous_by_protocol` under the protocol of its proxy.
+
+When `dropped_ambiguous` is more than 0, `reproit proxy` prints this warning to stderr. It
+prints it when a protocol first has untagged concurrent calls, and again after the exit stats:
+
+```text
+WARNING: 3 failed requests were dropped: untagged concurrent redis traffic made them
+ambiguous. Tag calls with the op ID (see "Attribution" in the README).
+```
+
+The record process also writes its stats to the sink as `stats-<host name>.json.sealed`. It
+is sealed with the capture key. It is the JSON of the record stats (`captures`,
+`dropped_ambiguous`, `ambiguous_by_protocol`, and the other counters). The process writes it at
+start (with zero counts), at most once every 5 seconds while an ambiguity count changes, and at
+exit. The name does not end in `.cap`, so no capture list shows it. Each host has one object,
+so a restart on the same host replaces the old object and clears its warning. To clear the
+warning of a host that no longer runs, delete its `stats-<host name>.json.sealed` object.
+`reproit list` reads all stats objects, adds the counts, and shows the same warning.
 
 A proxy that cannot parse a frame stops recording that connection and relays its bytes
 unchanged (fail open). Postgres prepare-only round trips and Redis connection setup
@@ -161,6 +179,19 @@ unchanged (fail open). Postgres prepare-only round trips and Redis connection se
 when all are `fixed`. It prints `REGRESSION <id>` and exits 1 when one is `still_fails`. A
 divergence exits 3.
 
-`--json` makes `reproit <id>`, `bugs`, and `check` print one JSON object on stdout, with
+`--json` makes `reproit <id>`, `list`, and `check` print one JSON object on stdout, with
 fields `result`, `id`, `capture_status` (`failed` or `process_crashed`), `status`, `error`,
-`upstream_sockets`, and `diverged` when present. Each `bugs` row also has `capture_status`.
+`upstream_sockets`, and `diverged` when present. Each `list` row also has `capture_status`.
+
+`reproit list` shows the sink captures, newest first. `--kept` shows only the kept checks, and
+`--all` shows both. `bugs` is a hidden alias. Its JSON is
+`{"bugs": [...], "unreadable": [...], "warnings": [...], "dropped_ambiguous": n,
+"ambiguous_by_protocol": {...}}`. Each row has `kept: true` when the capture is a kept check.
+
+After a capture is in the sink, `reproit proxy` sends a notice to each `[notify]` target. The
+notice holds the method, the path without the query, the status, the redacted error, and
+`reproit <id>`. It holds no body and no header. Posts run in the background with a 10 second
+timeout and at most 8 in flight. A failed post is counted in `notify_errors` in the exit stats,
+and only the first one is printed. Slack gets `{"text": ...}`. Linear gets an `issueCreate`
+GraphQL mutation with the key in `Authorization`. Jira gets `POST {url}/rest/api/2/issue`
+(REST v2, plain text description, issue type `Bug`) with basic auth `email:token`.

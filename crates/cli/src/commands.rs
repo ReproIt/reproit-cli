@@ -1,7 +1,7 @@
-//! `bugs`, `<id>`, `keep`, `check`, and `remove`. Each returns its JSON, its text, and its exit
+//! `list`, `<id>`, `keep`, `check`, and `remove`. Each returns its JSON, its text, and its exit
 //! code, so that the command line and the MCP server give the same answers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
@@ -18,20 +18,48 @@ pub struct Done {
     pub code: i32,
 }
 
-/// Lists the captures in the sink, newest first.
+/// Which captures `reproit list` shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Sink,
+    Kept,
+    All,
+}
+
+impl Scope {
+    #[must_use]
+    pub fn from_flags(kept: bool, all: bool) -> Self {
+        match (kept, all) {
+            (_, true) => Self::All,
+            (true, false) => Self::Kept,
+            (false, false) => Self::Sink,
+        }
+    }
+}
+
+/// Lists captures, newest first, and the warning for requests dropped as ambiguous.
 ///
 /// # Errors
-/// The sink cannot be listed.
-pub async fn bugs(project: &Project) -> Result<Done> {
-    let mut ids =
-        project.store.list().await.map_err(|err| anyhow!("cannot list captures: {err}"))?;
+/// The sink or the checks folder cannot be listed.
+pub async fn list(project: &Project, scope: Scope) -> Result<Done> {
+    let err = |err| anyhow!("cannot list captures: {err}");
+    let mut in_sink = BTreeSet::from_iter(project.store.list().await.map_err(err)?);
+    let kept = BTreeSet::from_iter(project.check_ids()?);
+    in_sink.retain(|_| scope != Scope::Kept);
+    let ids = if scope == Scope::Sink { in_sink.clone() } else { &in_sink | &kept };
+    let stats = project.store.load_stats().await.map_err(err)?;
+    let warnings: Vec<String> = output::warning(&stats).into_iter().collect();
+    let (mut rows, mut lines, mut unreadable) = (Vec::new(), warnings.clone(), Vec::new());
     // The ID starts with the record time, so reverse ID order is newest first.
-    ids.sort_by(|a, b| b.cmp(a));
-    let (mut rows, mut lines, mut unreadable) = (Vec::new(), Vec::new(), Vec::new());
-    for id in &ids {
-        match project.load_capture(id).await {
+    for id in ids.iter().rev() {
+        let loaded = if in_sink.contains(id) {
+            project.load_capture(id).await
+        } else {
+            project.load_check(id)
+        };
+        match loaded {
             Ok(capture) => {
-                let row = BugRow::from(&capture);
+                let row = BugRow { kept: kept.contains(id), ..BugRow::from(&capture) };
                 lines.push(output::bug_line(&row));
                 rows.push(row);
             }
@@ -44,11 +72,10 @@ pub async fn bugs(project: &Project) -> Result<Done> {
     if ids.is_empty() {
         lines.push("no captures".to_owned());
     }
-    Ok(Done {
-        json: json!({"bugs": rows, "unreadable": unreadable}),
-        text: lines.join("\n"),
-        code: 0,
-    })
+    let json = json!({"bugs": rows, "unreadable": unreadable, "warnings": warnings,
+        "dropped_ambiguous": stats.dropped_ambiguous,
+        "ambiguous_by_protocol": stats.ambiguous_by_protocol});
+    Ok(Done { json, text: lines.join("\n"), code: 0 })
 }
 
 /// `reproit <id>`: replays one capture from the sink.
