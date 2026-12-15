@@ -128,11 +128,27 @@ fn upstream_tls_and_plaintext_app_url() {
         ("redis://cache/0", false, "redis://127.0.0.1:7412/0"),
         ("rediss://:pw@cache:6380/1", true, "redis://:pw@127.0.0.1:7412/1"),
         ("mysql://db/a?sslmode=require", false, "mysql://127.0.0.1:7412/a?sslmode=require"),
+        ("mongodb://m", false, "mongodb://127.0.0.1:7412/?directConnection=true"),
+        (
+            "mongodb://u:p@m/s?tls=true&tlsCAFile=x&authSource=admin&directConnection=false",
+            true,
+            "mongodb://u:p@127.0.0.1:7412/s?authSource=admin&directConnection=true",
+        ),
+        (
+            "mongodb://m/s?ssl=true&authMechanism=SCRAM-SHA-256",
+            true,
+            "mongodb://127.0.0.1:7412/s?directConnection=true",
+        ),
     ];
     for (url, tls, app) in table {
         let parsed = DepUrl::parse(url).unwrap();
         assert_eq!(parsed.wants_tls(), *tls, "{url}");
         assert_eq!(parsed.app_url(proxy), *app, "{url}");
+    }
+    let replay = DepUrl::parse("mongodb://u:p@m/s?authSource=a").unwrap().without_mongo_login();
+    assert_eq!(replay.app_url(proxy), "mongodb://127.0.0.1:7412/s?directConnection=true");
+    for bad in ["mongodb+srv://u@cluster.example.net/s", "mongodb://a:1,b:2/s"] {
+        assert!(DepUrl::parse(bad).is_err(), "{bad}");
     }
 }
 
