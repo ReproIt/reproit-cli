@@ -16,7 +16,8 @@ use crate::mongo_wire::{
     TOPOLOGY, encode_op_msg, encode_reply, mongo_message, neutral_hello, parse_op_msg,
     parse_op_query, read_command, reply_doc, status_reply,
 };
-use crate::pump::{Direction, Recorder, Step, pump};
+use crate::pump::{Direction, Recorder, Step, pump, pump_both};
+
 use crate::{Attribution, Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_upstream};
 
 /// Requests on one connection that wait for a reply. Drivers send one at a time.
@@ -76,16 +77,9 @@ async fn record(
 ) -> std::io::Result<()> {
     let rec = Recorder::new(Protocol::Mongo, hub, stats);
     let shared = Arc::new(Shared { rec, pending: Mutex::default() });
-    let (client_read, client_write) = client.into_split();
-    let (server_read, server_write) = tokio::io::split(server);
     let mut up = Requests(Arc::clone(&shared));
     let mut down = Replies(Arc::clone(&shared));
-    let relay = Some((&shared.rec.gate, &*shared.rec.stats));
-    let (a, b) = tokio::join!(
-        pump(client_read, server_write, Vec::new(), &mut up, relay),
-        pump(server_read, client_write, Vec::new(), &mut down, relay),
-    );
-    a.and(b)
+    pump_both(client, server, (Vec::new(), Vec::new()), (&mut up, &mut down), &shared.rec).await
 }
 
 /// A request: the command, its flags, and the bytes to send upstream when they changed.
@@ -112,9 +106,7 @@ struct Requests(Arc<Shared>);
 
 impl Direction for Requests {
     fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
-        let Some((head, len)) = mongo_message(buf)? else {
-            return Ok(Step::More);
-        };
+        let Some((head, len)) = mongo_message(buf)? else { return Ok(Step::More) };
         let msg = &buf[..len];
         let (command, flags, forward) = read_request(msg, head)?;
         if flags & EXHAUST_ALLOWED != 0
@@ -142,9 +134,7 @@ struct Replies(Arc<Shared>);
 
 impl Direction for Replies {
     fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
-        let Some((head, len)) = mongo_message(buf)? else {
-            return Ok(Step::More);
-        };
+        let Some((head, len)) = mongo_message(buf)? else { return Ok(Step::More) };
         let msg = &buf[..len];
         let doc = reply_doc(msg, head.op_code)?;
         let pending =
@@ -177,9 +167,7 @@ struct Replayer {
 
 impl Direction for Replayer {
     fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
-        let Some((head, len)) = mongo_message(buf)? else {
-            return Ok(Step::More);
-        };
+        let Some((head, len)) = mongo_message(buf)? else { return Ok(Step::More) };
         let (command, flags, _) = read_request(&buf[..len], head)?;
         if flags & MORE_TO_COME != 0 {
             return Ok(Step::Consumed(len));

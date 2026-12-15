@@ -199,9 +199,7 @@ fn serve_conn<'a>(
     // Boxed because CONNECT handling calls back into this loop for the tunnel.
     Box::pin(async move {
         loop {
-            let Some((head, raw)) = conn.head(parse_request_head).await? else {
-                return Ok(());
-            };
+            let Some((head, raw)) = conn.head(parse_request_head).await? else { return Ok(()) };
             if head.method.eq_ignore_ascii_case("CONNECT") && tls.is_none() {
                 return connect(ctx, conn, &head.target).await;
             }

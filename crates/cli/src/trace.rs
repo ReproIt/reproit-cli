@@ -189,14 +189,10 @@ fn summary<'a>(
     reports: &[Report],
     caller: impl Fn(&'a Member) -> Option<&'a str>,
 ) -> TraceRun {
-    let has = |v: Verdict| reports.iter().any(|r| r.result == v);
-    let verdict = if has(Verdict::Diverged) {
-        Verdict::Diverged
-    } else if has(Verdict::StillFails) {
-        Verdict::StillFails
-    } else {
-        Verdict::Fixed
-    };
+    let verdict = [Verdict::Diverged, Verdict::StillFails]
+        .into_iter()
+        .find(|v| reports.iter().any(|r| r.result == *v))
+        .unwrap_or(Verdict::Fixed);
     let sockets: u64 = reports.iter().map(|r| r.upstream_sockets).sum();
     let mut lines = vec![format!(
         "trace {trace}: {} ({} services, upstream_sockets {sockets})",

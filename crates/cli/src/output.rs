@@ -14,19 +14,10 @@ const MAX_CALL_CHARS: usize = 120;
 /// `status 500: TypeError: boom at server.js:22`, or `status 200`.
 #[must_use]
 pub fn outcome_summary(status: Option<u16>, error: Option<&ErrorIdentity>) -> String {
-    let status = match status {
-        Some(status) => format!("status {status}"),
-        None => "no status".to_owned(),
-    };
-    match error {
-        None => status,
-        Some(ErrorIdentity { kind, message, frame: None }) => {
-            format!("{status}: {kind}: {message}")
-        }
-        Some(ErrorIdentity { kind, message, frame: Some(frame) }) => {
-            format!("{status}: {kind}: {message} at {frame}")
-        }
-    }
+    let status = status.map_or("no status".to_owned(), |status| format!("status {status}"));
+    let Some(ErrorIdentity { kind, message, frame }) = error else { return status };
+    let at = frame.as_ref().map_or(String::new(), |frame| format!(" at {frame}"));
+    format!("{status}: {kind}: {message}{at}")
 }
 
 /// The text for `reproit <id>`.
@@ -84,10 +75,7 @@ pub fn call_line(call: &Call) -> String {
 }
 
 fn arg_text(body: &Body) -> String {
-    match body.as_text() {
-        Some(text) => text.to_owned(),
-        None => format!("<{} bytes>", body.len()),
-    }
+    body.as_text().map_or_else(|| format!("<{} bytes>", body.len()), str::to_owned)
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -130,10 +118,7 @@ impl From<&Capture> for BugRow {
 
 #[must_use]
 pub fn bug_line(row: &BugRow) -> String {
-    let error = match &row.error {
-        Some(e) => format!("{}: {}", e.kind, e.message),
-        None => "-".to_owned(),
-    };
+    let error = row.error.as_ref().map_or("-".to_owned(), |e| format!("{}: {}", e.kind, e.message));
     let trace = row.trace_id.as_ref().map_or(String::new(), |t| format!("  trace {t}"));
     format!(
         "{}{}  {} {}  {}  {}{trace}",

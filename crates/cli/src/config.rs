@@ -345,31 +345,21 @@ impl Config {
     fn validate_sink(&self) -> Result<()> {
         let sink = &self.sink;
         check_url("[sink] cloud_url", &sink.cloud_url)?;
+        if sink.kind == SinkKind::Local && sink.path.is_empty() {
+            bail!("[sink] path is empty");
+        }
         let s3_only = sink.bucket.is_some() || sink.endpoint.is_some() || sink.region.is_some();
-        match sink.kind {
-            SinkKind::Cloud if s3_only => {
-                bail!("[sink] bucket, endpoint, and region need kind = \"s3\"")
-            }
-            SinkKind::Cloud => {}
-            SinkKind::Local => {
-                if sink.path.is_empty() {
-                    bail!("[sink] path is empty");
-                }
-                if s3_only {
-                    bail!("[sink] bucket, endpoint, and region need kind = \"s3\"");
-                }
-            }
-            SinkKind::S3 => {
-                if sink.bucket.as_deref().is_none_or(str::is_empty) {
-                    bail!("[sink] kind = \"s3\" needs a bucket");
-                }
-                if let Some(endpoint) = &sink.endpoint
-                    && !endpoint.starts_with("http://")
-                    && !endpoint.starts_with("https://")
-                {
-                    bail!("[sink] endpoint {endpoint:?} must start with http:// or https://");
-                }
-            }
+        if sink.kind != SinkKind::S3 && s3_only {
+            bail!("[sink] bucket, endpoint, and region need kind = \"s3\"");
+        }
+        if sink.kind == SinkKind::S3 && sink.bucket.as_deref().is_none_or(str::is_empty) {
+            bail!("[sink] kind = \"s3\" needs a bucket");
+        }
+        if let Some(endpoint) = &sink.endpoint
+            && !endpoint.starts_with("http://")
+            && !endpoint.starts_with("https://")
+        {
+            bail!("[sink] endpoint {endpoint:?} must start with http:// or https://");
         }
         Ok(())
     }

@@ -75,11 +75,7 @@ impl Matcher {
             Phase::Boot => (&self.capture.boot, &mut self.boot_used),
             Phase::Op | Phase::Ended => (&self.capture.effects, &mut self.effects_used),
         };
-        let unused = list.iter().zip(used.iter()).enumerate();
-        let found = unused
-            .filter(|(_, (_, used))| !**used)
-            .find(|(_, (effect, _))| effect.key == key)
-            .map(|(index, _)| index);
+        let found = list.iter().zip(used.iter()).position(|(e, used)| !*used && e.key == key);
         if let Some(index) = found {
             used[index] = true;
             return Lookup::Hit(Replayed::Recorded(list[index].reply.clone()));

@@ -158,10 +158,8 @@ fn handle_line(line: &[u8], control: &dyn Control, open: &mut HashSet<OpId>) -> 
 }
 
 fn frame_id(line: &[u8]) -> u64 {
-    serde_json::from_slice::<serde_json::Value>(line)
-        .ok()
-        .and_then(|v| v.get("id").and_then(serde_json::Value::as_u64))
-        .unwrap_or(0)
+    let frame: serde_json::Value = serde_json::from_slice(line).unwrap_or_default();
+    frame["id"].as_u64().unwrap_or(0)
 }
 
 fn error_frame(id: u64, message: &str) -> EngineFrame {

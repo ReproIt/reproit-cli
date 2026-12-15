@@ -287,11 +287,8 @@ impl Pass<'_> {
     }
 
     fn free(&mut self, text: &mut String) {
-        let patterns = &self.redactor.patterns;
-        replace_patterns(patterns, text, |secret| {
-            self.found.insert(secret.to_owned());
-            placeholder(&self.key, secret)
-        });
+        let redactor = self.redactor;
+        replace_patterns(&redactor.patterns, text, |secret| self.token(secret));
     }
 
     fn spread(&self, text: &mut String) {

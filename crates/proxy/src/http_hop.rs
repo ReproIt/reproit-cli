@@ -46,9 +46,7 @@ pub(crate) async fn hop(
     }
     headers.push(("connection".to_owned(), "close".to_owned()));
     ctx.stats.add_call();
-    let Ok(io) = TcpStream::connect(route.addr).await else {
-        return conn.write_status(502).await;
-    };
+    let Ok(io) = TcpStream::connect(route.addr).await else { return conn.write_status(502).await };
     let mut up = Conn::new(Box::new(io));
     up.io.write_all(&encode_request(method, &target.path, &headers, &body)).await?;
     let Ok((status, reply_headers, reply_body)) = read_response(&mut up, method).await else {

@@ -14,7 +14,7 @@ use tokio::net::TcpStream;
 use crate::pg_codec::{FrontendMsg, PgFrame, Startup, encode_msg, parse_frontend, pg_frame};
 use crate::pg_codec::{error_response, startup_frame};
 use crate::pg_trip::Trip;
-use crate::pump::{Direction, Recorder, Step, pump, read_frame};
+use crate::pump::{Direction, Recorder, Step, pump_both, read_frame};
 use crate::{
     Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size,
     connect_upstream, pg_replay,
@@ -113,8 +113,6 @@ async fn record(
             return relay_both(client, server, &cbuf, &sbuf).await;
         }
     }
-    let (client_read, client_write) = client.into_split();
-    let (server_read, server_write) = tokio::io::split(server);
     let ends = Arc::new(Mutex::new(VecDeque::new()));
     let mut up = ClientSide {
         rec: Arc::clone(&rec),
@@ -123,12 +121,7 @@ async fn record(
         ends: Arc::clone(&ends),
     };
     let mut down = ServerSide { rec: Arc::clone(&rec), reply: Vec::new(), ends, done: 0 };
-    let relay = Some((&rec.gate, &*rec.stats));
-    let (a, b) = tokio::join!(
-        pump(client_read, server_write, cbuf, &mut up, relay),
-        pump(server_read, client_write, sbuf, &mut down, relay),
-    );
-    a.and(b)
+    pump_both(client, server, (cbuf, sbuf), (&mut up, &mut down), &rec).await
 }
 
 /// Relays authentication until the first `ReadyForQuery`. Returns the `ParameterStatus`,
@@ -141,9 +134,7 @@ async fn relay_auth(
 ) -> Result<Option<Vec<u8>>, ProxyError> {
     let mut wire = Vec::new();
     loop {
-        let Some(frame) = read_frame(server, sbuf, pg_frame).await? else {
-            return Ok(None);
-        };
+        let Some(frame) = read_frame(server, sbuf, pg_frame).await? else { return Ok(None) };
         let bytes = encode_msg(frame.tag, &frame.body);
         client.write_all(&bytes).await?;
         match frame.tag {
@@ -205,9 +196,7 @@ struct ClientSide {
 
 impl Direction for ClientSide {
     fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
-        let Some((frame, used)) = pg_frame(buf)? else {
-            return Ok(Step::More);
-        };
+        let Some((frame, used)) = pg_frame(buf)? else { return Ok(Step::More) };
         let mut msg = parse_frontend(&frame)?;
         let changed = self.trip.feed(&mut msg)?;
         let replies_once = matches!(
@@ -250,9 +239,7 @@ const BACKEND_TAGS: &[u8] = b"123ACDEIKNnRSsTtVZv";
 
 impl Direction for ServerSide {
     fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
-        let Some((frame, used)) = pg_frame(buf)? else {
-            return Ok(Step::More);
-        };
+        let Some((frame, used)) = pg_frame(buf)? else { return Ok(Step::More) };
         if !BACKEND_TAGS.contains(&frame.tag) {
             return Err(ProxyError::Unsupported("postgres backend message"));
         }

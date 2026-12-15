@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use reproit_record::TraceId;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -160,11 +160,10 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
 }
 
 fn answer_args(value: &Value) -> Result<Vec<(String, PathBuf)>> {
-    let Some(items) = value.as_array() else {
-        return match value {
-            Value::Null => Ok(Vec::new()),
-            _ => Err(anyhow!("answers must be an array")),
-        };
+    let items = match value {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(items) => items,
+        _ => bail!("answers must be an array"),
     };
     items
         .iter()

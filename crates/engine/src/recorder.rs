@@ -289,22 +289,14 @@ impl Recorder {
             capture.boot.clone_from(&state.boot);
             capture.support = state.support.values().cloned().collect();
         }
-        let validated = capture.validate(self.limits);
-        if validated.is_err() {
-            self.shared.unwritten(self.shared.shape(&capture));
+        match capture.validate(self.limits) {
+            Ok(()) => return Some(capture),
+            Err(RecordError::TooLarge { .. }) => self.count(|s| s.dropped_too_large += 1),
+            // The shim sent a request or ticks that no capture may hold.
+            Err(_) => self.count(|s| s.sink_errors += 1),
         }
-        match validated {
-            Ok(()) => Some(capture),
-            Err(RecordError::TooLarge { .. }) => {
-                self.count(|s| s.dropped_too_large += 1);
-                None
-            }
-            Err(_) => {
-                // The shim sent a request or ticks that no capture may hold.
-                self.count(|s| s.sink_errors += 1);
-                None
-            }
-        }
+        self.shared.unwritten(self.shared.shape(&capture));
+        None
     }
 
     /// Redacts, seals, and writes the capture in the background.
@@ -327,19 +319,14 @@ impl Recorder {
         let notifier = self.notifier.get().cloned();
         runtime.spawn(async move {
             redactor.redact(&mut capture);
-            let saved = store.save(&capture).await;
-            {
-                let mut stats = shared.stats();
-                match saved {
-                    Ok(()) => stats.captures += 1,
-                    Err(_) => stats.sink_errors += 1,
+            if store.save(&capture).await.is_ok() {
+                shared.stats().captures += 1;
+                if let Some(notifier) = notifier {
+                    notifier.notify(&capture);
                 }
-            }
-            if saved.is_err() {
+            } else {
+                shared.stats().sink_errors += 1;
                 shared.unwritten(shape);
-            }
-            if let (Ok(()), Some(notifier)) = (saved, notifier) {
-                notifier.notify(&capture);
             }
             shared.write_done();
         });
@@ -355,11 +342,10 @@ impl Hub for Recorder {
             None => match state.in_flight.len() {
                 0 if !state.started => Attribution::Boot,
                 0 => Attribution::Dropped,
-                1 => state
-                    .in_flight
-                    .keys()
-                    .next()
-                    .map_or(Attribution::Dropped, |op| Attribution::Op(op.clone())),
+                1 => {
+                    let op = state.in_flight.keys().next().cloned();
+                    op.map_or(Attribution::Dropped, Attribution::Op)
+                }
                 _ => {
                     for flight in state.in_flight.values_mut() {
                         flight.ambiguous = true;
@@ -440,13 +426,12 @@ impl Control for Recorder {
                     req.body = Body::default();
                 }
                 state.bytes += bytes;
-                let (effects, open_calls, ambiguous) = (Vec::new(), 0, false);
                 let flight = InFlight {
                     request: req,
                     link,
-                    effects,
-                    open_calls,
-                    ambiguous,
+                    effects: Vec::new(),
+                    open_calls: 0,
+                    ambiguous: false,
                     too_large,
                     bytes,
                 };

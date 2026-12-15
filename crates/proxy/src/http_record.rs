@@ -111,22 +111,16 @@ pub(crate) async fn read_response(up: &mut Conn, method: &str) -> Result<Respons
             break (head, raw);
         }
     };
-    if !(200..=599).contains(&head.status) {
-        up.buf.splice(0..0, raw);
-        return Err(ProxyError::Unsupported("response status"));
-    }
-    let kind = response_body_kind(method, head.status, &head.headers);
-    match kind {
-        Ok(kind) => match up.body(kind).await {
-            Ok(body) => {
-                let (_, headers) = clean_headers(&head.headers);
-                Ok((head.status, headers, body))
-            }
-            Err(err) => {
-                up.buf.splice(0..0, raw);
-                Err(err)
-            }
-        },
+    let body = if (200..=599).contains(&head.status) {
+        match response_body_kind(method, head.status, &head.headers) {
+            Ok(kind) => up.body(kind).await,
+            Err(err) => Err(err),
+        }
+    } else {
+        Err(ProxyError::Unsupported("response status"))
+    };
+    match body {
+        Ok(body) => Ok((head.status, clean_headers(&head.headers).1, body)),
         Err(err) => {
             up.buf.splice(0..0, raw);
             Err(err)

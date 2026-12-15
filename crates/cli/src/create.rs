@@ -25,18 +25,14 @@ use crate::replay::{self, Report, Verdict};
 pub struct Spec {
     pub request: SpecRequest,
     /// The claims that the verify-auth hook returns: one object, or a list in read order.
-    #[serde(default)]
     pub auth_claims: Option<Value>,
     /// Unix time in milliseconds that the app reads: one number, or a list in read order.
-    #[serde(default)]
     pub clock: Option<Value>,
     #[serde(default)]
     pub env: BTreeMap<String, Option<String>>,
-    #[serde(default)]
     pub service: Option<String>,
     #[serde(default)]
     pub calls: BTreeMap<String, Value>,
-    #[serde(default)]
     pub expect_failure: Option<Expect>,
 }
 

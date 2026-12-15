@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use reproit_record::{Call, Effect, OpId, Protocol, Reply};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
 
-use crate::{Attribution, Hub, MAX_FRAME_BYTES, Parsed, ProxyError, Stats};
+use crate::{Attribution, Hub, Io, MAX_FRAME_BYTES, Parsed, ProxyError, Stats};
 
 /// Pending calls on one connection. A client that pipelines more than this without reading
 /// replies is relayed without recording.
@@ -103,6 +104,24 @@ where
             return writer.shutdown().await;
         }
     }
+}
+
+/// Runs both pumps of a recorded connection. They share the fail-open gate of `rec`.
+pub(crate) async fn pump_both(
+    client: TcpStream,
+    server: impl Io,
+    (cbuf, sbuf): (Vec<u8>, Vec<u8>),
+    (up, down): (&mut impl Direction, &mut impl Direction),
+    rec: &Recorder,
+) -> std::io::Result<()> {
+    let (client_read, client_write) = client.into_split();
+    let (server_read, server_write) = tokio::io::split(server);
+    let relay = Some((&rec.gate, &*rec.stats));
+    let (a, b) = tokio::join!(
+        pump(client_read, server_write, cbuf, up, relay),
+        pump(server_read, client_write, sbuf, down, relay),
+    );
+    a.and(b)
 }
 
 fn run_steps<D: Direction>(

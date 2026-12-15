@@ -189,9 +189,7 @@ pub fn decode_chunked(buf: &[u8]) -> Result<Option<(Vec<u8>, usize)>, ProxyError
     let mut body = Vec::new();
     let mut pos = 0;
     loop {
-        let Some((line, next)) = line_at(buf, pos)? else {
-            return Ok(None);
-        };
+        let Some((line, next)) = line_at(buf, pos)? else { return Ok(None) };
         let size_text = line.split(|&b| b == b';').next().unwrap_or_default();
         let size = std::str::from_utf8(size_text)
             .ok()
@@ -216,9 +214,7 @@ pub fn decode_chunked(buf: &[u8]) -> Result<Option<(Vec<u8>, usize)>, ProxyError
 /// Skips trailer lines up to the empty line. Returns the position after it.
 fn trailers(buf: &[u8], mut pos: usize) -> Result<Option<usize>, ProxyError> {
     loop {
-        let Some((line, next)) = line_at(buf, pos)? else {
-            return Ok(None);
-        };
+        let Some((line, next)) = line_at(buf, pos)? else { return Ok(None) };
         pos = next;
         if line.is_empty() {
             return Ok(Some(pos));

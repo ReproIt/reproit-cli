@@ -25,8 +25,7 @@ pub fn encode_answer(
             let mut ok = vec![0];
             lenenc(&mut ok, *affected_rows);
             lenenc(&mut ok, *last_insert_id);
-            ok.extend(AUTOCOMMIT.to_le_bytes());
-            ok.extend([0, 0]);
+            ok.extend(ok_tail());
             packets.push(ok);
         }
         Answer::MysqlError { code, message } => {

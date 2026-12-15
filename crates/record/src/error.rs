@@ -17,6 +17,11 @@ impl RecordError {
     pub(crate) fn invalid(field: &'static str, reason: impl Into<String>) -> Self {
         Self::Invalid { field, reason: reason.into() }
     }
+
+    /// `TooLarge` when `size` is over `limit`.
+    pub(crate) fn check_size(what: &'static str, size: usize, limit: usize) -> Result<(), Self> {
+        if size > limit { Err(Self::TooLarge { what, size, limit }) } else { Ok(()) }
+    }
 }
 
 impl From<serde_json::Error> for RecordError {

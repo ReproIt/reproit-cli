@@ -169,16 +169,10 @@ fn parse_bind(cur: &mut Cursor<'_>) -> Result<FrontendMsg, ProxyError> {
 #[must_use]
 pub fn strip_sql_tag(sql: &str) -> (Option<OpId>, String) {
     let untouched = || (None, sql.to_owned());
-    let Some(start) = sql.find(TAG_OPEN) else {
-        return untouched();
-    };
+    let Some(start) = sql.find(TAG_OPEN) else { return untouched() };
     let after = &sql[start + TAG_OPEN.len()..];
-    let Some(end) = after.find("*/") else {
-        return untouched();
-    };
-    let Ok(op) = OpId::try_from(after[..end].to_owned()) else {
-        return untouched();
-    };
+    let Some(end) = after.find("*/") else { return untouched() };
+    let Ok(op) = OpId::try_from(after[..end].to_owned()) else { return untouched() };
     let rest = &after[end + 2..];
     let rest = rest.strip_prefix(' ').unwrap_or(rest);
     (Some(op), format!("{}{rest}", &sql[..start]))

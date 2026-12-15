@@ -264,11 +264,10 @@ impl Service {
             (None, Some(_)) => Verdict::Fixed,
             (None, None) => Verdict::NotCalled,
         };
-        let capture = self.capture;
         Ok(Report {
             result,
-            id: capture.id,
-            capture_status: capture.status,
+            id: self.capture.id,
+            capture_status: self.capture.status,
             status: outcome.as_ref().map(|o| o.status),
             error: outcome.and_then(|o| o.error),
             upstream_sockets,

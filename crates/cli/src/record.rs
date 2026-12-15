@@ -131,13 +131,11 @@ fn tls_mode(
 ) -> Result<Option<Mode>> {
     let Some(url) = inherited(name) else { return Ok(None) };
     let url = DepUrl::parse(&url).with_context(|| format!("${name}"))?;
-    let tls = if url.wants_tls() {
-        let tls =
-            UpstreamTls::new(url.host(), ca_pem).with_context(|| format!("TLS for ${name}"))?;
-        Some(Arc::new(tls))
-    } else {
-        None
-    };
+    let tls = url
+        .wants_tls()
+        .then(|| UpstreamTls::new(url.host(), ca_pem).with_context(|| format!("TLS for ${name}")))
+        .transpose()?
+        .map(Arc::new);
     Ok(Some(Mode::Record { upstream: url.upstream(), tls }))
 }
 
@@ -146,8 +144,7 @@ fn print_env(env: &[(String, String)]) -> Result<()> {
     for (name, value) in env {
         writeln!(out, "{name}={value}")?;
     }
-    out.flush()?;
-    Ok(())
+    Ok(out.flush()?)
 }
 
 struct Signals {

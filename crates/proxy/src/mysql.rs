@@ -14,7 +14,7 @@ use crate::mysql_codec::{
     mysql_packet, prepare_ok, rewrite_greeting,
 };
 use crate::pg::relay_both;
-use crate::pump::{Direction, Recorder, Step, pump, read_frame};
+use crate::pump::{Direction, Recorder, Step, pump_both, read_frame};
 use crate::{Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size};
 use crate::{connect_upstream, mysql_replay};
 
@@ -95,16 +95,9 @@ async fn record(
     }
     let eof = client_caps(&response.payload) & server_caps & CLIENT_DEPRECATE_EOF != 0;
     let shared = Arc::new(Shared::default());
-    let (client_read, client_write) = client.into_split();
-    let (server_read, server_write) = tokio::io::split(server);
     let mut up = Commands { rec: Arc::clone(&rec), shared: Arc::clone(&shared) };
     let mut down = Replies { rec: Arc::clone(&rec), shared, eof, current: None, wire: vec![] };
-    let relay = Some((&rec.gate, &*rec.stats));
-    let (a, b) = tokio::join!(
-        pump(client_read, server_write, cbuf, &mut up, relay),
-        pump(server_read, client_write, sbuf, &mut down, relay),
-    );
-    a.and(b)
+    pump_both(client, server, (cbuf, sbuf), (&mut up, &mut down), &rec).await
 }
 
 /// Relays the greeting and reads the app's handshake response. On an error the packet goes

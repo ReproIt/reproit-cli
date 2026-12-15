@@ -8,8 +8,8 @@ use reproit_record::{Answer, Call, Reply};
 use tokio::net::TcpStream;
 
 use crate::pg_codec::{
-    Backend, FrontendMsg, Startup, error_response, last_ready_status, parse_frontend, pg_frame,
-    startup_frame,
+    Backend, FrontendMsg, Startup, encode_msg, error_response, last_ready_status, parse_frontend,
+    pg_frame, startup_frame,
 };
 use crate::pg_trip::{Trip, placeholder_count};
 use crate::pump::{Direction, Step, pump};
@@ -84,9 +84,7 @@ impl Direction for Replayer {
 
 impl Replayer {
     fn startup(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
-        let Some((packet, used)) = startup_frame(buf)? else {
-            return Ok(Step::More);
-        };
+        let Some((packet, used)) = startup_frame(buf)? else { return Ok(Step::More) };
         match packet {
             Startup::Ssl | Startup::GssEnc => out.push(b'N'),
             // A cancel has nothing to cancel: replies are immediate.
@@ -108,12 +106,11 @@ impl Replayer {
     /// Answers the round trip. With `hold_ready` the client has not sent Sync yet, so the
     /// trailing `ReadyForQuery` is left out: the empty round trip of that Sync sends it.
     fn answer(&mut self, out: &mut Vec<u8>, hold_ready: bool) {
-        let trip = self.trip.finish();
+        let (trip, tx_status) = (self.trip.finish(), self.tx_status);
         let msgs = std::mem::take(&mut self.msgs);
         if trip.is_empty() {
             // Record mode does not record these (see `pg.rs`): the protocol fixes the reply.
-            let fixed =
-                AnswerRows { columns: &[], rows: &[], command: "", tx_status: self.tx_status };
+            let fixed = AnswerRows { columns: &[], rows: &[], command: "", tx_status };
             out.extend(encode_answer_rows(&msgs, &self.trip, &fixed));
             return;
         }
@@ -121,29 +118,18 @@ impl Replayer {
         let reply = match self.hub.replay(&trip.call) {
             Some(Replayed::Recorded(Reply::Postgres { wire })) => wire.to_bytes().ok(),
             Some(Replayed::Answer(Answer::Rows { columns, rows, command })) => {
-                Some(encode_answer_rows(
-                    &msgs,
-                    &self.trip,
-                    &AnswerRows {
-                        columns: &columns,
-                        rows: &rows,
-                        command: &command,
-                        tx_status: self.tx_status,
-                    },
-                ))
+                let rows =
+                    AnswerRows { columns: &columns, rows: &rows, command: &command, tx_status };
+                Some(encode_answer_rows(&msgs, &self.trip, &rows))
             }
             Some(Replayed::Answer(Answer::PgError { code, message })) => {
-                let mut bytes = error_response(&code, &message);
-                bytes.extend(Backend::ready(self.tx_status));
-                Some(bytes)
+                Some([error_response(&code, &message), Backend::ready(tx_status)].concat())
             }
             _ => None,
         };
         let mut bytes = reply.unwrap_or_else(|| {
             self.stats.add_divergent();
-            let mut bytes = error_response("XX000", DIVERGED);
-            bytes.extend(Backend::ready(self.tx_status));
-            bytes
+            [error_response("XX000", DIVERGED), Backend::ready(tx_status)].concat()
         });
         if let Some(status) = last_ready_status(&bytes) {
             self.tx_status = status;
@@ -169,7 +155,7 @@ pub struct AnswerRows<'a> {
 pub fn encode_answer_rows(msgs: &[FrontendMsg], trip: &Trip, answer: &AnswerRows<'_>) -> Vec<u8> {
     let describe = || {
         if answer.columns.is_empty() {
-            crate::pg_codec::encode_msg(b'n', &[])
+            encode_msg(b'n', &[])
         } else {
             Backend::row_description(answer.columns)
         }
@@ -182,9 +168,9 @@ pub fn encode_answer_rows(msgs: &[FrontendMsg], trip: &Trip, answer: &AnswerRows
     let mut out = Vec::new();
     for msg in msgs {
         match msg {
-            FrontendMsg::Parse { .. } => out.extend(crate::pg_codec::encode_msg(b'1', &[])),
-            FrontendMsg::Bind { .. } => out.extend(crate::pg_codec::encode_msg(b'2', &[])),
-            FrontendMsg::Close { .. } => out.extend(crate::pg_codec::encode_msg(b'3', &[])),
+            FrontendMsg::Parse { .. } => out.extend(encode_msg(b'1', &[])),
+            FrontendMsg::Bind { .. } => out.extend(encode_msg(b'2', &[])),
+            FrontendMsg::Close { .. } => out.extend(encode_msg(b'3', &[])),
             FrontendMsg::Describe { kind: b'S', name } => {
                 let sql = trip.statement_sql(name).unwrap_or_default();
                 out.extend(Backend::parameter_description(placeholder_count(sql)));

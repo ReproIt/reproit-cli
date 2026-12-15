@@ -23,16 +23,12 @@ pub type Command = Vec<Vec<u8>>;
 /// # Errors
 /// The bytes are not RESP, use streamed aggregates, or declare a size over the frame limit.
 pub fn reply_frame(buf: &[u8]) -> Result<Option<(ReplyFrame, usize)>, ProxyError> {
-    let Some(&first) = buf.first() else {
-        return Ok(None);
-    };
+    let Some(&first) = buf.first() else { return Ok(None) };
     let mut pos = 0;
     // Elements still to read. Aggregates add their children, so one loop walks any nesting.
     let mut pending: usize = 1;
     while pending > 0 {
-        let Some((kind, line, next)) = header(buf, pos) else {
-            return Ok(None);
-        };
+        let Some((kind, line, next)) = header(buf, pos) else { return Ok(None) };
         pos = next;
         pending -= 1;
         let children = match kind {
@@ -67,23 +63,15 @@ pub fn reply_frame(buf: &[u8]) -> Result<Option<(ReplyFrame, usize)>, ProxyError
 /// # Errors
 /// The array holds something other than bulk strings, or a size is over the frame limit.
 pub fn parse_command(buf: &[u8]) -> Result<Option<(Command, usize)>, ProxyError> {
-    let Some(&first) = buf.first() else {
-        return Ok(None);
-    };
+    let Some(&first) = buf.first() else { return Ok(None) };
     if first != b'*' {
         return Ok(inline_command(buf));
     }
-    let Some((_, line, mut pos)) = header(buf, 0) else {
-        return Ok(None);
-    };
-    let Some(arg_count) = blob_len(line)? else {
-        return Ok(Some((Vec::new(), pos)));
-    };
+    let Some((_, line, mut pos)) = header(buf, 0) else { return Ok(None) };
+    let Some(arg_count) = blob_len(line)? else { return Ok(Some((Vec::new(), pos))) };
     let mut args = Vec::with_capacity(arg_count.min(1024));
     for _ in 0..arg_count {
-        let Some((kind, line, next)) = header(buf, pos) else {
-            return Ok(None);
-        };
+        let Some((kind, line, next)) = header(buf, pos) else { return Ok(None) };
         let (b'$', Some(len)) = (kind, blob_len(line)?) else {
             return Err(ProxyError::Malformed("command argument"));
         };

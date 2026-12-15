@@ -64,11 +64,9 @@ impl Replayer {
     /// The outcome of the replayed request, or `None` when it did not end within `timeout`.
     pub async fn wait_end(&self, timeout: Duration) -> Option<Outcome> {
         let mut rx = self.outcome.subscribe();
-        let waited = tokio::time::timeout(timeout, rx.wait_for(Option::is_some)).await;
-        match waited {
-            Ok(Ok(outcome)) => outcome.clone(),
-            _ => None,
-        }
+        let outcome =
+            tokio::time::timeout(timeout, rx.wait_for(Option::is_some)).await.ok()?.ok()?;
+        outcome.clone()
     }
 
     #[must_use]
@@ -109,12 +107,6 @@ impl Hub for Replayer {
     }
 
     fn replay_setup(&self, call: &Call) -> Option<Replayed> {
-        self.lookup_quiet(call)
-    }
-}
-
-impl Replayer {
-    fn lookup_quiet(&self, call: &Call) -> Option<Replayed> {
         let mut state = self.state();
         let phase = state.phase;
         match state.matcher.lookup(phase, call) {

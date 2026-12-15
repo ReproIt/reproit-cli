@@ -7,7 +7,7 @@ use std::sync::Arc;
 use reproit_record::{Answer, Body, Call, Protocol, Reply};
 use tokio::net::TcpStream;
 
-use crate::pump::{Direction, Recorder, Step, pump};
+use crate::pump::{Direction, Recorder, Step, pump, pump_both};
 use crate::resp::{ReplyFrame, encode_value, parse_command, reply_frame};
 use crate::{Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_upstream};
 
@@ -48,16 +48,9 @@ async fn record(
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
     let rec = Arc::new(Recorder::new(Protocol::Redis, hub, stats));
-    let (client_read, client_write) = client.into_split();
-    let (server_read, server_write) = tokio::io::split(server);
     let mut up = Commands { rec: Arc::clone(&rec) };
     let mut down = Replies { rec: Arc::clone(&rec) };
-    let relay = Some((&rec.gate, &*rec.stats));
-    let (a, b) = tokio::join!(
-        pump(client_read, server_write, Vec::new(), &mut up, relay),
-        pump(server_read, client_write, Vec::new(), &mut down, relay),
-    );
-    a.and(b)
+    pump_both(client, server, (Vec::new(), Vec::new()), (&mut up, &mut down), &rec).await
 }
 
 fn command_name(args: &[Vec<u8>]) -> String {
@@ -74,9 +67,7 @@ struct Commands {
 
 impl Direction for Commands {
     fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
-        let Some((args, used)) = parse_command(buf)? else {
-            return Ok(Step::More);
-        };
+        let Some((args, used)) = parse_command(buf)? else { return Ok(Step::More) };
         if !args.is_empty() {
             let name = command_name(&args);
             let client_reply = name == "CLIENT"
@@ -98,9 +89,7 @@ struct Replies {
 
 impl Direction for Replies {
     fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
-        let Some((kind, used)) = reply_frame(buf)? else {
-            return Ok(Step::More);
-        };
+        let Some((kind, used)) = reply_frame(buf)? else { return Ok(Step::More) };
         if kind == ReplyFrame::Push {
             return Err(ProxyError::Unsupported("redis push frame"));
         }

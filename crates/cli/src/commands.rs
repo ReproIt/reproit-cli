@@ -135,9 +135,6 @@ pub async fn check(project: &Project, services: &[String], report: bool) -> Resu
     let (mut results, mut lines) = (Vec::new(), Vec::new());
     let mut tally = Tally::default();
     let mut reports = Vec::new();
-    let passed = |r: &Result<(Verdict, Value, String, String)>| {
-        matches!(r, Ok((Verdict::Fixed | Verdict::NotCalled, ..)))
-    };
     for id in &ids {
         let replayed = match project.load_check(id) {
             Ok(capture) => replay::replay(project, capture, BTreeMap::new()).await,
@@ -148,9 +145,8 @@ pub async fn check(project: &Project, services: &[String], report: bool) -> Resu
             let json = serde_json::to_value(&report).unwrap_or(Value::Null);
             (report.result, json, summary, output::report_text(&report))
         });
-        let pass = passed(&replayed);
+        let pass = tally.add(id.as_str(), replayed, &mut lines, &mut results);
         reports.push(CheckReport { id: id.to_string(), kind: "capture", pass });
-        tally.add(id.as_str(), replayed, &mut lines, &mut results);
     }
     if !traces.is_empty() {
         let system = system::load(&std::env::current_dir()?, services)?;
@@ -163,9 +159,8 @@ pub async fn check(project: &Project, services: &[String], report: bool) -> Resu
                 let lines = run.text.split_once('\n').map_or("", |(_, rest)| rest).to_owned();
                 (run.verdict, run.json, format!("\n{lines}"), run.text)
             });
-            let pass = passed(&replayed);
+            let pass = tally.add(&format!("trace {trace}"), replayed, &mut lines, &mut results);
             reports.push(CheckReport { id: trace.to_string(), kind: "trace", pass });
-            tally.add(&format!("trace {trace}"), replayed, &mut lines, &mut results);
         }
     }
     let (result, code) = tally.result();
@@ -189,35 +184,36 @@ struct Tally {
 }
 
 impl Tally {
-    /// Notes one replayed check: its verdict, JSON, outcome summary, and full text.
+    /// Notes one replayed check (verdict, JSON, outcome summary, full text). True if it passed.
     fn add(
         &mut self,
         name: &str,
         replayed: Result<(Verdict, Value, String, String)>,
         lines: &mut Vec<String>,
         results: &mut Vec<Value>,
-    ) {
-        match replayed {
-            Ok((verdict, json, summary, text)) => {
-                match verdict {
-                    Verdict::Fixed | Verdict::NotCalled => {}
-                    Verdict::StillFails => {
-                        self.fails += 1;
-                        lines.push(format!("REGRESSION {name}: {summary}"));
-                    }
-                    Verdict::Diverged => {
-                        self.diverged += 1;
-                        lines.push(text);
-                    }
-                }
-                results.push(json);
-            }
+    ) -> bool {
+        let (verdict, json, summary, text) = match replayed {
+            Ok(replayed) => replayed,
             Err(err) => {
                 self.errors += 1;
                 lines.push(format!("ERROR {name}: {err:#}"));
                 results.push(json!({"id": name, "result": "error", "message": format!("{err:#}")}));
+                return false;
+            }
+        };
+        results.push(json);
+        match verdict {
+            Verdict::Fixed | Verdict::NotCalled => return true,
+            Verdict::StillFails => {
+                self.fails += 1;
+                lines.push(format!("REGRESSION {name}: {summary}"));
+            }
+            Verdict::Diverged => {
+                self.diverged += 1;
+                lines.push(text);
             }
         }
+        false
     }
 
     fn result(&self) -> (&'static str, i32) {

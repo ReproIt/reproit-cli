@@ -102,15 +102,3 @@ fn db_suffix(fallback: &str) -> &'static str {
         _ => "",
     }
 }
-
-/// The upstream `host:port` for the proxy behind `name`, when the variable is set.
-///
-/// # Errors
-/// The variable is set but is not a URL with a host.
-pub fn upstream(name: &str, inherited: &dyn Fn(&str) -> Option<String>) -> Result<Option<String>> {
-    inherited(name)
-        .map(|url| {
-            DepUrl::parse(&url).map(|u| u.upstream()).map_err(|err| err.context(format!("${name}")))
-        })
-        .transpose()
-}

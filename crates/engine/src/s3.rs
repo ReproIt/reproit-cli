@@ -56,7 +56,11 @@ impl S3Sink {
         let authority = rest.split('/').next().unwrap_or_default();
         let default_port = if scheme == "http" { ":80" } else { ":443" };
         let host = authority.strip_suffix(default_port).unwrap_or(authority);
-        let client = http_client();
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(300))
+            .build()
+            .map_err(|e| e.to_string());
         let inner =
             Inner { origin: format!("{scheme}://{host}"), host: host.to_owned(), config, client };
         Self { inner: Box::new(inner) }
@@ -68,18 +72,15 @@ impl S3Sink {
     }
 
     pub(crate) async fn put(&self, name: &str, bytes: Vec<u8>) -> Result<(), EngineError> {
-        let path = self.object_path(name);
-        self.send(Method::PUT, &path, Vec::new(), bytes).await.map(drop)
+        self.send(Method::PUT, &self.object_path(name), Vec::new(), bytes).await.map(drop)
     }
 
     pub(crate) async fn get(&self, name: &str) -> Result<Vec<u8>, EngineError> {
-        let path = self.object_path(name);
-        self.send(Method::GET, &path, Vec::new(), Vec::new()).await
+        self.send(Method::GET, &self.object_path(name), Vec::new(), Vec::new()).await
     }
 
     pub(crate) async fn delete(&self, name: &str) -> Result<(), EngineError> {
-        let path = self.object_path(name);
-        self.send(Method::DELETE, &path, Vec::new(), Vec::new()).await.map(drop)
+        self.send(Method::DELETE, &self.object_path(name), Vec::new(), Vec::new()).await.map(drop)
     }
 
     /// Object names under the prefix, with the prefix removed. Follows continuation tokens.
@@ -162,14 +163,6 @@ impl S3Sink {
             }),
         }
     }
-}
-
-fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(300))
-        .build()
-        .map_err(|e| e.to_string())
 }
 
 /// A read error leaves the URL out, since a presigned URL holds a signature.

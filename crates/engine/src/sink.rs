@@ -57,12 +57,7 @@ impl Sink {
     pub async fn get(&self, name: &str) -> Result<Vec<u8>, EngineError> {
         check_name(name)?;
         match self {
-            Self::Local { dir } => match tokio::fs::read(dir.join(name)).await {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    Err(EngineError::NotFound(name.to_owned()))
-                }
-                other => Ok(other?),
-            },
+            Self::Local { dir } => local(name, tokio::fs::read(dir.join(name)).await),
             Self::S3(s3) => s3.get(name).await,
             Self::Cloud(cloud) => cloud.get(name).await,
         }
@@ -89,16 +84,19 @@ impl Sink {
     pub async fn delete(&self, name: &str) -> Result<(), EngineError> {
         check_name(name)?;
         match self {
-            Self::Local { dir } => match tokio::fs::remove_file(dir.join(name)).await {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    Err(EngineError::NotFound(name.to_owned()))
-                }
-                other => Ok(other?),
-            },
+            Self::Local { dir } => local(name, tokio::fs::remove_file(dir.join(name)).await),
             Self::S3(s3) => s3.delete(name).await,
             Self::Cloud(cloud) => cloud.delete(name).await,
         }
     }
+}
+
+/// A local file result, with a missing file as [`EngineError::NotFound`].
+fn local<T>(name: &str, result: std::io::Result<T>) -> Result<T, EngineError> {
+    result.map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => EngineError::NotFound(name.to_owned()),
+        _ => err.into(),
+    })
 }
 
 pub(crate) async fn list_dir(dir: &PathBuf) -> Result<Vec<String>, EngineError> {

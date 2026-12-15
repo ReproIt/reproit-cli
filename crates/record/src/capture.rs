@@ -134,13 +134,7 @@ impl Ticks {
     /// # Errors
     /// A value is out of range or over a limit.
     pub fn validate(&self, limits: Limits) -> Result<(), RecordError> {
-        if self.len() > limits.max_ticks {
-            return Err(RecordError::TooLarge {
-                what: "ticks",
-                size: self.len(),
-                limit: limits.max_ticks,
-            });
-        }
+        RecordError::check_size("ticks", self.len(), limits.max_ticks)?;
         if let Some(bad) = self.clock.iter().find(|v| !v.is_finite() || **v < 0.0) {
             return Err(RecordError::invalid("ticks.clock", bad.to_string()));
         }
@@ -263,31 +257,15 @@ impl Capture {
         if !(100..=599).contains(&self.outcome.status) {
             return Err(RecordError::invalid("outcome.status", self.outcome.status.to_string()));
         }
-        if let Some(reason) =
-            self.outcome.capture_reason.as_ref().filter(|r| r.len() > MAX_REASON_BYTES)
-        {
-            return Err(RecordError::TooLarge {
-                what: "capture_reason",
-                size: reason.len(),
-                limit: MAX_REASON_BYTES,
-            });
-        }
+        let reason_bytes = self.outcome.capture_reason.as_ref().map_or(0, String::len);
+        RecordError::check_size("capture_reason", reason_bytes, MAX_REASON_BYTES)?;
         if self.service.as_ref().is_some_and(|s| s.is_empty() || s.len() > 64) {
             return Err(RecordError::invalid("service", self.service.clone().unwrap_or_default()));
         }
         let count = self.effects.len() + self.boot.len() + self.support.len();
-        if count > limits.max_effects {
-            return Err(RecordError::TooLarge {
-                what: "effects",
-                size: count,
-                limit: limits.max_effects,
-            });
-        }
+        RecordError::check_size("effects", count, limits.max_effects)?;
         check_body("request.body", &req.body, limits)?;
-        if self.answers.len() > limits.max_effects {
-            let size = self.answers.len();
-            return Err(RecordError::TooLarge { what: "answers", size, limit: limits.max_effects });
-        }
+        RecordError::check_size("answers", self.answers.len(), limits.max_effects)?;
         for (key, value) in &self.answers {
             Answer::parse(key.protocol(), value)?;
         }
@@ -332,8 +310,6 @@ impl Effect {
 }
 
 fn check_body(what: &'static str, body: &Body, limits: Limits) -> Result<(), RecordError> {
-    if body.len() > limits.max_body_bytes {
-        return Err(RecordError::TooLarge { what, size: body.len(), limit: limits.max_body_bytes });
-    }
+    RecordError::check_size(what, body.len(), limits.max_body_bytes)?;
     body.to_bytes().map(drop)
 }

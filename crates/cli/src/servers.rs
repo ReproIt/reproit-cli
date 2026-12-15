@@ -8,7 +8,7 @@ use reproit_proxy::{
     Ca, HttpMode, HttpProxy, Hub, Mode, MongoProxy, MysqlProxy, PostgresProxy, RedisProxy, Route,
     Stats, WireProxy, serve,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -44,15 +44,8 @@ impl Running {
     /// `{"http": {...}, "postgres": {...}}` with one stats snapshot per proxy.
     #[must_use]
     pub fn stats_json(&self) -> Value {
-        let map: Map<String, Value> = self
-            .stats
-            .iter()
-            .map(|(name, s)| {
-                let snap = serde_json::to_value(s.snapshot()).unwrap_or(Value::Null);
-                ((*name).to_owned(), snap)
-            })
-            .collect();
-        Value::Object(map)
+        let snap = |s: &Stats| serde_json::to_value(s.snapshot()).unwrap_or(Value::Null);
+        Value::Object(self.stats.iter().map(|(name, s)| ((*name).to_owned(), snap(s))).collect())
     }
 
     pub fn stop(self) {
