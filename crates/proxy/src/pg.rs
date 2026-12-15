@@ -1,8 +1,11 @@
 //! The Postgres proxy and its record mode. Record relays startup and authentication unchanged
 //! (SCRAM works through a transparent relay), then runs two pumps: the client side cuts round
-//! trips and removes SQL tags, the server side cuts replies at `ReadyForQuery`.
+//! trips and removes SQL tags, the server side cuts replies at `ReadyForQuery`. A prepare that
+//! the client flushes and waits on before Sync (asyncpg) is its own round trip, and its reply
+//! ends with the reply to its last message.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use reproit_record::{Body, Call, Protocol, Reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
@@ -112,8 +115,14 @@ async fn record(
     }
     let (client_read, client_write) = client.into_split();
     let (server_read, server_write) = tokio::io::split(server);
-    let mut up = ClientSide { rec: Arc::clone(&rec), trip: Trip::default() };
-    let mut down = ServerSide { rec: Arc::clone(&rec), reply: Vec::new() };
+    let ends = Arc::new(Mutex::new(VecDeque::new()));
+    let mut up = ClientSide {
+        rec: Arc::clone(&rec),
+        trip: Trip::default(),
+        replies: 0,
+        ends: Arc::clone(&ends),
+    };
+    let mut down = ServerSide { rec: Arc::clone(&rec), reply: Vec::new(), ends, done: 0 };
     let relay = Some((&rec.gate, &*rec.stats));
     let (a, b) = tokio::join!(
         pump(client_read, server_write, cbuf, &mut up, relay),
@@ -172,10 +181,26 @@ pub(crate) async fn relay_both(
     copy_bidirectional(&mut client, &mut server).await.map(drop)
 }
 
-/// Client to server: forwards each message at once, and queues the call at Sync or Query.
+/// Where the server's reply to a queued round trip ends.
+#[derive(Clone, Copy, Debug)]
+enum ReplyEnd {
+    /// At `ReadyForQuery`: the round trip ended with Sync or Query.
+    Ready,
+    /// After this many Parse, Describe, and Close replies, or at an error: a prepare that the
+    /// client flushed. The server sends no `ReadyForQuery` until the client sends Sync.
+    Flushed(usize),
+}
+
+type Ends = Arc<Mutex<VecDeque<ReplyEnd>>>;
+
+/// Client to server: forwards each message at once, and queues the call at Sync, at Query, or
+/// at a Flush that ends a prepare-only round trip.
 struct ClientSide {
     rec: Arc<Recorder>,
     trip: Trip,
+    /// The Parse, Describe, and Close messages of the round trip in progress.
+    replies: usize,
+    ends: Ends,
 }
 
 impl Direction for ClientSide {
@@ -185,13 +210,22 @@ impl Direction for ClientSide {
         };
         let mut msg = parse_frontend(&frame)?;
         let changed = self.trip.feed(&mut msg)?;
-        if matches!(msg, FrontendMsg::Sync | FrontendMsg::Query { .. }) {
+        let replies_once = matches!(
+            msg,
+            FrontendMsg::Parse { .. } | FrontendMsg::Describe { .. } | FrontendMsg::Close { .. }
+        );
+        self.replies += usize::from(replies_once);
+        let flushed = msg == FrontendMsg::Flush && self.trip.is_prepare_only();
+        if flushed || matches!(msg, FrontendMsg::Sync | FrontendMsg::Query { .. }) {
             let trip = self.trip.finish();
             // Queued before the bytes go out, so the reply always finds its call.
             // A round trip without a statement (Close, Sync) has a reply the protocol fixes and
             // would get the startup key, so it is paired but not recorded.
             let call = (!trip.is_empty()).then_some(trip.call);
             self.rec.push(call, trip.tag.as_ref(), trip.support)?;
+            let end = if flushed { ReplyEnd::Flushed(self.replies) } else { ReplyEnd::Ready };
+            self.ends.lock().unwrap_or_else(PoisonError::into_inner).push_back(end);
+            self.replies = 0;
         }
         match msg.encode_sql_msg().filter(|_| changed) {
             Some(bytes) => out.extend_from_slice(&bytes),
@@ -201,11 +235,14 @@ impl Direction for ClientSide {
     }
 }
 
-/// Server to client: forwards each message at once, and records the round trip's bytes at
-/// `ReadyForQuery`.
+/// Server to client: forwards each message at once, and records the round trip's bytes where
+/// its `ReplyEnd` says.
 struct ServerSide {
     rec: Arc<Recorder>,
     reply: Vec<u8>,
+    ends: Ends,
+    /// The Parse, Describe, and Close replies so far of a flushed prepare.
+    done: usize,
 }
 
 /// Backend messages of the query phase. COPY responses and anything else fail open.
@@ -221,12 +258,22 @@ impl Direction for ServerSide {
         }
         check_size(self.reply.len() + used)?;
         let bytes = &buf[..used];
-        if frame.tag == b'Z' {
-            let mut wire = std::mem::take(&mut self.reply);
-            wire.extend_from_slice(bytes);
+        self.reply.extend_from_slice(bytes);
+        let mut ends = self.ends.lock().unwrap_or_else(PoisonError::into_inner);
+        let complete = match ends.front() {
+            Some(ReplyEnd::Flushed(count)) => {
+                // 't' (ParameterDescription) comes before the 'T' or 'n' of a Describe.
+                self.done += usize::from(matches!(frame.tag, b'1' | b'T' | b'n' | b'3'));
+                frame.tag == b'E' || self.done >= *count
+            }
+            Some(ReplyEnd::Ready) | None => frame.tag == b'Z',
+        };
+        if complete {
+            ends.pop_front();
+            drop(ends);
+            self.done = 0;
+            let wire = std::mem::take(&mut self.reply);
             self.rec.finish(Reply::Postgres { wire: Body::from_bytes(&wire) })?;
-        } else {
-            self.reply.extend_from_slice(bytes);
         }
         out.extend_from_slice(bytes);
         Ok(Step::Consumed(used))

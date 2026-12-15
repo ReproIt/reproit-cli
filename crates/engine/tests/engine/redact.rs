@@ -31,11 +31,7 @@ fn text_bodies_lose_blocked_fields_and_secret_patterns() {
     for (input, body, header) in cases {
         let mut cap =
             capture(vec![http("http://api/x", &[("x-note", input)], input)], vec![], vec![]);
-        cap.request.body = Body::Text((*input).to_owned());
-        cap.request.headers = vec![("x-note".to_owned(), (*input).to_owned())];
         redactor.redact(&mut cap);
-        assert_eq!(cap.request.body, Body::Text((*body).to_owned()), "{input}");
-        assert_eq!(cap.request.headers[0].1, *header, "{input}");
         let Reply::Http { headers, body: reply, .. } = &cap.effects[0].reply else { panic!() };
         assert_eq!(*reply, Body::Text((*body).to_owned()), "{input}");
         assert_eq!(headers[0].1, *header, "{input}");
@@ -55,11 +51,28 @@ fn blocked_headers_are_masked_case_insensitively() {
     ];
     let redactor = Redactor::new(&["x-tenant-secret".to_owned()], &[]);
     for (name, value, want) in cases {
-        let mut cap = capture(vec![], vec![], vec![]);
-        cap.request.headers = vec![(name.to_owned(), value.to_owned())];
+        let mut cap = capture(vec![http("http://api/x", &[(name, value)], "")], vec![], vec![]);
         redactor.redact(&mut cap);
-        assert_eq!(cap.request.headers[0].1, want, "{name}");
+        let Call::Http { headers, .. } = &cap.effects[0].call else { panic!() };
+        assert_eq!(headers[0].1, want, "{name}");
     }
+}
+
+#[test]
+fn inbound_request_stays_exact_for_replay() {
+    // Regression: replay sends the recorded request to the app again. A masked bearer token
+    // made the app answer 401, and replay reported `fixed` for a bug that never ran.
+    let headers = vec![
+        ("authorization".to_owned(), "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln".to_owned()),
+        ("cookie".to_owned(), "sid=1".to_owned()),
+    ];
+    let body = Body::Text(r#"{"email":"a@example.com","password":"p"}"#.to_owned());
+    let mut cap = capture(vec![], vec![], vec![]);
+    cap.request.headers.clone_from(&headers);
+    cap.request.body = body.clone();
+    Redactor::new(&["cookie".to_owned()], &["email".to_owned()]).redact(&mut cap);
+    assert_eq!(cap.request.headers, headers);
+    assert_eq!(cap.request.body, body);
 }
 
 #[test]

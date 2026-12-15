@@ -36,7 +36,19 @@ def _time_ns() -> int:
     return _real_time_ns() if ms is None else int(ms * 1_000_000)
 
 
-class _DateTime(_REAL_DATETIME):
+class _DateTimeMeta(type):
+    """Code that binds `datetime` after install() gets `_DateTime`. The op clock, C drivers,
+    and parsers still make real datetimes, so `isinstance` must accept them (python-jose
+    relies on it)."""
+
+    def __instancecheck__(cls, obj: object) -> bool:
+        return isinstance(obj, _REAL_DATETIME)
+
+    def __subclasscheck__(cls, sub: type) -> bool:
+        return issubclass(sub, _REAL_DATETIME)
+
+
+class _DateTime(_REAL_DATETIME, metaclass=_DateTimeMeta):
     @classmethod
     def now(cls, tz: _dt.tzinfo | None = None) -> Any:
         ms = _ms()

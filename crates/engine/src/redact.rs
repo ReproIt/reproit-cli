@@ -1,7 +1,10 @@
 //! Record-time redaction of secrets, before a capture is sealed. It changes only values that
-//! never enter a call key and that replay does not need byte for byte: header values, the
-//! inbound request body, and HTTP reply bodies. HTTP call bodies, Postgres params, Redis args,
-//! and wire bytes stay unchanged, because call keys and drivers depend on them.
+//! never enter a call key and that replay does not need byte for byte: outbound HTTP call
+//! headers, and HTTP reply headers and bodies. The inbound request stays exact, because replay
+//! sends it to the app again: a masked `authorization` header or `password` field makes the
+//! app answer 401, and replay would then report `fixed` for a bug it never ran. HTTP call
+//! bodies, Postgres params, Redis args, and wire bytes stay unchanged, because call keys and
+//! drivers depend on them. Encryption protects all of these.
 
 use regex::Regex;
 use reproit_record::{Body, Call, Capture, Effect, Reply};
@@ -77,8 +80,6 @@ impl Redactor {
     }
 
     pub fn redact(&self, capture: &mut Capture) {
-        self.headers(&mut capture.request.headers);
-        self.body(&mut capture.request.body);
         let effects = capture.effects.iter_mut();
         for effect in effects.chain(&mut capture.boot).chain(&mut capture.support) {
             self.effect(effect);
