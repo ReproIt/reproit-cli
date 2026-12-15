@@ -452,6 +452,8 @@ measure the MySQL and MongoDB proxies.
   (`ssl-mode=REQUIRED` or stricter), and MongoDB (`tls=true`) uses the system roots. The app
   side stays plaintext on loopback. For a private CA, set
   `[proxy] upstream_ca = "path/to/ca.pem"`. Client certificates are not supported.
+- Idle connections: a proxied connection (tunnel or database) that moves no byte in either
+  direction for `[proxy] idle_timeout_secs` (default 300, 1 to 604800) is closed on both sides.
 - MySQL: `COM_QUERY` and prepared statements are recorded. `LOAD DATA LOCAL`, cursors,
   `COM_CHANGE_USER`, long data, and packets of 4 MiB or more are relayed without recording.
   With upstream TLS, a `caching_sha2_password` login works only when the server has the

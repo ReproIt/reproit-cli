@@ -14,6 +14,7 @@ pub const FILE: &str = "config.toml";
 
 /// The longest timeout a config may set. A longer wait almost always means a typo.
 const MAX_TIMEOUT_MS: u64 = 600_000;
+const MAX_IDLE_SECS: u64 = 604_800; // One week: a longer idle time is almost surely a typo.
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
@@ -128,6 +129,8 @@ pub struct Proxy {
     /// A PEM file of extra CA certificates for TLS to the real Postgres, Redis, and MySQL servers,
     /// relative to the project root. For a private CA. The system roots are always trusted.
     pub upstream_ca: Option<String>,
+    /// Seconds with no byte in either direction before a connection closes. Frees half-open sockets.
+    pub idle_timeout_secs: u64,
 }
 
 impl Default for Proxy {
@@ -141,6 +144,7 @@ impl Default for Proxy {
             mongodb: "127.0.0.1:7415".into(),
             no_proxy: String::new(),
             upstream_ca: None,
+            idle_timeout_secs: 300,
         }
     }
 }
@@ -313,12 +317,13 @@ impl Config {
                 bail!("{name} = {value:?} is not an environment variable name");
             }
         }
-        for (name, ms) in [
-            ("[app] ready_timeout_ms", self.app.ready_timeout_ms),
-            ("[app] request_timeout_ms", self.app.request_timeout_ms),
+        for (name, n, max) in [
+            ("[app] ready_timeout_ms", self.app.ready_timeout_ms, MAX_TIMEOUT_MS),
+            ("[app] request_timeout_ms", self.app.request_timeout_ms, MAX_TIMEOUT_MS),
+            ("[proxy] idle_timeout_secs", self.proxy.idle_timeout_secs, MAX_IDLE_SECS),
         ] {
-            if ms == 0 || ms > MAX_TIMEOUT_MS {
-                bail!("{name} = {ms} must be 1 to {MAX_TIMEOUT_MS}");
+            if n == 0 || n > max {
+                bail!("{name} = {n} must be 1 to {max}");
             }
         }
         for (name, addr) in self.proxy.addresses() {

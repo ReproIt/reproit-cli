@@ -36,7 +36,7 @@ pub(crate) async fn replay(
     let greeting = replayer.hub.replay_setup(&greeting_call());
     let greeting = replayer.reply(greeting, false).unwrap_or_else(replay_greeting);
     writer.write_all(&greeting).await?;
-    pump(reader, writer, Vec::new(), &mut replayer, None).await
+    pump(reader, writer, Vec::new(), &mut replayer, None, None).await
 }
 
 struct Replayer {

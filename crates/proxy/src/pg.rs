@@ -8,13 +8,13 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use reproit_record::{Body, Call, Protocol, Reply};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::pg_codec::{FrontendMsg, PgFrame, Startup, encode_msg, parse_frontend, pg_frame};
 use crate::pg_codec::{error_response, startup_frame};
 use crate::pg_trip::Trip;
-use crate::pump::{Direction, Recorder, Step, pump_both, read_frame};
+use crate::pump::{Direction, Recorder, Step, pump_both, read_frame, relay_pair};
 use crate::{
     Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size,
     connect_upstream, pg_replay,
@@ -169,7 +169,7 @@ pub(crate) async fn relay_both(
 ) -> std::io::Result<()> {
     server.write_all(to_server).await?;
     client.write_all(to_client).await?;
-    copy_bidirectional(&mut client, &mut server).await.map(drop)
+    relay_pair(&mut client, &mut server).await
 }
 
 /// Where the server's reply to a queued round trip ends.

@@ -103,7 +103,7 @@ impl Direction for Replies {
 async fn replay(client: TcpStream, hub: Arc<dyn Hub>, stats: Arc<Stats>) -> std::io::Result<()> {
     let (reader, writer) = client.into_split();
     let mut replayer = Replayer { hub, stats, resp3: false };
-    pump(reader, writer, Vec::new(), &mut replayer, None).await
+    pump(reader, writer, Vec::new(), &mut replayer, None, None).await
 }
 
 struct Replayer {
