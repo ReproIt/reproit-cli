@@ -27,6 +27,8 @@ app --HTTP_PROXY / DATABASE_URL / REDIS_URL / MYSQL_URL / MONGODB_URL--> reproit
 - Replay (`reproit <id>`): the proxies answer from the capture and open no upstream socket.
   A call that the capture does not hold stops replay with a `diverged` result. The result
   names the call and gives the exact `--answer` command.
+- Trace replay (`reproit trace <trace_id>`): a request that failed across services replays
+  with every service on your machine. See [Multi-service replay](#multi-service-replay).
 
 The full contract is in [docs/protocol.md](docs/protocol.md).
 
@@ -39,7 +41,9 @@ reproit list [--kept|--all] [--json]   # list failed requests (or kept checks, o
 reproit <id>                        # replay: still_fails, then fixed after your fix
 reproit <id> --answer <call_key> answer.json   # give a reply for a new call
 reproit keep <id>                   # keep the fixed replay as a check (commit .reproit/checks)
-reproit check                       # in CI: PASS, or REGRESSION <id>
+reproit trace <trace_id>            # replay one request across all services of the system
+reproit keep <trace_id>             # keep a fixed trace as a check
+reproit check                       # in CI: PASS, or REGRESSION <id> / REGRESSION trace <id>
 reproit remove <id>
 reproit mcp                         # MCP server for coding agents
 ```
@@ -51,7 +55,7 @@ Add the shim to the app:
 
 | Language | Package | Inbound | Outbound header | Deterministic values |
 |---|---|---|---|---|
-| Node.js | `sdk/node` (`@reproit/node`) | Express, Fastify | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `env()` |
+| Node.js | `sdk/node` (`@reproit/node`) | Express, Fastify, `withReproit` (Web `Request` to `Response`: Next.js App Router, Hono) | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `env()` |
 | Python | `sdk/python` (`reproit`) | ASGI (FastAPI, Starlette) | httpx, `urllib`, `http.client` | `time`, `datetime`, `random`, `uuid4`, `env()` |
 | Rust | `sdk/rust` (`reproit`) | tower layer (axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` |
 | .NET 8 | `sdk/dotnet` (`Reproit`) | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` |
@@ -73,6 +77,74 @@ MySQL uses the same SQL tag. For MongoDB, put the tag in the command's `comment`
 
 When untagged calls make concurrent requests ambiguous, `reproit proxy` and `reproit list`
 print a warning that names each protocol with untagged concurrent traffic.
+
+## Jobs and forced captures
+
+A failure outside an inbound HTTP request, such as a queue worker, a cron run, or a webhook
+consumer, is an op too. Wrap the work in `runOp(name, payload, fn)`. It uses the same control
+socket and proxies, and the capture holds the payload. Replay starts `[app] command` and gives
+the recorded payload to the first `runOp` with that name, so the app must reach that call (for
+example a cron script, or a worker with a one-shot flag).
+
+`captureNow(reason)` inside an op writes a capture even when the op ends with a 2xx status. Use
+it for silent errors, for example a charge that does not match the order total. Replay gives
+`still_fails` while the replayed op calls `captureNow` again, and `fixed` when it does not.
+
+| Language | Jobs | Forced capture |
+|---|---|---|
+| Node.js | `await runOp(name, payload, async (p) => ...)` | `captureNow(reason)` |
+| Python | `run_op(name, payload, fn)`, `await run_op_async(name, payload, fn)` | `capture_now(reason)` |
+| Rust | `run_op(name, payload, \|p\| async move { ... }).await` (an `Err` fails the op) | `capture_now(reason)` |
+| .NET | `await Reproit.RunOp(name, payload, async p => ...)` | `Reproit.CaptureNow(reason)` |
+
+## Multi-service replay
+
+A request that goes through several services gets one trace ID. The edge service makes it, and
+the shims send it on in `x-reproit-trace`, with the calling op in `x-reproit-parent`, to the
+hosts in `[trace] internal_hosts`. Every service records its own redacted, encrypted capture in
+its own sink with its own key. There is no central coordinator.
+
+```toml
+# .reproit/config.toml of the gateway
+[trace]
+service = "gateway"                     # default: the project folder name
+internal_hosts = ["billing:8102"]       # host or host:port of services that record too
+```
+
+List the services of the system in `.reproit/system.toml`, or give them with
+`--service name=path[:command]` (paths relative to the current folder):
+
+```toml
+[[service]]
+name = "gateway"
+path = "."
+[[service]]
+name = "billing"
+path = "../billing"                     # its own repository, with its own .reproit/
+```
+
+`reproit trace <trace_id>` finds the captures with that trace ID in each service's sink. It
+starts each of those services on your machine behind its own replay proxies. A call from one
+service to another goes live to the local app of the callee. Every other call (Postgres, MySQL,
+MongoDB, Redis, third-party HTTP) replays from the captures, with `upstream_sockets` at 0. The
+report has one line per service:
+
+```text
+trace 4bf92f35...: still_fails (2 services, upstream_sockets 0)
+client -> gateway: 500 -> still_fails
+gateway -> billing: 500 -> still_fails
+```
+
+After a fix in billing only, the lines become `200 -> fixed`. `reproit keep <trace_id>` stores
+the captures in `.reproit/checks/trace-<trace_id>/`, each sealed with its service's key, and
+`reproit check` replays kept traces with kept captures. Commit `.reproit/system.toml` with them.
+
+Shared databases: when service A writes a row that service B then reads, replay does not carry
+A's write to B. B's read stays pinned to the reply that B recorded, also after a fix in A. To
+give B a different read, use `--answer` with the key of B's call.
+
+[docs/demo.md](docs/demo.md) is a 3-minute run of a Stripe webhook outage across a Node.js and a
+Python service.
 
 ## Notifications
 
@@ -97,6 +169,11 @@ token_env = "JIRA_TOKEN"
 
 A notice holds the method, path, status, and redacted error, and the command `reproit <id>`.
 It never holds request bodies or headers. A failed post never stops recording.
+
+A failure loop sends one notice, not one per request. After a notice, failures with the same
+method, path (without the query), status, and error kind send no notice for
+`[notify] cooldown_secs` (default 300, at most one week). The exit stats count them in
+`notify_suppressed`.
 
 ## CI
 
@@ -135,6 +212,8 @@ args = ["mcp"]
 | `crates/cli` | The `reproit` binary |
 | `sdk/*` | The four shims, each with unit tests and one end-to-end golden test |
 | `scripts` | `e2e-services.sh` (test Postgres and Redis), `latency.py`, `loc.sh` |
+| `examples/demo-outage` | Two services (Node.js and Python) for the trace demo and its golden test |
+| `docs` | `protocol.md` (the contract), `demo.md`, `real-world-validation.md` |
 
 ## Checks
 
@@ -146,12 +225,19 @@ cargo test --workspace                                  # includes the Rust e2e 
 (cd sdk/python && uv run ruff check . && uv run mypy --strict src && uv run pytest -q)
 (cd sdk/dotnet && dotnet format Reproit.sln --verify-no-changes \
   && dotnet build Reproit.sln -warnaserror && dotnet test Reproit.Tests)
+examples/demo-outage/demo.sh                            # golden test of trace replay
 ```
 
 Each SDK's golden test records a real failing request against a real Postgres, a real Redis,
 and a local HTTP server. It then stops all three and checks this sequence: offline replay gives
 `still_fails` with 0 upstream sockets, the fix gives `fixed`, `keep` succeeds, `check` gives
 `PASS`, and after the fix is reverted, `check` gives `REGRESSION`.
+
+`demo.sh` runs the same sequence for a trace: two services in separate folders record a
+cascading 500 over a real Postgres, a real Redis, and a local HTTP server. With all three
+stopped, the trace gives `still_fails` with 0 upstream sockets. A fix in the second service only
+gives `fixed`, `keep` and `check` pass, and after the fix is reverted, `check` gives
+`REGRESSION`.
 
 The MySQL and MongoDB live tests start `mysql:8.4` and `mongo:8.0.4` in Docker, with host ports
 that Docker picks, and stop them at the end. The upstream TLS tests put a TLS terminator with a
@@ -230,6 +316,24 @@ measure the MySQL and MongoDB proxies.
 - MongoDB: one host per URL (no `mongodb+srv://`, no host list). The app gets
   `directConnection=true`. Compression, exhaust cursors, and messages over 4 MiB are relayed
   without recording. Replay does not log in, so X.509 and AWS logins are not supported.
+- Trace replay:
+  - It takes one capture per service in a trace. A trace in which one service failed twice (for
+    example after a retry) is refused with a message.
+  - A hop is found by the recorded `host` header of the callee's capture. Hops are plain HTTP/1.1
+    through the caller's HTTP proxy. gRPC, HTTP/2, and message queues between services are not
+    followed: such a call replays from the caller's capture.
+  - A service that did not fail in production has no capture, so its reply comes from the
+    caller's capture and a change in it does not show.
+  - To find a trace, `reproit trace` opens the newest 10,000 captures of each sink. With an S3
+    sink that is one read per capture.
+  - The services run on one machine. Each needs its key there (`.reproit/local.key` of its
+    project, or one `REPROIT_KEY` for all).
+- A fix that makes the replayed request take a new path with new calls gives `diverged` for
+  the first new call. Give its reply with `--answer`.
+- Jobs: replay waits up to `[app] request_timeout_ms` for the app to reach `runOp` with the
+  recorded name. A Rust job that panics sends no `end`, so it is recorded only if the process
+  ends with it (`process_crashed`).
+- `captureNow` writes the capture when the op ends, not at the moment of the call.
 - Excluded by design: seeded database replay, on-disk crash journals, SQL-AST
   redaction, card-number detection, source rewriting, lockfile scanning, and native SDK
   packages.
