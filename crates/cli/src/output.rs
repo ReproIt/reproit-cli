@@ -108,6 +108,8 @@ pub struct BugRow {
     pub capture_status: CaptureStatus,
     pub error: Option<ErrorIdentity>,
     pub kept: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
 }
 
 impl From<&Capture> for BugRow {
@@ -121,6 +123,7 @@ impl From<&Capture> for BugRow {
             capture_status: c.status,
             error: c.outcome.error.clone(),
             kept: false,
+            trace_id: c.trace_id.as_ref().map(ToString::to_string),
         }
     }
 }
@@ -131,8 +134,9 @@ pub fn bug_line(row: &BugRow) -> String {
         Some(e) => format!("{}: {}", e.kind, e.message),
         None => "-".to_owned(),
     };
+    let trace = row.trace_id.as_ref().map_or(String::new(), |t| format!("  trace {t}"));
     format!(
-        "{}{}  {} {}  {}  {}",
+        "{}{}  {} {}  {}  {}{trace}",
         row.id,
         if row.kept { "  kept" } else { "" },
         row.method,
