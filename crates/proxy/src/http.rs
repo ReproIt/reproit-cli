@@ -5,9 +5,10 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use reproit_record::{Answer, Body, Call, Reply};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::http_codec::{
@@ -149,7 +150,7 @@ impl Target {
             (true, &target[8..])
         } else if target.starts_with('/') {
             if let Some(origin) = tls {
-                return Ok(Self::new(true, origin.host.clone(), origin.port, target));
+                return Ok(Self::new(origin.https, origin.host.clone(), origin.port, target));
             }
             let host = header(&head.headers, "host").ok_or(ProxyError::Malformed("host"))?;
             let (host, port) = split_host_port(host, 80)?;
@@ -289,7 +290,12 @@ async fn replay(ctx: &Ctx, conn: &mut Conn, method: &str, call: &Call) -> Result
     Ok(conn.io.write_all(&bytes).await?)
 }
 
+/// The first byte of a TLS handshake record.
+const TLS_HANDSHAKE: u8 = 0x16;
+
 /// `CONNECT host:port`: intercept with the CA, else tunnel blind (record) or refuse (replay).
+/// Inside an intercepted tunnel, plain HTTP is served too: Node 24's `fetch` sends `http://`
+/// URLs through `CONNECT` when it uses the `HTTP_PROXY` variables.
 async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), ProxyError> {
     let Ok((host, port)) = split_host_port(authority, 443) else {
         return conn.write_status(400).await;
@@ -300,11 +306,64 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
         (Some(ca), _) if conn.buf.is_empty() => {
             let acceptor = ca.acceptor(&origin.host)?;
             conn.io.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
-            let tls = acceptor.accept(conn.io).await?;
+            let mut first = [0u8; 1];
+            if conn.io.read(&mut first).await? == 0 {
+                return Ok(());
+            }
+            if first[0] != TLS_HANDSHAKE {
+                conn.buf.push(first[0]);
+                let plain = Target::new(false, origin.host, origin.port, "/");
+                return serve_conn(ctx, conn, Some(&plain)).await;
+            }
+            let tls = acceptor.accept(Prefixed { first: Some(first[0]), io: conn.io }).await?;
             serve_conn(ctx, Conn::new(Box::new(tls)), Some(&origin)).await
         }
         (Some(_), _) => conn.write_status(400).await,
         (None, HttpMode::Record) => http_record::blind_tunnel(ctx, conn, &origin).await,
         (None, HttpMode::Replay) => conn.write_status(502).await,
+    }
+}
+
+/// The tunnel stream with the byte read to tell TLS from plain HTTP put back in front.
+struct Prefixed {
+    first: Option<u8>,
+    io: Box<dyn Io>,
+}
+
+impl AsyncRead for Prefixed {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        match this.first.take() {
+            Some(byte) if buf.remaining() > 0 => {
+                buf.put_slice(&[byte]);
+                Poll::Ready(Ok(()))
+            }
+            first => {
+                this.first = first;
+                Pin::new(&mut this.io).poll_read(cx, buf)
+            }
+        }
+    }
+}
+
+impl AsyncWrite for Prefixed {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write(cx, data)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
     }
 }

@@ -138,6 +138,33 @@ async fn connect_interception_in_replay() {
 }
 
 #[tokio::test]
+async fn plain_http_inside_an_intercepted_connect_is_served() {
+    // Node 24's fetch tunnels an http:// URL through CONNECT and then speaks plain HTTP.
+    let generated = Ca::generate().unwrap();
+    let ca = Ca::from_pem(&generated.cert_pem, &generated.key_pem).unwrap();
+    let hub = Arc::new(FakeHub::default());
+    let call = Call::Http {
+        method: "GET".into(),
+        url: "http://example.test:8080/rates".into(),
+        headers: vec![],
+        body: Body::default(),
+    };
+    let answer = Answer::Http { status: 200, headers: vec![], body: Body::Text("hi".into()) };
+    hub.answer(&call, Replayed::Answer(answer));
+    let proxy = HttpProxy { mode: HttpMode::Replay, ca: Some(Arc::new(ca)), routes: Arc::new([]) };
+    let (addr, stats) = start(proxy, &hub).await;
+    let mut tcp = TcpStream::connect(addr).await.unwrap();
+    tcp.write_all(b"CONNECT example.test:8080 HTTP/1.1\r\nHost: example.test:8080\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(read_http(&mut tcp).await, "HTTP/1.1 200 Connection Established\r\n\r\n");
+    tcp.write_all(b"GET /rates HTTP/1.1\r\nHost: example.test:8080\r\n\r\n").await.unwrap();
+    assert_eq!(read_http(&mut tcp).await, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi");
+    let snap = stats.snapshot();
+    assert_eq!((snap.upstream_connects, snap.calls, snap.divergent_replies), (0, 1, 0));
+}
+
+#[tokio::test]
 async fn a_client_that_gives_up_ends_the_wait_on_a_hung_upstream() {
     // An upstream that reads the request and never answers.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
