@@ -199,3 +199,87 @@ test('concurrent requests: the pg tagger keeps every capture, without it they dr
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 });
+
+// The customer case: an authored Postgres answer must reach node-postgres with real types, so
+// `row.amount.toFixed()` works. The app throws unless every value has the expected JS type, so
+// `create --success` passes only when the types are right. No database runs: replay answers.
+const TYPED_APP = `
+import express from 'express';
+import pg from 'pg';
+import { createClient } from 'redis';
+import { expressErrors, expressMiddleware } from '@reproit/node';
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+// RESP2: an authored capture has no recorded HELLO 3 reply, and replay refuses RESP3.
+const redis = createClient({ url: process.env.REDIS_URL, RESP: 2 });
+await redis.connect();
+const kind = (v) => (v === null ? 'null' : typeof v);
+const app = express();
+app.use(expressMiddleware());
+app.get('/invoices/:id', async (req, res) => {
+  const text = await pool.query(
+    'SELECT id, amount, ratio, big, paid, discount, meta FROM invoices WHERE id = $1',
+    [req.params.id]);
+  const visits = await redis.incr('visits');
+  const row = text.rows[0];
+  const got = {
+    text: Object.values(row).map(kind), oids: text.fields.map((f) => f.dataTypeID),
+    visits: [kind(visits), visits], plan: row.meta.plan,
+  };
+  const want = {
+    text: ['number', 'number', 'number', 'string', 'boolean', 'null', 'object'],
+    oids: [23, 23, 701, 20, 16, 23, 3802], visits: ['number', 1], plan: 'pro',
+  };
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(JSON.stringify(got));
+  res.json({ total: row.amount.toFixed(2), big: row.big });
+});
+app.use(expressErrors());
+app.listen(Number(process.env.PORT), '127.0.0.1');
+`;
+
+test('typed answers: node-postgres gets numbers, booleans, null, and jsonb', async () => {
+  assert.ok(fs.existsSync(bin), `reproit binary missing at ${bin}: cargo build -p reproit-cli`);
+  buildPackage();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reproit-typed-'));
+  const project = path.join(tmp, 'project');
+  makeProject(project);
+  fs.writeFileSync(path.join(project, 'app.mjs'), TYPED_APP);
+  const run = (args: string[]) => spawnSync(bin, args, { cwd: project, encoding: 'utf8' });
+  const columns = ['id', 'amount', 'ratio', 'big', 'paid', 'discount', 'meta'];
+  const typed = {
+    columns,
+    rows: [[7, 2900, 0.25, 5_000_000_000, true, null, { plan: 'pro' }]],
+    types: [null, null, null, null, null, 'int4', null],
+  };
+  try {
+    assert.equal(run(['init', '--', 'node', 'app.mjs']).status, 0);
+    const cfg = path.join(project, '.reproit/config.toml');
+    const addr = /^(control|http|postgres|redis) = "127\.0\.0\.1:\d+"$/gm;
+    fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace(addr, '$1 = "127.0.0.1:0"'));
+    const spec = { request: { method: 'GET', path: '/invoices/7' }, calls: {} as Record<string, unknown> };
+    for (let i = 0; i < 10; i++) {
+      fs.writeFileSync(path.join(project, 'spec.json'), JSON.stringify(spec));
+      const out = run(['create', 'spec.json', '--success', '--json']);
+      const reply = JSON.parse(out.stdout || '{}');
+      if (reply.result === 'created') {
+        assert.deepEqual([reply.kind, reply.replay.result], ['success', 'pass']);
+        const keys = Object.keys(spec.calls).map((k) => k.split(':').slice(0, 2).join(':'));
+        assert.deepEqual(keys.sort(), ['pg:select', 'redis:incr']);
+        return;
+      }
+      assert.equal(reply.result, 'diverged', out.stdout + out.stderr);
+      const key: string = reply.call_key;
+      if (key.startsWith('redis:incr:')) {
+        assert.equal(reply.snippet[key], 1, 'the INCR template is an integer reply');
+        spec.calls[key] = reply.snippet[key];
+      } else if (key.startsWith('pg:select:')) {
+        spec.calls[key] = typed;
+      } else {
+        spec.calls[key] = reply.snippet[key];
+      }
+    }
+    assert.fail(`create never passed: ${JSON.stringify(spec)}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
