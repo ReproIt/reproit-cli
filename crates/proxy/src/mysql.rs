@@ -1,12 +1,22 @@
-//! Placeholder: relays bytes unchanged in record mode and closes the connection in replay mode.
-//! The real Mysql proxy replaces this file.
+//! The MySQL proxy. Record relays the greeting and authentication, then pumps commands
+//! (without tags) and replies. Replay is in `mysql_replay`.
 
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tokio::io::copy_bidirectional;
+use reproit_record::{Body, Call, Protocol, Reply};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
-use crate::{Hub, Mode, Stats, WireProxy, connect_upstream};
+use crate::mysql_codec::{
+    CLEARED_CAPS, CLIENT_DEPRECATE_EOF, CLIENT_PROTOCOL_41, CLIENT_SSL, Command, MAX_STATEMENTS,
+    Packet, ReplyCut, Statement, client_caps, command_call, encode_packet, mysql_command,
+    mysql_packet, prepare_ok, rewrite_greeting,
+};
+use crate::pg::relay_both;
+use crate::pump::{Direction, Recorder, Step, pump, read_frame};
+use crate::{Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size};
+use crate::{connect_upstream, mysql_replay};
 
 pub struct MysqlProxy {
     pub mode: Mode,
@@ -15,16 +25,229 @@ pub struct MysqlProxy {
 impl WireProxy for MysqlProxy {
     async fn handle(
         self: Arc<Self>,
-        mut client: TcpStream,
-        _hub: Arc<dyn Hub>,
+        client: TcpStream,
+        hub: Arc<dyn Hub>,
         stats: Arc<Stats>,
     ) -> std::io::Result<()> {
         match &self.mode {
-            Mode::Record { upstream, .. } => {
-                let mut server = connect_upstream(upstream, &stats).await?;
-                copy_bidirectional(&mut client, &mut server).await.map(drop)
+            Mode::Record { upstream, tls } => {
+                record(client, upstream, tls.as_deref(), hub, stats).await
             }
-            Mode::Replay => Ok(()),
+            Mode::Replay => mysql_replay::replay(client, hub, stats).await,
         }
+    }
+}
+
+/// The `support` call that holds the greeting, which replay gives to every connection.
+pub(crate) fn greeting_call() -> Call {
+    Call::Mysql { sql: String::new(), params: Vec::new(), execute: false }
+}
+
+async fn record(
+    mut client: TcpStream,
+    upstream: &str,
+    tls: Option<&UpstreamTls>,
+    hub: Arc<dyn Hub>,
+    stats: Arc<Stats>,
+) -> std::io::Result<()> {
+    let mut tcp = connect_upstream(upstream, &stats).await?;
+    let rec = Arc::new(Recorder::new(Protocol::Mysql, hub, stats));
+    let (mut cbuf, mut sbuf) = (Vec::new(), Vec::new());
+    let (greeting, server_caps, response) =
+        match greet(&mut client, &mut tcp, &mut cbuf, &mut sbuf).await {
+            Ok(Some(hello)) => hello,
+            Ok(None) => return Ok(()),
+            // With TLS upstream, a raw relay would send the app's credentials in plaintext.
+            Err(err) if tls.is_some() => return Err(std::io::Error::other(err)),
+            Err(_) => {
+                rec.gate.trip(&rec.stats);
+                return relay_both(client, Box::new(tcp), &cbuf, &sbuf).await;
+            }
+        };
+    let seq = response.seq;
+    // With TLS: an `SSLRequest` (the first 32 bytes of the response with the TLS flag), the TLS
+    // handshake, then the response. The server sees one more sequence ID than the app.
+    let (mut server, shift): (Box<dyn Io>, u8) = if let Some(tls) = tls {
+        let mut payload = response.payload.clone();
+        let caps = client_caps(&payload) | CLIENT_SSL;
+        payload[..4].copy_from_slice(&caps.to_le_bytes());
+        tcp.write_all(&encode_packet(seq, &payload[..32])).await?;
+        let mut stream = tls.connect(tcp).await.map_err(std::io::Error::other)?;
+        stream.write_all(&encode_packet(seq.wrapping_add(1), &payload)).await?;
+        (Box::new(stream), 1)
+    } else {
+        tcp.write_all(&encode_packet(seq, &response.payload)).await?;
+        (Box::new(tcp), 0)
+    };
+    match relay_auth(&mut client, &mut server, &mut cbuf, &mut sbuf, shift).await {
+        Ok(true) => {
+            let reply = Reply::Mysql { wire: Body::from_bytes(&greeting) };
+            rec.record(Attribution::Dropped, greeting_call(), reply, true);
+        }
+        // Authentication failed or a side closed: nothing to record.
+        Ok(false) => return relay_both(client, server, &cbuf, &sbuf).await,
+        // With TLS the two sides use different sequence IDs, so a raw relay cannot work.
+        Err(err) if shift != 0 => return Err(std::io::Error::other(err)),
+        Err(_) => {
+            rec.gate.trip(&rec.stats);
+            return relay_both(client, server, &cbuf, &sbuf).await;
+        }
+    }
+    let eof = client_caps(&response.payload) & server_caps & CLIENT_DEPRECATE_EOF != 0;
+    let shared = Arc::new(Shared::default());
+    let (client_read, client_write) = client.into_split();
+    let (server_read, server_write) = tokio::io::split(server);
+    let mut up = Commands { rec: Arc::clone(&rec), shared: Arc::clone(&shared) };
+    let mut down = Replies { rec: Arc::clone(&rec), shared, eof, current: None, wire: vec![] };
+    let relay = Some((&rec.gate, &*rec.stats));
+    let (a, b) = tokio::join!(
+        pump(client_read, server_write, cbuf, &mut up, relay),
+        pump(server_read, client_write, sbuf, &mut down, relay),
+    );
+    a.and(b)
+}
+
+/// Relays the greeting and reads the app's handshake response. On an error the packet goes
+/// back in its buffer, so that a raw relay loses no bytes.
+async fn greet(
+    client: &mut TcpStream,
+    server: &mut TcpStream,
+    cbuf: &mut Vec<u8>,
+    sbuf: &mut Vec<u8>,
+) -> Result<Option<(Vec<u8>, u32, Packet)>, ProxyError> {
+    let Some(greeting) = read_frame(server, sbuf, mysql_packet).await? else { return Ok(None) };
+    let (payload, server_caps) = rewrite_greeting(&greeting.payload).inspect_err(|_| {
+        sbuf.splice(0..0, encode_packet(greeting.seq, &greeting.payload));
+    })?;
+    let greeting = encode_packet(greeting.seq, &payload);
+    client.write_all(&greeting).await?;
+    let Some(response) = read_frame(client, cbuf, mysql_packet).await? else { return Ok(None) };
+    // An app that sets a cleared flag anyway, or a pre-4.1 client, is relayed unchanged.
+    let caps = client_caps(&response.payload);
+    if caps & CLEARED_CAPS != 0 || caps & CLIENT_PROTOCOL_41 == 0 || response.payload.len() < 32 {
+        cbuf.splice(0..0, encode_packet(response.seq, &response.payload));
+        return Err(ProxyError::Unsupported("mysql handshake response"));
+    }
+    Ok(Some((greeting, server_caps, response)))
+}
+
+/// Relays authentication (auth switch, `caching_sha2_password`) until OK (true) or ERR
+/// (false). `shift` is the sequence ID offset that TLS adds upstream.
+async fn relay_auth(
+    client: &mut TcpStream,
+    server: &mut Box<dyn Io>,
+    cbuf: &mut Vec<u8>,
+    sbuf: &mut Vec<u8>,
+    shift: u8,
+) -> Result<bool, ProxyError> {
+    for _ in 0..16 {
+        let Some(packet) = read_frame(server, sbuf, mysql_packet).await? else { return Ok(false) };
+        client.write_all(&encode_packet(packet.seq.wrapping_sub(shift), &packet.payload)).await?;
+        match packet.payload.as_slice() {
+            [0x00, ..] => return Ok(true),
+            [0xFF, ..] => return Ok(false),
+            [0x01, 0x03] => {} // Fast authentication passed: OK follows.
+            // Auth switch or more auth data: the app answers.
+            [0x01 | 0xFE, ..] => {
+                let Some(answer) = read_frame(client, cbuf, mysql_packet).await? else {
+                    return Ok(false);
+                };
+                let answer = encode_packet(answer.seq.wrapping_add(shift), &answer.payload);
+                server.write_all(&answer).await?;
+            }
+            _ => return Err(ProxyError::Unsupported("mysql authentication packet")),
+        }
+    }
+    // Bounded, so that a broken server cannot loop forever.
+    Err(ProxyError::Unsupported("mysql authentication is too long"))
+}
+
+/// One entry per pending reply (`Some` for a prepare, whose reply has the statement ID), and
+/// the prepared statements by ID.
+#[derive(Default)]
+struct Shared {
+    expect: Mutex<VecDeque<Option<Statement>>>,
+    stmts: Mutex<HashMap<u32, Statement>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Client to server: forwards each command without its tag and queues its call.
+struct Commands {
+    rec: Arc<Recorder>,
+    shared: Arc<Shared>,
+}
+
+impl Direction for Commands {
+    fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
+        let Some((packet, used)) = mysql_packet(buf)? else { return Ok(Step::More) };
+        // A packet in the middle of a command, such as a LOAD DATA LOCAL file.
+        if packet.seq != 0 {
+            return Err(ProxyError::Unsupported("mysql packet outside a command"));
+        }
+        let command = mysql_command(&packet.payload)?;
+        let (call, tag, stripped) =
+            command_call(command, &packet.payload, &mut lock(&self.shared.stmts))?;
+        // Close and Quit get no reply, so nothing waits for one. A prepare is reusable, as a
+        // Postgres prepare-only round trip is, and its executes get its tag.
+        if !matches!(command, Command::Close(_) | Command::Quit) {
+            let stmt = |sql: &String| Statement {
+                sql: sql.clone(),
+                tag: tag.clone(),
+                ..Default::default()
+            };
+            let expect = match &call {
+                Some(Call::Mysql { sql, execute: false, .. }) => Some(stmt(sql)),
+                _ => None,
+            };
+            self.rec.push(call, tag.as_ref(), expect.is_some())?;
+            lock(&self.shared.expect).push_back(expect);
+        }
+        match stripped {
+            Some(payload) => out.extend(encode_packet(0, &payload)),
+            None => out.extend_from_slice(&buf[..used]),
+        }
+        Ok(Step::Consumed(used))
+    }
+}
+
+/// Server to client: forwards each packet at once, and records the reply at its last packet.
+struct Replies {
+    rec: Arc<Recorder>,
+    shared: Arc<Shared>,
+    eof: bool,
+    current: Option<(ReplyCut, Option<Statement>)>,
+    wire: Vec<u8>,
+}
+
+impl Direction for Replies {
+    fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
+        let Some((packet, used)) = mysql_packet(buf)? else { return Ok(Step::More) };
+        check_size(self.wire.len() + used)?;
+        if self.current.is_none() {
+            let expect = lock(&self.shared.expect).pop_front();
+            let expect = expect.ok_or(ProxyError::Unsupported("mysql reply to nothing"))?;
+            self.current = Some((ReplyCut::new(expect.is_some(), self.eof), expect));
+        }
+        let Some((cut, expect)) = &mut self.current else { return Ok(Step::More) };
+        let done = cut.feed(&packet.payload)?;
+        if let Some(stmt) = expect.take_if(|_| packet.payload[0] == 0) {
+            let (id, _, param_count) = prepare_ok(&packet.payload)?;
+            let mut stmts = lock(&self.shared.stmts);
+            if stmts.len() >= MAX_STATEMENTS {
+                return Err(ProxyError::Unsupported("too many mysql prepared statements"));
+            }
+            stmts.insert(id, Statement { param_count, ..stmt });
+        }
+        self.wire.extend_from_slice(&buf[..used]);
+        if done {
+            self.current = None;
+            let wire = Body::from_bytes(&std::mem::take(&mut self.wire));
+            self.rec.finish(Reply::Mysql { wire })?;
+        }
+        out.extend_from_slice(&buf[..used]);
+        Ok(Step::Consumed(used))
     }
 }

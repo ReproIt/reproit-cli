@@ -26,7 +26,6 @@ use crate::urls::DepUrl;
 pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let config = &project.config;
     let inherited = |name: &str| std::env::var(name).ok();
-    let mysql_upstream = appenv::upstream(&config.env.mysql, &inherited)?;
     let mongodb_upstream = appenv::upstream(&config.env.mongodb, &inherited)?;
     let ca = project.ca()?;
     let bundle = project.ca_bundle();
@@ -38,6 +37,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     };
     let pg = tls_mode(&config.env.database, &inherited, ca_pem.as_deref())?;
     let redis = tls_mode(&config.env.redis, &inherited, ca_pem.as_deref())?;
+    let mysql = tls_mode(&config.env.mysql, &inherited, ca_pem.as_deref())?;
     let record = |upstream| Mode::Record { upstream, tls: None };
     let spec = Spec {
         control: &config.proxy.control,
@@ -46,7 +46,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         ca,
         postgres: pg.map(|mode| (config.proxy.postgres.as_str(), mode)),
         redis: redis.map(|mode| (config.proxy.redis.as_str(), mode)),
-        mysql: mysql_upstream.map(|u| (config.proxy.mysql.as_str(), record(u))),
+        mysql: mysql.map(|mode| (config.proxy.mysql.as_str(), mode)),
         mongodb: mongodb_upstream.map(|u| (config.proxy.mongodb.as_str(), record(u))),
     };
     let running = servers::start(spec, recorder.clone(), recorder.clone()).await?;

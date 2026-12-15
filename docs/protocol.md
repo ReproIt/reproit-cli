@@ -29,6 +29,7 @@ app --REDIS_URL---------->  Redis proxy     /
 | `NODE_USE_ENV_PROXY` | `1`, so Node.js `fetch` and `http` use `HTTP_PROXY` |
 | `<[env] database>` (default `DATABASE_URL`) | the upstream URL with host and port of the Postgres proxy. `sslmode=require`, `verify-ca`, or `verify-full` becomes `sslmode=disable` |
 | `<[env] redis>` (default `REDIS_URL`) | the upstream URL with host and port of the Redis proxy. `rediss://` becomes `redis://` |
+| `<[env] mysql>` (default `MYSQL_URL`) | the upstream URL with host and port of the MySQL proxy. `ssl-mode=REQUIRED`, `VERIFY_CA`, or `VERIFY_IDENTITY` becomes `ssl-mode=DISABLED`, `sslmode=require` becomes `sslmode=disable`, and `ssl=true` becomes `ssl=false` |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` | `.reproit/ca-bundle.pem`, when HTTPS interception is on |
 | `PORT` (`[app] port_env`) | replay only: the free port the app must listen on |
 
@@ -91,10 +92,18 @@ mode: any shim or socket error makes it run the handler as if Repro It were abse
   (and one following space) from `Query` and `Parse` SQL before it forwards, and uses `<op>`
   for attribution. One call is one round trip: client messages up to `Sync`, or one `Query`.
 - Redis RESP2 and RESP3: one call is one command and its reply frame.
+- MySQL (protocol 4.1): the greeting that the app gets does not offer TLS, compression,
+  optional metadata, or query attributes. Authentication (auth switch, `caching_sha2_password`
+  fast and full) is relayed unchanged. One call is one command and its full reply:
+  `COM_QUERY`, `COM_STMT_PREPARE`, or `COM_STMT_EXECUTE` (with the prepared SQL and the
+  parameters as binary protocol bytes). The tag is removed from query and prepare SQL as for
+  Postgres, and an execute gets the tag of its prepare. Ping, init DB, statement reset and
+  close, and connection reset are relayed but not recorded. Replay accepts any credentials.
 - HTTP/1.1 forward proxy, and `CONNECT` with interception when `.reproit/ca.pem` exists. The
   proxy reads and removes the `x-reproit-op` header.
 - Upstream TLS in record mode: a Postgres URL with `sslmode=require`, `verify-ca`, or
-  `verify-full`, or a `rediss://` Redis URL, makes the proxy open TLS to the real server. The
+  `verify-full`, a `rediss://` Redis URL, or a MySQL URL with `ssl-mode` `REQUIRED` or stricter
+  (also `sslmode=require` or `ssl=true`), makes the proxy open TLS to the real server. The
   app still talks plaintext to the proxy on loopback. For Postgres the proxy sends an
   `SSLRequest` and stops with an `ErrorResponse` (code `08001`) when the server answers `N`.
   The proxy checks the server certificate against the system roots and against
@@ -115,7 +124,8 @@ A call goes to an operation as follows:
 
 A proxy that cannot parse a frame stops recording that connection and relays its bytes
 unchanged (fail open). Postgres prepare-only round trips and Redis connection setup
-(`HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`) also go to the `support` list.
+(`HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`) also go to the `support` list, as
+do MySQL prepares and the MySQL greeting (a call with empty SQL).
 
 ## Replay and matching
 
@@ -124,7 +134,7 @@ unchanged (fail open). Postgres prepare-only round trips and Redis connection se
 2. A call with key `k` takes, in order: an `--answer k` file, else the first unused effect with
    key `k`, else a `support` effect with key `k` (reusable). Otherwise replay has diverged.
 3. On divergence the proxy sends a protocol error to the app (Postgres `ErrorResponse` with
-   SQLSTATE `XX000`, Redis `-ERR reproit replay diverged`, HTTP status 599), and the result is
+   SQLSTATE `XX000`, Redis `-ERR reproit replay diverged`, MySQL ERR 1105, HTTP status 599), and the result is
    `diverged` with this JSON:
 
 ```json

@@ -4,7 +4,7 @@ Repro It replays a failed production request on your machine. You fix the bug, t
 the fix with the real request, offline, with no database, cache, or network.
 
 v2 is a wire proxy plus thin shims. One Rust binary, `reproit`, runs local proxies for
-Postgres, Redis, and outbound HTTP. A small shim in the app (Node.js, Python, Rust, or .NET)
+Postgres, Redis, MySQL, and outbound HTTP. A small shim in the app (Node.js, Python, Rust, or .NET)
 marks each inbound request and makes the clock, random values, UUIDs, and environment reads
 deterministic. No native code goes into the app, and no database driver is patched.
 
@@ -61,7 +61,7 @@ Each shim also has a SQL tagger (`tagSql`, `tag_sql`, `TagSql`) that adds
 | Path | Contents |
 |---|---|
 | `crates/record` | Capture schema, call keys, answers, control messages, strict validation |
-| `crates/proxy` | Postgres v3, Redis RESP2/3, HTTP/1.1 and CONNECT proxies (`WireProxy` trait) |
+| `crates/proxy` | Postgres v3, Redis RESP2/3, MySQL, HTTP/1.1 and CONNECT proxies (`WireProxy` trait) |
 | `crates/engine` | Control server, capture assembly, matcher, redaction, sealing, local and S3 sinks |
 | `crates/cli` | The `reproit` binary |
 | `sdk/*` | The four shims, each with unit tests and one end-to-end golden test |
@@ -126,14 +126,19 @@ twice on a reused connection. Most of the HTTP overhead is that connect.
   ambiguous. Ambiguous requests write no capture and are counted as `dropped_ambiguous`.
 - Not supported: Postgres COPY, Redis pub/sub and push frames, HTTP/2, and WebSocket. A
   connection that uses one of these is relayed without recording.
-- TLS to upstream Postgres (`sslmode=require` or stricter) and Redis (`rediss://`) uses the
-  system roots. For a private CA, set `[proxy] upstream_ca = "path/to/ca.pem"`. Client
-  certificates are not supported.
+- TLS to upstream Postgres (`sslmode=require` or stricter), Redis (`rediss://`), and MySQL
+  (`ssl-mode=REQUIRED` or stricter) uses the system roots. For a private CA, set
+  `[proxy] upstream_ca = "path/to/ca.pem"`. Client certificates are not supported.
+- MySQL: `COM_QUERY` and prepared statements are recorded. `LOAD DATA LOCAL`, cursors,
+  `COM_CHANGE_USER`, long data, and packets of 4 MiB or more are relayed without recording.
+  With upstream TLS, a `caching_sha2_password` login works only when the server has the
+  password in its cache (fast authentication): the full exchange needs the app to send the
+  password in clear text, and it does not do that to a plaintext proxy.
 - Redaction covers headers, JSON fields, and a small regex pass on request and HTTP reply
   data. Call keys and database and cache bytes are not redacted, because replay needs them
   exact. Encryption protects them.
 - In replay, a Postgres client that sends Flush and then waits before it sends Sync is not
   served.
-- Excluded by design: seeded database replay, crash journaling, MySQL and MongoDB, SQL-AST
+- Excluded by design: seeded database replay, crash journaling, MongoDB, SQL-AST
   redaction, card-number detection, source rewriting, lockfile scanning, and native SDK
   packages.
