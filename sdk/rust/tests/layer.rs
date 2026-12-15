@@ -1,5 +1,6 @@
 //! Unit tests: the shim against an in-test fake control server that speaks the NDJSON protocol.
 
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -80,6 +81,7 @@ fn app(addr: &str, mode: Mode) -> Router {
         .route("/five", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
         .route("/ticks", get(ticks_route))
         .route("/slow", get(slow))
+        .route("/charge", get(|| async { reproit::capture_now(&"x".repeat(1200)) }))
         .layer(ReproitLayer::new(addr, mode))
 }
 
@@ -235,4 +237,123 @@ async fn outside_an_op_the_real_sources_run_untouched() {
             Router::new().route("/ticks", get(ticks_route)).layer(ReproitLayer::from_env());
         assert_eq!(json_call(&router, get_req("/ticks", None)).await["sql"], "S");
     }
+}
+
+fn is_hex(id: &Value, len: usize) -> bool {
+    id.as_str().is_some_and(|s| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+#[tokio::test]
+async fn inbound_trace_headers_and_capture_now_reach_the_engine() {
+    let (addr, frames) = fake(record_ok).await;
+    let router = app(&addr, Mode::Record);
+    let charge = |trace: &str, parent: &str| {
+        let req = Request::get("/charge").header("x-reproit-trace", trace);
+        req.header("x-reproit-parent", parent).body(Body::empty()).unwrap()
+    };
+    assert_eq!(call(&router, charge("t-1", "p_2")).await.0, StatusCode::OK);
+    call(&router, charge("bad trace", &"p".repeat(65))).await;
+    let starts = frames_of(&frames, "start", 2).await;
+    assert_eq!((&starts[0]["trace"], &starts[0]["parent"]), (&json!("t-1"), &json!("p_2")));
+    assert!(is_hex(&starts[1]["trace"], 32) && starts[1].get("parent").is_none());
+    let outcome = &frames_of(&frames, "end", 2).await[0]["outcome"];
+    assert_eq!(
+        (&outcome["status"], &outcome["capture_reason"]),
+        (&json!(200), &json!("x".repeat(1000)))
+    );
+}
+
+/// Runs one `child_*` test in a new process, so the env that `run_op` reads once is fresh.
+async fn child(test: &str, addr: &str, envs: &[(&str, &str)]) {
+    let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", test]).env("REPROIT_TEST_CHILD", "1").env("REPROIT_CONTROL", addr);
+    let out = cmd.envs(envs.iter().copied()).output().await.unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+fn in_child() -> bool {
+    std::env::var_os("REPROIT_TEST_CHILD").is_some()
+}
+
+#[tokio::test]
+async fn run_op_records_jobs_with_trace_parent_and_reason() {
+    let (addr, frames) = fake(record_ok).await;
+    let hosts =
+        [("REPROIT_MODE", "record"), ("REPROIT_INTERNAL_HOSTS", "api.internal, [::1]:8001")];
+    child("child_job_record", &addr, &hosts).await;
+    let starts = frames_of(&frames, "start", 3).await;
+    let (mail, nested, fail) = (&starts[0], &starts[1], &starts[2]);
+    assert_eq!(
+        mail["req"],
+        json!({"method": "JOB", "target": "/mail", "headers": [],
+                                   "body": {"text": "{\"to\":\"a\"}"}})
+    );
+    assert!(is_hex(&mail["op"], 16) && is_hex(&mail["trace"], 32) && mail.get("parent").is_none());
+    assert_eq!((&nested["trace"], &nested["parent"]), (&mail["trace"], &mail["op"]));
+    let ends = frames_of(&frames, "end", 3).await;
+    let end = |s: &Value| ends.iter().find(|e| e["op"] == s["op"]).unwrap()["outcome"].clone();
+    assert_eq!(end(mail), json!({"status": 200, "error": null, "capture_reason": "wrong total"}));
+    let (fail, kind) = (end(fail), std::any::type_name::<std::io::Error>());
+    let error = json!({"kind": kind, "message": "nope", "frame": null});
+    assert_eq!(fail, json!({"status": 500, "error": error}));
+}
+
+#[tokio::test]
+async fn child_job_record() {
+    if !in_child() {
+        return;
+    }
+    let names = |uri: &str| -> Vec<&str> {
+        reproit::outbound_headers(&uri.parse().unwrap()).into_iter().map(|h| h.0).collect()
+    };
+    let out = reproit::run_op("mail", json!({"to": "a"}), |p| async move {
+        reproit::capture_now("wrong total");
+        reproit::capture_now("second");
+        let all = ["x-reproit-op", "x-reproit-trace", "x-reproit-parent"];
+        assert_eq!(names("http://API.internal:9/x"), all);
+        assert_eq!(names("http://[::1]:8001/"), all);
+        assert_eq!(names("http://[::1]/"), ["x-reproit-op"]);
+        assert_eq!(names("https://other.example/"), ["x-reproit-op"]);
+        let nested = reproit::run_op("nested", 1, |n| async move { Ok::<_, Infallible>(n) });
+        assert_eq!(nested.await, Ok(1));
+        Ok::<_, std::io::Error>(p["to"].clone())
+    });
+    assert_eq!(out.await.unwrap(), "a");
+    let fail =
+        reproit::run_op("fail", (), |()| async { Err::<(), _>(std::io::Error::other("nope")) });
+    assert_eq!(fail.await.unwrap_err().to_string(), "nope");
+    assert_eq!(names("http://api.internal/"), Vec::<&str>::new(), "outside an op");
+}
+
+#[tokio::test]
+async fn run_op_replays_the_recorded_payload_once() {
+    let ticks =
+        json!({"t": "ticks", "ticks": {"rand": [0.5]}, "payload": {"text": "{\"to\":\"rec\"}"}});
+    let (addr, frames) =
+        fake(move |f| Some(if f["t"] == "start" { ticks.clone() } else { json!({"t": "ok"}) }))
+            .await;
+    let envs =
+        [("REPROIT_MODE", "replay"), ("REPROIT_REPLAY_JOB", "mail"), ("REPROIT_REPLAY_OP", "op-7")];
+    child("child_job_replay", &addr, &envs).await;
+    let starts = frames_of(&frames, "start", 1).await;
+    assert_eq!(
+        (starts.len(), &starts[0]["op"], &starts[0]["req"]["target"]),
+        (1, &json!("op-7"), &json!("/mail"))
+    );
+    assert_eq!(frames_of(&frames, "end", 1).await[0]["outcome"]["status"], 200);
+}
+
+#[tokio::test]
+async fn child_job_replay() {
+    if !in_child() {
+        return;
+    }
+    let run = |name: &'static str| {
+        reproit::run_op(name, json!({"to": "live"}), |p| async move {
+            Ok::<_, Infallible>((p["to"].clone(), reproit::rand::f64()))
+        })
+    };
+    assert_eq!(run("other").await.unwrap().0, "live", "another job runs without Repro It");
+    assert_eq!(run("mail").await.unwrap(), (json!("rec"), 0.5));
+    assert_eq!(run("mail").await.unwrap().0, "live", "only the first call replays");
 }

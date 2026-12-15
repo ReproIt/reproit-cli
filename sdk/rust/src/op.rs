@@ -28,20 +28,22 @@ pub(crate) struct State {
     play: Option<Ticks>,
     last_clock: Option<f64>,
     rng: u64,
+    pub reason: Option<String>,
 }
 
 pub(crate) struct Op {
     pub id: String,
+    pub trace: String,
     state: Mutex<State>,
 }
 
 impl Op {
-    pub fn new(id: String, play: Option<Ticks>) -> Self {
+    pub fn new(id: String, trace: String, play: Option<Ticks>) -> Self {
         // FNV-1a of the op ID: the fallbacks for an exhausted list repeat on every replay.
         let rng = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
         });
-        Self { id, state: Mutex::new(State { play, rng, ..State::default() }) }
+        Self { id, trace, state: Mutex::new(State { play, rng, ..State::default() }) }
     }
 
     pub fn with<T>(f: impl FnOnce(&Self) -> T) -> Option<T> {
@@ -105,6 +107,17 @@ pub(crate) fn os_bytes<const N: usize>() -> Option<[u8; N]> {
     let mut buf = [0_u8; N];
     getrandom::fill(&mut buf).ok()?;
     Some(buf)
+}
+
+/// A new op ID (16 hex characters) or trace ID (32) from the OS random source.
+pub(crate) fn new_id(len: usize) -> Option<String> {
+    os_bytes().map(|b| format!("{:032x}", u128::from_be_bytes(b))[..len].to_owned())
+}
+
+/// An op or trace ID from outside: 1 to 64 characters of `[A-Za-z0-9_-]`.
+pub(crate) fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 
 /// Fills the mantissa of a float in `[1, 2)`, which gives `[0, 1)` without a lossy cast.

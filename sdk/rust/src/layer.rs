@@ -17,14 +17,14 @@ use serde_json::{Value, json};
 use tower_layer::Layer;
 use tower_service::Service;
 
-use crate::OP_HEADER;
 use crate::client::Client;
-use crate::op::{Mode, OP, Op, Ticks, os_bytes};
+use crate::op::{Mode, OP, Op, Ticks, new_id, valid_id};
+use crate::{OP_HEADER, PARENT_HEADER, TRACE_HEADER};
 
 /// Record never waits long for the engine. Replay waits, and its cap only ends a hung engine.
 const RECORD_SECS: u64 = 2;
 /// The capture limit. A larger body runs unrecorded.
-const MAX_BODY: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_BODY: usize = 4 * 1024 * 1024;
 
 thread_local! {
     static PANIC: Cell<Option<Value>> = const { Cell::new(None) };
@@ -33,7 +33,7 @@ thread_local! {
 /// Inbound layer. It does nothing when `REPROIT_CONTROL` is unset.
 #[derive(Clone)]
 pub struct ReproitLayer {
-    active: Option<(Arc<Client>, Mode)>,
+    pub(crate) active: Option<(Arc<Client>, Mode)>,
 }
 
 impl ReproitLayer {
@@ -105,8 +105,19 @@ where
     }
 }
 
-fn open(mode: Mode, id: &str, reply: Option<&Value>) -> Option<Arc<Op>> {
-    let reply = reply?;
+/// Sends `start` and makes the op from the reply. `None` when the engine gave no usable reply.
+pub(crate) async fn begin(
+    client: &Client,
+    mode: Mode,
+    (id, trace, parent): (String, String, Option<String>),
+    req: Value,
+) -> Option<(Arc<Op>, Value)> {
+    let wait = Duration::from_secs(if mode == Mode::Replay { 3600 } else { RECORD_SECS });
+    let mut start = json!({"t": "start", "op": id, "trace": trace, "req": req});
+    if let Some(parent) = parent {
+        start["parent"] = parent.into();
+    }
+    let reply = client.request(start, wait).await?;
     let ticks = match (mode, reply["t"].as_str()) {
         (Mode::Record, Some("ok")) => None,
         (Mode::Replay, Some("ticks")) => {
@@ -114,7 +125,17 @@ fn open(mode: Mode, id: &str, reply: Option<&Value>) -> Option<Arc<Op>> {
         }
         _ => return None,
     };
-    Some(Arc::new(Op::new(id.to_owned(), ticks)))
+    Some((Arc::new(Op::new(id, trace, ticks)), reply))
+}
+
+/// Sends `end`. Replay reads nothing new, so its seen ticks are empty, as the protocol wants.
+pub(crate) async fn finish(client: &Client, op: &Op, status: u16, error: Value) {
+    let outcome = json!({"status": status, "error": error});
+    let mut end = json!({"t": "end", "op": op.id, "outcome": outcome, "ticks": op.state().seen});
+    if let Some(reason) = op.state().reason.clone() {
+        end["outcome"]["capture_reason"] = reason.into();
+    }
+    client.notify(end, Duration::from_secs(RECORD_SECS)).await;
 }
 
 fn plain<R: From<String>>(status: StatusCode, msg: &str) -> Response<R> {
@@ -157,20 +178,19 @@ where
         return Ok(plain(StatusCode::BAD_REQUEST, "request body unreadable"));
     };
     let bytes = collected.to_bytes();
+    let header = |name| parts.headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let op_id = match mode {
-        Mode::Replay => {
-            parts.headers.get(OP_HEADER).and_then(|v| v.to_str().ok()).map(str::to_owned)
-        }
-        Mode::Record => os_bytes::<8>().map(|b| format!("{:016x}", u64::from_be_bytes(b))),
+        Mode::Replay => header(OP_HEADER),
+        Mode::Record => new_id(16),
     };
-    let Some(op_id) = op_id.filter(|_| bytes.len() <= MAX_BODY) else {
+    let trace = header(TRACE_HEADER).filter(|t| valid_id(t)).or_else(|| new_id(32));
+    let parent = header(PARENT_HEADER).filter(|p| valid_id(p));
+    let (Some(op_id), Some(trace)) = (op_id.filter(|_| bytes.len() <= MAX_BODY), trace) else {
         return inner.call(Request::from_parts(parts, B::from(bytes))).await;
     };
-    let wait = Duration::from_secs(if mode == Mode::Replay { 3600 } else { RECORD_SECS });
-    let start = json!({"t": "start", "op": op_id, "req": capture(&parts, &bytes)});
-    let reply = client.request(start, wait).await;
+    let started = begin(&client, mode, (op_id, trace, parent), capture(&parts, &bytes)).await;
     let req = Request::from_parts(parts, B::from(bytes));
-    let Some(op) = open(mode, &op_id, reply.as_ref()) else {
+    let Some((op, _)) = started else {
         return match mode {
             Mode::Replay => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "reproit: no ticks")),
             Mode::Record => inner.call(req).await,
@@ -185,15 +205,11 @@ where
             (500, PANIC.take().unwrap_or(Value::Null), Ok(resp))
         }
     };
-    // Replay reads nothing new, so its seen ticks are empty, as the protocol wants.
-    let outcome = json!({"status": status, "error": error});
-    let end =
-        json!({"t": "end", "op": op.id, "outcome": outcome, "ticks": op.state().seen.clone()});
-    client.notify(end, Duration::from_secs(RECORD_SECS)).await;
+    finish(&client, &op, status, error).await;
     out
 }
 
-/// Tower layer for outbound HTTP clients. It adds `x-reproit-op` inside an op.
+/// Tower layer for outbound HTTP clients. It adds [`crate::outbound_headers`] inside an op.
 #[derive(Clone, Copy, Default)]
 pub struct OutboundLayer;
 
@@ -218,10 +234,10 @@ impl<S: Service<Request<B>>, B> Service<Request<B>> for OutboundService<S> {
     }
 
     fn call(&mut self, mut req: Request<B>) -> S::Future {
-        if let Some((name, id)) = crate::op_header()
-            && let Ok(value) = http::HeaderValue::from_str(&id)
-        {
-            req.headers_mut().insert(name, value);
+        for (name, id) in crate::outbound_headers(req.uri()) {
+            if let Ok(value) = http::HeaderValue::from_str(&id) {
+                req.headers_mut().insert(name, value);
+            }
         }
         self.0.call(req)
     }
