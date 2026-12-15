@@ -33,6 +33,16 @@ impl Store {
         self
     }
 
+    /// A short name of the sink for messages.
+    #[must_use]
+    pub fn sink_label(&self) -> &'static str {
+        match &self.sink {
+            Sink::Local { .. } => "the local folder",
+            Sink::S3(_) => "the S3 bucket",
+            Sink::Cloud(_) => "Repro It Cloud",
+        }
+    }
+
     pub fn evicted(&self) -> u64 {
         self.evicted.load(Ordering::Relaxed)
     }

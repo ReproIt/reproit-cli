@@ -15,6 +15,7 @@ mod replayer;
 mod s3;
 mod sink;
 mod store;
+mod warn;
 
 pub use cipher::Cipher;
 pub use cloud::{CheckReport, Cloud, CloudSink, metadata};
