@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
-import re
 import secrets
 import sysconfig
 import traceback
@@ -25,7 +24,6 @@ Send = Callable[[Message], Awaitable[None]]
 MAX_BODY_BYTES = 4 * 1024 * 1024
 RECORD_START_TIMEOUT_S = 2.0
 REPLAY_START_TIMEOUT_S = 60.0
-_OP_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _NOT_APP = (os.path.dirname(__file__), sysconfig.get_paths()["stdlib"])
 _DEP_MARKERS = ("site-packages", "dist-packages", ".venv")
 
@@ -75,17 +73,19 @@ async def _start(client: Client, request: dict[str, Any]) -> tuple[_op.Op | None
         replay = os.environ.get("REPROIT_MODE") == "replay"
     refuse = 500 if replay else 0
     headers = {k.lower(): v for k, v in request["headers"]}
-    op_id = headers.get(HEADER) if replay else secrets.token_hex(8)
-    if not op_id or not _OP_ID.fullmatch(op_id):
+    op_id = _op.valid_id(headers.get(HEADER) if replay else secrets.token_hex(8))
+    if op_id is None:
         return None, refuse
+    trace = _op.valid_id(headers.get(_op.TRACE_HEADER)) or secrets.token_hex(16)
+    parent = _op.valid_id(headers.get(_op.PARENT_HEADER))
     timeout = REPLAY_START_TIMEOUT_S if replay else RECORD_START_TIMEOUT_S
     try:
-        start = client.request({"t": "start", "op": op_id, "req": request})
+        start = client.request(_op.start_frame(op_id, request, trace, parent))
         reply = await asyncio.wait_for(asyncio.wrap_future(start), timeout)
         if replay and reply.get("t") == "ticks":
-            return _op.Op(op_id, reply["ticks"]), 0
+            return _op.Op(op_id, reply["ticks"], trace), 0
         if not replay and reply.get("t") == "ok":
-            return _op.Op(op_id), 0
+            return _op.Op(op_id, None, trace), 0
     except (OSError, TimeoutError, ValueError, TypeError, AttributeError):
         pass
     return None, refuse
@@ -123,9 +123,7 @@ class ReproItMiddleware:
         def end() -> None:
             if not state["ended"]:
                 state["ended"] = True
-                outcome = {"status": state["status"] or 500, "error": state["error"]}
-                ticks = {} if op.replay else op.ticks
-                client.notify({"t": "end", "op": op.id, "outcome": outcome, "ticks": ticks})
+                client.notify(op.end_frame(state["status"] or 500, state["error"]))
 
         async def wrapped_send(msg: Message) -> None:
             if msg["type"] == "http.response.start":

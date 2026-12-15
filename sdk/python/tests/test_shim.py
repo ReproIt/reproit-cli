@@ -155,9 +155,13 @@ def test_replay_fails_closed(ctl: FakeControl) -> None:
 
 class _Echo(http.server.BaseHTTPRequestHandler):
     seen: list[str | None] = []
+    traces: list[tuple[str | None, str | None]] = []
 
     def do_GET(self) -> None:
         _Echo.seen.append(self.headers.get("x-reproit-op"))
+        _Echo.traces.append(
+            (self.headers.get("x-reproit-trace"), self.headers.get("x-reproit-parent"))
+        )
         self.send_response(200)
         self.send_header("content-length", "2")
         self.end_headers()
@@ -231,3 +235,87 @@ def test_concurrent_ops_keep_separate_context(ctl: FakeControl) -> None:
     ends = {f["op"]: f["ticks"]["rand"] for f in ctl.wait_for("end", 5)}
     assert set(seen) == starts == set(ends)
     assert all(ends[op] == [rand] for op, rand in seen.items())
+
+
+def test_run_op_record(ctl: FakeControl) -> None:
+    assert reproit.run_op("charge", {"n": 1}, lambda p: p["n"] + 1) == 2
+    start = ctl.wait_for("start")[0]
+    body = {"text": '{"n": 1}'}
+    assert start["req"] == {"method": "JOB", "target": "/charge", "headers": [], "body": body}
+    assert len(start["trace"]) == 32 and "parent" not in start
+    end = ctl.wait_for("end")[0]
+    assert end["op"] == start["op"] and end["outcome"] == {"status": 200, "error": None}
+
+    async def fail(payload: Any) -> None:
+        raise ValueError("bad total")
+
+    with pytest.raises(ValueError, match="bad total"):
+        asyncio.run(reproit.run_op_async("charge", [1], fail))
+    outcome = ctl.wait_for("end", 2)[1]["outcome"]
+    assert outcome["status"] == 500 and outcome["error"]["kind"] == "ValueError"
+    assert outcome["error"]["frame"].startswith("tests/test_shim.py:")
+    assert reproit.run_op("charge", object(), lambda p: 5) == 5  # not JSON: runs plain
+    assert len(ctl.wait_for("start")) == 2
+
+
+def test_run_op_replay(ctl: FakeControl, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(reproit._job, "_replay_claim", threading.Lock())
+    monkeypatch.setenv("REPROIT_REPLAY_JOB", "charge")
+    monkeypatch.setenv("REPROIT_REPLAY_OP", OP)
+    replay_ctl(ctl, {"rand": [0.25]})
+    ctl.payload = {"text": '{"n": 41}'}
+
+    async def job(payload: Any) -> tuple[int, float]:
+        return payload["n"], random.random()
+
+    assert asyncio.run(reproit.run_op_async("charge", {"n": 0}, job)) == (41, 0.25)
+    assert reproit.run_op("charge", {"n": 0}, lambda p: p["n"]) == 0  # the first call only
+    assert reproit.run_op("other", {"n": 2}, lambda p: p["n"]) == 2
+    assert [f["op"] for f in ctl.wait_for("start")] == [OP]
+    end = ctl.wait_for("end")[0]
+    assert end["outcome"] == {"status": 200, "error": None} and end["ticks"] == {}
+
+
+def test_capture_now_marks_a_2xx_request(ctl: FakeControl) -> None:
+    def handler(request: Request) -> Response:
+        reproit.capture_now("x" * 1001)
+        reproit.capture_now("second")
+        return Response("ok")
+
+    reproit.capture_now("outside an op does nothing")
+    assert call(make_app(handler)).status_code == 200
+    outcome = ctl.wait_for("end")[0]["outcome"]
+    assert outcome == {"status": 200, "error": None, "capture_reason": "x" * 1000}
+
+
+def test_trace_headers_in_and_out(ctl: FakeControl, monkeypatch: pytest.MonkeyPatch) -> None:
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Echo)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_port
+    # No port matches any port. The 127.0.0.1 entry has another port, so that host is external.
+    monkeypatch.setenv("REPROIT_INTERNAL_HOSTS", f"other:{port}, LOCALHOST, 127.0.0.1:1, x.test:80")
+    _Echo.traces = []
+
+    async def handler(request: Request) -> Response:
+        for host in ("localhost", "127.0.0.1"):
+            urllib.request.urlopen(f"http://{host}:{port}/").read()
+            async with httpx.AsyncClient(trust_env=False) as client:
+                await client.get(f"http://{host}:{port}/")
+        # Through a proxy the target host is in the absolute URL, and port 80 is implied.
+        proxy = urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{port}"})
+        urllib.request.build_opener(proxy).open("http://x.test/").read()
+        reproit.run_op("child", {}, lambda p: None)
+        return Response("ok")
+
+    trace = "a" * 32
+    headers = {"x-reproit-trace": trace, "x-reproit-parent": "upstream_op"}
+    call(make_app(handler), headers=headers)
+    start, child = ctl.wait_for("start", 2)
+    assert (start["trace"], start["parent"]) == (trace, "upstream_op")
+    assert (child["trace"], child["parent"]) == (trace, start["op"])
+    internal = (trace, start["op"])
+    assert _Echo.traces == [internal] * 2 + [(None, None)] * 2 + [internal]
+    call(make_app(handler), headers={"x-reproit-trace": "not valid!"})
+    again = ctl.wait_for("start", 3)[2]
+    assert len(again["trace"]) == 32 and again["trace"] != trace and "parent" not in again
+    srv.shutdown()

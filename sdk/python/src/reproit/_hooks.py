@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import datetime as _dt
 import http.client
+import os
 import random
 import sys
 import time
+import urllib.parse
 import uuid
 from typing import Any
 
@@ -71,14 +73,32 @@ def _uuid4() -> uuid.UUID:
     return _op.real_uuid4() if op is None else op.next_uuid()
 
 
+def _headers(scheme: str, host: str, port: int | None) -> list[tuple[str, str]]:
+    if (op := _op.current()) is None:
+        return []
+    # Trace headers go only to REPROIT_INTERNAL_HOSTS. An entry without a port matches any port.
+    hosts = {h.strip() for h in os.environ.get("REPROIT_INTERNAL_HOSTS", "").lower().split(",")}
+    host = (f"[{host}]" if ":" in host else host).lower()  # Entries write IPv6 in brackets.
+    if host not in hosts and f"{host}:{port or (443 if scheme == 'https' else 80)}" not in hosts:
+        return [(HEADER, op.id)]
+    return [(HEADER, op.id), (_op.TRACE_HEADER, op.trace), (_op.PARENT_HEADER, op.id)]
+
+
 def _tag_http_connection() -> None:
     # http.client sits under urllib.request, requests, and urllib3.
     orig = http.client.HTTPConnection.putrequest
 
-    def putrequest(self: http.client.HTTPConnection, *args: Any, **kwargs: Any) -> None:
-        orig(self, *args, **kwargs)
-        if (op := _op.current()) is not None:
-            self.putheader(HEADER, op.id)
+    def putrequest(
+        self: http.client.HTTPConnection, method: str, url: str, *args: Any, **kwargs: Any
+    ) -> None:
+        orig(self, method, url, *args, **kwargs)
+        # Through a proxy the target is the absolute URL or the CONNECT tunnel, not self.host.
+        tunnel = getattr(self, "_tunnel_host", None)
+        where = (tunnel, getattr(self, "_tunnel_port", None)) if tunnel else (self.host, self.port)
+        if (target := urllib.parse.urlsplit(url)).hostname:
+            where = (target.hostname, target.port)
+        for name, value in _headers(target.scheme, *where):
+            self.putheader(name, value)
 
     http.client.HTTPConnection.putrequest = putrequest  # type: ignore[method-assign]
 
@@ -93,8 +113,8 @@ def _tag_httpx() -> None:
 
     def build_request(self: httpx.Client, *args: Any, **kwargs: Any) -> httpx.Request:
         request = build(self, *args, **kwargs)
-        if (op := _op.current()) is not None:
-            request.headers[HEADER] = op.id
+        for name, value in _headers(request.url.scheme, request.url.host, request.url.port):
+            request.headers[name] = value
         return request
 
     httpx.Client.build_request = build_request  # type: ignore[method-assign,assignment]
