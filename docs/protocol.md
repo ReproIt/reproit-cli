@@ -91,7 +91,10 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
    offer `tagSql(sql)` (name per language) that returns `/*reproit:<op>*/ <sql>` inside an
    operation and `sql` unchanged outside.
 
-Shims never patch database or cache drivers. A shim never changes app behavior in record
+Shims never patch database or cache drivers on their own. The opt-in SQL auto-taggers (Node
+`instrumentPg`, Python `PgConnection`, `PgAsyncConnection`, `AsyncpgConnection`) call `tagSql`
+for every query of one driver. Node skips named statements and `pg.Query` objects. Python skips
+t-strings, `copy()`, and `stream()`. A shim never changes app behavior in record
 mode: any shim or socket error makes it run the handler as if Repro It were absent.
 
 ## Wire proxies

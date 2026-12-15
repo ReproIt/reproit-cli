@@ -17,12 +17,14 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import psycopg
 import pytest
 import redis
+from nacl.bindings import crypto_aead_xchacha20poly1305_ietf_decrypt as xchacha_open
 
 SDK = Path(__file__).resolve().parents[1]
 REPO = SDK.parents[1]
@@ -115,11 +117,11 @@ def record(project: Path, env: dict[str, str]) -> None:
             os.killpg(proxy.pid, signal.SIGKILL)
 
 
-def test_golden_flow(tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]) -> None:
-    urls, stop_upstreams = stack
+def init_project(tmp_path: Path, urls: dict[str, str], source: str) -> tuple[Path, dict[str, str]]:
+    """A project that runs `source` as app.py, with `reproit init` done and a free app port."""
     project = tmp_path / "project"
     project.mkdir()
-    (project / "app.py").write_text(BUGGY)
+    (project / "app.py").write_text(source)
     base = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
     assert reproit(project, "init", "--", *APP_ARGV, env=base).returncode == 0
     config = project / ".reproit/config.toml"
@@ -128,7 +130,12 @@ def test_golden_flow(tmp_path: Path, stack: tuple[dict[str, str], Callable[[], N
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    env = {**base, **urls, "PORT": str(port)}
+    return project, {**base, **urls, "PORT": str(port)}
+
+
+def test_golden_flow(tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]) -> None:
+    urls, stop_upstreams = stack
+    project, env = init_project(tmp_path, urls, BUGGY)
     record(project, env)
     stop_upstreams()  # zero upstreams from here on
     bugs = json.loads(reproit(project, "bugs", "--json", env=env).stdout)["bugs"]
@@ -152,3 +159,56 @@ def test_golden_flow(tmp_path: Path, stack: tuple[dict[str, str], Callable[[], N
     (project / "app.py").write_text(BUGGY)
     check = reproit(project, "check", env=offline)
     assert check.returncode == 1 and "REGRESSION" in check.stdout
+
+
+def run_overlap(project: Path, env: dict[str, str]) -> int:
+    """Run the app, send two requests at once, stop the proxy. Returns `dropped_ambiguous`."""
+    proxy = subprocess.Popen(
+        [REPROIT, "proxy", "--", *APP_ARGV], cwd=project, env=env, text=True,
+        start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )  # fmt: skip
+    try:
+        for _ in range(600):
+            assert proxy.poll() is None, "reproit proxy exited early"
+            try:
+                fetch(int(env["PORT"]), "/")
+                break
+            except OSError:
+                time.sleep(0.1)
+        with ThreadPoolExecutor(2) as pool:
+            codes = list(pool.map(lambda n: fetch(int(env["PORT"]), f"/o/{n}"), [1, 2]))
+        assert codes == [500, 500]
+        proxy.send_signal(signal.SIGTERM)
+        _, log = proxy.communicate(timeout=LIMIT_S)
+    finally:
+        if proxy.poll() is None:
+            os.killpg(proxy.pid, signal.SIGKILL)
+    stats = next(line for line in log.splitlines() if line.startswith('{"proxies"'))
+    dropped: int = json.loads(stats)["record"]["dropped_ambiguous"]
+    return dropped
+
+
+def pg_sql(project: Path, cid: str) -> list[str]:
+    """The SQL of the executed Postgres steps in a sealed capture (RPIT1, nonce, XChaCha20)."""
+    key = bytes.fromhex((project / ".reproit/local.key").read_text().strip())
+    sealed = (project / f".reproit/captures/{cid}.cap").read_bytes()
+    plain = xchacha_open(sealed[29:], None, sealed[5:29], key)
+    effects = json.loads(plain)["effects"]
+    steps = [step for e in effects for step in e["call"].get("postgres", {}).get("steps", [])]
+    return [step["sql"] for step in steps if step["execute"]]
+
+
+def test_concurrent_requests_need_the_tagger(
+    tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
+) -> None:
+    project, env = init_project(tmp_path, stack[0], (SDK / "examples/overlap_app.py").read_text())
+    assert run_overlap(project, {**env, "NO_TAG": "1"}) == 2  # The negative control.
+    shutil.rmtree(project / ".reproit/captures", ignore_errors=True)
+    assert run_overlap(project, env) == 0
+    bugs = json.loads(reproit(project, "bugs", "--json", env=env).stdout)["bugs"]
+    assert sorted(b["target"] for b in bugs) == ["/o/1", "/o/2"]
+    for bug in bugs:
+        mark, other = (f"mark{n}" for n in (bug["target"][-1], 3 - int(bug["target"][-1])))
+        sql = pg_sql(project, bug["id"])
+        assert len([q for q in sql if mark in q]) == 2, sql
+        assert not any(other in q for q in sql), sql

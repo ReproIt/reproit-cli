@@ -86,4 +86,5 @@ def env(name: str, default: str | None = None) -> str | None:
 def tag_sql(sql: str) -> str:
     """Prefix SQL with the op comment so the Postgres proxy can attribute the query."""
     op = context.get()
-    return f"/*reproit:{op.id}*/ {sql}" if op else sql
+    # A query that has the tag already (a manual call, then an auto-tagger) is not tagged again.
+    return f"/*reproit:{op.id}*/ {sql}" if op and not sql.startswith("/*reproit:") else sql
