@@ -81,6 +81,14 @@ fn app(addr: &str, mode: Mode) -> Router {
         .route("/five", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
         .route("/ticks", get(ticks_route))
         .route("/slow", get(slow))
+        .route("/auth", get(|| async { auth(Ok(json!({"sub": "u1"}))) }))
+        .route("/deny", get(|| async { auth(Err("bad".to_owned())) }))
+        .route(
+            "/thrice",
+            get(|| async {
+                [auth(Err("x".into())), auth(Err("x".into())), auth(Err("x".into()))].join(" ")
+            }),
+        )
         .route("/charge", get(|| async { reproit::capture_now(&"x".repeat(1200)) }))
         .layer(ReproitLayer::new(addr, mode))
 }
@@ -356,4 +364,37 @@ async fn child_job_replay() {
     assert_eq!(run("other").await.unwrap().0, "live", "another job runs without Repro It");
     assert_eq!(run("mail").await.unwrap(), (json!("rec"), 0.5));
     assert_eq!(run("mail").await.unwrap().0, "live", "only the first call replays");
+}
+
+fn auth(verdict: Result<Value, String>) -> String {
+    format!("{:?}", reproit::verify_auth("secret-token", |_| verdict))
+}
+
+async fn text(app: &Router, path: &str, op: Option<&str>) -> String {
+    String::from_utf8(call(app, get_req(path, op)).await.1).unwrap()
+}
+
+#[tokio::test]
+async fn record_keeps_claims_but_not_the_token_and_a_failure_as_null() {
+    let (addr, frames) = fake(record_ok).await;
+    let router = app(&addr, Mode::Record);
+    assert_eq!(text(&router, "/auth", None).await, r#"Ok(Object {"sub": String("u1")})"#);
+    assert_eq!(text(&router, "/deny", None).await, r#"Err(Verify("bad"))"#);
+    let ends = frames_of(&frames, "end", 2).await;
+    assert_eq!(ends[0]["ticks"]["auth"], json!([{"sub": "u1"}]));
+    assert_eq!(ends[1]["ticks"]["auth"], json!([null]));
+    assert!(!frames.lock().unwrap().iter().any(|f| f.to_string().contains("secret-token")));
+}
+
+#[tokio::test]
+async fn replay_serves_claims_without_verify_and_fails_closed() {
+    let (addr, _) = fake(replay_with(json!({"auth": [{"sub": "u2"}, null]}))).await;
+    let got = text(&app(&addr, Mode::Replay), "/thrice", Some("o")).await;
+    let failed = r#"Err(Replay("the recorded auth verification failed"))"#;
+    assert_eq!(got, [r#"Ok(Object {"sub": String("u2")})"#, failed, failed].join(" "));
+}
+
+#[tokio::test]
+async fn verify_runs_outside_an_op() {
+    assert_eq!(reproit::verify_auth("t", |t| Ok::<_, ()>(t.len())).unwrap(), 1);
 }

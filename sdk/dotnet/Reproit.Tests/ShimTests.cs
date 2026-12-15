@@ -222,6 +222,39 @@ public sealed class ShimTests
         Assert.Null(seen[1]);
     }
 
+    private sealed record Claims(string Sub);
+
+    [Fact]
+    public async Task Record_keeps_claims_and_a_failure_as_null_but_never_the_token()
+    {
+        await using var h = await Harness.StartAsync(new FakeEngine(), a => a.MapGet("/a", () =>
+        {
+            var ok = Reproit.VerifyAuth("secret-token", _ => new Claims("u1")).Sub;
+            try { Reproit.VerifyAuth<Claims>("secret-token", _ => throw new InvalidOperationException("bad")); }
+            catch (InvalidOperationException e) { return $"{ok} {e.Message}"; }
+            return "no throw";
+        }));
+        Assert.Equal("u1 bad", await h.SendAsync("/a"));
+        var end = await h.EndFrameAsync();
+        Assert.Equal("[{\"Sub\":\"u1\"},null]", end["ticks"]!["auth"]!.ToJsonString());
+        Assert.DoesNotContain("secret-token", end.ToJsonString());
+        Assert.Equal(1, Reproit.VerifyAuth("t", t => t.Length));
+    }
+
+    [Fact]
+    public async Task Replay_serves_claims_without_verify_and_fails_closed()
+    {
+        var ticks = (JsonObject)JsonNode.Parse("""{"auth":[{"Sub":"u2"},null]}""")!;
+        await using var h = await Harness.StartAsync(new FakeEngine("replay", ticks), a => a.MapGet("/r", () => string.Join("|",
+            Enumerable.Range(0, 3).Select(i =>
+            {
+                try { return Reproit.VerifyAuth<Claims>("t", t => throw new InvalidOperationException("called")).Sub; }
+                catch (AuthReplayException e) { return e.Message; }
+            }))));
+        var failed = "the recorded auth verification failed";
+        Assert.Equal($"u2|{failed}|{failed}", await h.SendAsync("/r", "op-1"));
+    }
+
     internal sealed class StubHandler(Action<HttpRequestMessage> seen) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

@@ -28,6 +28,7 @@ internal sealed class OpContext
     private readonly object _lock = new();
     private readonly Lane<double> _clock, _rand;
     private readonly Lane<string> _uuid;
+    private readonly Lane<JsonNode?> _auth;
     private readonly SortedDictionary<string, string?> _env = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?>? _inEnv;
     private Random? _prng;
@@ -40,11 +41,13 @@ internal sealed class OpContext
         _clock = new(Read(ticks, "clock", n => (double)n!));
         _rand = new(Read(ticks, "rand", n => (double)n!));
         _uuid = new(Read(ticks, "uuid", n => (string)n!));
+        _auth = new(Read(ticks, "auth", n => n));
         _inEnv = ticks is null ? null : (ticks["env"] as JsonObject)?.ToDictionary(p => p.Key, p => (string?)p.Value) ?? [];
     }
 
     public static OpContext? Current { get => Slot.Value; set => Slot.Value = value; }
 
+    public bool Replaying => _inEnv is not null;
     public string Op { get; }
     public string Trace { get; }
     public string? Reason => Volatile.Read(ref _reason);
@@ -85,6 +88,12 @@ internal sealed class OpContext
         lock (_lock) return Guid.Parse(_uuid.Next(() => Guid.NewGuid().ToString(), FromPrng));
     }
 
+    // Replay serves the next recorded claims, null when that check failed or the list is spent.
+    public JsonNode? Auth(Func<JsonNode?> real)
+    {
+        lock (_lock) return _auth.Next(real, () => null);
+    }
+
     public string? Env(string name)
     {
         lock (_lock)
@@ -100,13 +109,18 @@ internal sealed class OpContext
     public JsonObject TicksJson()
     {
         lock (_lock)
-            return _inEnv is not null ? [] : new JsonObject
+        {
+            if (_inEnv is not null) return [];
+            var ticks = new JsonObject
             {
                 ["clock"] = Array(_clock.Recorded),
                 ["rand"] = Array(_rand.Recorded),
                 ["uuid"] = Array(_uuid.Recorded),
                 ["env"] = new JsonObject(_env.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)p.Value))),
             };
+            if (_auth.Recorded.Count > 0) ticks["auth"] = new JsonArray([.. _auth.Recorded]);
+            return ticks;
+        }
     }
 
     private static JsonArray Array<T>(IEnumerable<T> values) => new([.. values.Select(v => JsonValue.Create(v))]);

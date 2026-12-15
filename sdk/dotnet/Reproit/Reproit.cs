@@ -26,6 +26,21 @@ public static class Reproit
         return new DateTimeOffset(Math.Clamp(ticks, 0, DateTimeOffset.MaxValue.UtcTicks), TimeSpan.Zero);
     }
 
+    /// <summary>Verifies a token and records only the claims. Replay returns the recorded claims and never calls
+    /// <paramref name="verify"/>, so an expired token replays. Replay throws <see cref="AuthReplayException"/> when the
+    /// recorded check failed or the list is spent.</summary>
+    public static T VerifyAuth<T>(string token, Func<string, T> verify)
+    {
+        if (OpContext.Current is not { } op) return verify(token);
+        if (op.Replaying)
+            return op.Auth(() => null) is { } c ? c.Deserialize<T>()! : throw new AuthReplayException("the recorded auth verification failed");
+        T claims;
+        try { claims = verify(token); }
+        catch { op.Auth(() => null); throw; }
+        op.Auth(() => JsonSerializer.SerializeToNode(claims));
+        return claims;
+    }
+
     /// <summary>Marks the current operation to be captured with <paramref name="reason"/>, also on success.
     /// The first reason wins. Outside an operation it does nothing.</summary>
     public static void CaptureNow(string reason) => OpContext.Current?.MarkReason(reason);
@@ -82,6 +97,9 @@ public static class Reproit
     // Only the first call with the replayed job name runs as the replayed op.
     private static int _replayedJob;
 }
+
+/// <summary>The recorded auth check failed, or replay has no recorded claims for it.</summary>
+public sealed class AuthReplayException(string message) : Exception(message);
 
 /// <summary>A <see cref="TimeProvider"/> whose UTC clock is recorded and replayed inside an operation.</summary>
 public sealed class ReproitTimeProvider : TimeProvider
