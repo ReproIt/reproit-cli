@@ -15,7 +15,8 @@ use reproit_record::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use crate::{Closing, Control, Dedup, Notifier, Redactor, Store};
+use crate::warn::{self, Throttle};
+use crate::{Closing, Control, Dedup, EngineError, Notifier, Redactor, Store};
 
 const MAX_IN_FLIGHT: usize = 10_000;
 /// Body bytes that all ops in flight may hold together, in largest bodies: 512 MiB with the
@@ -97,6 +98,7 @@ struct Shared {
     pending: AtomicUsize,
     idle: Notify,
     dedup: OnceLock<Dedup>,
+    throttle: Mutex<Throttle>,
 }
 
 impl Shared {
@@ -113,6 +115,15 @@ impl Shared {
     fn unwritten(&self, shape: Option<u64>) {
         if let (Some(dedup), Some(shape)) = (self.dedup.get(), shape) {
             dedup.forget(shape);
+        }
+    }
+
+    /// Prints the failure to stderr unless another warning for this sink printed a moment ago.
+    fn warn(&self, redactor: &Redactor, id: &CaptureId, sink: &str, err: &EngineError) {
+        let now = Instant::now();
+        let due = self.throttle.lock().unwrap_or_else(PoisonError::into_inner).check(now);
+        if let Some(suppressed) = due {
+            eprintln!("{}", warn::line(redactor, &id.to_string(), sink, err, suppressed));
         }
     }
 
@@ -147,6 +158,7 @@ impl Recorder {
                 pending: AtomicUsize::new(0),
                 idle: Notify::new(),
                 dedup: OnceLock::new(),
+                throttle: Mutex::new(Throttle::default()),
             }),
             notifier: OnceLock::new(),
             service: OnceLock::new(),
@@ -338,7 +350,11 @@ impl Recorder {
         let notifier = self.notifier.get().cloned();
         runtime.spawn(async move {
             redactor.redact(&mut capture);
-            if store.save(&capture).await.is_ok() {
+            let saved = store.save(&capture).await;
+            if let Err(err) = &saved {
+                shared.warn(&redactor, &capture.id, store.sink_label(), err);
+            }
+            if saved.is_ok() {
                 shared.stats().captures += 1;
                 if let Some(notifier) = notifier {
                     notifier.notify(&capture);

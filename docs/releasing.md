@@ -33,11 +33,14 @@ cargo add reproit
 dotnet add package Reproit
 ```
 
-Until then, install a shim from a checkout of this repository (`<repo>` is its path):
+Until then, install a shim from a checkout of this repository. The paths are relative to
+your app, with the checkout next to it as `../reproit-cli`. The README section "Build from
+source" has the same commands:
 
 ```sh
-npm install <repo>/sdk/node              # run npm ci && npm run build in sdk/node first
-uv add <repo>/sdk/python
-cargo add reproit --git https://github.com/ReproIt/reproit-cli
-dotnet add reference <repo>/sdk/dotnet/Reproit/Reproit.csproj
+(cd ../reproit-cli/sdk/node && npm ci && npm run build)   # once
+npm install ../reproit-cli/sdk/node
+uv add --editable ../reproit-cli/sdk/python
+cargo add reproit --path ../reproit-cli/sdk/rust
+dotnet add reference ../reproit-cli/sdk/dotnet/Reproit/Reproit.csproj
 ```

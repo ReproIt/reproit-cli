@@ -207,6 +207,39 @@ async fn failed_write_does_not_start_the_cooldown() {
     std::fs::remove_file(&dir).unwrap();
 }
 
+/// Runs only inside the child process that `failing_sink_prints_a_rate_limited_warning` starts.
+/// The warning goes to the real stderr, so the parent reads it from a child process.
+#[tokio::test]
+async fn warn_child_scenario() {
+    let Ok(dir) = std::env::var("REPROIT_WARN_CHILD_DIR") else { return };
+    std::fs::write(&dir, b"not a folder").unwrap();
+    let store = Arc::new(Store::new(Sink::Local { dir: dir.into() }, Cipher::generate()));
+    let recorder = Recorder::new(store, Redactor::new(&[], &[]), Limits::DEFAULT);
+    for name in ["a", "b", "c"] {
+        fail(&recorder, name, 500, None);
+        recorder.flush().await;
+    }
+    assert_eq!(recorder.stats().sink_errors, 3);
+}
+
+#[test]
+fn failing_sink_prints_a_rate_limited_warning() {
+    let dir = temp_dir("rec-warn");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["warn_child_scenario", "--nocapture", "--test-threads=1"])
+        .env("REPROIT_WARN_CHILD_DIR", &dir)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let lines: Vec<_> =
+        stderr.lines().filter(|l| l.starts_with("reproit: could not save")).collect();
+    // Three failures inside one interval print once, and the exit stats count all three.
+    assert_eq!(lines.len(), 1, "{stderr}");
+    assert!(lines[0].contains(" to the local folder: "), "{}", lines[0]);
+    std::fs::remove_file(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn ops_in_flight_hold_a_bounded_number_of_body_bytes() {
     // A 100 byte body limit gives a 12,800 byte budget for all ops in flight.
