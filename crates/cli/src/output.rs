@@ -116,7 +116,7 @@ impl From<&Capture> for BugRow {
             status: c.outcome.status,
             capture_status: c.status,
             kind: c.kind,
-            error: c.outcome.error.clone(),
+            error: c.outcome.shown_error(),
             kept: false,
             trace_id: c.trace_id.as_ref().map(ToString::to_string),
         }

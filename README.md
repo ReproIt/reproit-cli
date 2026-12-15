@@ -404,6 +404,7 @@ Copy [skill/reproit](skill/reproit/SKILL.md) to `~/.codex/skills/reproit`, or po
 | `sdk/*` | The four shims, each with unit tests and one end-to-end golden test |
 | `scripts` | `ci.sh` (every check), `prepare-demo.sh` (stage demo), `e2e-services.sh` (test Postgres and Redis), `latency.py`, `loc.sh` |
 | `examples/demo-outage` | Two services (Node.js and Python) for the trace demo and its golden test |
+| `examples/demo-stripe-webhook` | A Stripe webhook that bills twice on redelivery: an assert, offline replay, a success check, and `check` |
 | `docs` | `protocol.md` (the contract), `demo.md`, `stage-demo.md` (a real FastAPI fix in four offline commands), `real-world-validation.md` (a real upstream fix: still_fails, then fixed) |
 
 ## Checks

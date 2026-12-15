@@ -292,8 +292,7 @@ impl Service {
             capture_status: self.capture.status,
             kind: self.capture.kind,
             status: outcome.as_ref().map(|o| o.status),
-            // A failed assert has no exception, so its reason stands in for the error.
-            error: outcome.and_then(|o| o.error.or_else(|| Some(assertion(o.capture_reason?)))),
+            error: outcome.and_then(|o| o.shown_error()),
             upstream_sockets,
             diverged,
         })
@@ -303,10 +302,6 @@ impl Service {
 /// The app ended before it answered: the same kind of failure as a crash.
 fn app_exited(status: ExitStatus) -> Outcome {
     failed("app_exited", format!("the app exited before it answered ({status})"))
-}
-
-fn assertion(reason: String) -> ErrorIdentity {
-    ErrorIdentity { kind: "assertion".to_owned(), message: reason, frame: None }
 }
 
 fn failed(kind: &str, message: String) -> Outcome {
