@@ -62,8 +62,9 @@ Each shim also has a SQL tagger (`tagSql`, `tag_sql`, `TagSql`) that adds
 
 Opt-in auto-taggers add the tag to every query, so you need no `tagSql` calls. Without them,
 two operations that query at the same time are ambiguous and their captures are dropped.
-Node: `instrumentPg(pg)` once, before the first query. It covers `pg` pools and clients. Drizzle
-and Prisma's `@prisma/adapter-pg` call through them too (both are tested). Python:
+Node: `instrumentPg(pg)` once, before the first query. It covers `pg` pools and clients, class
+config objects, and submitted query objects (`pg.Query`, `pg-cursor`, `pg-query-stream`).
+Drizzle and Prisma's `@prisma/adapter-pg` call through them too (all are tested). Python:
 `PgConnection`, `PgAsyncConnection` (psycopg 3, use `.connect(url)`), and `AsyncpgConnection`
 (pass `connection_class=`).
 
@@ -166,14 +167,14 @@ count examples, build output, or dependencies.
 |---|---:|---:|---:|
 | crates/record | 898 | 219 | 1117 |
 | crates/proxy | 3950 | 1807 | 5757 |
-| crates/engine | 1688 | 971 | 2659 |
+| crates/engine | 1730 | 989 | 2719 |
 | crates/cli | 2418 | 475 | 2893 |
-| sdk/node | 551 | 520 | 1071 |
+| sdk/node | 598 | 520 | 1118 |
 | sdk/python | 619 | 512 | 1131 |
 | sdk/rust | 500 | 547 | 1047 |
 | sdk/dotnet | 490 | 450 | 940 |
 | scripts | 209 | 0 | 209 |
-| **Total** | **11323** | **5501** | **16824** |
+| **Total** | **11412** | **5519** | **16931** |
 
 ## Record-mode overhead
 
@@ -181,13 +182,15 @@ count examples, build output, or dependencies.
 17 and Redis 8, a local HTTP server, and `reproit proxy`. It acts as a shim: it opens an
 operation on the control socket, so each proxied call takes the full record path. It then times
 each call direct and through the proxy, alternating the two. The results below are microseconds
-over loopback on an M1 Ultra Mac, 2,000 calls per protocol after 100 warmup calls.
+over loopback on an M1 Ultra Mac, 2,000 calls per protocol after 100 warmup calls. Other apps
+kept the load average near 12 during the run, which raises the p99 of direct and proxied calls
+alike.
 
 | Protocol | Direct p50 | Proxied p50 | Overhead p50 | Direct p99 | Proxied p99 | Overhead p99 |
 |---|---:|---:|---:|---:|---:|---:|
-| Postgres (`SELECT $1::int`) | 54 | 86 | +31 | 155 | 214 | +59 |
-| Redis (`GET`) | 148 | 172 | +24 | 307 | 344 | +37 |
-| HTTP (`GET`, 13-byte body) | 108 | 271 | +163 | 237 | 519 | +282 |
+| Postgres (`SELECT $1::int`) | 60 | 93 | +33 | 226 | 319 | +94 |
+| Redis (`GET`) | 154 | 178 | +25 | 388 | 477 | +88 |
+| HTTP (`GET`, 13-byte body) | 117 | 293 | +176 | 324 | 782 | +458 |
 
 The HTTP proxy opens a new upstream connection for each request. It never sends a request
 twice on a reused connection. Most of the HTTP overhead is that connect. The script does not

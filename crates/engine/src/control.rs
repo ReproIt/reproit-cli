@@ -1,6 +1,8 @@
 //! The NDJSON control server that shims talk to. See `docs/protocol.md`, "Control protocol".
 
 use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +21,9 @@ const MAX_CONNECTIONS: usize = 256;
 /// Open ops tracked per connection. The recorder holds at most this many ops in flight too.
 const MAX_OPEN_OPS: usize = 10_000;
 
+/// The work that [`Control::closed`] does after the connection is gone.
+pub type Closing<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
 /// What the control server asks of the engine in either mode.
 pub trait Control: Send + Sync + 'static {
     fn mode(&self) -> Mode;
@@ -27,8 +32,11 @@ pub trait Control: Send + Sync + 'static {
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg;
     /// The shim connection closed with `open` ops started and not ended. A shim keeps its
     /// connection for the life of its process, so these requests ended with the process.
-    /// Replay ignores this: the missing `end` already is its verdict.
-    fn closed(&self, _open: Vec<OpId>) {}
+    /// Replay ignores this: the missing `end` already is its verdict. The control server awaits
+    /// the result, so the engine can wait (bounded) for replies that are still on the wire.
+    fn closed(&self, _open: Vec<OpId>) -> Closing<'_> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// Serves shims on `listener` until accepting fails for good. One task per connection.
@@ -102,7 +110,7 @@ async fn read_line<R: AsyncBufRead + Unpin>(
 async fn serve_connection(stream: TcpStream, control: &dyn Control) -> std::io::Result<()> {
     let mut open = HashSet::new();
     let served = serve_lines(stream, control, &mut open).await;
-    control.closed(open.into_iter().collect());
+    control.closed(open.into_iter().collect()).await;
     served
 }
 

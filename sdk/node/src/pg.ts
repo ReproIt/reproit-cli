@@ -1,8 +1,10 @@
 import { tagSql } from './context.ts';
 
-/** What `instrumentPg` needs from the `pg` module: the `Client` class that every path uses. */
+/** What `instrumentPg` needs from the `pg` module: the `Client` class that every path uses,
+ * and the `Pool` class when there is one. */
 interface PgModule {
   Client: { prototype: object };
+  Pool?: { prototype: object };
 }
 type QueryFn = (this: unknown, ...args: unknown[]) => unknown;
 interface Config {
@@ -10,42 +12,87 @@ interface Config {
   name?: unknown;
   submit?: unknown;
 }
+/** A query object that `query` submits as it is: `pg.Query`, `pg-cursor`, `pg-query-stream`. */
+interface Submittable {
+  submit: unknown;
+  text?: unknown;
+  name?: unknown;
+  cursor?: unknown;
+}
 
 const PATCHED = Symbol.for('reproit.pg');
 
-// Only plain config objects are copied. A `pg.Query`, a cursor, or a stream has a `submit`
-// method and its own state, so tagging it in place is unsafe and we leave it alone.
-// A named statement is left alone too: node-postgres rejects the same name with other text, and
-// the tag changes with every operation. The proxy still attributes it when one operation is
-// in flight.
+// A named statement is left alone: node-postgres rejects the same name with other text, and the
+// tag changes with every operation. The proxy still attributes it when one operation is in
+// flight.
 function isTaggable(v: unknown): v is Config {
   if (typeof v !== 'object' || v === null) return false;
-  const proto: unknown = Object.getPrototypeOf(v);
   const c = v as Partial<Config>;
-  const plain = proto === Object.prototype || proto === null;
-  return plain && typeof c.text === 'string' && !c.name && c.submit === undefined;
+  return typeof c.text === 'string' && !c.name && c.submit === undefined;
+}
+
+/**
+ * A copy of a config object with the tagged text. The copy keeps the prototype and the own
+ * properties, as node-postgres's own clone does, so a class-based config (for example from
+ * `sql-template-strings`, with `text` as a getter) keeps working. The caller's object is not
+ * changed, because it can be reused outside the operation.
+ */
+function tagConfig(config: Config): Config {
+  const proto = Object.getPrototypeOf(config) as object | null;
+  const copy = Object.create(proto, Object.getOwnPropertyDescriptors(config)) as Config;
+  const text = { value: tagSql(config.text), enumerable: true, writable: true };
+  return Object.defineProperty(copy, 'text', { ...text, configurable: true });
+}
+
+function isSubmittable(v: unknown): v is Submittable {
+  return typeof v === 'object' && v !== null && typeof (v as Submittable).submit === 'function';
+}
+
+/**
+ * Tags a submittable in place. Its `text` is read only when the client submits it, which is
+ * after this call, so the change is safe. A copy would not work: the caller holds the object
+ * and reads rows or events from it. `pg-query-stream` keeps its text in an inner cursor.
+ */
+function tagSubmittable(query: Submittable): void {
+  if (query.name) return;
+  if (typeof query.text === 'string') {
+    query.text = tagSql(query.text);
+  } else if (isSubmittable(query.cursor)) {
+    tagSubmittable(query.cursor);
+  }
 }
 
 function tagFirst(first: unknown): unknown {
   if (typeof first === 'string') return tagSql(first);
-  return isTaggable(first) ? { ...first, text: tagSql(first.text) } : first;
+  if (isSubmittable(first)) {
+    tagSubmittable(first);
+    return first;
+  }
+  return isTaggable(first) ? tagConfig(first) : first;
 }
 
 /**
  * Opt-in. Makes every `query` of node-postgres add the `reproit` SQL comment in an operation,
  * so the Postgres proxy can tell concurrent operations apart. Pass the `pg` module once, before
  * the first query. `Pool.query`, clients from `pool.connect()`, `new Client()`, Drizzle
- * (`drizzle-orm/node-postgres`), and Prisma's `@prisma/adapter-pg` all end in
- * `Client.prototype.query`, so one call covers them. Outside an operation, or with
- * `REPROIT_CONTROL` unset, nothing changes. Calling it again does nothing.
+ * (`drizzle-orm/node-postgres`), Prisma's `@prisma/adapter-pg`, and submitted query objects
+ * (`pg.Query`, `pg-cursor`, `pg-query-stream`) all end in `Client.prototype.query`, so one
+ * call covers them. Outside an operation, or with `REPROIT_CONTROL` unset, nothing changes.
+ * Calling it again does nothing.
  */
 export function instrumentPg<T extends PgModule>(pg: T): T {
-  const proto = pg.Client.prototype as { query: QueryFn };
-  if (!process.env['REPROIT_CONTROL'] || Object.hasOwn(proto, PATCHED)) return pg;
-  const real = proto.query;
-  proto.query = function (this: unknown, first?: unknown, ...rest: unknown[]) {
-    return Reflect.apply(real, this, [tagFirst(first), ...rest]);
-  };
-  Object.defineProperty(proto, PATCHED, { value: true });
+  if (!process.env['REPROIT_CONTROL']) return pg;
+  // `Pool.query` is tagged on entry too. When no client is free it waits, and the pool then runs
+  // the client query in the async context of the request that released a client, which holds
+  // another operation. The tag made on entry belongs to the caller and is not replaced.
+  for (const cls of [pg.Client, pg.Pool]) {
+    const proto = cls?.prototype as { query: QueryFn } | undefined;
+    if (!proto || Object.hasOwn(proto, PATCHED)) continue;
+    const real = proto.query;
+    proto.query = function (this: unknown, first?: unknown, ...rest: unknown[]) {
+      return Reflect.apply(real, this, [tagFirst(first), ...rest]);
+    };
+    Object.defineProperty(proto, PATCHED, { value: true });
+  }
   return pg;
 }

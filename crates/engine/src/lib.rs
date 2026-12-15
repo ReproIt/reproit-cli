@@ -15,7 +15,7 @@ mod sink;
 mod store;
 
 pub use cipher::Cipher;
-pub use control::{Control, serve_control};
+pub use control::{Closing, Control, serve_control};
 pub use error::EngineError;
 pub use matcher::{KeyedCall, Lookup, Matcher, Phase};
 pub use notify::{Notifier, Target};

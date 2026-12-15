@@ -121,3 +121,21 @@ async fn a_closed_connection_turns_its_open_ops_into_crash_captures() {
     assert_eq!((saved.op_id, saved.status), (op("open"), CaptureStatus::ProcessCrashed));
     assert_eq!((saved.outcome, saved.effects.len()), (Outcome::process_crashed(), 1));
 }
+
+/// A call on the wire when the app dies still gets its reply from the server. The crash capture
+/// waits for it, so the request's last call is in the capture.
+#[tokio::test]
+async fn a_crash_capture_waits_for_a_reply_still_on_the_wire() {
+    let store = Arc::new(Store::new(Sink::Local { dir: temp_dir("late") }, Cipher::generate()));
+    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    let mut conn = serve(recorder.clone()).await;
+    exchange(&mut conn, &frame("start", "late")).await;
+    let to = recorder.attribute(Protocol::Postgres, Some(&op("late")));
+    drop(conn);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    recorder.record(to, pg("SELECT 2", "y"), false);
+    recorder.settle(Duration::from_secs(5)).await;
+    recorder.flush().await;
+    let saved = store.load(&store.list().await.unwrap()[0]).await.unwrap();
+    assert_eq!((saved.status, saved.effects.len()), (CaptureStatus::ProcessCrashed, 1));
+}

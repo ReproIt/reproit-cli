@@ -15,7 +15,7 @@ use reproit_record::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use crate::{Control, Notifier, Redactor, Store};
+use crate::{Closing, Control, Notifier, Redactor, Store};
 
 const MAX_IN_FLIGHT: usize = 10_000;
 const MAX_SUPPORT: usize = 1_000;
@@ -25,6 +25,11 @@ const MAX_BOOT: usize = 500;
 const MAX_PENDING_WRITES: usize = 64;
 /// How often [`Recorder::settle`] looks at the ops in flight.
 const SETTLE_POLL: Duration = Duration::from_millis(10);
+/// How long a crash capture waits for replies to calls that were on the wire when the app
+/// ended. The proxy still reads such a reply from the server and records it, so a short wait
+/// puts the last call of a crashed request in its capture. It is shorter than the settle time
+/// that `reproit proxy` gives at exit.
+const CRASH_REPLY_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -45,6 +50,8 @@ pub struct RecordStats {
 struct InFlight {
     request: HttpRequest,
     effects: Vec<Effect>,
+    /// Calls attributed to the op whose reply is not recorded yet.
+    open_calls: usize,
     ambiguous: bool,
     too_large: bool,
 }
@@ -139,6 +146,22 @@ impl Recorder {
     pub async fn settle(&self, limit: Duration) {
         let deadline = tokio::time::Instant::now() + limit;
         while !self.state().in_flight.is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(SETTLE_POLL).await;
+        }
+    }
+
+    /// Waits at most `limit` until no op in `ops` has a call without its reply. A call whose
+    /// reply never comes (the server hangs, or the proxy failed open) only costs the wait.
+    async fn await_replies(&self, ops: &[OpId], limit: Duration) {
+        let deadline = tokio::time::Instant::now() + limit;
+        while tokio::time::Instant::now() < deadline {
+            let waiting = {
+                let state = self.state();
+                ops.iter().any(|op| state.in_flight.get(op).is_some_and(|f| f.open_calls > 0))
+            };
+            if !waiting {
+                return;
+            }
             tokio::time::sleep(SETTLE_POLL).await;
         }
     }
@@ -253,6 +276,11 @@ impl Hub for Recorder {
                 }
             },
         };
+        if let Attribution::Op(op) = &attribution
+            && let Some(flight) = state.in_flight.get_mut(op)
+        {
+            flight.open_calls += 1;
+        }
         drop(state);
         if attribution == Attribution::Dropped {
             self.count(|s| s.dropped_unattributed += 1);
@@ -272,6 +300,7 @@ impl Hub for Recorder {
         match attribution {
             Attribution::Op(op) => {
                 if let Some(flight) = state.in_flight.get_mut(&op) {
+                    flight.open_calls = flight.open_calls.saturating_sub(1);
                     if flight.effects.len() < self.limits.max_effects {
                         flight.effects.push(effect);
                     } else {
@@ -308,6 +337,7 @@ impl Control for Recorder {
                     InFlight {
                         request: req,
                         effects: Vec::new(),
+                        open_calls: 0,
                         ambiguous: false,
                         too_large: false,
                     },
@@ -325,23 +355,27 @@ impl Control for Recorder {
         EngineMsg::Ok
     }
 
-    /// Each op still in flight becomes a capture from the calls the proxies gave it. The shim
-    /// sends ticks only with `end`, so the capture has none and replay uses the real sources.
-    fn closed(&self, open: Vec<OpId>) {
+    /// Each op still in flight becomes a capture from the calls the proxies gave it, after a
+    /// bounded wait for replies still on the wire. The shim sends ticks only with `end`, so the
+    /// capture has none and replay uses the real sources.
+    fn closed(&self, open: Vec<OpId>) -> Closing<'_> {
         // Count as a pending write while ops leave `in_flight`, so that `flush` after `settle`
         // also waits for the captures made here.
         self.shared.pending.fetch_add(1, Ordering::AcqRel);
-        for op in open {
-            if !self.state().in_flight.contains_key(&op) {
-                continue;
+        Box::pin(async move {
+            self.await_replies(&open, CRASH_REPLY_WAIT).await;
+            for op in open {
+                if !self.state().in_flight.contains_key(&op) {
+                    continue;
+                }
+                self.count(|s| s.crashed += 1);
+                let outcome = Outcome::process_crashed();
+                let status = CaptureStatus::ProcessCrashed;
+                if let Some(capture) = self.assemble(op, outcome, Ticks::default(), status) {
+                    self.spawn_save(capture);
+                }
             }
-            self.count(|s| s.crashed += 1);
-            let outcome = Outcome::process_crashed();
-            let status = CaptureStatus::ProcessCrashed;
-            if let Some(capture) = self.assemble(op, outcome, Ticks::default(), status) {
-                self.spawn_save(capture);
-            }
-        }
-        self.shared.write_done();
+            self.shared.write_done();
+        })
     }
 }
