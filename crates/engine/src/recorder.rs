@@ -9,14 +9,16 @@ use std::time::{Duration, Instant};
 
 use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
-    Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineMsg, FORMAT, HttpRequest,
-    Limits, Mode, OpId, Outcome, Protocol, RecordError, Ticks, TraceLink,
+    Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, FORMAT, HttpRequest, Limits, OpId,
+    Outcome, Protocol, RecordError, Ticks, TraceLink,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::warn::{self, Throttle};
-use crate::{Closing, Control, Dedup, EngineError, Notifier, Redactor, Store};
+use crate::{Dedup, EngineError, Notifier, Redactor, Store};
+
+mod control;
 
 const MAX_IN_FLIGHT: usize = 10_000;
 /// Body bytes that all ops in flight may hold together, in largest bodies: 512 MiB with the
@@ -439,78 +441,5 @@ impl Hub for Recorder {
 
     fn replay(&self, _call: &Call) -> Option<Replayed> {
         None
-    }
-}
-
-impl Control for Recorder {
-    fn mode(&self) -> Mode {
-        Mode::Record
-    }
-
-    fn start(&self, op: OpId, mut req: HttpRequest, link: TraceLink) -> EngineMsg {
-        // The request still runs. With no op in flight it can neither be ambiguous nor
-        // make another op ambiguous, and its `end` finds no op and writes nothing.
-        if self.ignores(&req.target) {
-            self.count(|s| s.ignored_requests += 1);
-            return EngineMsg::Ok;
-        }
-        {
-            let mut state = self.state();
-            state.started = true;
-            if state.in_flight.len() < MAX_IN_FLIGHT {
-                let size = req.body.len();
-                // Past the budget the op is still tracked, so that its calls are attributed
-                // and its failure is counted as too large, but it holds no body.
-                let too_large = state.bytes + size > self.budget();
-                let bytes = if too_large { 0 } else { size };
-                if too_large {
-                    req.body = Body::default();
-                }
-                state.bytes += bytes;
-                let flight = InFlight {
-                    request: req,
-                    link,
-                    effects: Vec::new(),
-                    open_calls: 0,
-                    ambiguous: false,
-                    too_large,
-                    bytes,
-                };
-                state.in_flight.insert(op, flight);
-            }
-        }
-        self.count(|s| s.ops_started += 1);
-        EngineMsg::Ok
-    }
-
-    fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg {
-        if let Some(capture) = self.assemble(op, outcome, ticks, CaptureStatus::Failed) {
-            self.spawn_save(capture);
-        }
-        EngineMsg::Ok
-    }
-
-    /// Each op still in flight becomes a capture from the calls the proxies gave it, after a
-    /// bounded wait for replies still on the wire. The shim sends ticks only with `end`, so the
-    /// capture has none and replay uses the real sources.
-    fn closed(&self, open: Vec<OpId>) -> Closing<'_> {
-        // Count as a pending write while ops leave `in_flight`, so that `flush` after `settle`
-        // also waits for the captures made here.
-        self.shared.pending.fetch_add(1, Ordering::AcqRel);
-        Box::pin(async move {
-            self.await_replies(&open, CRASH_REPLY_WAIT).await;
-            for op in open {
-                if !self.state().in_flight.contains_key(&op) {
-                    continue;
-                }
-                self.count(|s| s.crashed += 1);
-                let outcome = Outcome::process_crashed();
-                let status = CaptureStatus::ProcessCrashed;
-                if let Some(capture) = self.assemble(op, outcome, Ticks::default(), status) {
-                    self.spawn_save(capture);
-                }
-            }
-            self.shared.write_done();
-        })
     }
 }
