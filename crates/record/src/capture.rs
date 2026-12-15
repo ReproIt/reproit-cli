@@ -68,6 +68,16 @@ impl Outcome {
         self.status >= 500 || self.error.is_some() || self.capture_reason.is_some()
     }
 
+    /// The error to show: the exception, else a failed assert as an `assertion` error, because
+    /// a failed assert has no exception and its reason stands in for one.
+    #[must_use]
+    pub fn shown_error(&self) -> Option<ErrorIdentity> {
+        self.error.clone().or_else(|| {
+            let message = self.capture_reason.clone()?;
+            Some(ErrorIdentity { kind: "assertion".to_owned(), message, frame: None })
+        })
+    }
+
     /// The outcome of a request that was open when the app process ended.
     #[must_use]
     pub fn process_crashed() -> Self {

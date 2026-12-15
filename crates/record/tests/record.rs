@@ -1,7 +1,7 @@
 use reproit_record::{
     Answer, Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineFrame, EngineMsg,
-    FORMAT, HttpRequest, JOB_METHOD, OpId, Outcome, PgStep, Protocol, RecordError, RedisValue,
-    Reply, ShimFrame, ShimMsg, Ticks, TraceId,
+    ErrorIdentity, FORMAT, HttpRequest, JOB_METHOD, OpId, Outcome, PgStep, Protocol, RecordError,
+    RedisValue, Reply, ShimFrame, ShimMsg, Ticks, TraceId,
 };
 use serde_json::json;
 
@@ -265,4 +265,18 @@ fn control_frames_use_the_documented_json() {
         EngineMsg::Ticks { ticks: Ticks::default(), payload: Some(Body::from_bytes(b"{}")) };
     let reply = serde_json::to_value(EngineFrame { id: 5, msg: reply }).unwrap();
     assert_eq!(reply["payload"], json!({"text": "{}"}));
+}
+
+/// `reproit list` showed `-` for a capture from a failed assert, while replay showed the reason.
+#[test]
+fn a_failed_assert_is_shown_as_an_assertion_error() {
+    let mut outcome = Outcome::new(200, None);
+    assert_eq!(outcome.shown_error(), None);
+    outcome.capture_reason = Some("billed twice".to_owned());
+    let shown = outcome.shown_error().unwrap();
+    assert_eq!((shown.kind.as_str(), shown.message.as_str()), ("assertion", "billed twice"));
+    let thrown =
+        ErrorIdentity { kind: "TypeError".to_owned(), message: "x".to_owned(), frame: None };
+    outcome.error = Some(thrown.clone());
+    assert_eq!(outcome.shown_error(), Some(thrown));
 }

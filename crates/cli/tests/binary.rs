@@ -264,7 +264,7 @@ async fn rename_names_a_kept_check_by_id_only() {
     let out = reproit(dir, &["rename", &id, "  no coupon  "]);
     assert_eq!(stdout(&out).trim(), format!("renamed no coupon ({id})"));
     let list = stdout(&reproit(dir, &["list", "--kept"]));
-    assert!(list.starts_with(&format!("no coupon ({id})  kept")), "{list}");
+    assert!(list.starts_with(&format!("[bug] no coupon ({id})  kept")), "{list}");
     assert_eq!(project.load_check(&kept.id).unwrap().name.as_deref(), Some("no coupon"));
     // Names are never keys, and only kept checks take one without Cloud.
     assert_eq!(reproit(dir, &["rename", "no coupon", "x"]).status.code(), Some(2));
