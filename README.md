@@ -242,9 +242,15 @@ an outage storm from filling the disk, the bucket, and Cloud. Set it to 0 to cap
 failure. The exit stats count the skipped failures in `record.suppressed_duplicates`, so no
 failure is dropped without a count.
 
+Health probes open no op and write no capture. `[record] ignore_paths` lists their paths
+(exact match, no query). The default is `/health`, `/healthz`, `/ready`, `/readyz`, `/livez`, and
+`/metrics`. An empty list tracks every request. The exit stats count them in
+`record.ignored_requests`.
+
 ```toml
 [record]
 cooldown_secs = 60
+ignore_paths = ["/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics"]
 ```
 
 ## Store quota

@@ -61,6 +61,12 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
 - The shim waits for the `start` reply before the handler runs. In record mode it waits at most
   2 s and then runs the handler without Repro It (fail open). In replay mode it waits for the
   ticks and fails the request with status 500 if they do not come (fail closed).
+- `[record] ignore_paths` (default `/health`, `/healthz`, `/ready`, `/readyz`, `/livez`, and
+  `/metrics`) lists request paths that the record engine does not track. The match is exact
+  and ignores the query. The engine answers `start` with `ok` but opens no op, so the request
+  is never in flight, never makes a call ambiguous, and writes no capture. It is counted in
+  `ignored_requests`. Each entry starts with `/`, has no `?`, `#`, or space, and is at most 256
+  bytes. The list has at most 64 entries. An empty list tracks every request.
 - `end` is fire-and-forget. Record mode sends the ticks the operation read. Replay mode sends
   `"ticks":{}`.
 - A closed connection (EOF, reset, or read error) means that the app process ended. In record
