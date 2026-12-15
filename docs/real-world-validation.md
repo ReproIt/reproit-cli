@@ -259,3 +259,125 @@ secret is stored. The same capture was replayed once more with the hook taken ou
 "the app answered 401 to the replayed request, whose secrets were redacted at record time, so
 replay cannot judge the fix. Wrap the token check in the shim verify-auth hook, or record with
 `[redact] inbound = false`". The steps are in [stage-demo.md](stage-demo.md).
+
+## Second app: Kutt, a Node.js and Express app on Postgres
+
+The same sequence was run on a real fix in a Node.js app, with the Node shim.
+
+| Item | Value |
+|---|---|
+| Repository | https://github.com/thedevs-network/kutt |
+| Stack | Node.js, Express 4, knex 3 with `pg` 8, Postgres |
+| Fix commit | `4a34cfe99384ee18fc423df030adb2b9ece44688` ("fix reset password error when user does not exist", merged with PR #798, https://github.com/thedevs-network/kutt/pull/798) |
+| Parent (the buggy version) | `91ea35f7ae59a3d44ab275ef12eeb52f97ab2f94` |
+
+`POST /api/v2/auth/reset-password` takes an email address. The handler calls
+`query.user.update`, which runs a knex transaction: it reads the user, and returns `null` when
+there is no such user. The caller destructures the result,
+`const { user, updated_user } = await knex.transaction(...)`, so an unknown email address throws
+`TypeError: Cannot destructure property 'user' of '(intermediate value)' as it is null` and the
+request ends with status 500. The fix returns `{}` instead of `null`. It is one line in
+`server/queries/user.queries.js` and adds no database call.
+
+### Setup
+
+The app is cloned into a temporary folder outside this repository. `<reproit>` is this
+repository, and `<tmp>` is the temporary folder. The app at this commit does not start on
+Node.js 26 (its `jwa` dependency reads `SlowBuffer`, which Node.js 26 removed), so the run used
+Node.js 24.
+
+```sh
+git clone https://github.com/thedevs-network/kutt.git <tmp>/kutt
+cd <tmp>/kutt
+git checkout 4a34cfe99384ee18fc423df030adb2b9ece44688~1      # 91ea35f
+npm ci --ignore-scripts                    # skips the better-sqlite3 build, the run uses pg
+(cd <reproit>/sdk/node && npm ci && npm run build)
+npm install --no-save --ignore-scripts <reproit>/sdk/node
+cargo build -p reproit-cli --manifest-path <reproit>/Cargo.toml
+docker run -d --name rp-nodeval-pg -e POSTGRES_USER=kutt -e POSTGRES_PASSWORD=<pw> \
+  -e POSTGRES_DB=kutt -p 127.0.0.1::5432 postgres:17
+```
+
+`.env` (ignored by the app's git) sets `DB_CLIENT=pg`, the `DB_*` values of the container for
+the migrations, a random `JWT_SECRET`, `MAIL_ENABLED=true` (the route needs it, no mail is sent
+on this path), and `NODE_APP_INSTANCE=1`, which turns off the app's cron job that deletes
+expired links every 30 seconds. The schema comes from the app's own migrations:
+
+```sh
+npx knex migrate:latest
+export DATABASE_URL=postgres://kutt:<pw>@127.0.0.1:<pg-port>/kutt
+```
+
+### Shim wiring
+
+These are the only changes to the app. They stay uncommitted in the clone, and the fix commit
+does not touch these files, so they stay in place across `git checkout`.
+
+```diff
+ # server/knex.js: Kutt reads DB_HOST and DB_PORT, Repro It rewrites DATABASE_URL
+-  connection: {
++  connection: process.env.DATABASE_URL || {
+
+ # server/server.js
+ const env = require("./env");
++const reproit = require("@reproit/node");
+ ...
+ const app = express();
++app.use(reproit.expressMiddleware());
+ ...
++app.use(reproit.expressErrors());
+ app.use(helpers.error);
+```
+
+No SQL tagger was added. One request was in flight at a time.
+
+### Steps and results
+
+```sh
+reproit init -- node server/server.js       # then set the four [proxy] addresses to port 0
+PORT=8765 reproit proxy -- node server/server.js
+curl -X POST http://127.0.0.1:8765/api/v2/auth/reset-password \
+  -H 'content-type: application/json' -H 'accept: application/json' \
+  -d '{"email":"nobody@example.com"}'
+# {"error":"An error occurred."}  HTTP 500
+```
+
+```text
+$ reproit list
+f-1797360965832-14f6558d  POST /api/v2/auth/reset-password  500  TypeError: Cannot destructure
+property 'user' of '(intermediate value)' as it is null.  trace ae404e0be94697ebc3d5432fdb8aa3b4
+```
+
+The exit stats of the record run: 6 Postgres calls, 1 upstream connection, 1 capture, 0 dropped
+requests. Then `docker stop rp-nodeval-pg`, and a connect to the Postgres port failed.
+`DATABASE_URL` still named the stopped server.
+
+| Step | Command | Result |
+|---|---|---|
+| 1 | record on `91ea35f`, as above | 1 capture, `TypeError` at status 500 |
+| 2 | `reproit <id> --json` on `91ea35f` | `still_fails`, status 500, `TypeError` at `server/queries/user.queries.js:68`, `upstream_sockets` 0, exit 1 |
+| 3 | `git checkout 4a34cfe`, then `reproit <id> --json` | `fixed`, status 200, `upstream_sockets` 0, exit 0 |
+| 4 | `reproit keep <id>`, then `reproit check` | `kept .reproit/checks/<id>.cap`, then `PASS (1 checks)`, exit 0 |
+| 5 | `git checkout 4a34cfe~1`, then `reproit check` | `REGRESSION <id>: status 500: TypeError: Cannot destructure property 'user' ... at server/queries/user.queries.js:68`, exit 1 |
+
+### Repro It bug that this run found
+
+5. Replay: the replayed request had the wrong `host` header. Replay always sent
+   `host: 127.0.0.1:<replay port>`, not the recorded value. Kutt reads the host in a middleware
+   that runs before every route, to find a custom domain, and queries
+   `select * from "domains" where "address" = $1` with it. The parameter changed from
+   `127.0.0.1:8765` to `127.0.0.1:<replay port>`, so the first replay gave `diverged` (exit 3)
+   on that query, before the handler ran. Any app that uses the host (virtual hosts, tenant by
+   domain, absolute links) has the same problem. Fix: replay sends the recorded `host` header,
+   and uses `127.0.0.1:<port>` only when the capture has no usable host
+   (`crates/cli/src/request.rs`, test `replay_request_keeps_the_recorded_host` in
+   `crates/cli/tests/pure.rs`). The steps in the table above ran with the fix, on a new capture.
+
+### Limits of this run
+
+- One bug in one small app. The fix adds no call, so replay served every call from the capture.
+- knex opens its pool lazily (`DB_POOL_MIN=0`), so the connection setup belongs to the first
+  request. The recorded request was the first request of the record process.
+- Redis was not used. Kutt uses Redis only as an optional cache and queue, and this route does
+  not touch it.
+- The run used Postgres 17 in Docker and Node.js 24 on macOS.

@@ -33,10 +33,17 @@ const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 /// The recorded body is not valid base64.
 pub fn encode(req: &HttpRequest, op: &OpId, port: u16) -> Result<Vec<u8>> {
     let body = req.body.to_bytes()?;
-    let mut head = format!("{} {} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n", req.method, req.target);
+    // A line break in a recorded header would split it into a forged header line.
+    let unsafe_text = |t: &str| t.contains(['\r', '\n']);
+    // The app may read the host (virtual hosts, custom domains), so replay sends the recorded one.
+    let fallback = format!("127.0.0.1:{port}");
+    let host = req
+        .headers
+        .iter()
+        .find(|(n, v)| n.eq_ignore_ascii_case("host") && !v.is_empty() && !unsafe_text(v))
+        .map_or(fallback.as_str(), |(_, v)| v.as_str());
+    let mut head = format!("{} {} HTTP/1.1\r\nhost: {host}\r\n", req.method, req.target);
     for (name, value) in &req.headers {
-        // A line break in a recorded header would split it into a forged header line.
-        let unsafe_text = |t: &str| t.contains(['\r', '\n']);
         if !SKIP.contains(&name.to_ascii_lowercase().as_str())
             && !unsafe_text(name)
             && !unsafe_text(value)
