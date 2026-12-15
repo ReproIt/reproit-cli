@@ -31,6 +31,9 @@ impl DepUrl {
             Some((user, hostport)) => (Some(user), hostport),
             None => (None, authority),
         };
+        if scheme.ends_with("+srv") || hostport.contains(',') {
+            bail!("{url:?}: give one host and port (no +srv, no host list)");
+        }
         let (host, port) = split_host_port(hostport).with_context(|| format!("in {url:?}"))?;
         if host.is_empty() {
             bail!("{url:?} has no host (Unix sockets are not supported)");
@@ -64,13 +67,16 @@ impl DepUrl {
         &self.host
     }
 
-    /// The real server needs TLS: `rediss://`, or a Postgres `sslmode` of `require`,
-    /// `verify-ca`, or `verify-full`. A client with `prefer` or `allow` accepts plaintext, so
-    /// the proxy uses plaintext for them too.
+    /// The real server needs TLS: `rediss://`, MongoDB `tls=true` or `ssl=true`, or a Postgres
+    /// `sslmode` of `require`, `verify-ca`, or `verify-full`. A client with `prefer` or `allow`
+    /// accepts plaintext, so the proxy uses plaintext for them too.
     #[must_use]
     pub fn wants_tls(&self) -> bool {
         match self.head.split_once("://").map(|(scheme, _)| scheme) {
             Some("rediss") => true,
+            Some("mongodb") => {
+                query_pairs(&self.tail).any(|p| matches!(p, ("tls" | "ssl", "true")))
+            }
             Some("postgres" | "postgresql") => {
                 let mode = query_pairs(&self.tail).filter(|(key, _)| *key == "sslmode").last();
                 matches!(mode, Some((_, "require" | "verify-ca" | "verify-full")))
@@ -83,6 +89,9 @@ impl DepUrl {
     /// proxy on loopback, and the proxy opens TLS to the real server itself.
     #[must_use]
     pub fn app_url(&self, addr: SocketAddr) -> String {
+        if self.head.starts_with("mongodb://") {
+            return self.mongo_url(addr);
+        }
         if !self.wants_tls() {
             return self.with_addr(addr);
         }
@@ -104,6 +113,35 @@ impl DepUrl {
             None => self.tail.clone(),
         };
         format!("{head}{addr}{tail}")
+    }
+
+    /// MongoDB: no TLS options, no `auth*` options without a user, and `directConnection=true`,
+    /// so that a driver never follows a replica set member list around the proxy.
+    fn mongo_url(&self, addr: SocketAddr) -> String {
+        let (path, query) = self.tail.split_once('?').unwrap_or((&self.tail, ""));
+        let mut pairs: Vec<&str> = query
+            .split('&')
+            .filter(|pair| {
+                let key = pair.split('=').next().unwrap_or_default().to_ascii_lowercase();
+                !(pair.is_empty()
+                    || key.starts_with("tls")
+                    || ["ssl", "directconnection"].contains(&&*key)
+                    || (key.starts_with("auth") && !self.head.contains('@')))
+            })
+            .collect();
+        pairs.push("directConnection=true");
+        let path = if path.is_empty() { "/" } else { path };
+        format!("{}{addr}{path}?{}", self.head, pairs.join("&"))
+    }
+
+    /// Replay has no MongoDB login to replay (SCRAM proofs change in every run), so a MongoDB
+    /// URL loses its user (and then `mongo_url` drops its `auth*` options).
+    #[must_use]
+    pub fn without_mongo_login(mut self) -> Self {
+        if self.head.starts_with("mongodb") {
+            "mongodb://".clone_into(&mut self.head);
+        }
+        self
     }
 }
 

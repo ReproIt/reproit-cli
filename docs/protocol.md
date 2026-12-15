@@ -29,6 +29,7 @@ app --REDIS_URL---------->  Redis proxy     /
 | `NODE_USE_ENV_PROXY` | `1`, so Node.js `fetch` and `http` use `HTTP_PROXY` |
 | `<[env] database>` (default `DATABASE_URL`) | the upstream URL with host and port of the Postgres proxy. `sslmode=require`, `verify-ca`, or `verify-full` becomes `sslmode=disable` |
 | `<[env] redis>` (default `REDIS_URL`) | the upstream URL with host and port of the Redis proxy. `rediss://` becomes `redis://` |
+| `<[env] mongodb>` (default `MONGODB_URL`) | the upstream URL with host and port of the MongoDB proxy, without `tls*` and `ssl` options, with `directConnection=true`. Replay also removes the user and the `auth*` options |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` | `.reproit/ca-bundle.pem`, when HTTPS interception is on |
 | `PORT` (`[app] port_env`) | replay only: the free port the app must listen on |
 
@@ -101,6 +102,20 @@ mode: any shim or socket error makes it run the handler as if Repro It were abse
   `[proxy] upstream_ca`, a PEM file relative to the project root, when it is set. The host name
   in the URL must match the certificate. The proxy checks the certificate also for
   `sslmode=require`, which libpq does not check. Replay never opens TLS or TCP upstream.
+- MongoDB `OP_MSG`: one call is one command and its reply, paired by `requestID` and
+  `responseTo`. The op tag is the command's `comment` field: `reproit:<op>`, or a value that
+  starts with `/*reproit:<op>*/`, so `tagSql("")` works as the comment. The proxy removes that
+  `comment` before it forwards. The call key leaves out `lsid`, `$clusterTime`, `txnNumber`,
+  `$readPreference`, `recoveryToken`, `readConcern.afterClusterTime`, and the tag, and it sets
+  every `ObjectId` to zeros, because drivers make new `_id` values in each run. Calls that
+  differ only in `ObjectId` values then share a key, and replay serves them in recorded order.
+  `hello` replies lose `hosts`, `passives`, `arbiters`, `primary`, `me`, `compression`, and
+  `topologyVersion`, so the driver stays on the proxy, never compresses, and polls instead of
+  streaming. A `tls=true` or `ssl=true` URL makes the proxy open TLS upstream, as above.
+  Replay answers `hello` with the recorded reply (or a standalone primary), setup commands
+  with `{ok: 1}`, and logins with an error. `OP_COMPRESSED`, exhaust streams, and other legacy
+  opcodes make a connection fail open. An `OP_MSG` checksum is not verified, and a message
+  that the proxy changes is sent without one.
 
 ### Attribution in record mode
 
@@ -115,7 +130,9 @@ A call goes to an operation as follows:
 
 A proxy that cannot parse a frame stops recording that connection and relays its bytes
 unchanged (fail open). Postgres prepare-only round trips and Redis connection setup
-(`HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`) also go to the `support` list.
+(`HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`) also go to the `support` list, and
+so do MongoDB `hello`, `isMaster`, `ping`, `buildInfo`, `endSessions`, and similar commands.
+MongoDB logins (`saslStart`, `saslContinue`) are not recorded.
 
 ## Replay and matching
 
@@ -124,7 +141,8 @@ unchanged (fail open). Postgres prepare-only round trips and Redis connection se
 2. A call with key `k` takes, in order: an `--answer k` file, else the first unused effect with
    key `k`, else a `support` effect with key `k` (reusable). Otherwise replay has diverged.
 3. On divergence the proxy sends a protocol error to the app (Postgres `ErrorResponse` with
-   SQLSTATE `XX000`, Redis `-ERR reproit replay diverged`, HTTP status 599), and the result is
+   SQLSTATE `XX000`, Redis `-ERR reproit replay diverged`, MongoDB `{ok: 0, errmsg: "reproit replay diverged",
+   code: 1}`, HTTP status 599), and the result is
    `diverged` with this JSON:
 
 ```json

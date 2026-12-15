@@ -4,8 +4,8 @@ Repro It replays a failed production request on your machine. You fix the bug, t
 the fix with the real request, offline, with no database, cache, or network.
 
 v2 is a wire proxy plus thin shims. One Rust binary, `reproit`, runs local proxies for
-Postgres, Redis, and outbound HTTP. A small shim in the app (Node.js, Python, Rust, or .NET)
-marks each inbound request and makes the clock, random values, UUIDs, and environment reads
+Postgres, Redis, MongoDB, and outbound HTTP. A small shim in the app (Node.js, Python, Rust, or
+.NET) marks each inbound request and makes the clock, random values, UUIDs, and environment reads
 deterministic. No native code goes into the app, and no database driver is patched.
 
 ## How it works
@@ -61,7 +61,7 @@ Each shim also has a SQL tagger (`tagSql`, `tag_sql`, `TagSql`) that adds
 | Path | Contents |
 |---|---|
 | `crates/record` | Capture schema, call keys, answers, control messages, strict validation |
-| `crates/proxy` | Postgres v3, Redis RESP2/3, HTTP/1.1 and CONNECT proxies (`WireProxy` trait) |
+| `crates/proxy` | Postgres v3, Redis RESP2/3, MongoDB `OP_MSG`, HTTP/1.1 and CONNECT proxies (`WireProxy` trait) |
 | `crates/engine` | Control server, capture assembly, matcher, redaction, sealing, local and S3 sinks |
 | `crates/cli` | The `reproit` binary |
 | `sdk/*` | The four shims, each with unit tests and one end-to-end golden test |
@@ -134,6 +134,9 @@ twice on a reused connection. Most of the HTTP overhead is that connect.
   exact. Encryption protects them.
 - In replay, a Postgres client that sends Flush and then waits before it sends Sync is not
   served.
-- Excluded by design: seeded database replay, crash journaling, MySQL and MongoDB, SQL-AST
+- MongoDB: one host per URL (no `mongodb+srv://`, no host list). The app gets
+  `directConnection=true`. Compression, exhaust cursors, and messages over 4 MiB are relayed
+  without recording. Replay does not log in, so X.509 and AWS logins are not supported.
+- Excluded by design: seeded database replay, crash journaling, MySQL, SQL-AST
   redaction, card-number detection, source rewriting, lockfile scanning, and native SDK
   packages.

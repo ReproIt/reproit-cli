@@ -67,14 +67,14 @@ pub fn app_env(
     ];
     for (name, addr, fallback) in deps {
         let Some(addr) = addr else { continue };
+        let replay = matches!(mode, EnvMode::Replay { .. });
         let url = match inherited(name) {
-            Some(url) => DepUrl::parse(&url)?.app_url(addr),
-            None if matches!(mode, EnvMode::Replay { .. }) => {
-                format!("{fallback}:{}{}", addr.port(), db_suffix(fallback))
-            }
+            Some(url) if replay => DepUrl::parse(&url)?.without_mongo_login(),
+            Some(url) => DepUrl::parse(&url)?,
+            None if replay => DepUrl::parse(&format!("{fallback}:1{}", db_suffix(fallback)))?,
             None => continue,
         };
-        env.push((name.clone(), url));
+        env.push((name.clone(), url.app_url(addr)));
     }
     Ok(env)
 }

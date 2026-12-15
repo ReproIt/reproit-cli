@@ -27,7 +27,6 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let config = &project.config;
     let inherited = |name: &str| std::env::var(name).ok();
     let mysql_upstream = appenv::upstream(&config.env.mysql, &inherited)?;
-    let mongodb_upstream = appenv::upstream(&config.env.mongodb, &inherited)?;
     let ca = project.ca()?;
     let bundle = project.ca_bundle();
     let bundle = (ca.is_some() && bundle.is_file()).then_some(bundle);
@@ -38,6 +37,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     };
     let pg = tls_mode(&config.env.database, &inherited, ca_pem.as_deref())?;
     let redis = tls_mode(&config.env.redis, &inherited, ca_pem.as_deref())?;
+    let mongodb = tls_mode(&config.env.mongodb, &inherited, ca_pem.as_deref())?;
     let record = |upstream| Mode::Record { upstream, tls: None };
     let spec = Spec {
         control: &config.proxy.control,
@@ -47,7 +47,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         postgres: pg.map(|mode| (config.proxy.postgres.as_str(), mode)),
         redis: redis.map(|mode| (config.proxy.redis.as_str(), mode)),
         mysql: mysql_upstream.map(|u| (config.proxy.mysql.as_str(), record(u))),
-        mongodb: mongodb_upstream.map(|u| (config.proxy.mongodb.as_str(), record(u))),
+        mongodb: mongodb.map(|mode| (config.proxy.mongodb.as_str(), mode)),
     };
     let running = servers::start(spec, recorder.clone(), recorder.clone()).await?;
     let mode = EnvMode::Record { no_proxy: &config.proxy.no_proxy };
