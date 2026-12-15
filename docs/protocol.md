@@ -1,0 +1,145 @@
+# Repro It v2 protocol
+
+This is the contract between the `reproit` binary, the wire proxies, and the four shims.
+The Rust types in `crates/record` are the source of truth for every JSON shape below.
+
+## Processes
+
+```text
+app (with shim) --NDJSON--> control server  \
+app --HTTP_PROXY--------->  HTTP proxy       |  all in one `reproit` process
+app --DATABASE_URL------->  Postgres proxy   |  (engine + proxies)
+app --REDIS_URL---------->  Redis proxy     /
+```
+
+- `reproit proxy [-- <argv>...]` runs in record mode. It forwards every call upstream and
+  writes a capture for each failed inbound request. With `-- <argv>` it starts the app as a
+  child with the environment below. Without it, it prints the environment lines to set.
+- `reproit <id>` runs in replay mode. It starts the proxies on ephemeral ports with no
+  upstream, starts the app from `[app] command`, sends the recorded request, and reports.
+
+## Environment that `reproit` gives the app
+
+| Variable | Value |
+|---|---|
+| `REPROIT_MODE` | `record` or `replay`. A shim with no `REPROIT_CONTROL` does nothing. |
+| `REPROIT_CONTROL` | `127.0.0.1:<port>` of the control server |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | `http://127.0.0.1:<port>` |
+| `NO_PROXY`, `no_proxy` | empty in replay. In record: `[proxy] no_proxy`, default empty |
+| `NODE_USE_ENV_PROXY` | `1`, so Node.js `fetch` and `http` use `HTTP_PROXY` |
+| `<[env] database>` (default `DATABASE_URL`) | the upstream URL with host and port of the Postgres proxy |
+| `<[env] redis>` (default `REDIS_URL`) | the upstream URL with host and port of the Redis proxy |
+| `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` | `.reproit/ca-bundle.pem`, when HTTPS interception is on |
+| `PORT` (`[app] port_env`) | replay only: the free port the app must listen on |
+
+In record mode, the upstream URLs are the values of `DATABASE_URL` and `REDIS_URL` in the
+environment of `reproit proxy`. The proxy relays the startup and authentication bytes
+unchanged, so user, password, and database name stay as they are.
+
+## Control protocol (shim to engine)
+
+One JSON object per line, UTF-8, over one loopback TCP connection per process. Each shim
+frame has an integer `id` that is unique on the connection. The engine answers each frame
+with a frame that has the same `id`. Lines are at most 8 MiB.
+
+| Shim sends | Record reply | Replay reply |
+|---|---|---|
+| `{"id":1,"t":"hello","sdk":"node","version":"0.2.0"}` | `{"id":1,"t":"hello","mode":"record"}` | same with `"replay"` |
+| `{"id":2,"t":"start","op":"<op>","req":{"method":"GET","target":"/x?a=1","headers":[["host","a"]],"body":{"text":""}}}` | `{"id":2,"t":"ok"}` | `{"id":2,"t":"ticks","ticks":{...}}` |
+| `{"id":3,"t":"end","op":"<op>","outcome":{"status":500,"error":{"kind":"TypeError","message":"...","frame":"server.js:22"}},"ticks":{...}}` | `{"id":3,"t":"ok"}` | `{"id":3,"t":"ok"}` |
+| anything invalid | `{"id":n,"t":"error","message":"..."}` | same |
+
+- `ticks` is `{"clock":[1765800000000.5],"rand":[0.25],"uuid":["..."],"env":{"NAME":"v"}}`.
+  `clock` is Unix milliseconds as a float. `rand` values are in `[0, 1)`. An `env` value of
+  `null` means the variable was not set. Every field may be left out.
+- A body is `{"text":"..."}` for valid UTF-8, else `{"b64":"..."}`. Bodies are at most 4 MiB.
+  A shim truncates nothing: over the limit it sends no `start` and the request runs unrecorded.
+- The shim waits for the `start` reply before the handler runs. In record mode it waits at most
+  2 s and then runs the handler without Repro It (fail open). In replay mode it waits for the
+  ticks and fails the request with status 500 if they do not come (fail closed).
+- `end` is fire-and-forget. Record mode sends the ticks the operation read. Replay mode sends
+  `"ticks":{}`.
+
+## What a shim does
+
+1. Inbound middleware: make the op ID, send `start`, run the handler with the op ID in async
+   context, then send `end` with the status and the error identity of an unhandled exception.
+   - Record: op ID is 16 lowercase hex characters from the real OS random source.
+   - Replay: op ID is the inbound `x-reproit-op` header. `reproit` sets it on the replayed
+     request.
+   - Error identity: `kind` is the exception type name, `message` its message, `frame` the
+     first stack frame in app code (not in dependencies) as `relative/path:line`, or `null`.
+   - The shim captures the request body and gives the same bytes to the app.
+2. Ticks, only inside an operation (outside, the real source is used):
+   - clock (Node `Date.now`/`new Date()`, Python `time.time`/`datetime.now`, .NET
+     `TimeProvider`, Rust `reproit::time::now`), random (`Math.random`, `random.random`,
+     helper), UUID v4 (`crypto.randomUUID`, `uuid.uuid4`, `Guid` helper, Rust helper), and
+     `env(name)`.
+   - Record appends each value. Replay serves the recorded values in order. When a replay list
+     runs out: clock repeats its last value, random and UUID come from a PRNG seeded with the
+     op ID, and env reads the real variable.
+3. Outbound: add header `x-reproit-op: <op>` to HTTP calls made inside an operation, and
+   offer `tagSql(sql)` (name per language) that returns `/*reproit:<op>*/ <sql>` inside an
+   operation and `sql` unchanged outside.
+
+Shims never patch database or cache drivers. A shim never changes app behavior in record
+mode: any shim or socket error makes it run the handler as if Repro It were absent.
+
+## Wire proxies
+
+- Postgres v3: `SSLRequest` gets `N`. The proxy strips the first `/*reproit:<op>*/` comment
+  (and one following space) from `Query` and `Parse` SQL before it forwards, and uses `<op>`
+  for attribution. One call is one round trip: client messages up to `Sync`, or one `Query`.
+- Redis RESP2 and RESP3: one call is one command and its reply frame.
+- HTTP/1.1 forward proxy, and `CONNECT` with interception when `.reproit/ca.pem` exists. The
+  proxy reads and removes the `x-reproit-op` header.
+
+### Attribution in record mode
+
+A call goes to an operation as follows:
+
+1. It has an op tag of an operation in flight: that operation.
+2. No tag, and exactly one operation in flight: that operation.
+3. No tag and no operation in flight: the `boot` list if no operation has started yet, else
+   it is dropped and counted as `unattributed`.
+4. No tag and two or more operations in flight: every operation in flight is marked
+   ambiguous. Ambiguous operations write no capture and are counted as `dropped_ambiguous`.
+
+A proxy that cannot parse a frame stops recording that connection and relays its bytes
+unchanged (fail open). Postgres prepare-only round trips and Redis connection setup
+(`HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`) also go to the `support` list.
+
+## Replay and matching
+
+1. Before the replayed request starts, calls match `boot`. While it runs, they match the
+   operation's `effects`. After it ends, unmatched calls get an error but no divergence.
+2. A call with key `k` takes, in order: an `--answer k` file, else the first unused effect with
+   key `k`, else a `support` effect with key `k` (reusable). Otherwise replay has diverged.
+3. On divergence the proxy sends a protocol error to the app (Postgres `ErrorResponse` with
+   SQLSTATE `XX000`, Redis `-ERR reproit diverged`, HTTP status 599), and the result is
+   `diverged` with this JSON:
+
+```json
+{"result":"diverged","id":"f-...","upstream_sockets":0,
+ "diverged":{"actual":{"key":"pg:select:...","call":{...}},
+             "expected":{"key":"pg:select:...","call":{...}},
+             "answer":"reproit f-... --answer pg:select:... answer.json"}}
+```
+
+`expected` is the first unused effect of the same protocol, or `null`.
+
+## Results and exit codes
+
+| Result | Meaning | `reproit <id>` exit |
+|---|---|---|
+| `fixed` | status under 500 and no unhandled exception | 0 |
+| `still_fails` | status 500 or more, or an unhandled exception | 1 |
+| `diverged` | a call had no recorded reply | 3 |
+| error | config, key, capture, or app start problem | 2 |
+
+`reproit check` replays every kept check in `.reproit/checks/`. It prints `PASS` and exits 0
+when all are `fixed`. It prints `REGRESSION <id>` and exits 1 when one is `still_fails`. A
+divergence exits 3.
+
+`--json` makes `reproit <id>`, `bugs`, and `check` print one JSON object on stdout, with
+fields `result`, `id`, `status`, `error`, `upstream_sockets`, and `diverged` when present.

@@ -1,0 +1,39 @@
+//! The interface between the wire proxies and the engine. A proxy knows bytes and frames. The
+//! engine knows operations, captures, and matching. Every proxy talks to the engine only
+//! through `Hub`.
+
+use reproit_record::{Answer, Call, Effect, OpId, Reply};
+
+/// Where a recorded call goes, decided when the call starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Attribution {
+    /// The call belongs to this operation.
+    Op(OpId),
+    /// The app made the call at startup, before its first operation.
+    Boot,
+    /// Nobody gets the call (unknown tag, ambiguous, or between operations).
+    Dropped,
+}
+
+/// A reply that replay gives to a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Replayed {
+    /// The bytes or response recorded in production.
+    Recorded(Reply),
+    /// An `--answer` file. The proxy encodes it for the actual call.
+    Answer(Answer),
+}
+
+pub trait Hub: Send + Sync + 'static {
+    /// Record mode. Decide where a call goes. `tag` is the op ID from the `x-reproit-op` header
+    /// or the `/*reproit:<op>*/` SQL comment, when the call had one.
+    fn attribute(&self, tag: Option<&OpId>) -> Attribution;
+
+    /// Record mode. A call completed. `support` marks calls that any connection may repeat
+    /// (Postgres startup and prepare-only round trips, Redis connection setup).
+    fn record(&self, attribution: Attribution, effect: Effect, support: bool);
+
+    /// Replay mode. The reply for a call, or `None` when there is none. On `None` the proxy
+    /// sends a protocol error to the app. The engine has already noted any divergence.
+    fn replay(&self, call: &Call) -> Option<Replayed>;
+}

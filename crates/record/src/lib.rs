@@ -1,0 +1,19 @@
+//! The Repro It record: what a capture holds, how a call gets its key, what an `--answer` file
+//! holds, and the control messages that shims send. Every other crate reads and writes captures
+//! only through these types, and every read goes through strict validation.
+
+mod answer;
+mod body;
+mod capture;
+mod control;
+mod effect;
+mod error;
+
+pub use answer::{Answer, RedisValue};
+pub use body::Body;
+pub use capture::{
+    Capture, CaptureId, ErrorIdentity, FORMAT, HttpRequest, Limits, OpId, Outcome, Ticks,
+};
+pub use control::{EngineFrame, EngineMsg, Mode, ShimFrame, ShimMsg};
+pub use effect::{Call, CallKey, Effect, PgStep, Protocol, Reply, collapse_sql};
+pub use error::RecordError;

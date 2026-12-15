@@ -1,0 +1,58 @@
+//! The control protocol between a shim and the engine: one JSON object per line over a loopback
+//! TCP connection. Every shim frame has an `id`, and the engine answers each frame with a frame
+//! that carries the same `id`. See `docs/protocol.md`.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{HttpRequest, OpId, Outcome, Ticks};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Record,
+    Replay,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShimFrame {
+    pub id: u64,
+    #[serde(flatten)]
+    pub msg: ShimMsg,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ShimMsg {
+    /// The first frame on a connection.
+    Hello { sdk: String, version: String },
+    /// An inbound request started. The shim waits for the reply before the handler runs, so the
+    /// engine knows the operation before any of its calls reach a proxy.
+    Start { op: OpId, req: HttpRequest },
+    /// The inbound request ended. In record mode `ticks` holds every value the operation read.
+    End {
+        op: OpId,
+        outcome: Outcome,
+        #[serde(default)]
+        ticks: Ticks,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EngineFrame {
+    pub id: u64,
+    #[serde(flatten)]
+    pub msg: EngineMsg,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum EngineMsg {
+    /// The reply to `hello`.
+    Hello { mode: Mode },
+    /// The reply to `start` and `end` in record mode, and to `end` in replay mode.
+    Ok,
+    /// The reply to `start` in replay mode: the values the operation read in production.
+    Ticks { ticks: Ticks },
+    /// The engine refused the frame. A shim in record mode goes on without Repro It.
+    Error { message: String },
+}

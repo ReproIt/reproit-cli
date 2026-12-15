@@ -1,0 +1,310 @@
+//! One call that the app made to a dependency, and the reply it got. Replay finds the recorded
+//! reply for a live call by its call key: `<protocol>:<verb>:<digest>`, where the digest covers
+//! the fields that identify the call. Headers never enter an HTTP key, because they hold
+//! credentials and per-process values such as trace IDs.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::{Body, RecordError};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    Postgres,
+    Redis,
+    Http,
+}
+
+impl Protocol {
+    /// The prefix of a call key.
+    #[must_use]
+    pub fn key_prefix(self) -> &'static str {
+        match self {
+            Self::Postgres => "pg",
+            Self::Redis => "redis",
+            Self::Http => "http",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key_prefix(prefix: &str) -> Option<Self> {
+        match prefix {
+            "pg" => Some(Self::Postgres),
+            "redis" => Some(Self::Redis),
+            "http" => Some(Self::Http),
+            _ => None,
+        }
+    }
+}
+
+/// One Postgres statement in a round trip. `params` are in the wire format the driver chose:
+/// `null` is SQL NULL. `execute` is false for a Parse or Describe without an Execute.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PgStep {
+    pub sql: String,
+    pub params: Vec<Option<Body>>,
+    pub execute: bool,
+}
+
+/// What the app sent. A Postgres call is one round trip: the client messages up to a Sync, or
+/// one simple Query. A Redis call is one command. An HTTP call is one request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Call {
+    Http {
+        method: String,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Body,
+    },
+    Postgres {
+        steps: Vec<PgStep>,
+    },
+    Redis {
+        args: Vec<Body>,
+    },
+}
+
+/// What the dependency sent back. Postgres and Redis replies are the exact backend bytes, so
+/// that replay gives each driver the bytes it got in production.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reply {
+    Http {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Body,
+    },
+    Postgres {
+        wire: Body,
+    },
+    Redis {
+        wire: Body,
+    },
+}
+
+impl Reply {
+    #[must_use]
+    pub fn protocol(&self) -> Protocol {
+        match self {
+            Self::Http { .. } => Protocol::Http,
+            Self::Postgres { .. } => Protocol::Postgres,
+            Self::Redis { .. } => Protocol::Redis,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Effect {
+    pub key: CallKey,
+    pub call: Call,
+    pub reply: Reply,
+}
+
+impl Effect {
+    /// An effect with the key computed from the call.
+    #[must_use]
+    pub fn new(call: Call, reply: Reply) -> Self {
+        Self {
+            key: call.key(),
+            call,
+            reply,
+        }
+    }
+
+    /// # Errors
+    /// The protocols differ, the status is out of range, or the key does not match the call.
+    pub fn validate(&self) -> Result<(), RecordError> {
+        if self.call.protocol() != self.reply.protocol() {
+            return Err(RecordError::invalid(
+                "effect",
+                "call and reply protocols differ",
+            ));
+        }
+        if let Reply::Http { status, .. } = self.reply
+            && !(100..=599).contains(&status)
+        {
+            return Err(RecordError::invalid(
+                "effect.reply.status",
+                status.to_string(),
+            ));
+        }
+        // A stored key that does not match its call would make replay serve the wrong reply.
+        let expected = self.call.key();
+        if self.key != expected {
+            return Err(RecordError::invalid(
+                "effect.key",
+                format!("{} does not match its call ({expected})", self.key),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// `<protocol>:<verb>:<12 hex digits>`, for example `pg:select:3fa2c4e1b0d9`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CallKey(String);
+
+impl CallKey {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// # Panics
+    /// Never: a key is validated when it is made.
+    #[must_use]
+    pub fn protocol(&self) -> Protocol {
+        let prefix = self.0.split(':').next().unwrap_or_default();
+        Protocol::from_key_prefix(prefix).expect("a validated key has a known prefix")
+    }
+}
+
+impl TryFrom<String> for CallKey {
+    type Error = RecordError;
+
+    fn try_from(value: String) -> Result<Self, RecordError> {
+        let parts: Vec<&str> = value.split(':').collect();
+        let valid = parts.len() == 3
+            && Protocol::from_key_prefix(parts[0]).is_some()
+            && !parts[1].is_empty()
+            && parts[1].len() <= 24
+            && parts[1]
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && parts[2].len() == 12
+            && parts[2]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if valid {
+            Ok(Self(value))
+        } else {
+            Err(RecordError::invalid("call key", value))
+        }
+    }
+}
+
+impl From<CallKey> for String {
+    fn from(key: CallKey) -> Self {
+        key.0
+    }
+}
+
+impl fmt::Display for CallKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Call {
+    #[must_use]
+    pub fn protocol(&self) -> Protocol {
+        match self {
+            Self::Http { .. } => Protocol::Http,
+            Self::Postgres { .. } => Protocol::Postgres,
+            Self::Redis { .. } => Protocol::Redis,
+        }
+    }
+
+    /// The canonical key. Equal calls get equal keys on every host and in every process.
+    pub fn key(&self) -> CallKey {
+        let (verb, identity) = match self {
+            Self::Http {
+                method, url, body, ..
+            } => (
+                method.clone(),
+                json!([
+                    "http",
+                    method.to_ascii_uppercase(),
+                    sort_query(url),
+                    digest(&bytes(body))
+                ]),
+            ),
+            Self::Postgres { steps } => {
+                // No steps is the session a server opens with: its parameters, for replay startup.
+                let verb = if steps.is_empty() {
+                    "startup"
+                } else {
+                    steps
+                        .iter()
+                        .find(|step| step.execute)
+                        .map_or("prepare", |step| first_word(&step.sql))
+                };
+                let steps: Vec<_> = steps
+                    .iter()
+                    .map(|s| json!([collapse_sql(&s.sql), s.params, s.execute]))
+                    .collect();
+                (verb.to_owned(), json!(["pg", steps]))
+            }
+            Self::Redis { args } => {
+                let verb = args.first().map(bytes).unwrap_or_default();
+                let args: Vec<String> = args.iter().map(|a| hex::encode(bytes(a))).collect();
+                (
+                    String::from_utf8_lossy(&verb).into_owned(),
+                    json!(["redis", args]),
+                )
+            }
+        };
+        let hash = digest(identity.to_string().as_bytes());
+        CallKey(format!(
+            "{}:{}:{}",
+            self.protocol().key_prefix(),
+            verb_slug(&verb),
+            &hash[..12]
+        ))
+    }
+}
+
+/// SQL with runs of whitespace collapsed to one space and the ends trimmed.
+#[must_use]
+pub fn collapse_sql(sql: &str) -> String {
+    sql.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn first_word(sql: &str) -> &str {
+    let sql = sql.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+    sql.split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default()
+}
+
+fn verb_slug(verb: &str) -> String {
+    let slug: String = verb
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+        .take(24)
+        .collect();
+    if slug.is_empty() {
+        "call".to_owned()
+    } else {
+        slug
+    }
+}
+
+fn sort_query(url: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else {
+        return url.to_owned();
+    };
+    let mut pairs: Vec<&str> = query.split('&').filter(|p| !p.is_empty()).collect();
+    pairs.sort_unstable();
+    format!("{base}?{}", pairs.join("&"))
+}
+
+fn bytes(body: &Body) -> Vec<u8> {
+    // An undecodable body still gets a stable key: its encoded text.
+    body.to_bytes().unwrap_or_else(|_| match body {
+        Body::Text(t) | Body::B64(t) => t.as_bytes().to_vec(),
+    })
+}
+
+fn digest(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}

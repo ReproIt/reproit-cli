@@ -1,0 +1,17 @@
+[package]
+name = "reproit-engine"
+description = "Repro It engine: control server, capture assembly, matching, answers, redaction, sealing, sinks."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+
+[dependencies]
+reproit-record.workspace = true
+reproit-proxy.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
