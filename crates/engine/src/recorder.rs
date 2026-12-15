@@ -4,17 +4,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
     Call, CallKey, Capture, CaptureId, Effect, EngineMsg, FORMAT, HttpRequest, Limits, Mode, OpId,
     Outcome, Protocol, RecordError, Ticks,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use crate::{Control, Redactor, Store};
+use crate::{Control, Notifier, Redactor, Store};
 
 const MAX_IN_FLIGHT: usize = 10_000;
 const MAX_SUPPORT: usize = 1_000;
@@ -23,7 +23,8 @@ const MAX_BOOT: usize = 500;
 /// so a slow sink cannot hold unbounded memory.
 const MAX_PENDING_WRITES: usize = 64;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RecordStats {
     pub captures: u64,
     pub dropped_ambiguous: u64,
@@ -31,6 +32,8 @@ pub struct RecordStats {
     pub dropped_too_large: u64,
     pub sink_errors: u64,
     pub ops_started: u64,
+    /// Untagged calls that made 2 or more operations ambiguous, so the warning can name them.
+    pub ambiguous_by_protocol: BTreeMap<Protocol, u64>,
 }
 
 struct InFlight {
@@ -69,10 +72,11 @@ impl Shared {
 
 pub struct Recorder {
     store: Arc<Store>,
-    redactor: Arc<Redactor>,
+    pub(crate) redactor: Arc<Redactor>,
     limits: Limits,
     state: Mutex<State>,
     shared: Arc<Shared>,
+    notifier: OnceLock<Arc<Notifier>>,
 }
 
 impl Recorder {
@@ -88,7 +92,13 @@ impl Recorder {
                 pending: AtomicUsize::new(0),
                 idle: Notify::new(),
             }),
+            notifier: OnceLock::new(),
         })
+    }
+
+    /// Sends a notice after each successful capture write. Only the first call counts.
+    pub(crate) fn set_notifier(&self, notifier: Arc<Notifier>) {
+        let _ = self.notifier.set(notifier);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -98,7 +108,7 @@ impl Recorder {
 
     #[must_use]
     pub fn stats(&self) -> RecordStats {
-        *self.shared.stats()
+        self.shared.stats().clone()
     }
 
     /// Waits until every capture handed to the sink has been written or has failed.
@@ -179,6 +189,7 @@ impl Recorder {
             return;
         }
         let (store, redactor) = (Arc::clone(&self.store), Arc::clone(&self.redactor));
+        let notifier = self.notifier.get().cloned();
         runtime.spawn(async move {
             redactor.redact(&mut capture);
             let saved = store.save(&capture).await;
@@ -189,13 +200,16 @@ impl Recorder {
                     Err(_) => stats.sink_errors += 1,
                 }
             }
+            if let (Ok(()), Some(notifier)) = (saved, notifier) {
+                notifier.notify(&capture);
+            }
             shared.write_done();
         });
     }
 }
 
 impl Hub for Recorder {
-    fn attribute(&self, _protocol: Protocol, tag: Option<&OpId>) -> Attribution {
+    fn attribute(&self, protocol: Protocol, tag: Option<&OpId>) -> Attribution {
         let mut state = self.state();
         let attribution = match tag {
             Some(op) if state.in_flight.contains_key(op) => Attribution::Op(op.clone()),
@@ -212,6 +226,7 @@ impl Hub for Recorder {
                     for flight in state.in_flight.values_mut() {
                         flight.ambiguous = true;
                     }
+                    self.count(|s| *s.ambiguous_by_protocol.entry(protocol).or_default() += 1);
                     return Attribution::Dropped;
                 }
             },

@@ -1,6 +1,7 @@
 //! Human text for replay results and capture lists. JSON output is the serde form of the same
 //! values, so this module holds only the text form.
 
+use reproit_engine::RecordStats;
 use reproit_record::{Body, Call, Capture, ErrorIdentity, collapse_sql};
 use serde::Serialize;
 use serde_json::Value;
@@ -96,7 +97,7 @@ fn cut(text: &str, max: usize) -> String {
     }
 }
 
-/// One row of `reproit bugs`.
+/// One row of `reproit list`.
 #[derive(Debug, Serialize)]
 pub struct BugRow {
     pub id: String,
@@ -105,6 +106,7 @@ pub struct BugRow {
     pub target: String,
     pub status: u16,
     pub error: Option<ErrorIdentity>,
+    pub kept: bool,
 }
 
 impl From<&Capture> for BugRow {
@@ -116,6 +118,7 @@ impl From<&Capture> for BugRow {
             target: c.request.target.clone(),
             status: c.outcome.status,
             error: c.outcome.error.clone(),
+            kept: false,
         }
     }
 }
@@ -127,11 +130,31 @@ pub fn bug_line(row: &BugRow) -> String {
         None => "-".to_owned(),
     };
     format!(
-        "{}  {} {}  {}  {}",
+        "{}{}  {} {}  {}  {}",
         row.id,
+        if row.kept { "  kept" } else { "" },
         row.method,
         cut(&row.target, 60),
         row.status,
         cut(&error, MAX_CALL_CHARS)
     )
+}
+
+/// The warning for failed requests dropped as ambiguous, or `None` when there are none.
+#[must_use]
+pub fn warning(stats: &RecordStats) -> Option<String> {
+    let name = |p| serde_json::to_value(p).ok()?.as_str().map(str::to_owned);
+    let names: Vec<String> = stats.ambiguous_by_protocol.keys().filter_map(name).collect();
+    let traffic = match names.as_slice() {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    };
+    let dropped = stats.dropped_ambiguous;
+    (dropped > 0).then(|| {
+        format!(
+            "WARNING: {dropped} failed requests were dropped: untagged concurrent {traffic} \
+             traffic made them ambiguous. Tag calls with the op ID (see \"Attribution\" in the \
+             README)."
+        )
+    })
 }

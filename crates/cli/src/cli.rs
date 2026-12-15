@@ -8,7 +8,7 @@ use clap::{ArgAction, Parser, Subcommand};
 use reproit_record::CaptureId;
 use serde_json::json;
 
-use crate::commands::{self, Done};
+use crate::commands::{self, Done, Scope};
 use crate::project::{Project, parse_id};
 use crate::{init, mcp, record};
 
@@ -44,7 +44,14 @@ pub enum Command {
         argv: Vec<String>,
     },
     /// List captures, newest first.
-    Bugs {
+    #[command(alias = "bugs")]
+    List {
+        /// Only the captures kept as checks in .reproit/checks.
+        #[arg(long, conflicts_with = "all")]
+        kept: bool,
+        /// The sink captures and the kept checks. Kept ones are marked.
+        #[arg(long)]
+        all: bool,
         #[arg(long)]
         json: bool,
     },
@@ -104,7 +111,7 @@ pub fn run(invocation: Invocation) -> i32 {
     let json = matches!(
         &invocation,
         Invocation::Replay { json: true, .. }
-            | Invocation::Command(Command::Bugs { json: true } | Command::Check { json: true })
+            | Invocation::Command(Command::List { json: true, .. } | Command::Check { json: true })
     );
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
@@ -155,7 +162,9 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
             return Ok(Outcome::Code(record::run(&Project::open()?, &argv).await?));
         }
         Command::Mcp => return Ok(Outcome::Code(mcp::serve().await)),
-        Command::Bugs { .. } => commands::bugs(&Project::open()?).await?,
+        Command::List { kept, all, .. } => {
+            commands::list(&Project::open()?, Scope::from_flags(kept, all)).await?
+        }
         Command::Check { .. } => commands::check(&Project::open()?).await?,
         Command::Keep { id } => commands::keep(&Project::open()?, &parse_id(&id)?).await?,
         Command::Remove { id } => commands::remove(&Project::open()?, &parse_id(&id)?).await?,

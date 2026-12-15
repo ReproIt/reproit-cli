@@ -101,7 +101,7 @@ async fn s3_sink_and_store_against_minio() {
     for name in names {
         sink.put(name, name.as_bytes().to_vec()).await.unwrap();
     }
-    assert_eq!(sink.list().await.unwrap(), ["a.cap", "b.cap"]);
+    assert_eq!(sink.list("cap").await.unwrap(), ["a.cap", "b.cap"]);
     assert_eq!(sink.get("b.cap").await.unwrap(), b"b.cap");
     sink.delete("a.cap").await.unwrap();
     assert!(matches!(sink.get("a.cap").await, Err(EngineError::NotFound(_))));

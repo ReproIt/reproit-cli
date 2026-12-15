@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use crate::commands::{self, Done};
+use crate::commands::{self, Done, Scope};
 use crate::project::{Project, parse_id};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -91,8 +91,10 @@ fn tools() -> Value {
     });
     let empty = json!({"type": "object", "properties": {}});
     json!([
-        {"name": "bugs", "description": "List captured failures, newest first.",
-         "inputSchema": empty},
+        {"name": "list", "description":
+            "List captured failures, newest first. kept: only kept checks. all: both (wins).",
+         "inputSchema": {"type": "object", "properties": {
+             "kept": {"type": "boolean"}, "all": {"type": "boolean"}}}},
         {"name": "replay", "description":
             "Replay a capture offline. result is fixed, still_fails, or diverged.",
          "inputSchema": {"type": "object", "required": ["id"],
@@ -116,7 +118,10 @@ async fn call_tool(params: &Value) -> Value {
 async fn run_tool(name: &str, args: &Value) -> Result<Done> {
     let id = || args["id"].as_str().context("argument id is required").and_then(parse_id);
     match name {
-        "bugs" => commands::bugs(&Project::open()?).await,
+        "list" => {
+            let flag = |name: &str| args[name].as_bool().unwrap_or(false);
+            commands::list(&Project::open()?, Scope::from_flags(flag("kept"), flag("all"))).await
+        }
         "check" => commands::check(&Project::open()?).await,
         "keep" => commands::keep(&Project::open()?, &id()?).await,
         "replay" => {
