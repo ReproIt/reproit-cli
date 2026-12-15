@@ -107,6 +107,7 @@ async fn attribution_follows_the_protocol_rules() {
             dropped_too_large: large,
             sink_errors: 0,
             ops_started: started,
+            crashed: 0,
         };
         assert_eq!(got, want, "{name}");
     }

@@ -1,7 +1,7 @@
 //! Human text for replay results and capture lists. JSON output is the serde form of the same
 //! values, so this module holds only the text form.
 
-use reproit_record::{Body, Call, Capture, ErrorIdentity, collapse_sql};
+use reproit_record::{Body, Call, Capture, CaptureStatus, ErrorIdentity, collapse_sql};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -41,7 +41,11 @@ pub fn report_text(report: &Report) -> String {
                 Verdict::Diverged => "diverged",
             };
             let summary = outcome_summary(report.status, report.error.as_ref());
-            format!("{id} {name}: {summary}")
+            let crashed = match report.capture_status {
+                CaptureStatus::ProcessCrashed => " (recorded as process_crashed)",
+                CaptureStatus::Failed => "",
+            };
+            format!("{id} {name}: {summary}{crashed}")
         }
     }
 }
@@ -104,6 +108,7 @@ pub struct BugRow {
     pub method: String,
     pub target: String,
     pub status: u16,
+    pub capture_status: CaptureStatus,
     pub error: Option<ErrorIdentity>,
 }
 
@@ -115,6 +120,7 @@ impl From<&Capture> for BugRow {
             method: c.request.method.clone(),
             target: c.request.target.clone(),
             status: c.outcome.status,
+            capture_status: c.status,
             error: c.outcome.error.clone(),
         }
     }

@@ -1,13 +1,17 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
-use reproit_engine::{Cipher, Control, Recorder, Redactor, Replayer, Sink, Store, serve_control};
-use reproit_record::Limits;
+use reproit_engine::{
+    Cipher, Control, RecordStats, Recorder, Redactor, Replayer, Sink, Store, serve_control,
+};
+use reproit_proxy::Hub;
+use reproit_record::{CaptureStatus, Limits, Outcome, Protocol};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::common::{capture, temp_dir};
+use crate::common::{capture, op, pg, temp_dir};
 
 const START: &str = r#"{"id":2,"t":"start","op":"op1","req":{"method":"GET","target":"/x?a=1","headers":[["host","a"]],"body":{"text":""}}}"#;
 const END: &str = r#"{"id":3,"t":"end","op":"op1","outcome":{"status":500,"error":{"kind":"TypeError","message":"m","frame":"server.js:22"}},"ticks":{}}"#;
@@ -72,4 +76,47 @@ async fn ndjson_frames_get_replies_with_their_ids() {
     }
     // The connection still works after the oversized line.
     assert_eq!(exchange(&mut conns[0], hello).await["t"], "hello");
+}
+
+fn frame(t: &str, op: &str) -> Vec<u8> {
+    let tail = match t {
+        "start" => r#""req":{"method":"GET","target":"/x","headers":[],"body":{"text":""}}"#,
+        _ => r#""outcome":{"status":200,"error":null}"#,
+    };
+    format!(r#"{{"id":1,"t":"{t}","op":"{op}",{tail}}}"#).into_bytes()
+}
+
+#[tokio::test]
+async fn a_closed_connection_turns_its_open_ops_into_crash_captures() {
+    let store = Arc::new(Store::new(Sink::Local { dir: temp_dir("crash") }, Cipher::generate()));
+    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    // "open" keeps one tagged call and is open at EOF. "done" ended, so it is no crash.
+    let mut conn = serve(recorder.clone()).await;
+    for line in [frame("start", "open"), frame("start", "done"), frame("end", "done")] {
+        assert_eq!(exchange(&mut conn, &line).await["t"], "ok");
+    }
+    let to = recorder.attribute(Protocol::Postgres, Some(&op("open")));
+    recorder.record(to, pg("SELECT 1", "x"), false);
+    drop(conn);
+    recorder.settle(Duration::from_secs(5)).await;
+    // An untagged call with two ops in flight makes both ambiguous, also after a crash.
+    let mut conn = serve(recorder.clone()).await;
+    for line in [frame("start", "a"), frame("start", "b")] {
+        exchange(&mut conn, &line).await;
+    }
+    recorder.attribute(Protocol::Redis, None);
+    drop(conn);
+    recorder.settle(Duration::from_secs(5)).await;
+    recorder.flush().await;
+    let want = RecordStats {
+        captures: 1,
+        dropped_ambiguous: 2,
+        ops_started: 4,
+        crashed: 3,
+        ..RecordStats::default()
+    };
+    assert_eq!(recorder.stats(), want);
+    let saved = store.load(&store.list().await.unwrap()[0]).await.unwrap();
+    assert_eq!((saved.op_id, saved.status), (op("open"), CaptureStatus::ProcessCrashed));
+    assert_eq!((saved.outcome, saved.effects.len()), (Outcome::process_crashed(), 1));
 }

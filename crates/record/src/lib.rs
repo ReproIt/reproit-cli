@@ -13,7 +13,8 @@ mod id;
 pub use answer::{Answer, RedisValue};
 pub use body::Body;
 pub use capture::{
-    Capture, CaptureId, ErrorIdentity, FORMAT, HttpRequest, Limits, OpId, Outcome, Ticks,
+    Capture, CaptureId, CaptureStatus, ErrorIdentity, FORMAT, HttpRequest, Limits, OpId, Outcome,
+    Ticks,
 };
 pub use control::{EngineFrame, EngineMsg, Mode, ShimFrame, ShimMsg};
 pub use effect::{Call, CallKey, Effect, PgStep, Protocol, Reply, collapse_sql};

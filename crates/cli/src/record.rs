@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use nix::sys::signal::Signal;
@@ -17,6 +18,9 @@ use crate::appenv::{self, EnvMode};
 use crate::project::Project;
 use crate::servers::{self, Spec};
 use crate::urls::DepUrl;
+
+/// How long a stopped app may leave ops in flight before their crash captures are given up.
+const SETTLE: Duration = Duration::from_secs(2);
 
 /// Runs record mode. With `argv` it runs the app and returns its exit code. Without it, it
 /// prints the environment for the app and runs until SIGINT or SIGTERM.
@@ -61,7 +65,11 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         0
     } else {
         let mut app = App::spawn(argv, &std::env::current_dir()?, &env, Output::Inherit)?;
-        supervise(&mut app, &mut signals).await?
+        let code = supervise(&mut app, &mut signals).await?;
+        // Requests open when the app ended become crash captures once the control server sees
+        // the shim connection close. Wait for that before the flush.
+        recorder.settle(SETTLE).await;
+        code
     };
     recorder.flush().await;
     let stats = json!({"record": recorder.stats(), "proxies": running.stats_json()});

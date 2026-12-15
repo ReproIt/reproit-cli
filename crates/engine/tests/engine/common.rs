@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use reproit_record::{
-    Body, Call, Capture, CaptureId, Effect, FORMAT, HttpRequest, OpId, Outcome, PgStep, Reply,
-    Ticks,
+    Body, Call, Capture, CaptureId, CaptureStatus, Effect, FORMAT, HttpRequest, OpId, Outcome,
+    PgStep, Reply, Ticks,
 };
 
 pub fn op(id: &str) -> OpId {
@@ -64,6 +64,7 @@ pub fn capture(effects: Vec<Effect>, boot: Vec<Effect>, support: Vec<Effect>) ->
         id: CaptureId::new(1_797_166_492_921, 0x18bb_0d50),
         recorded_at_ms: 1_797_166_492_921,
         op_id: op("op1"),
+        status: CaptureStatus::Failed,
         request: request(),
         outcome: outcome(500),
         effects,

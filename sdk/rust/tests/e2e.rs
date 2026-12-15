@@ -4,9 +4,12 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 use std::{fs, thread};
 
+use reproit_engine::Cipher;
+use reproit_record::{Call, Capture};
 use serde_json::Value;
 
 const MOCK_BODY: &str =
@@ -26,10 +29,34 @@ fn build(args: &[&str], fixed: bool) {
     assert!(cmd.status().unwrap().success(), "cargo build {args:?} failed");
 }
 
-fn build_app(fixed: bool, to: &Path) {
-    build(&["-p", "reproit", "--example", "e2e_app"], fixed);
-    let dir = root().join(std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into()));
-    fs::copy(dir.join("debug/examples/e2e_app"), to).unwrap();
+/// The `reproit` binary and the buggy and fixed app. Built once, because the tests run in
+/// parallel and both app builds write the same example file.
+struct Built {
+    bin: PathBuf,
+    buggy: PathBuf,
+    fixed: PathBuf,
+}
+
+fn built() -> &'static Built {
+    static BUILT: OnceLock<Built> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let bin = std::env::var("REPROIT_BIN").map_or_else(
+            |_| {
+                build(&["-p", "reproit-cli"], false);
+                root().join("target/debug/reproit")
+            },
+            PathBuf::from,
+        );
+        assert!(bin.exists(), "reproit binary missing at {}: set REPROIT_BIN", bin.display());
+        let target = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into());
+        let dir = root().join(target).join("debug/examples");
+        let app = |fixed: bool, name: &str| {
+            build(&["-p", "reproit", "--example", "e2e_app"], fixed);
+            fs::copy(dir.join("e2e_app"), dir.join(name)).unwrap();
+            dir.join(name)
+        };
+        Built { buggy: app(false, "e2e_app-buggy"), fixed: app(true, "e2e_app-fixed"), bin }
+    })
 }
 
 fn get_status(port: u16, path: &str) -> Option<u16> {
@@ -120,58 +147,78 @@ fn json_of(out: &Output) -> Value {
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)))
 }
 
+/// One test's services and project. `Rig` stops what it started, also on a failed assertion.
+struct Flow {
+    tmp: PathBuf,
+    rig: Rig,
+    db_url: String,
+    redis_url: String,
+    proj: PathBuf,
+    app: PathBuf,
+    built: &'static Built,
+}
+
+impl Flow {
+    /// Starts the services, seeds them, and makes a project with the buggy app.
+    fn new(tag: &str) -> Option<Self> {
+        let tmp = std::env::temp_dir().join(format!("reproit-rust-{tag}-{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let rig = Rig { svc: tmp.join("svc"), proxy: None };
+        let (db_url, redis_url) = start_services(&rig.svc)?;
+        let built = built();
+        let seed = "CREATE TABLE orders (id int primary key, item text not null, price_cents int); \
+                    INSERT INTO orders VALUES (7, 'lamp', NULL), (8, 'desk', 4900)";
+        sh("psql", &[&db_url, "-q", "-c", seed]);
+        sh("redis-cli", &["-u", &redis_url, "SET", "discount:7", "10"]);
+        let proj = tmp.join("proj");
+        let (app, config) = (proj.join("app"), proj.join(".reproit/config.toml"));
+        fs::create_dir_all(&proj).unwrap();
+        fs::copy(&built.buggy, &app).unwrap();
+        let flow = Self { tmp, rig, db_url, redis_url, proj, app, built };
+        assert!(flow.run("", &["init", "--", flow.app.to_str().unwrap()]).status.success());
+        // Port 0 for every proxy address, so runs never collide on the default ports.
+        let ports = (0..4).fold(fs::read_to_string(&config).unwrap(), |text, n| {
+            text.replace(&format!("\"127.0.0.1:741{n}\""), "\"127.0.0.1:0\"")
+        });
+        fs::write(&config, ports).unwrap();
+        Some(flow)
+    }
+
+    fn run(&self, mock_url: &str, args: &[&str]) -> Output {
+        reproit(&self.built.bin, &self.proj, mock_url, args)
+    }
+
+    /// Starts `reproit proxy -- app` and returns the app port once the app listens.
+    fn record(&mut self, mock_url: &str) -> u16 {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut proxy = Command::new(&self.built.bin);
+        proxy.args(["proxy", "--", self.app.to_str().unwrap()]).current_dir(&self.proj);
+        proxy.env("DATABASE_URL", &self.db_url).env("REDIS_URL", &self.redis_url);
+        proxy.env("MOCK_URL", mock_url).env("PORT", port.to_string());
+        self.rig.proxy = Some(proxy.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        wait_for("the app port", || TcpStream::connect(("127.0.0.1", port)).is_ok());
+        port
+    }
+
+    /// Waits until reproit proxy exits, then stops the services so replay cannot reach them.
+    fn end_record(&mut self) {
+        let mut proxy = self.rig.proxy.take().unwrap();
+        wait_for("reproit proxy to exit", || proxy.try_wait().unwrap().is_some());
+        stop_services(&self.rig.svc);
+    }
+}
+
 #[test]
 fn golden_flow_record_replay_fix_keep_check() {
-    let tmp = std::env::temp_dir().join(format!("reproit-rust-e2e-{}", std::process::id()));
-    fs::create_dir_all(&tmp).unwrap();
     let (url, mock) = start_mock();
-    let mut rig = Rig { svc: tmp.join("svc"), proxy: None };
-    let Some((db_url, redis_url)) = start_services(&rig.svc) else { return };
-    let bin = std::env::var("REPROIT_BIN").map_or_else(
-        |_| {
-            build(&["-p", "reproit-cli"], false);
-            root().join("target/debug/reproit")
-        },
-        PathBuf::from,
-    );
-    assert!(bin.exists(), "reproit binary missing at {}: set REPROIT_BIN", bin.display());
-    let (buggy, fixed) = (tmp.join("app-buggy"), tmp.join("app-fixed"));
-    build_app(false, &buggy);
-    build_app(true, &fixed);
-
-    let seed = "CREATE TABLE orders (id int primary key, item text not null, price_cents int); \
-                INSERT INTO orders VALUES (7, 'lamp', NULL), (8, 'desk', 4900)";
-    sh("psql", &[&db_url, "-q", "-c", seed]);
-    sh("redis-cli", &["-u", &redis_url, "SET", "discount:7", "10"]);
-
-    let proj = tmp.join("proj");
-    let (app, config) = (proj.join("app"), proj.join(".reproit/config.toml"));
-    fs::create_dir_all(&proj).unwrap();
-    fs::copy(&buggy, &app).unwrap();
-    let run = |args: &[&str]| reproit(&bin, &proj, &url, args);
-    let app_arg = app.to_str().unwrap();
-    assert!(run(&["init", "--", app_arg]).status.success());
-    // Port 0 for every proxy address, so runs never collide on the default ports.
-    let ports = (0..4).fold(fs::read_to_string(&config).unwrap(), |text, n| {
-        text.replace(&format!("\"127.0.0.1:741{n}\""), "\"127.0.0.1:0\"")
-    });
-    fs::write(&config, ports).unwrap();
-
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut proxy = Command::new(&bin);
-    proxy.args(["proxy", "--", app_arg]).current_dir(&proj);
-    proxy.env("DATABASE_URL", &db_url).env("REDIS_URL", &redis_url).env("MOCK_URL", &url);
-    proxy.env("PORT", port.to_string()).stdout(Stdio::null()).stderr(Stdio::null());
-    rig.proxy = Some(proxy.spawn().unwrap());
-    wait_for("the app port", || TcpStream::connect(("127.0.0.1", port)).is_ok());
+    let Some(mut flow) = Flow::new("e2e") else { return };
+    let port = flow.record(&url);
     assert_eq!(get_status(port, "/orders/7"), Some(500));
     assert_eq!(get_status(port, "/orders/8"), Some(200));
-
-    let mut proxy = rig.proxy.take().unwrap();
-    sh("kill", &["-TERM", &proxy.id().to_string()]);
-    wait_for("reproit proxy to exit", || proxy.try_wait().unwrap().is_some());
-    stop_services(&rig.svc);
+    sh("kill", &["-TERM", &flow.rig.proxy.as_ref().unwrap().id().to_string()]);
+    flow.end_record();
     mock.join().unwrap();
+    let run = |args: &[&str]| flow.run(&url, args);
 
     let bugs = json_of(&run(&["bugs", "--json"]));
     assert_eq!(bugs["bugs"].as_array().map(Vec::len), Some(1), "bugs: {bugs}");
@@ -184,17 +231,79 @@ fn golden_flow_record_replay_fix_keep_check() {
     assert_eq!(replay["error"]["kind"], "panic", "{replay}");
     assert!(replay["error"]["message"].as_str().unwrap().contains("price_cents is NULL"));
 
-    fs::copy(&fixed, &app).unwrap();
+    fs::copy(&flow.built.fixed, &flow.app).unwrap();
     assert_eq!(json_of(&run(&[&id, "--json"]))["result"], "fixed");
     assert!(run(&["keep", &id]).status.success());
     let check = run(&["check"]);
     assert!(check.status.success() && String::from_utf8_lossy(&check.stdout).contains("PASS"));
 
-    fs::copy(&buggy, &app).unwrap();
+    fs::copy(&flow.built.buggy, &flow.app).unwrap();
     let check = run(&["check"]);
     assert!(
         check.status.code() == Some(1)
             && String::from_utf8_lossy(&check.stdout).contains("REGRESSION")
     );
-    fs::remove_dir_all(&tmp).unwrap();
+    fs::remove_dir_all(&flow.tmp).unwrap();
+}
+
+/// Waits for the pid file of the buggy crash route, then SIGKILLs that app process.
+fn kill_on_pid_file(file: &Path) {
+    wait_for("crash.pid", || fs::read_to_string(file).is_ok_and(|t| !t.is_empty()));
+    sh("kill", &["-KILL", fs::read_to_string(file).unwrap().trim()]);
+}
+
+#[test]
+fn crash_record_replay_fix_keep_check() {
+    let Some(mut flow) = Flow::new("crash") else { return };
+    let config = flow.proj.join(".reproit/config.toml");
+    let text = fs::read_to_string(&config)
+        .unwrap()
+        .replace("request_timeout_ms = 30000", "request_timeout_ms = 2000");
+    fs::write(&config, text).unwrap();
+    // Record: the app does its Postgres query, hangs, and is killed with the request open.
+    let (port, pid_file) = (flow.record("-"), flow.proj.join("crash.pid"));
+    let request = thread::spawn(move || get_status(port, "/crash/8"));
+    kill_on_pid_file(&pid_file);
+    assert_eq!(request.join().unwrap(), None);
+    flow.end_record();
+    let run = |args: &[&str]| flow.run("-", args);
+
+    let bugs = json_of(&run(&["bugs", "--json"]));
+    let bug = &bugs["bugs"][0];
+    assert_eq!(bugs["bugs"].as_array().map(Vec::len), Some(1), "bugs: {bugs}");
+    assert_eq!(
+        (&bug["capture_status"], &bug["error"]["kind"]),
+        (&"process_crashed".into(), &"process_crashed".into())
+    );
+    let id = bug["id"].as_str().unwrap().to_owned();
+    let key = fs::read_to_string(flow.proj.join(".reproit/local.key")).unwrap();
+    let sealed = fs::read(flow.proj.join(format!(".reproit/captures/{id}.cap"))).unwrap();
+    let capture =
+        Capture::from_json(&Cipher::from_hex(key.trim()).unwrap().open(&sealed).unwrap()).unwrap();
+    assert!(
+        matches!(&capture.effects[..], [e] if matches!(&e.call, Call::Postgres { steps } if steps[0].sql.contains("SELECT item"))),
+        "{capture:?}"
+    );
+
+    // Replay: the buggy app hangs past the request timeout, then it is killed. Both still fail.
+    let replay = json_of(&run(&[&id, "--json"]));
+    let want = (&"still_fails".into(), &0.into(), &"no_response".into());
+    assert_eq!((&replay["result"], &replay["upstream_sockets"], &replay["error"]["kind"]), want);
+    fs::remove_file(&pid_file).unwrap();
+    let mut replay = Command::new(&flow.built.bin);
+    replay.args([id.as_str(), "--json"]).current_dir(&flow.proj).env("MOCK_URL", "-");
+    let replay = replay.env_remove("DATABASE_URL").stdout(Stdio::piped()).spawn().unwrap();
+    kill_on_pid_file(&pid_file);
+    let replay = json_of(&replay.wait_with_output().unwrap());
+    assert_eq!(
+        (&replay["result"], &replay["error"]["kind"]),
+        (&"still_fails".into(), &"app_exited".into())
+    );
+    assert!(replay["error"]["message"].as_str().unwrap().contains("SIGKILL"), "{replay}");
+
+    fs::copy(&flow.built.fixed, &flow.app).unwrap();
+    assert_eq!(json_of(&run(&[&id, "--json"]))["result"], "fixed");
+    assert!(run(&["keep", &id]).status.success());
+    assert!(String::from_utf8_lossy(&run(&["check"]).stdout).contains("PASS"));
+    fs::remove_dir_all(&flow.tmp).unwrap();
 }

@@ -3,13 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use reproit_engine::Replayer;
 use reproit_proxy::{HttpMode, Mode};
-use reproit_record::{Answer, CallKey, Capture, CaptureId, Outcome};
+use reproit_record::{Answer, CallKey, Capture, CaptureId, CaptureStatus, ErrorIdentity, Outcome};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -21,6 +22,8 @@ use crate::servers::{self, Running, Spec};
 
 /// How long replay waits for the shim's `end` after the response.
 const END_WAIT: Duration = Duration::from_secs(2);
+/// A crash closes the request socket a moment before the exit status can be read.
+const EXIT_WAIT: Duration = Duration::from_millis(500);
 const LOOPBACK_ANY: &str = "127.0.0.1:0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -47,6 +50,7 @@ impl Verdict {
 pub struct Report {
     pub result: Verdict,
     pub id: CaptureId,
+    pub capture_status: CaptureStatus,
     pub status: Option<u16>,
     pub error: Option<reproit_record::ErrorIdentity>,
     pub upstream_sockets: u64,
@@ -100,7 +104,7 @@ pub async fn replay(
     };
     let running = servers::start(spec, replayer.clone(), replayer.clone()).await?;
     let outcome = run_app(project, &capture, &replayer, &running, bundle.as_deref()).await;
-    finish(capture.id, outcome, &replayer, running)
+    finish(&capture, outcome, &replayer, running)
 }
 
 /// Starts the app, drives the request, and always kills the app's process group.
@@ -132,7 +136,17 @@ async fn drive(
     let app_cfg = &project.config.app;
     app.wait_ready(port, Duration::from_millis(app_cfg.ready_timeout_ms)).await?;
     let timeout = Duration::from_millis(app_cfg.request_timeout_ms);
-    let sent = request::send(&capture.request, &capture.op_id, port, timeout).await;
+    let sent = tokio::select! {
+        // An answer that came in just before the exit still counts as the answer.
+        biased;
+        sent = request::send(&capture.request, &capture.op_id, port, timeout) => sent,
+        status = app.wait() => return Ok(Some(app_exited(status?))),
+    };
+    if sent.is_err()
+        && let Ok(status) = tokio::time::timeout(EXIT_WAIT, app.wait()).await
+    {
+        return Ok(Some(app_exited(status?)));
+    }
     if let Some(outcome) = replayer.wait_end(END_WAIT).await {
         return Ok(Some(outcome));
     }
@@ -140,12 +154,26 @@ async fn drive(
         Ok(status) => Ok(Some(Outcome { status, error: None })),
         // A divergence can make the app drop the request, which is still a verdict.
         Err(_) if replayer.divergence().is_some() => Ok(None),
+        // The recorded request got no answer either, so no answer is the same failure.
+        Err(err) if capture.status == CaptureStatus::ProcessCrashed => {
+            Ok(Some(failed("no_response", format!("{err:#}"))))
+        }
         Err(err) => Err(err),
     }
 }
 
+/// The app ended before it answered: the same kind of failure as a crash.
+fn app_exited(status: ExitStatus) -> Outcome {
+    failed("app_exited", format!("the app exited before it answered ({status})"))
+}
+
+fn failed(kind: &str, message: String) -> Outcome {
+    let error = ErrorIdentity { kind: kind.to_owned(), message, frame: None };
+    Outcome { status: 500, error: Some(error) }
+}
+
 fn finish(
-    id: CaptureId,
+    capture: &Capture,
     outcome: Result<Option<Outcome>>,
     replayer: &Replayer,
     running: Running,
@@ -157,15 +185,19 @@ fn finish(
         .divergence()
         .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
         .transpose()?;
+    // A crash capture is fixed only by a real answer, so it needs a 2xx status.
+    let crashed = capture.status == CaptureStatus::ProcessCrashed;
+    let fails = |o: &Outcome| o.is_failure() || (crashed && !(200..300).contains(&o.status));
     let result = match (&diverged, &outcome) {
         (Some(_), _) => Verdict::Diverged,
-        (None, Some(o)) if o.is_failure() => Verdict::StillFails,
+        (None, Some(o)) if fails(o) => Verdict::StillFails,
         (None, Some(_)) => Verdict::Fixed,
         (None, None) => unreachable_outcome()?,
     };
     Ok(Report {
         result,
-        id,
+        id: capture.id.clone(),
+        capture_status: capture.status,
         status: outcome.as_ref().map(|o| o.status),
         error: outcome.and_then(|o| o.error),
         upstream_sockets,

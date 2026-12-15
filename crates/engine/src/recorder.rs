@@ -5,11 +5,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
-    Call, CallKey, Capture, CaptureId, Effect, EngineMsg, FORMAT, HttpRequest, Limits, Mode, OpId,
-    Outcome, Protocol, RecordError, Ticks,
+    Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineMsg, FORMAT, HttpRequest,
+    Limits, Mode, OpId, Outcome, Protocol, RecordError, Ticks,
 };
 use serde::Serialize;
 use tokio::sync::Notify;
@@ -22,6 +23,8 @@ const MAX_BOOT: usize = 500;
 /// Captures waiting for the sink. Beyond this a capture is dropped and counted as a sink error,
 /// so a slow sink cannot hold unbounded memory.
 const MAX_PENDING_WRITES: usize = 64;
+/// How often [`Recorder::settle`] looks at the ops in flight.
+const SETTLE_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct RecordStats {
@@ -31,6 +34,9 @@ pub struct RecordStats {
     pub dropped_too_large: u64,
     pub sink_errors: u64,
     pub ops_started: u64,
+    /// Ops that were open when their shim connection closed. Each one becomes a
+    /// `process_crashed` capture unless it is ambiguous or too large.
+    pub crashed: u64,
 }
 
 struct InFlight {
@@ -118,8 +124,23 @@ impl Recorder {
         add(&mut self.shared.stats());
     }
 
+    /// Waits at most `limit` until no op is in flight. When the app exits, its shim connection
+    /// is closed, but the control server can need a moment to turn its open ops into captures.
+    pub async fn settle(&self, limit: Duration) {
+        let deadline = tokio::time::Instant::now() + limit;
+        while !self.state().in_flight.is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(SETTLE_POLL).await;
+        }
+    }
+
     /// Builds the capture of an ended operation, or `None` when it is not kept.
-    fn assemble(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> Option<Capture> {
+    fn assemble(
+        &self,
+        op: OpId,
+        outcome: Outcome,
+        ticks: Ticks,
+        status: CaptureStatus,
+    ) -> Option<Capture> {
         let (flight, boot, support) = {
             let mut state = self.state();
             let flight = state.in_flight.remove(&op)?;
@@ -144,6 +165,7 @@ impl Recorder {
             id: CaptureId::new(now, u32::from_le_bytes(random)),
             recorded_at_ms: now,
             op_id: op,
+            status,
             request: flight.request,
             outcome,
             effects: flight.effects,
@@ -282,9 +304,29 @@ impl Control for Recorder {
     }
 
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg {
-        if let Some(capture) = self.assemble(op, outcome, ticks) {
+        if let Some(capture) = self.assemble(op, outcome, ticks, CaptureStatus::Failed) {
             self.spawn_save(capture);
         }
         EngineMsg::Ok
+    }
+
+    /// Each op still in flight becomes a capture from the calls the proxies gave it. The shim
+    /// sends ticks only with `end`, so the capture has none and replay uses the real sources.
+    fn closed(&self, open: Vec<OpId>) {
+        // Count as a pending write while ops leave `in_flight`, so that `flush` after `settle`
+        // also waits for the captures made here.
+        self.shared.pending.fetch_add(1, Ordering::AcqRel);
+        for op in open {
+            if !self.state().in_flight.contains_key(&op) {
+                continue;
+            }
+            self.count(|s| s.crashed += 1);
+            let outcome = Outcome::process_crashed();
+            let status = CaptureStatus::ProcessCrashed;
+            if let Some(capture) = self.assemble(op, outcome, Ticks::default(), status) {
+                self.spawn_save(capture);
+            }
+        }
+        self.shared.write_done();
     }
 }
