@@ -88,7 +88,7 @@ class Op:
         if not self.replay:
             try:
                 auth.append(claims := verify(token))  # list.append is atomic across threads.
-            except BaseException:
+            except Exception:
                 auth.append(None)
                 raise
             return claims
