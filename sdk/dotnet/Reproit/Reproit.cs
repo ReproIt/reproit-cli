@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Http;
@@ -24,6 +25,62 @@ public static class Reproit
         var ticks = DateTimeOffset.UnixEpoch.UtcTicks + (long)Math.Round(ms * 10000);
         return new DateTimeOffset(Math.Clamp(ticks, 0, DateTimeOffset.MaxValue.UtcTicks), TimeSpan.Zero);
     }
+
+    /// <summary>Marks the current operation to be captured with <paramref name="reason"/>, also on success.
+    /// The first reason wins. Outside an operation it does nothing.</summary>
+    public static void CaptureNow(string reason) => OpContext.Current?.MarkReason(reason);
+
+    /// <summary>Runs <paramref name="fn"/> as a job operation (a queue message or a cron run) and returns its result.
+    /// In replay of a job capture, the first call with the recorded name gets the recorded payload.</summary>
+    public static Task RunOp<T>(string name, T payload, Func<T, Task> fn) =>
+        RunOp(name, payload, async p => { await fn(p); return true; });
+
+    /// <inheritdoc cref="RunOp{T}(string, T, Func{T, Task})"/>
+    public static async Task<TResult> RunOp<T, TResult>(string name, T payload, Func<T, Task<TResult>> fn)
+    {
+        var control = Control.Instance;
+        var replay = control.IsReplay;
+        if (!control.Enabled || (replay && (Environment.GetEnvironmentVariable("REPROIT_REPLAY_JOB") != name
+            || Interlocked.Exchange(ref _replayedJob, 1) == 1)))
+            return await fn(payload);
+        var outer = OpContext.Current;
+        OpContext op;
+        try
+        {
+            var text = JsonSerializer.Serialize(payload);
+            if (Encoding.UTF8.GetByteCount(text) > ReproitMiddleware.MaxBodyBytes)
+                throw new InvalidOperationException("payload over the 4 MiB capture limit");
+            var req = new JsonObject { ["method"] = "JOB", ["target"] = "/" + name, ["headers"] = new JsonArray(), ["body"] = new JsonObject { ["text"] = text } };
+            (op, var reply) = await ReproitMiddleware.StartAsync(control,
+                r => r ? Environment.GetEnvironmentVariable("REPROIT_REPLAY_OP") ?? "" : OpContext.NewId(8),
+                outer?.Trace ?? OpContext.NewId(16), outer?.Op, req);
+            if (replay)
+                payload = JsonSerializer.Deserialize<T>((string?)(reply["payload"] ?? reply["ticks"]?["payload"])?["text"] ?? throw new InvalidOperationException("no job payload"))!;
+        }
+        catch (Exception) when (!replay)
+        {
+            // Record mode fails open, as for inbound requests. Replay fails closed and throws.
+            return await fn(payload);
+        }
+        OpContext.Current = op;
+        JsonObject? error = null;
+        try
+        {
+            return await fn(payload);
+        }
+        catch (Exception ex)
+        {
+            error = ReproitMiddleware.ErrorIdentity(ex);
+            throw;
+        }
+        finally
+        {
+            await ReproitMiddleware.EndAsync(control, op, error is null ? 200 : 500, error);
+        }
+    }
+
+    // Only the first call with the replayed job name runs as the replayed op.
+    private static int _replayedJob;
 }
 
 /// <summary>A <see cref="TimeProvider"/> whose UTC clock is recorded and replayed inside an operation.</summary>
@@ -32,7 +89,8 @@ public sealed class ReproitTimeProvider : TimeProvider
     public override DateTimeOffset GetUtcNow() => Reproit.UtcNow();
 }
 
-/// <summary>Adds <c>x-reproit-op</c> to HTTP requests made inside an operation.</summary>
+/// <summary>Adds <c>x-reproit-op</c> to HTTP requests made inside an operation, and the trace headers
+/// to requests for hosts in <c>REPROIT_INTERNAL_HOSTS</c>.</summary>
 public sealed class ReproitHandler : DelegatingHandler
 {
     // A factory sets the inner handler itself, so the parameter is only for hand-built clients.
@@ -43,13 +101,31 @@ public sealed class ReproitHandler : DelegatingHandler
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        if (Reproit.CurrentOp is { } op)
+        if (OpContext.Current is { } op)
         {
-            request.Headers.Remove("x-reproit-op");
-            request.Headers.TryAddWithoutValidation("x-reproit-op", op);
+            Set(request, "x-reproit-op", op.Op);
+            if (request.RequestUri is { IsAbsoluteUri: true } uri && IsInternal(uri, Environment.GetEnvironmentVariable("REPROIT_INTERNAL_HOSTS")))
+            {
+                Set(request, "x-reproit-trace", op.Trace);
+                Set(request, "x-reproit-parent", op.Op);
+            }
         }
         return base.SendAsync(request, cancellationToken);
     }
+
+    private static void Set(HttpRequestMessage request, string name, string value)
+    {
+        request.Headers.Remove(name);
+        request.Headers.TryAddWithoutValidation(name, value);
+    }
+
+    // An entry without a port matches every port. Uri gives port 80 or 443 when the URL has none,
+    // and keeps the brackets of an IPv6 host, so "[::1]:8001" compares as text.
+    internal static bool IsInternal(Uri uri, string? hosts) =>
+        (hosts ?? "")
+            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Any(e => string.Equals(e.LastIndexOf(':') > e.LastIndexOf(']') ? $"{uri.Host}:{uri.Port}" : uri.Host, e,
+                StringComparison.OrdinalIgnoreCase));
 }
 
 public static class ReproitExtensions

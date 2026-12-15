@@ -12,10 +12,11 @@ internal sealed class FakeEngine : IDisposable
     private readonly ConcurrentQueue<JsonObject> _frames = [];
     private readonly JsonObject _ticks;
     private readonly string? _garbage;
+    private readonly string? _payload;
 
-    public FakeEngine(string mode = "record", JsonObject? ticks = null, string? garbage = null)
+    public FakeEngine(string mode = "record", JsonObject? ticks = null, string? garbage = null, string? payload = null)
     {
-        (Mode, _ticks, _garbage) = (mode, ticks ?? [], garbage);
+        (Mode, _ticks, _garbage, _payload) = (mode, ticks ?? [], garbage, payload);
         _listener.Start();
         _ = Task.Run(AcceptLoop);
     }
@@ -76,5 +77,6 @@ internal sealed class FakeEngine : IDisposable
         ["t"] = (string?)frame["t"] switch { "hello" => "hello", "start" when Mode == "replay" => "ticks", _ => "ok" },
         ["mode"] = Mode,
         ["ticks"] = JsonNode.Parse(_ticks.ToJsonString()),
+        ["payload"] = _payload is null ? null : new JsonObject { ["text"] = _payload },
     };
 }

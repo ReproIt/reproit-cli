@@ -1,12 +1,11 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace ReproitSdk;
 
 internal sealed class ReproitMiddleware(RequestDelegate next)
 {
-    private const int MaxBodyBytes = 4 * 1024 * 1024;
+    internal const int MaxBodyBytes = 4 * 1024 * 1024;
 
     public async Task InvokeAsync(HttpContext ctx)
     {
@@ -44,22 +43,34 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         }
         finally
         {
-            await EndAsync(ctx, control, op, error);
+            await EndAsync(control, op, error is null ? ctx.Response.StatusCode : StatusCodes.Status500InternalServerError, error);
         }
     }
 
     private static async Task<OpContext> BeginAsync(HttpContext ctx, Control control)
     {
         var body = await ReadBodyAsync(ctx.Request);
+        var trace = ctx.Request.Headers["x-reproit-trace"].ToString();
+        var parent = ctx.Request.Headers["x-reproit-parent"].ToString();
+        var req = CaptureRequest(ctx, body);
+        return (await StartAsync(control, replay => replay ? ctx.Request.Headers["x-reproit-op"].ToString() : OpContext.NewId(8),
+            OpContext.ValidId(trace) ? trace : OpContext.NewId(16), OpContext.ValidId(parent) ? parent : null, req)).Op;
+    }
+
+    // Connects, picks the op ID for the mode the engine reports, and sends start. Inbound requests and jobs share it.
+    internal static async Task<(OpContext Op, JsonObject Reply)> StartAsync(Control control, Func<bool, string> opId,
+        string trace, string? parent, JsonObject req)
+    {
         using var cts = new CancellationTokenSource(control.IsReplay ? TimeSpan.FromSeconds(30) : control.RecordTimeout);
         await control.ConnectAsync(cts.Token);
         var replay = control.IsReplay;
-        var op = replay ? ctx.Request.Headers["x-reproit-op"].ToString() : Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
-        if (op.Length is < 1 or > 64 || !op.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
-            throw new InvalidOperationException("replay request has no valid x-reproit-op header");
-        var start = new JsonObject { ["t"] = "start", ["op"] = op, ["req"] = CaptureRequest(ctx, body) };
+        var op = opId(replay);
+        if (!OpContext.ValidId(op))
+            throw new InvalidOperationException("replay has no valid op ID");
+        var start = new JsonObject { ["t"] = "start", ["op"] = op, ["req"] = req, ["trace"] = trace };
+        if (parent is not null) start["parent"] = parent;
         var reply = await control.RequestAsync(start, cts.Token);
-        return new OpContext(op, replay ? reply["ticks"] as JsonObject ?? throw new InvalidOperationException("no ticks") : null);
+        return (new OpContext(op, replay ? reply["ticks"] as JsonObject ?? throw new InvalidOperationException("no ticks") : null, trace), reply);
     }
 
     // Reads the body once and rewinds, so the app reads the same bytes.
@@ -105,10 +116,10 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         };
     }
 
-    private static async Task EndAsync(HttpContext ctx, Control control, OpContext op, JsonObject? error)
+    internal static async Task EndAsync(Control control, OpContext op, int status, JsonObject? error)
     {
-        var status = error is null ? ctx.Response.StatusCode : StatusCodes.Status500InternalServerError;
         var outcome = new JsonObject { ["status"] = status, ["error"] = error };
+        if (op.Reason is { } reason) outcome["capture_reason"] = reason;
         var end = new JsonObject { ["t"] = "end", ["op"] = op.Op, ["outcome"] = outcome, ["ticks"] = op.TicksJson() };
         try
         {
@@ -121,7 +132,7 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         }
     }
 
-    private static JsonObject ErrorIdentity(Exception ex) => new()
+    internal static JsonObject ErrorIdentity(Exception ex) => new()
     {
         ["kind"] = ex.GetType().FullName ?? ex.GetType().Name,
         ["message"] = ex.Message,
