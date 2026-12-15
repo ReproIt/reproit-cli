@@ -298,9 +298,12 @@ fn pg_answer_types_are_inferred_or_set() {
 /// JSON shapes, so an integer reply is easy to find.
 #[test]
 fn redis_answer_error_lists_the_keys() {
-    for value in
-        [json!({"integer": 1}), json!({"status": 1}), json!({"status": "OK", "error": "x"})]
-    {
+    for value in [
+        json!({"integer": 1}),
+        json!({"status": 1}),
+        json!({"status": "OK", "error": "x"}),
+        json!({"status": "OK", "note": "x"}),
+    ] {
         let err = Answer::parse(Protocol::Redis, &value).unwrap_err().to_string();
         for part in [r#""status""#, r#""error""#, "an integer such as 1 for INCR"] {
             assert!(err.contains(part), "{err}");

@@ -237,9 +237,9 @@ fn parse_redis(value: &Value) -> Result<RedisValue, RecordError> {
         Value::Array(items) => {
             RedisValue::Array(items.iter().map(parse_redis).collect::<Result<_, _>>()?)
         }
-        Value::Object(obj) => match (obj.get("status"), obj.get("error")) {
-            (Some(Value::String(s)), None) => RedisValue::Simple(s.clone()),
-            (None, Some(Value::String(e))) => RedisValue::Error(e.clone()),
+        Value::Object(obj) => match (obj.len(), obj.get("status"), obj.get("error")) {
+            (1, Some(Value::String(s)), None) => RedisValue::Simple(s.clone()),
+            (1, None, Some(Value::String(e))) => RedisValue::Error(e.clone()),
             _ => return Err(RecordError::invalid("answer", REDIS_OBJECT)),
         },
     })
