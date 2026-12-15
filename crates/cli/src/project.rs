@@ -36,7 +36,8 @@ impl Project {
         let config = Config::load(&root)?;
         let sink = sink(&root, &config, &redactor(&config))?;
         let cipher = key::cipher(&root)?;
-        let store = Arc::new(Store::new(sink, cipher.clone()));
+        let store =
+            Arc::new(Store::new(sink, cipher.clone()).with_max_bytes(config.store.max_bytes));
         Ok(Self { root, config, store, cipher })
     }
 

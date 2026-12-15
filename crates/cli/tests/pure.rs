@@ -311,9 +311,12 @@ fn services_come_from_flags_or_system_toml_and_are_checked() {
         "[notify]\ncooldown_secs = 604801",
         "[record]\ncooldown_secs = 604801",
         "[record]\ncooldown_secs = -1",
+        "[store]\nmax_bytes = 1048575",
     ] {
         assert!(Config::parse(bad).is_err(), "{bad}");
     }
+    assert_eq!(Config::parse("").unwrap().store.max_bytes, 536_870_912);
+    assert_eq!(Config::parse("[store]\nmax_bytes = 1048576").unwrap().store.max_bytes, 1 << 20);
     assert_eq!(Config::parse("").unwrap().record.cooldown_secs, 60);
     assert_eq!(Config::parse("[record]\ncooldown_secs = 0").unwrap().record.cooldown_secs, 0);
     let ok = Config::parse("[trace]\nservice = \"gw\"\ninternal_hosts = [\"billing:8102\"]");
