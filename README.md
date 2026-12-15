@@ -348,6 +348,14 @@ api_key_env = "REPROIT_API_KEY"           # the default: an org API key from Clo
 this repository. `check` runs `reproit check` when the repository has `.reproit/checks`. Copy it
 into an app repository and set the repository secret `REPROIT_KEY`.
 
+Two smaller templates use the prebuilt binary (`install.sh`):
+
+- [docs/ci-github-actions.yml](docs/ci-github-actions.yml): per-service check on each pull
+  request. It runs `reproit check --report`.
+- [docs/ci-fusion-github-actions.yml](docs/ci-fusion-github-actions.yml): multi-repo check in the
+  system repository. A service repository starts it with `repository_dispatch`. It checks out
+  each service of `.reproit/system.toml` and replays offline, so it needs no database service.
+
 ## Claude Code
 
 The MCP server has the tools `list`, `replay`, `keep`, `check`, `trace` (one trace across
@@ -364,6 +372,12 @@ Or add this to `.mcp.json` in the project:
 {"mcpServers": {"reproit": {"command": "reproit", "args": ["mcp"]}}}
 ```
 
+### Agent skill
+
+[skill/reproit](skill/reproit/SKILL.md) teaches an agent to reproduce and fix bugs, write bug
+capsules, and write golden checks with these tools. Copy the folder to `.claude/skills/reproit`
+(project) or `~/.claude/skills/reproit` (all projects).
+
 ## Codex
 
 Add this to `~/.codex/config.toml`:
@@ -373,6 +387,11 @@ Add this to `~/.codex/config.toml`:
 command = "reproit"
 args = ["mcp"]
 ```
+
+### Agent skill
+
+Copy [skill/reproit](skill/reproit/SKILL.md) to `~/.codex/skills/reproit`, or point to its
+`SKILL.md` from `AGENTS.md`.
 
 ## Layout
 
