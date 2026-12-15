@@ -223,3 +223,96 @@ timeout and at most 8 in flight. A failed post is counted in `notify_errors` in 
 and only the first one is printed. Slack gets `{"text": ...}`. Linear gets an `issueCreate`
 GraphQL mutation with the key in `Authorization`. Jira gets `POST {url}/rest/api/2/issue`
 (REST v2, plain text description, issue type `Bug`) with basic auth `email:token`.
+
+## Traces, jobs, and forced captures (v2.2)
+
+### Control frames
+
+- `start` may hold `"trace":"<trace id>"` and `"parent":"<op id>"`. Both are optional. A trace
+  ID has the shape of an op ID (1 to 64 characters of `[A-Za-z0-9_-]`). A shim mints it as 32
+  lowercase hex characters from the OS random source.
+- An outcome may hold `"capture_reason":"<text>"`, at most 1,000 characters (the shim cuts a
+  longer reason). An outcome with a reason is a failure, as a 5xx status is: record mode writes
+  a capture for it, and replay gives `still_fails` when the replayed op sets a reason again.
+  The field is left out when there is no reason.
+- In replay mode, the `ticks` reply to the `start` of a job capture also holds
+  `"payload":{"text":"..."}`: the recorded job payload JSON.
+
+A capture holds the optional fields `trace_id`, `parent_op_id`, and `service`, and the outcome
+holds the optional `capture_reason`. A capture without them loads as before.
+
+### Environment
+
+| Variable | Value |
+|---|---|
+| `REPROIT_INTERNAL_HOSTS` | record and replay: comma-separated `host` or `host:port` entries from `[trace] internal_hosts`. Empty or unset means none |
+| `REPROIT_REPLAY_JOB`, `REPROIT_REPLAY_OP` | replay of a job capture only: the job name and the recorded op ID |
+
+### Inbound requests
+
+- Record mode: the trace is the `x-reproit-trace` request header when it is a valid trace ID,
+  else a new trace ID (this service is the edge). The parent is the `x-reproit-parent` header
+  when it is a valid op ID, else none. The shim sends both in `start` and keeps the trace in the
+  async context of the op, next to the op ID.
+- Replay mode: the op ID is `x-reproit-op` as before. The trace is `x-reproit-trace` when valid,
+  else a new one. The engine ignores trace and parent in replay.
+
+### Outbound HTTP
+
+Inside an op, every outbound HTTP call gets `x-reproit-op` as before. A call to an internal host
+also gets `x-reproit-trace: <trace>` and `x-reproit-parent: <op>`. A host is internal when its
+`host:port` matches an entry of `REPROIT_INTERNAL_HOSTS`: the match ignores case, an entry
+without a port matches every port, and a URL without a port has port 80 (`http`) or 443
+(`https`). IPv6 entries use brackets: `[::1]:8001`. Calls to other hosts never get the trace
+headers. The HTTP proxy still removes `x-reproit-op` from every call it forwards.
+
+### Jobs: `runOp(name, payload, fn)`
+
+A job is an op without an inbound HTTP request: a queue message, a cron run, or a webhook
+consumer. The name is per language (`runOp`, `run_op`, `RunOp`). It returns what `fn` returns
+and rethrows what `fn` throws.
+
+- Record mode: make a new op ID. The trace and parent come from the current op when `runOp`
+  runs inside one, else a new trace and no parent. Send `start` with
+  `"req":{"method":"JOB","target":"/<name>","headers":[],"body":{"text":"<payload JSON>"}}`.
+  Run `fn(payload)` in the op context. Send `end` with status 200 when `fn` returns, or status
+  500 and the error identity when it throws. As for inbound requests, any shim or socket error,
+  a payload that is not JSON, or a body over 4 MiB runs `fn(payload)` without Repro It.
+- Replay mode: when `REPROIT_REPLAY_JOB` equals `name`, for the first such call only, use
+  `REPROIT_REPLAY_OP` as the op ID, send `start` as above, and run `fn` with the payload from the
+  `ticks` reply, decoded from JSON, in place of the given payload. Other calls run
+  `fn(payload)` without Repro It.
+- Replay of a job capture starts `[app] command` and waits for the job's `end`. It sends no
+  HTTP request and does not wait for the app port. The app must reach `runOp` with that name
+  (for example a cron script, or a worker started with a one-shot flag).
+
+### Forced captures: `captureNow(reason)`
+
+Inside an op, it marks the op with `reason` (the first reason wins), and `end` sends it as
+`capture_reason`, also for a 2xx status. Outside an op it does nothing. Use it for a silent
+logic error, for example a charge that does not match the order total. The name is per
+language (`captureNow`, `capture_now`, `CaptureNow`).
+
+### Trace replay: `reproit trace <trace_id>`
+
+`.reproit/system.toml` in the current project, or one `--service name=path:cmd` per service,
+names the services of the system. `path` is the project root of the service (relative to the
+current folder), and `cmd` is its app command (empty: `[app] command` of that project):
+
+```toml
+[[service]]
+name = "gateway"
+path = "."
+[[service]]
+name = "billing"
+path = "../billing"
+command = ["uv", "run", "billing"]
+```
+
+Replay loads each service's captures with the trace ID from that service's own sink and key.
+It starts each service with a capture behind its own replay proxies, with no upstream. A capture
+whose parent op is the op of another capture in the trace is a hop. The HTTP proxy of every
+service sends a call to the `host:port` of a hop's recorded `host` header live to the local app
+of that service, with `x-reproit-op` set to the hop's recorded op. Every other call (Postgres,
+MySQL, MongoDB, Redis, third-party HTTP) replays from the capture. The roots get their recorded
+request. The report gives one line per service and the sum of `upstream_sockets`.
