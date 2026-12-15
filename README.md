@@ -61,7 +61,7 @@ Each shim also has a SQL tagger (`tagSql`, `tag_sql`, `TagSql`) that adds
 Opt-in auto-taggers add the tag to every query, so you need no `tagSql` calls. Without them,
 two operations that query at the same time are ambiguous and their captures are dropped.
 Node: `instrumentPg(pg)` once, before the first query. It covers `pg` pools and clients. Drizzle
-and Prisma's `@prisma/adapter-pg` call through them too. Python: `PgConnection`, `PgAsyncConnection`
+and Prisma's `@prisma/adapter-pg` call through them too (both are tested). Python: `PgConnection`, `PgAsyncConnection`
 (psycopg 3, use `.connect(url)`), and `AsyncpgConnection` (pass `connection_class=`).
 
 ## Layout

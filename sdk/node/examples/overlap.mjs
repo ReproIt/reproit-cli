@@ -4,6 +4,7 @@ import express from 'express';
 import pg from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { sql } from 'drizzle-orm';
+import { PrismaPg } from '@prisma/adapter-pg';
 import { expressErrors, expressMiddleware, instrumentPg } from '@reproit/node';
 
 if (!process.env.NO_TAG) instrumentPg(pg);
@@ -20,10 +21,15 @@ app.get('/o/:id', async (req, res) => {
     waiting.push(go);
     if (waiting.length >= 2) waiting.forEach((f) => f());
   });
+  const adapter = await new PrismaPg(pool).connect();
+  // Prisma's adapter has no type for the `void` that pg_sleep returns, so the query casts it.
+  const prisma = { sql: `SELECT pg_sleep(0.1)::text, 'mark${id}'`, args: [], argTypes: [] };
   await Promise.all([
+    adapter.queryRaw(prisma),
     pool.query(`SELECT pg_sleep(0.3), $1::int, 'mark${id}'`, [id]),
     db.execute(sql`SELECT pg_sleep(0.2), ${id}::int, ${sql.raw(`'mark${id}'`)}`),
   ]);
+  await adapter.dispose();
   throw new Error(`boom ${id}`);
 });
 app.use(expressErrors());
