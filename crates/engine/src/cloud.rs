@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use reproit_record::Capture;
+use reproit_record::{Capture, CaptureId, TraceId};
 use serde_json::{Value, json};
 
 use crate::s3::read_bounded;
@@ -15,6 +15,8 @@ use crate::{EngineError, Redactor};
 /// The Cloud API limits for metadata text, in characters.
 const MAX_FINGERPRINT: usize = 128;
 const MAX_TEXT: usize = 500;
+/// The most results that the Cloud API takes in one check report.
+const MAX_REPORT: usize = 1_000;
 /// The largest JSON reply the client reads from the Cloud API.
 const MAX_API_BYTES: usize = 8 * 1024 * 1024;
 
@@ -98,7 +100,9 @@ impl Cloud {
             Some(bytes) => client.put(url).body(bytes),
             None => client.get(url),
         };
-        let response = request.send().await.map_err(|e| EngineError::Transport(e.to_string()))?;
+        // The presigned URL holds a signature, so the error text leaves it out.
+        let response = request.send().await.map_err(reqwest::Error::without_url);
+        let response = response.map_err(|e| EngineError::Transport(e.to_string()))?;
         let status = response.status().as_u16();
         let bytes = read_bounded(response, crate::s3::MAX_RESPONSE_BYTES).await?;
         if !(200..300).contains(&status) {
@@ -119,12 +123,21 @@ impl Cloud {
     }
 
     /// The capture IDs of the org, newest first (the Cloud API returns at most 200).
-    async fn list(&self) -> Result<Vec<String>, EngineError> {
-        let rows = self.api(reqwest::Method::GET, "/v1/captures", None).await?;
+    async fn list(&self, query: &str) -> Result<Vec<String>, EngineError> {
+        let rows = self.api(reqwest::Method::GET, &format!("/v1/captures{query}"), None).await?;
         let rows = rows.as_array().ok_or_else(|| {
             EngineError::Transport("the Cloud API capture list is not an array".to_owned())
         })?;
         Ok(rows.iter().filter_map(|r| r["id"].as_str().map(str::to_owned)).collect())
+    }
+
+    /// The capture IDs of one trace. The Cloud API finds them at any age, past the list cap.
+    ///
+    /// # Errors
+    /// The request fails or the Cloud API refuses it.
+    pub async fn trace_ids(&self, trace: &TraceId) -> Result<Vec<CaptureId>, EngineError> {
+        let ids = self.list(&format!("?trace_id={trace}")).await?;
+        Ok(ids.into_iter().filter_map(|id| CaptureId::try_from(id).ok()).collect())
     }
 
     async fn download(&self, id: &str) -> Result<Vec<u8>, EngineError> {
@@ -133,7 +146,7 @@ impl Cloud {
         self.transfer(None, &Self::presigned(&reply)?).await
     }
 
-    /// Posts the results of `reproit check` for one commit.
+    /// Posts the results of `reproit check` for one commit, in batches that the Cloud API takes.
     ///
     /// # Errors
     /// The request fails or the Cloud API refuses it.
@@ -150,8 +163,11 @@ impl Cloud {
                 json!({"id": r.id, "kind": r.kind, "result": result})
             })
             .collect();
-        let body = json!({"commit": commit, "branch": branch, "results": results});
-        self.api(reqwest::Method::POST, "/v1/checks/report", Some(&body)).await.map(drop)
+        for batch in results.chunks(MAX_REPORT) {
+            let body = json!({"commit": commit, "branch": branch, "results": batch});
+            self.api(reqwest::Method::POST, "/v1/checks/report", Some(&body)).await?;
+        }
+        Ok(())
     }
 }
 
@@ -227,7 +243,7 @@ impl CloudSink {
         if ext != "cap" {
             return list_dir(self.cache()).await;
         }
-        let ids = self.inner.0.list().await?;
+        let ids = self.inner.0.list("").await?;
         Ok(ids
             .into_iter()
             .map(|id| format!("{id}.cap"))
@@ -249,11 +265,18 @@ pub fn metadata(redactor: &Redactor, capture: &Capture) -> Value {
     let path = request.target.split('?').next().unwrap_or_default();
     let route = clean(format!("{} {path}", request.method), MAX_TEXT);
     let error = outcome.error.as_ref();
-    // The message often holds IDs, so it stays out of the fingerprint that groups failures.
-    let fingerprint = match error {
-        Some(e) => format!("{}@{}", e.kind, e.frame.as_deref().unwrap_or(&route)),
-        None => format!("{}@{route}", outcome.status),
+    // A failed assert with no exception is an `assertion` error. Its reason is the message.
+    let reason =
+        outcome.capture_reason.clone().filter(|_| error.is_none()).map(|r| clean(r, usize::MAX));
+    // The message often holds IDs, so it stays out of the fingerprint. Only the reason tells
+    // two asserts apart, so its hash is in it.
+    let fingerprint = match (error, &reason) {
+        (Some(e), _) => format!("{}@{}", e.kind, e.frame.as_deref().unwrap_or(&route)),
+        (None, Some(r)) => format!("assertion:{}@{route}", crate::redact::stable_hash(r)),
+        (None, None) => format!("{}@{route}", outcome.status),
     };
+    let kind = error.map(|e| e.kind.clone()).or(reason.as_ref().map(|_| "assertion".into()));
+    let message = error.map(|e| e.message.clone()).or(reason);
     json!({
         "id": capture.id,
         "error_fingerprint": clean(fingerprint, MAX_FINGERPRINT),
@@ -262,8 +285,8 @@ pub fn metadata(redactor: &Redactor, capture: &Capture) -> Value {
         "trace_id": capture.trace_id,
         "http_status": outcome.status,
         "route": route,
-        "error_kind": error.map(|e| clean(e.kind.clone(), MAX_TEXT)),
-        "error_message": error.map(|e| clean(e.message.clone(), MAX_TEXT)),
+        "error_kind": kind.map(|k| clean(k, MAX_TEXT)),
+        "error_message": message.map(|m| clean(m, MAX_TEXT)),
         "origin": capture.origin,
     })
 }

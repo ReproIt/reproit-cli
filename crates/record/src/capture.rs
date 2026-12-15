@@ -323,6 +323,14 @@ fn effect_bodies(effect: &Effect) -> Vec<&Body> {
     out
 }
 
+impl Effect {
+    /// The bytes of the call and reply bodies, which is most of what an effect holds in memory.
+    #[must_use]
+    pub fn body_bytes(&self) -> usize {
+        effect_bodies(self).iter().map(|b| b.len()).sum()
+    }
+}
+
 fn check_body(what: &'static str, body: &Body, limits: Limits) -> Result<(), RecordError> {
     if body.len() > limits.max_body_bytes {
         return Err(RecordError::TooLarge { what, size: body.len(), limit: limits.max_body_bytes });

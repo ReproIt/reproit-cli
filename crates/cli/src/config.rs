@@ -24,7 +24,24 @@ pub struct Config {
     pub sink: Sink,
     pub redact: Redact,
     pub notify: Notify,
+    pub record: Record,
     pub trace: Trace,
+}
+
+/// Record mode.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Record {
+    /// Seconds in which a second failure of the same shape (method, path, status, error kind,
+    /// and capture reason) writes no capture, so that an outage writes one capture per shape
+    /// and not one per request. 0 writes every failure.
+    pub cooldown_secs: u64,
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self { cooldown_secs: 60 }
+    }
 }
 
 /// Multi-service traces. See "Traces, jobs, and forced captures" in docs/protocol.md.
@@ -38,7 +55,7 @@ pub struct Trace {
     pub internal_hosts: Vec<String>,
 }
 
-/// The longest `[notify] cooldown_secs`: one week.
+/// The longest `[notify]` and `[record] cooldown_secs`: one week.
 const MAX_COOLDOWN_SECS: u64 = 604_800;
 
 /// A service name: 1 to 64 characters of `[A-Za-z0-9_.-]`.
@@ -318,6 +335,9 @@ impl Config {
         }
         if self.notify.cooldown_secs.is_some_and(|s| s > MAX_COOLDOWN_SECS) {
             bail!("[notify] cooldown_secs must be at most {MAX_COOLDOWN_SECS}");
+        }
+        if self.record.cooldown_secs > MAX_COOLDOWN_SECS {
+            bail!("[record] cooldown_secs must be at most {MAX_COOLDOWN_SECS}");
         }
         self.notify.targets(|_| Some("https://stand-in".to_owned())).map(drop)
     }

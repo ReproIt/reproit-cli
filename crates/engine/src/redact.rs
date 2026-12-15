@@ -141,12 +141,14 @@ impl Redactor {
         let mut key = [0u8; 32];
         crate::os_random(&mut key);
         let mut pass = Pass { redactor: self, key, found: BTreeSet::new(), spread: Vec::new() };
-        let req = &mut capture.request;
-        if self.inbound {
-            pass.headers(&mut req.headers);
-            pass.body(&mut req.body);
-            pass.free(&mut req.target);
-        }
+        // A kept inbound request is still searched, so that its secrets leave the outcome.
+        let mut kept_req = (!self.inbound).then(|| capture.request.clone());
+        let req = kept_req.as_mut().unwrap_or(&mut capture.request);
+        pass.headers(&mut req.headers);
+        pass.body(&mut req.body);
+        pass.free(&mut req.target);
+        // Secrets of a kept request stay exact in effects, since replay sends them again.
+        let kept = kept_req.map(|r| (inbound_text(&r), pass.found.clone()));
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
         for effect in effects.chain(&mut capture.support) {
             if let Reply::Http { headers, body, .. } = &mut effect.reply {
@@ -154,14 +156,8 @@ impl Redactor {
                 pass.body(body);
             }
         }
-        let kept = (!self.inbound).then(|| inbound_text(&capture.request));
-        let mut spread: Vec<String> = (pass.found.iter())
-            .filter(|s| s.len() >= MIN_SPREAD && kept.as_ref().is_none_or(|k| !k.contains(*s)))
-            .cloned()
-            .collect();
-        // Longest first, so a secret that holds another is replaced whole.
-        spread.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        pass.spread = spread;
+        let kept_out = |s: &str| kept.as_ref().is_some_and(|(t, f)| t.contains(s) || f.contains(s));
+        pass.spread = pass.longest_first(|s| !kept_out(s));
         if self.inbound {
             let req = &mut capture.request;
             pass.spread_headers(&mut req.headers);
@@ -171,6 +167,14 @@ impl Redactor {
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
         for effect in effects.chain(&mut capture.support) {
             pass.effect(effect);
+        }
+        // The error text and the assert reason reach Cloud and notices in clear.
+        pass.spread = pass.longest_first(|_| true);
+        let (error, reason) = (capture.outcome.error.as_mut(), &mut capture.outcome.capture_reason);
+        let error = error.into_iter().flat_map(|e| [Some(&mut e.message), e.frame.as_mut()]);
+        for text in error.flatten().chain(reason.as_mut()) {
+            pass.spread(text);
+            pass.free(text);
         }
     }
 
@@ -195,6 +199,14 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
+    /// Found secrets to spread, longest first, so that a secret that holds another goes whole.
+    fn longest_first(&self, keep: impl Fn(&str) -> bool) -> Vec<String> {
+        let found = self.found.iter().filter(|s| s.len() >= MIN_SPREAD && keep(s));
+        let mut spread: Vec<String> = found.cloned().collect();
+        spread.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        spread
+    }
+
     fn token(&mut self, secret: &str) -> String {
         self.found.insert(secret.to_owned());
         placeholder(&self.key, secret)
@@ -338,4 +350,11 @@ fn placeholder(key: &[u8; 32], secret: &str) -> String {
     let mut mac = <Hmac<Sha256>>::new_from_slice(key).unwrap_or_else(|_| unreachable!());
     mac.update(secret.as_bytes());
     format!("{PLACEHOLDER}{}", hex::encode(&mac.finalize().into_bytes()[..8]))
+}
+
+/// A hash of redacted text that is the same under every per-capture key of the placeholders.
+pub(crate) fn stable_hash(text: &str) -> String {
+    let placeholders = Regex::new(r"tok_[0-9a-f]{16}").expect("fixed pattern");
+    let text = placeholders.replace_all(text, PLACEHOLDER);
+    hex::encode(&<Sha256 as sha2::Digest>::digest(text.as_bytes())[..6])
 }

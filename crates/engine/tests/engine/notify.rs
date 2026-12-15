@@ -11,9 +11,11 @@ use tokio::sync::mpsc;
 
 use crate::common::{capture, op, request, temp_dir};
 
-/// A local HTTP server that sends (request line, head, JSON body) for each request. It answers
+/// A local HTTP server that sends (request line, head, JSON body or null) for each request. It answers
 /// 200, or never when `silent`.
-async fn mock(silent: bool) -> (String, mpsc::UnboundedReceiver<(String, String, Value)>) {
+pub(crate) async fn mock(
+    silent: bool,
+) -> (String, mpsc::UnboundedReceiver<(String, String, Value)>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (base, (tx, rx)) =
         (format!("http://{}", listener.local_addr().unwrap()), mpsc::unbounded_channel());
@@ -25,8 +27,10 @@ async fn mock(silent: bool) -> (String, mpsc::UnboundedReceiver<(String, String,
                     sock.read_buf(&mut buf).await.unwrap();
                     let text = String::from_utf8(buf.clone()).unwrap();
                     let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
-                    if body.len() >= header(head, "content-length").unwrap().parse().unwrap() {
-                        break (head.to_owned(), serde_json::from_str(body).unwrap());
+                    if body.len()
+                        >= header(head, "content-length").map_or(0, |n| n.parse().unwrap())
+                    {
+                        break (head.to_owned(), serde_json::from_str(body).unwrap_or(Value::Null));
                     }
                 };
                 let _ = tx.send((head.lines().next().unwrap().to_owned(), head, body));
@@ -65,12 +69,15 @@ async fn notices_are_exact_redacted_and_never_block_recording() {
     ];
     let notifier = Notifier::attach(&recorder, targets, DEFAULT_COOLDOWN).unwrap().unwrap();
     let mut req = request();
-    "/orders/1?card=4111".clone_into(&mut req.target);
+    let path = format!("/orders/{}", "1".repeat(300));
+    req.target = format!("{path}?card=4111");
     req.headers.push(("x-trace".to_owned(), "trace-secret".to_owned()));
     req.body = Body::Text("body-secret".to_owned());
     let started = Instant::now();
     recorder.start(op("a"), req, TraceLink::default());
-    let (kind, message) = ("TypeError".to_owned(), "auth Bearer sekrit failed".to_owned());
+    // App text with Slack, Markdown, and Jira wiki markup must arrive as literal text.
+    let message = "auth Bearer sekrit failed <!channel> & ```[x](y) {noformat}".to_owned();
+    let kind = "TypeError".to_owned();
     let error = ErrorIdentity { kind, message, frame: Some("server.js:22".to_owned()) };
     recorder.end(op("a"), Outcome::new(500, Some(error)), Ticks::default());
     recorder.flush().await;
@@ -86,16 +93,21 @@ async fn notices_are_exact_redacted_and_never_block_recording() {
     assert_eq!(lines, ["POST /graphql HTTP/1.1", jira_line, "POST /slack/hook HTTP/1.1"]);
     let auth: Vec<_> = got.iter().map(|g| header(&g.1, "authorization")).collect();
     assert_eq!(auth, [Some("lin".into()), Some("Basic bWVAeC5pbzp0b2s=".into()), None]);
-    let title = "reproit: GET /orders/1 failed with status 500";
+    let title = format!("reproit: GET {path} failed with status 500");
     let id = &store.list().await.unwrap()[0];
-    let error = "TypeError: auth Bearer [REDACTED] failed at server.js:22";
-    let text = format!("{title}\nError: {error}\nReplay it: reproit {id}");
+    let error = "TypeError: auth Bearer [REDACTED] failed <!channel> & ```[x](y) {noformat}";
+    let text = format!("{title}\nError: {error} at server.js:22\nReplay it: reproit {id}");
+    let slack = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let jira = format!("{{noformat}}\n{}\n{{noformat}}", text.replace("{noformat", "(noformat"));
+    let summary: String = title.chars().take(255).collect();
     let mutation = "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success } }";
-    let input = json!({"teamId": "t1", "title": title, "description": text});
+    let input =
+        json!({"teamId": "t1", "title": title, "description": format!("````\n{text}\n````")});
     assert_eq!(got[0].2, json!({"query": mutation, "variables": {"input": input}}));
     let (issue, bug) = (json!({"key": "OPS"}), json!({"name": "Bug"}));
-    let fields = json!({"project": issue, "summary": title, "description": text, "issuetype": bug});
-    assert_eq!((&got[1].2, &got[2].2), (&json!({"fields": fields}), &json!({"text": text})));
+    let fields =
+        json!({"project": issue, "summary": summary, "description": jira, "issuetype": bug});
+    assert_eq!((&got[1].2, &got[2].2), (&json!({"fields": fields}), &json!({"text": slack})));
     for (_, head, body) in &got {
         assert_eq!(header(head, "content-type").as_deref(), Some("application/json"));
         for secret in ["4111", "trace-secret", "body-secret", "sekrit"] {
@@ -135,4 +147,43 @@ fn dedup_lets_one_notice_per_kind_through_each_cooldown() {
     // After the cooldown the same failure notifies again, once.
     assert!(dedup.admit(&failure("/pay", 500, Some("TypeError")), t0 + Duration::from_secs(300)));
     assert!(!dedup.admit(&failure("/pay", 500, Some("TypeError")), t0 + Duration::from_secs(301)));
+}
+
+#[test]
+fn dedup_keys_on_the_capture_reason_and_can_forget() {
+    let dedup = Dedup::new(Duration::from_secs(60));
+    let t0 = Instant::now();
+    let assert_failed = |reason: &str| {
+        let mut c = capture(vec![], vec![], vec![]);
+        c.outcome = Outcome::new(200, None);
+        c.outcome.capture_reason = Some(reason.to_owned());
+        c
+    };
+    assert!(dedup.admit(&assert_failed("total mismatch"), t0));
+    assert!(!dedup.admit(&assert_failed("total mismatch"), t0));
+    assert!(dedup.admit(&assert_failed("stock below zero"), t0));
+    // A capture that was not written ends its cooldown.
+    dedup.forget(dedup.shape(&assert_failed("total mismatch")));
+    assert!(dedup.admit(&assert_failed("total mismatch"), t0));
+    // A zero cooldown lets every failure through.
+    let off = Dedup::new(Duration::ZERO);
+    assert!(off.admit(&assert_failed("x"), t0) && off.admit(&assert_failed("x"), t0));
+}
+
+/// A failed assert has no exception, so the notice says which assert failed.
+#[tokio::test]
+async fn notices_name_the_failed_assert() {
+    let (base, mut seen) = mock(false).await;
+    let store = Arc::new(Store::new(Sink::Local { dir: temp_dir("assert") }, Cipher::generate()));
+    let recorder = Recorder::new(store, Redactor::new(&[], &[]), Limits::DEFAULT);
+    let targets = vec![Target::Slack { webhook: format!("{base}/hook") }];
+    let _notifier = Notifier::attach(&recorder, targets, DEFAULT_COOLDOWN).unwrap().unwrap();
+    recorder.start(op("a"), request(), TraceLink::default());
+    let mut outcome = Outcome::new(200, None);
+    outcome.capture_reason = Some("total mismatch".to_owned());
+    recorder.end(op("a"), outcome, Ticks::default());
+    recorder.flush().await;
+    let got = tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.unwrap().unwrap();
+    let text = got.2["text"].as_str().unwrap();
+    assert!(text.contains("\nError: assertion failed: total mismatch\n"), "{text}");
 }

@@ -5,19 +5,24 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
-    Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineMsg, FORMAT, HttpRequest,
+    Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineMsg, FORMAT, HttpRequest,
     Limits, Mode, OpId, Outcome, Protocol, RecordError, Ticks, TraceLink,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use crate::{Closing, Control, Notifier, Redactor, Store};
+use crate::{Closing, Control, Dedup, Notifier, Redactor, Store};
 
 const MAX_IN_FLIGHT: usize = 10_000;
+/// Body bytes that all ops in flight may hold together, in largest bodies: 512 MiB with the
+/// default limits. An outage piles up ops that wait on a hung dependency, and a count bound
+/// alone would let them hold gigabytes. An op past this budget is dropped as too large, and its
+/// effects are freed at once.
+const IN_FLIGHT_BODIES: usize = 128;
 const MAX_SUPPORT: usize = 1_000;
 const MAX_BOOT: usize = 500;
 /// Captures waiting for the sink. Beyond this a capture is dropped and counted as a sink error,
@@ -43,6 +48,9 @@ pub struct RecordStats {
     /// Ops that were open when their shim connection closed. Each one becomes a
     /// `process_crashed` capture unless it is ambiguous or too large.
     pub crashed: u64,
+    /// Failures not written because a failure of the same shape was captured within
+    /// `[record] cooldown_secs`.
+    pub suppressed_duplicates: u64,
     /// Untagged calls that made 2 or more operations ambiguous, so the warning can name them.
     pub ambiguous_by_protocol: BTreeMap<Protocol, u64>,
 }
@@ -55,11 +63,25 @@ struct InFlight {
     open_calls: usize,
     ambiguous: bool,
     too_large: bool,
+    /// Body bytes of the request and the effects, counted in `State::bytes`.
+    bytes: usize,
+}
+
+impl InFlight {
+    /// Drops the effects of an op that can no longer become a capture and frees their bytes.
+    fn give_up(&mut self, total: &mut usize) {
+        self.too_large = true;
+        self.effects = Vec::new();
+        *total -= self.bytes;
+        self.bytes = 0;
+    }
 }
 
 #[derive(Default)]
 struct State {
     in_flight: HashMap<OpId, InFlight>,
+    /// The sum of `InFlight::bytes`, at most [`Recorder::budget`].
+    bytes: usize,
     started: bool,
     boot: Vec<Effect>,
     support: BTreeMap<CallKey, Effect>,
@@ -70,11 +92,24 @@ struct Shared {
     stats: Mutex<RecordStats>,
     pending: AtomicUsize,
     idle: Notify,
+    dedup: OnceLock<Dedup>,
 }
 
 impl Shared {
     fn stats(&self) -> MutexGuard<'_, RecordStats> {
         self.stats.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The failure shape of `capture` when the dedup is on.
+    fn shape(&self, capture: &Capture) -> Option<u64> {
+        self.dedup.get().map(|d| d.shape(capture))
+    }
+
+    /// Ends the cooldown of a capture that was admitted but not written.
+    fn unwritten(&self, shape: Option<u64>) {
+        if let (Some(dedup), Some(shape)) = (self.dedup.get(), shape) {
+            dedup.forget(shape);
+        }
     }
 
     fn write_done(&self) {
@@ -106,6 +141,7 @@ impl Recorder {
                 stats: Mutex::new(RecordStats::default()),
                 pending: AtomicUsize::new(0),
                 idle: Notify::new(),
+                dedup: OnceLock::new(),
             }),
             notifier: OnceLock::new(),
             service: OnceLock::new(),
@@ -117,9 +153,20 @@ impl Recorder {
         let _ = self.service.set(name);
     }
 
+    /// Writes one capture per failure shape in each `cooldown`, so that an outage storm cannot
+    /// flood the sink. Zero writes every failure. Only the first call counts.
+    pub fn set_cooldown(&self, cooldown: Duration) {
+        let _ = self.shared.dedup.set(Dedup::new(cooldown));
+    }
+
     /// Sends a notice after each successful capture write. Only the first call counts.
     pub(crate) fn set_notifier(&self, notifier: Arc<Notifier>) {
         let _ = self.notifier.set(notifier);
+    }
+
+    /// The body bytes that all ops in flight may hold together.
+    fn budget(&self) -> usize {
+        self.limits.max_body_bytes.saturating_mul(IN_FLIGHT_BODIES)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -130,6 +177,12 @@ impl Recorder {
     #[must_use]
     pub fn stats(&self) -> RecordStats {
         self.shared.stats().clone()
+    }
+
+    /// Captures handed to the sink and not yet written or failed.
+    #[must_use]
+    pub fn pending_writes(&self) -> usize {
+        self.shared.pending.load(Ordering::Acquire)
     }
 
     /// Waits until every capture handed to the sink has been written or has failed.
@@ -182,14 +235,15 @@ impl Recorder {
         ticks: Ticks,
         status: CaptureStatus,
     ) -> Option<Capture> {
-        let (flight, boot, support) = {
+        let flight = {
             let mut state = self.state();
             let flight = state.in_flight.remove(&op)?;
-            if !outcome.is_failure() {
-                return None;
-            }
-            (flight, state.boot.clone(), state.support.values().cloned().collect())
+            state.bytes -= flight.bytes;
+            flight
         };
+        if !outcome.is_failure() {
+            return None;
+        }
         if flight.ambiguous {
             self.count(|s| s.dropped_ambiguous += 1);
             return None;
@@ -201,7 +255,7 @@ impl Recorder {
         let now = crate::now_ms();
         let mut random = [0u8; 4];
         crate::os_random(&mut random);
-        let capture = Capture {
+        let mut capture = Capture {
             format: FORMAT,
             id: CaptureId::new(now, u32::from_le_bytes(random)),
             recorded_at_ms: now,
@@ -210,8 +264,8 @@ impl Recorder {
             request: flight.request,
             outcome,
             effects: flight.effects,
-            boot,
-            support,
+            boot: Vec::new(),
+            support: Vec::new(),
             ticks,
             trace_id: flight.link.trace,
             parent_op_id: flight.link.parent,
@@ -219,7 +273,27 @@ impl Recorder {
             origin: reproit_record::Origin::Recorded,
             answers: BTreeMap::new(),
         };
-        match capture.validate(self.limits) {
+        // The dedup looks before boot and support are copied, so a storm copies nothing.
+        if self.shared.dedup.get().is_some_and(|d| !d.admit(&capture, Instant::now())) {
+            self.count(|s| s.suppressed_duplicates += 1);
+            return None;
+        }
+        // A sink that is behind would drop the capture anyway, so do not copy boot and support.
+        if self.shared.pending.load(Ordering::Acquire) >= MAX_PENDING_WRITES {
+            self.shared.unwritten(self.shared.shape(&capture));
+            self.count(|s| s.sink_errors += 1);
+            return None;
+        }
+        {
+            let state = self.state();
+            capture.boot.clone_from(&state.boot);
+            capture.support = state.support.values().cloned().collect();
+        }
+        let validated = capture.validate(self.limits);
+        if validated.is_err() {
+            self.shared.unwritten(self.shared.shape(&capture));
+        }
+        match validated {
             Ok(()) => Some(capture),
             Err(RecordError::TooLarge { .. }) => {
                 self.count(|s| s.dropped_too_large += 1);
@@ -240,8 +314,11 @@ impl Recorder {
             return;
         };
         let shared = Arc::clone(&self.shared);
+        // The shape before redaction, which can change the reason.
+        let shape = shared.shape(&capture);
         let pending = shared.pending.fetch_add(1, Ordering::AcqRel);
         if pending >= MAX_PENDING_WRITES {
+            shared.unwritten(shape);
             shared.write_done();
             self.count(|s| s.sink_errors += 1);
             return;
@@ -257,6 +334,9 @@ impl Recorder {
                     Ok(()) => stats.captures += 1,
                     Err(_) => stats.sink_errors += 1,
                 }
+            }
+            if saved.is_err() {
+                shared.unwritten(shape);
             }
             if let (Ok(()), Some(notifier)) = (saved, notifier) {
                 notifier.notify(&capture);
@@ -312,12 +392,18 @@ impl Hub for Recorder {
         }
         match attribution {
             Attribution::Op(op) => {
-                if let Some(flight) = state.in_flight.get_mut(&op) {
+                let State { in_flight, bytes, .. } = &mut *state;
+                if let Some(flight) = in_flight.get_mut(&op) {
                     flight.open_calls = flight.open_calls.saturating_sub(1);
-                    if flight.effects.len() < self.limits.max_effects {
+                    let size = effect.body_bytes();
+                    let fits = flight.effects.len() < self.limits.max_effects
+                        && *bytes + size <= self.budget();
+                    if fits && !flight.too_large {
                         flight.effects.push(effect);
-                    } else {
-                        flight.too_large = true;
+                        flight.bytes += size;
+                        *bytes += size;
+                    } else if !flight.too_large {
+                        flight.give_up(bytes);
                     }
                 }
             }
@@ -340,22 +426,31 @@ impl Control for Recorder {
         Mode::Record
     }
 
-    fn start(&self, op: OpId, req: HttpRequest, link: TraceLink) -> EngineMsg {
+    fn start(&self, op: OpId, mut req: HttpRequest, link: TraceLink) -> EngineMsg {
         {
             let mut state = self.state();
             state.started = true;
             if state.in_flight.len() < MAX_IN_FLIGHT {
-                state.in_flight.insert(
-                    op,
-                    InFlight {
-                        request: req,
-                        link,
-                        effects: Vec::new(),
-                        open_calls: 0,
-                        ambiguous: false,
-                        too_large: false,
-                    },
-                );
+                let size = req.body.len();
+                // Past the budget the op is still tracked, so that its calls are attributed
+                // and its failure is counted as too large, but it holds no body.
+                let too_large = state.bytes + size > self.budget();
+                let bytes = if too_large { 0 } else { size };
+                if too_large {
+                    req.body = Body::default();
+                }
+                state.bytes += bytes;
+                let (effects, open_calls, ambiguous) = (Vec::new(), 0, false);
+                let flight = InFlight {
+                    request: req,
+                    link,
+                    effects,
+                    open_calls,
+                    ambiguous,
+                    too_large,
+                    bytes,
+                };
+                state.in_flight.insert(op, flight);
             }
         }
         self.count(|s| s.ops_started += 1);

@@ -1,4 +1,4 @@
-use reproit_engine::{Cipher, Cloud, CloudSink, Redactor, Sink, Store, metadata};
+use reproit_engine::{CheckReport, Cipher, Cloud, CloudSink, Redactor, Sink, Store, metadata};
 use reproit_record::ErrorIdentity;
 
 use crate::common::{capture, temp_dir};
@@ -38,4 +38,54 @@ async fn cloud_sink_fails_open_into_the_local_cache() {
     assert!(store.remove(&c.id).await.is_err(), "Cloud cannot be reached");
     assert_eq!(store.load(&c.id).await.unwrap(), c, "so the cached copy stays");
     let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// Two failed asserts on one route are two failures. The same assert in two captures, each
+/// redacted under its own key, is one failure.
+#[test]
+fn assertion_reasons_reach_metadata_and_split_the_fingerprint() {
+    let redactor = Redactor::new(&[], &[]);
+    let assert_failed = |reason: &str| {
+        let mut c = capture(Vec::new(), Vec::new(), Vec::new());
+        c.request.method = "POST".to_owned();
+        c.request.target = "/pay?n=1".to_owned();
+        c.outcome = reproit_record::Outcome::new(200, None);
+        c.outcome.capture_reason = Some(reason.to_owned());
+        c.request.headers.push(("x-api-key".to_owned(), "k-12345678".to_owned()));
+        redactor.redact(&mut c);
+        metadata(&redactor, &c)
+    };
+    let (total, stock) = (assert_failed("total mismatch"), assert_failed("stock below zero"));
+    assert_eq!(
+        (&total["error_kind"], &total["error_message"]),
+        (&"assertion".into(), &"total mismatch".into())
+    );
+    let fingerprint = total["error_fingerprint"].as_str().unwrap();
+    assert!(fingerprint.starts_with("assertion:") && fingerprint.ends_with("@POST /pay"));
+    assert_ne!(total["error_fingerprint"], stock["error_fingerprint"]);
+    let (a, b) = (assert_failed("key k-12345678 refused"), assert_failed("key k-12345678 refused"));
+    assert_ne!(a["error_message"], b["error_message"], "each capture has its own key");
+    assert_eq!(a["error_fingerprint"], b["error_fingerprint"]);
+    let long = assert_failed(&"x".repeat(2_000));
+    assert_eq!(long["error_message"].as_str().unwrap().len(), 500);
+}
+
+/// The Cloud API takes at most 1,000 results per report, and a trace is found by its ID.
+#[tokio::test]
+async fn reports_go_in_batches_and_traces_by_id() {
+    let (base, mut seen) = crate::notify::mock(false).await;
+    let cloud = Cloud::new(&base, "reproit_live_test".to_owned());
+    let report = |i| CheckReport { id: format!("f-{i}"), kind: "capture", pass: true };
+    let results: Vec<CheckReport> = (0..2_500).map(report).collect();
+    cloud.report("c1", "main", &results).await.unwrap();
+    let mut sizes = Vec::new();
+    while let Ok(got) = seen.try_recv() {
+        assert_eq!(got.0, "POST /v1/checks/report HTTP/1.1");
+        sizes.push(got.2["results"].as_array().unwrap().len());
+    }
+    assert_eq!(sizes, [1_000, 1_000, 500]);
+    let trace = reproit_record::TraceId::try_from("t-1".to_owned()).unwrap();
+    // The mock answers with no list, which is an error, after it has seen the request.
+    assert!(cloud.trace_ids(&trace).await.is_err());
+    assert_eq!(seen.recv().await.unwrap().0, "GET /v1/captures?trace_id=t-1 HTTP/1.1");
 }

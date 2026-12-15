@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use reproit_engine::{Cipher, Control, RecordStats, Recorder, Redactor, Sink, Store};
 use reproit_proxy::{Attribution, Hub};
@@ -110,6 +111,7 @@ async fn attribution_follows_the_protocol_rules() {
             sink_errors: 0,
             ops_started: started,
             crashed: 0,
+            suppressed_duplicates: 0,
             ambiguous_by_protocol: by.into_iter().collect(),
         };
         assert_eq!(got, want, "{name}");
@@ -139,4 +141,107 @@ async fn saved_capture_holds_boot_support_effects_and_is_redacted() {
     assert!(auth.1.starts_with("Basic tok_") && !auth.1.contains("abc"), "{auth:?}");
     let json = String::from_utf8(saved.to_json().unwrap()).unwrap();
     assert!(!json.contains("s=1") && !json.contains("\\\"t\\\""), "{json}");
+}
+
+/// Ends op `id` with `status` and an optional `captureNow` reason.
+fn fail(recorder: &Recorder, id: &str, status: u16, reason: Option<&str>) {
+    recorder.start(op(id), request(), TraceLink::default());
+    let mut end = outcome(status);
+    end.capture_reason = reason.map(str::to_owned);
+    recorder.end(op(id), end, Ticks::default());
+}
+
+#[tokio::test]
+async fn cooldown_writes_one_capture_per_failure_shape() {
+    let store = store();
+    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    recorder.set_cooldown(Duration::from_secs(1));
+    fail(&recorder, "a", 500, None);
+    // The same shape inside the cooldown is held back and counted.
+    fail(&recorder, "b", 500, None);
+    // A different status or a different capture reason is a new shape.
+    fail(&recorder, "c", 502, None);
+    fail(&recorder, "d", 200, Some("total mismatch"));
+    fail(&recorder, "e", 200, Some("stock below zero"));
+    fail(&recorder, "f", 200, Some("stock below zero"));
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.suppressed_duplicates), (4, 2));
+    // After the cooldown the same shape is captured again.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    fail(&recorder, "g", 500, None);
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.suppressed_duplicates), (5, 2));
+    assert_eq!(store.list().await.unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn zero_cooldown_writes_every_failure() {
+    let recorder = Recorder::new(store(), Redactor::new(&[], &[]), Limits::DEFAULT);
+    recorder.set_cooldown(Duration::ZERO);
+    for id in ["a", "b", "c"] {
+        fail(&recorder, id, 500, None);
+    }
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.suppressed_duplicates), (3, 0));
+}
+
+#[tokio::test]
+async fn failed_write_does_not_start_the_cooldown() {
+    // A sink folder that is a file, so every write fails.
+    let dir = temp_dir("rec-bad");
+    std::fs::write(&dir, b"not a folder").unwrap();
+    let store = Arc::new(Store::new(Sink::Local { dir: dir.clone() }, Cipher::generate()));
+    let recorder = Recorder::new(store, Redactor::new(&[], &[]), Limits::DEFAULT);
+    recorder.set_cooldown(Duration::from_secs(60));
+    fail(&recorder, "a", 500, None);
+    recorder.flush().await;
+    fail(&recorder, "b", 500, None);
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.sink_errors, stats.suppressed_duplicates), (2, 0));
+    std::fs::remove_file(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn ops_in_flight_hold_a_bounded_number_of_body_bytes() {
+    // A 100 byte body limit gives a 12,800 byte budget for all ops in flight.
+    let limits = Limits { max_body_bytes: 100, ..Limits::DEFAULT };
+    let recorder = Recorder::new(store(), Redactor::new(&[], &[]), limits);
+    let reply = "x".repeat(100);
+    // Each effect holds 103 body bytes ("GET" and the reply), so 124 ops fill the budget.
+    for n in 0..124 {
+        let id = format!("op{n}");
+        recorder.start(op(&id), request(), TraceLink::default());
+        let tag = op(&id);
+        recorder.record(
+            recorder.attribute(Protocol::Redis, Some(&tag)),
+            redis(&["GET"], &reply),
+            false,
+        );
+    }
+    // The budget is full: a further effect makes its op too large.
+    recorder.start(op("over"), request(), TraceLink::default());
+    let tag = op("over");
+    recorder.record(
+        recorder.attribute(Protocol::Redis, Some(&tag)),
+        redis(&["GET"], &reply),
+        false,
+    );
+    recorder.end(op("over"), outcome(500), Ticks::default());
+    // An op that ends frees its bytes, so the next op fits again.
+    recorder.end(op("op0"), outcome(500), Ticks::default());
+    recorder.start(op("next"), request(), TraceLink::default());
+    let tag = op("next");
+    recorder.record(
+        recorder.attribute(Protocol::Redis, Some(&tag)),
+        redis(&["GET"], &reply),
+        false,
+    );
+    recorder.end(op("next"), outcome(500), Ticks::default());
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.dropped_too_large), (2, 1));
 }

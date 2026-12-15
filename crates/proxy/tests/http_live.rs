@@ -136,3 +136,26 @@ async fn connect_interception_in_replay() {
     let snap = stats.snapshot();
     assert_eq!((snap.upstream_connects, snap.calls, snap.divergent_replies), (0, 2, 1));
 }
+
+#[tokio::test]
+async fn a_client_that_gives_up_ends_the_wait_on_a_hung_upstream() {
+    // An upstream that reads the request and never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap().to_string();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        // Read until the proxy closes the upstream socket. Before the fix it never did.
+        while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
+    });
+    let hub = Arc::new(FakeHub::default());
+    let (addr, _) =
+        start(HttpProxy { mode: HttpMode::Record, ca: None, routes: Arc::new([]) }, &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(request(&upstream).as_bytes()).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // The app's own timeout fires and it closes the connection.
+    drop(client);
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    assert!(closed.is_ok(), "the proxy kept the hung upstream socket open");
+}

@@ -13,6 +13,7 @@ use reproit_proxy::{Route, header};
 use reproit_record::{Answer, CallKey, Capture, TraceId};
 use serde_json::{Value, json};
 
+use crate::config::SinkKind;
 use crate::output;
 use crate::project::Project;
 use crate::replay::{Report, Service, Verdict, free_port};
@@ -48,7 +49,12 @@ pub async fn find(services: &[ServiceSpec], trace: &TraceId) -> Result<Vec<Membe
     let mut members = Vec::new();
     for spec in services {
         let project = spec.open()?;
-        let ids = project.store.list().await.map_err(|e| anyhow!("{}: {e}", spec.name))?;
+        // The Cloud list stops at 200 captures, so Cloud finds the trace by its ID.
+        let ids = match project.config.sink.kind {
+            SinkKind::Cloud => project.cloud()?.trace_ids(trace).await,
+            _ => project.store.list().await,
+        };
+        let ids = ids.map_err(|e| anyhow!("{}: {e}", spec.name))?;
         let mut found = Vec::new();
         for id in ids.iter().rev().take(MAX_SCAN) {
             // A capture this key cannot open belongs to no trace that this command can replay.

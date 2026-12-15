@@ -172,13 +172,14 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
+/// A read error leaves the URL out, since a presigned URL holds a signature.
 pub(crate) async fn read_bounded(
     mut response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>, EngineError> {
     let mut out = Vec::new();
     while let Some(chunk) =
-        response.chunk().await.map_err(|e| EngineError::Transport(e.to_string()))?
+        response.chunk().await.map_err(|e| EngineError::Transport(e.without_url().to_string()))?
     {
         if out.len() + chunk.len() > max_bytes {
             return Err(EngineError::Transport("the response is too large".to_owned()));

@@ -84,6 +84,17 @@ fn init_then_empty_list_and_check() {
         ("http://127.0.0.1:9", "PORT")
     );
     assert_eq!(reproit(dir, &["init", "--cloud", "http://example.com"]).status.code(), Some(2));
+
+    // A kept check goes, but Cloud cannot be reached: the capture stays there, so remove says so.
+    let id = "f-1797166492921-18bb0d50";
+    std::fs::create_dir_all(base.join("checks")).unwrap();
+    std::fs::write(base.join(format!("checks/{id}.cap")), "x").unwrap();
+    let mut remove = Command::new(env!("CARGO_BIN_EXE_reproit"));
+    let out = remove.args(["remove", id]).current_dir(dir).env("REPROIT_API_KEY", "k").output();
+    let out = out.unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(stdout(&out).contains(&format!("cannot remove {id} from the sink")), "{out:?}");
+    assert!(!base.join(format!("checks/{id}.cap")).exists());
 }
 
 #[test]

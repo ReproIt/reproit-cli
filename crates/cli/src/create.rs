@@ -162,6 +162,10 @@ pub async fn create(project: &Project, spec: &Value) -> Result<Done> {
         }
     }
     capture.outcome = Outcome::new(report.status.unwrap_or(500), report.error.clone());
+    // Only the outcome loses the secrets of the spec: it goes to Cloud in clear, the rest sealed.
+    let mut redacted = capture.clone();
+    project.redactor().redact(&mut redacted);
+    capture.outcome = redacted.outcome;
     let id = capture.id.clone();
     project.store.save(&capture).await.map_err(|err| anyhow!("cannot save {id}: {err}"))?;
     let text = format!("created {id} (authored): replay still fails with {got}\nreproit {id}");

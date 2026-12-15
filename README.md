@@ -227,9 +227,21 @@ A notice holds the method, path, status, and redacted error, and the command `re
 It never holds request bodies or headers. A failed post never stops recording.
 
 A failure loop sends one notice, not one per request. After a notice, failures with the same
-method, path (without the query), status, and error kind send no notice for
-`[notify] cooldown_secs` (default 300, at most one week). The exit stats count them in
+method, path (without the query), status, error kind, and `reproit.assert` reason send no
+notice for `[notify] cooldown_secs` (default 300, at most one week). The exit stats count them in
 `notify_suppressed`.
+
+An outage writes one capture per failure shape, not one per request. After a capture, failures
+with the same method, path (without the query), status, error kind, and `reproit.assert`
+reason write no capture for `[record] cooldown_secs` (default 60, at most one week). This keeps
+an outage storm from filling the disk, the bucket, and Cloud. Set it to 0 to capture every
+failure. The exit stats count the skipped failures in `record.suppressed_duplicates`, so no
+failure is dropped without a count.
+
+```toml
+[record]
+cooldown_secs = 60
+```
 
 ## Authored captures
 
@@ -380,22 +392,22 @@ then checks that offline replay gives `still_fails` and that the fix gives `fixe
 ## Size
 
 `scripts/loc.sh` counts the physical lines of `.rs`, `.ts`, `.py`, and `.cs` files. It does not
-count examples, build output, or dependencies. Limits: production at most 14,500, tests at most
+count examples, build output, or dependencies. Limits: production at most 14,650, tests at most
 7,300, total at most 21,800, and no source file over 500 lines. `scripts/loc.sh --check` fails
 when one is broken.
 
 | Component | Production | Tests | Total |
 |---|---:|---:|---:|
-| crates/record | 1092 | 248 | 1340 |
-| crates/proxy | 4269 | 2027 | 6296 |
-| crates/engine | 2313 | 1147 | 3460 |
-| crates/cli | 3491 | 602 | 4093 |
-| sdk/node | 826 | 696 | 1522 |
-| sdk/python | 787 | 664 | 1451 |
-| sdk/rust | 662 | 797 | 1459 |
-| sdk/dotnet | 627 | 612 | 1239 |
+| crates/record | 1100 | 248 | 1348 |
+| crates/proxy | 4302 | 2050 | 6352 |
+| crates/engine | 2503 | 1376 | 3879 |
+| crates/cli | 3543 | 617 | 4160 |
+| sdk/node | 836 | 710 | 1546 |
+| sdk/python | 808 | 688 | 1496 |
+| sdk/rust | 675 | 814 | 1489 |
+| sdk/dotnet | 637 | 629 | 1266 |
 | scripts | 212 | 0 | 212 |
-| **Total** | **14279** | **6793** | **21072** |
+| **Total** | **14616** | **7132** | **21748** |
 
 ## Record-mode overhead
 

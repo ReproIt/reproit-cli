@@ -23,6 +23,10 @@ use crate::urls::DepUrl;
 /// How long a stopped app may leave ops in flight before their crash captures are given up.
 const SETTLE: Duration = Duration::from_secs(2);
 
+/// How long the exit waits for captures on their way to the sink, and for the stats write. A
+/// stalled sink must not hold a stopping proxy past the grace period of its supervisor.
+const FLUSH_LIMIT: Duration = Duration::from_secs(20);
+
 /// How often the proxy reads its ambiguity counts. It saves them only when they change.
 const POLL: Duration = Duration::from_secs(5);
 
@@ -38,6 +42,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let bundle = project.ca_bundle();
     let bundle = (ca.is_some() && bundle.is_file()).then_some(bundle);
     let recorder = Recorder::new(project.store.clone(), project.redactor(), Limits::DEFAULT);
+    recorder.set_cooldown(Duration::from_secs(config.record.cooldown_secs));
     if let Some(service) = config.service_name(&project.root) {
         recorder.set_service(service);
     }
@@ -87,10 +92,21 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         recorder.settle(SETTLE).await;
         code
     };
-    recorder.flush().await;
+    tokio::select! {
+        () = recorder.flush() => {}
+        _ = signals.next() => {}
+        () = tokio::time::sleep(FLUSH_LIMIT) => {}
+    }
+    let unwritten = recorder.pending_writes();
+    if unwritten > 0 {
+        eprintln!("reproit: stopped before {unwritten} captures were written to the sink");
+    }
     watcher.abort();
     let record = recorder.stats();
-    save(&project.store, &source, &record).await;
+    let saved = tokio::time::timeout(FLUSH_LIMIT, save(&project.store, &source, &record)).await;
+    if saved.is_err() {
+        eprintln!("reproit: cannot save record stats to the sink: timed out");
+    }
     if let Some(notifier) = &notifier {
         notifier.drain().await;
     }

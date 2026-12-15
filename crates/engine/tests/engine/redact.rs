@@ -163,3 +163,26 @@ fn config_secrets_in_keyed_fields_and_wire_bytes_stay_exact() {
         }
     }
 }
+
+/// A key that the client sent comes back in the error text and the assert reason. The outcome
+/// reaches Cloud and notices in clear, so it must lose the key, also with an exact inbound.
+#[test]
+fn outcome_text_loses_the_secrets_found_in_the_capture() {
+    let key = "7c1f9a2b4d6e8f00";
+    for redactor in [Redactor::new(&[], &[]), Redactor::new(&[], &[]).keep_inbound()] {
+        let mut c = capture(vec![], vec![], vec![]);
+        c.request.headers.push(("x-api-key".to_owned(), key.to_owned()));
+        let message = format!("Unauthorized: unknown key {key}, Bearer abcdefgh1");
+        let frame = Some(format!("auth.js:{key}"));
+        c.outcome.error = Some(reproit_record::ErrorIdentity { kind: "E".into(), message, frame });
+        c.outcome.capture_reason = Some(format!("bad key {key}"));
+        redactor.redact(&mut c);
+        let error = c.outcome.error.as_ref().unwrap();
+        let reason = c.outcome.capture_reason.as_deref().unwrap();
+        assert_eq!(norm(&error.message), "Unauthorized: unknown key tok_*, Bearer tok_*");
+        assert_eq!(norm(error.frame.as_deref().unwrap()), "auth.js:tok_*");
+        assert_eq!(norm(reason), "bad key tok_*");
+        let meta = reproit_engine::metadata(&redactor, &c).to_string();
+        assert!(!meta.contains(key) && !meta.contains("abcdefgh1"), "{meta}");
+    }
+}

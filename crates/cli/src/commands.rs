@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
-use reproit_engine::CheckReport;
+use reproit_engine::{CheckReport, EngineError};
 use reproit_record::{CaptureId, TraceId};
 use serde_json::{Value, json};
 
@@ -305,10 +305,16 @@ pub async fn remove(project: &Project, id: &CaptureId) -> Result<Done> {
         Err(err) => bail!("cannot delete {}: {err}", path.display()),
     };
     let mut lines = Vec::new();
+    let mut code = 0;
     match (&in_sink, in_checks) {
         (Err(err), false) => bail!("cannot remove {id}: {err}"),
         (Ok(()), _) => lines.push(format!("removed {id} from the sink")),
-        (Err(_), true) => {}
+        (Err(EngineError::NotFound(_)), true) => {}
+        // The capture would stay in the sink without a word, so the failure is shown.
+        (Err(err), true) => {
+            lines.push(format!("cannot remove {id} from the sink: {err}"));
+            code = 2;
+        }
     }
     if in_checks {
         lines.push(format!("removed {}", path.display()));
@@ -316,6 +322,6 @@ pub async fn remove(project: &Project, id: &CaptureId) -> Result<Done> {
     Ok(Done {
         json: json!({"id": id, "removed_from_sink": in_sink.is_ok(), "removed_check": in_checks}),
         text: lines.join("\n"),
-        code: 0,
+        code,
     })
 }
