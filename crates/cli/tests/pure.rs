@@ -336,6 +336,10 @@ fn services_come_from_flags_or_system_toml_and_are_checked() {
         "[notify]\ncooldown_secs = 604801",
         "[record]\ncooldown_secs = 604801",
         "[record]\ncooldown_secs = -1",
+        "[record]\nignore_paths = [\"health\"]",
+        "[record]\nignore_paths = [\"/a?b=1\"]",
+        "[record]\nignore_paths = [\"/a#b\"]",
+        "[record]\nignore_paths = [\"/a b\"]",
         "[store]\nmax_bytes = 1048575",
     ] {
         assert!(Config::parse(bad).is_err(), "{bad}");
@@ -344,6 +348,20 @@ fn services_come_from_flags_or_system_toml_and_are_checked() {
     assert_eq!(Config::parse("[store]\nmax_bytes = 1048576").unwrap().store.max_bytes, 1 << 20);
     assert_eq!(Config::parse("").unwrap().record.cooldown_secs, 60);
     assert_eq!(Config::parse("[record]\ncooldown_secs = 0").unwrap().record.cooldown_secs, 0);
+    let defaults = Config::parse("[record]\ncooldown_secs = 5").unwrap().record.ignore_paths;
+    assert_eq!(defaults, ["/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics"]);
+    let custom = Config::parse("[record]\nignore_paths = [\"/ping\"]").unwrap();
+    assert_eq!(custom.record.ignore_paths, ["/ping"]);
+    let none = Config::parse("[record]\nignore_paths = []").unwrap().record.ignore_paths;
+    assert_eq!(none, Vec::<String>::new());
+    let long = format!("[record]\nignore_paths = [\"/{}\"]", "a".repeat(256));
+    let many = format!("[record]\nignore_paths = {:?}", vec!["/a"; 65]);
+    let edge = format!("[record]\nignore_paths = {:?}", vec!["/a"; 64]);
+    assert!(Config::parse(&edge).is_ok());
+    for bad in [long, many, "[record]\nignore_paths = [\"a\"]".to_owned()] {
+        let err = Config::parse(&bad).unwrap_err().to_string();
+        assert!(err.contains("[record] ignore_paths"), "{err}");
+    }
     let ok = Config::parse("[trace]\nservice = \"gw\"\ninternal_hosts = [\"billing:8102\"]");
     assert_eq!(ok.unwrap().trace.internal_hosts, ["billing:8102"]);
 }

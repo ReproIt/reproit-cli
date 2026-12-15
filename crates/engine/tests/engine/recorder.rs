@@ -113,6 +113,7 @@ async fn attribution_follows_the_protocol_rules() {
             ops_started: started,
             crashed: 0,
             suppressed_duplicates: 0,
+            ignored_requests: 0,
             ambiguous_by_protocol: by.into_iter().collect(),
         };
         assert_eq!(got, want, "{name}");
@@ -245,4 +246,47 @@ async fn ops_in_flight_hold_a_bounded_number_of_body_bytes() {
     recorder.flush().await;
     let stats = recorder.stats();
     assert_eq!((stats.captures, stats.dropped_too_large), (2, 1));
+}
+
+fn with_health_ignored(recorder: &Recorder) {
+    recorder.set_ignore_paths(vec!["/health".to_owned()]);
+}
+
+fn on_path(target: &str) -> reproit_record::HttpRequest {
+    reproit_record::HttpRequest { target: target.to_owned(), ..request() }
+}
+
+#[tokio::test]
+async fn ignored_path_opens_no_op_and_writes_no_capture() {
+    let recorder = Recorder::new(store(), Redactor::new(&[], &[]), Limits::DEFAULT);
+    with_health_ignored(&recorder);
+    for target in ["/health", "/health?deep=1"] {
+        recorder.start(op("h"), on_path(target), TraceLink::default());
+        recorder.end(op("h"), outcome(500), Ticks::default());
+    }
+    recorder.start(op("c"), on_path("/checkout"), TraceLink::default());
+    recorder.end(op("c"), outcome(500), Ticks::default());
+    // Only an exact path matches.
+    recorder.start(op("d"), on_path("/health/deep"), TraceLink::default());
+    recorder.end(op("d"), outcome(500), Ticks::default());
+    recorder.flush().await;
+    let want =
+        RecordStats { captures: 2, ops_started: 2, ignored_requests: 2, ..Default::default() };
+    assert_eq!(recorder.stats(), want);
+}
+
+#[tokio::test]
+async fn ignored_probe_in_flight_does_not_make_a_call_ambiguous() {
+    let recorder = Recorder::new(store(), Redactor::new(&[], &[]), Limits::DEFAULT);
+    with_health_ignored(&recorder);
+    recorder.start(op("a"), on_path("/checkout"), TraceLink::default());
+    recorder.start(op("h"), on_path("/health"), TraceLink::default());
+    let got = recorder.attribute(Protocol::Redis, None);
+    assert_eq!(got, Attribution::Op(op("a")));
+    recorder.record(got, redis(&["GET", "k"], "v"), false);
+    recorder.end(op("a"), outcome(500), Ticks::default());
+    recorder.end(op("h"), outcome(200), Ticks::default());
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.dropped_ambiguous, stats.ignored_requests), (1, 0, 1));
 }

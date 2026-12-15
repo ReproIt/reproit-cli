@@ -38,11 +38,15 @@ pub struct Record {
     /// and capture reason) writes no capture, so that an outage writes one capture per shape
     /// and not one per request. 0 writes every failure.
     pub cooldown_secs: u64,
+    /// Request paths (exact, without the query) that open no op and write no capture, so that
+    /// health probes never make concurrent calls ambiguous. An empty list turns this off.
+    pub ignore_paths: Vec<String>,
 }
 
 impl Default for Record {
     fn default() -> Self {
-        Self { cooldown_secs: 60 }
+        let paths = ["/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics"];
+        Self { cooldown_secs: 60, ignore_paths: paths.map(str::to_owned).to_vec() }
     }
 }
 
@@ -56,6 +60,9 @@ pub struct Trace {
     /// them carry the trace headers. The shim gets them in `REPROIT_INTERNAL_HOSTS`.
     pub internal_hosts: Vec<String>,
 }
+
+const MAX_IGNORE_PATHS: usize = 64;
+const MAX_IGNORE_PATH_BYTES: usize = 256;
 
 /// The longest `[notify]` and `[record] cooldown_secs`: one week.
 const MAX_COOLDOWN_SECS: u64 = 604_800;
@@ -359,7 +366,29 @@ impl Config {
         if self.record.cooldown_secs > MAX_COOLDOWN_SECS {
             bail!("[record] cooldown_secs must be at most {MAX_COOLDOWN_SECS}");
         }
+        self.validate_ignore_paths()?;
         self.notify.targets(|_| Some("https://stand-in".to_owned())).map(drop)
+    }
+
+    fn validate_ignore_paths(&self) -> Result<()> {
+        let paths = &self.record.ignore_paths;
+        ensure!(
+            paths.len() <= MAX_IGNORE_PATHS,
+            "[record] ignore_paths has over {MAX_IGNORE_PATHS} entries"
+        );
+        let bad = |p: &&String| {
+            !p.starts_with('/')
+                || p.len() > MAX_IGNORE_PATH_BYTES
+                || p.contains(['?', '#'])
+                || p.contains(char::is_whitespace)
+        };
+        if let Some(path) = paths.iter().find(bad) {
+            bail!(
+                "[record] ignore_paths entry {path:?} must start with /, have no ? # or space, \
+                 and be at most {MAX_IGNORE_PATH_BYTES} bytes"
+            );
+        }
+        Ok(())
     }
 
     fn validate_sink(&self) -> Result<()> {
