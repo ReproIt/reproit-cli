@@ -14,27 +14,20 @@ const MAX_SHAPES: usize = 10_000;
 
 /// Lets one failure per shape through in each cooldown. The shape is the method, the path
 /// without the query, the status, the error kind, and the `captureNow` reason. The error
-/// message is left out, because it often holds IDs that change per request. Shapes are kept as
-/// keyed hashes, so a long reason costs 8 bytes and the memory stays bounded. The trace ID is in
-/// the shape too, so every service of a traced request keeps its capture and the trace replays.
+/// message and the trace ID are left out. Messages often hold IDs that change per request, and
+/// a traced service sees a new trace ID on every request, which would defeat the storm check.
+/// Shapes are kept as keyed hashes, so a long reason costs 8 bytes and the memory stays bounded.
 pub struct Dedup {
     cooldown: Duration,
     hasher: RandomState,
     seen: Mutex<HashMap<u64, Instant>>,
-    traced: bool,
 }
 
 impl Dedup {
     /// A zero `cooldown` lets every failure through.
     #[must_use]
     pub fn new(cooldown: Duration) -> Self {
-        Self { cooldown, hasher: RandomState::new(), seen: Mutex::default(), traced: true }
-    }
-
-    /// One failure per shape across all traces, so that a traced storm sends one notice.
-    #[must_use]
-    pub fn across_traces(self) -> Self {
-        Self { traced: false, ..self }
+        Self { cooldown, hasher: RandomState::new(), seen: Mutex::default() }
     }
 
     /// The keyed hash of the failure shape of `capture`.
@@ -44,8 +37,7 @@ impl Dedup {
         let path = request.target.split('?').next().unwrap_or_default();
         let kind = outcome.error.as_ref().map(|e| e.kind.as_str());
         let reason = outcome.capture_reason.as_deref();
-        let trace = capture.trace_id.as_ref().filter(|_| self.traced);
-        self.hasher.hash_one((&request.method, path, outcome.status, kind, reason, trace))
+        self.hasher.hash_one((&request.method, path, outcome.status, kind, reason))
     }
 
     /// True when `capture` may go through at `now`. A true answer starts the cooldown.

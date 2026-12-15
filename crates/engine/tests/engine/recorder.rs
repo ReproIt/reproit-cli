@@ -203,22 +203,43 @@ async fn zero_cooldown_writes_every_failure() {
     assert_eq!((stats.captures, stats.suppressed_duplicates), (3, 0));
 }
 
+/// Ends op `id` with `status`, under the trace `trace`.
+fn fail_in_trace(recorder: &Recorder, id: &str, trace: &str) {
+    let trace = reproit_record::TraceId::try_from(trace.to_owned()).ok();
+    recorder.start(op(id), request(), TraceLink { trace, parent: None });
+    recorder.end(op(id), outcome(500), Ticks::default());
+}
+
 #[tokio::test]
-async fn cooldown_keeps_the_capture_of_each_trace() {
+async fn traced_storm_with_unique_trace_ids_writes_one_capture() {
+    // Behind Envoy or OTel every request has its own traceparent, so the trace must not split
+    // the storm into one capture per request.
     let recorder = Recorder::new(store(), Redactor::new(&[], &[]), Limits::DEFAULT);
     recorder.set_cooldown(Duration::from_secs(60));
-    for i in 0..10 {
-        fail(&recorder, &format!("s{i}"), 500, None);
-    }
-    for id in ["t1", "t2", "t1"] {
-        let trace = reproit_record::TraceId::try_from(format!("trace-{id}")).ok();
-        recorder.start(op(&format!("op-{id}")), request(), TraceLink { trace, parent: None });
-        recorder.end(op(&format!("op-{id}")), outcome(500), Ticks::default());
+    for i in 0..100 {
+        fail_in_trace(&recorder, &format!("s{i}"), &format!("trace-{i:032x}"));
     }
     recorder.flush().await;
     let stats = recorder.stats();
-    // One untraced capture, one per distinct trace, and a repeat of trace t1 held back.
-    assert_eq!((stats.captures, stats.suppressed_duplicates), (3, 10));
+    assert_eq!((stats.captures, stats.suppressed_duplicates), (1, 99));
+}
+
+#[tokio::test]
+async fn cross_service_trace_captures_each_service() {
+    // Each service runs its own recorder, so each sees the failure shape for the first time.
+    let (gateway, billing) = (store(), store());
+    let (g, b) = (
+        Recorder::new(Arc::clone(&gateway), Redactor::new(&[], &[]), Limits::DEFAULT),
+        Recorder::new(Arc::clone(&billing), Redactor::new(&[], &[]), Limits::DEFAULT),
+    );
+    for recorder in [&g, &b] {
+        recorder.set_cooldown(Duration::from_secs(60));
+        fail_in_trace(recorder, "call", "trace-cascade");
+        recorder.flush().await;
+        assert_eq!(recorder.stats().captures, 1);
+    }
+    assert_eq!(gateway.list().await.unwrap().len(), 1);
+    assert_eq!(billing.list().await.unwrap().len(), 1);
 }
 
 #[tokio::test]

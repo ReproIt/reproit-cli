@@ -212,10 +212,16 @@ impl Service {
         if tail.is_empty() { tail } else { format!("\n  app output:\n    {tail}") }
     }
 
-    /// The app ended before it answered: the same kind of failure as a crash.
-    async fn exited(&mut self, status: ExitStatus) -> Outcome {
+    /// The app ended before it answered. A process-crashed capture reproduces that crash, so
+    /// the crash is the verdict. Any other capture was never served, so the app failed to start
+    /// or to run its config, which is an error and not a bug verdict.
+    async fn exited(&mut self, status: ExitStatus) -> Result<Outcome> {
         let output = self.last_output().await;
-        failed("app_exited", format!("the app exited before it answered ({status}){output}"))
+        let message = format!("the app exited before it answered ({status}){output}");
+        if self.capture.status == CaptureStatus::ProcessCrashed {
+            return Ok(failed("app_exited", message));
+        }
+        bail!("{message}")
     }
 
     /// Sends the recorded request, or waits for the job, and returns the outcome.
@@ -231,12 +237,12 @@ impl Service {
             // An answer that came in just before the exit still counts as the answer.
             biased;
             sent = request::send(&capture.request, &capture.op_id, self.port, timeout) => sent,
-            status = self.app.wait() => return Ok(Some(self.exited(status?).await)),
+            status = self.app.wait() => return self.exited(status?).await.map(Some),
         };
         if sent.is_err()
             && let Ok(status) = tokio::time::timeout(EXIT_WAIT, self.app.wait()).await
         {
-            return Ok(Some(self.exited(status?).await));
+            return self.exited(status?).await.map(Some);
         }
         if let Some(outcome) = self.replayer.wait_end(END_WAIT).await {
             return Ok(Some(outcome));
@@ -265,7 +271,7 @@ impl Service {
                 let status = status?;
                 match self.replayer.wait_end(END_WAIT).await {
                     Some(outcome) => Ok(Some(outcome)),
-                    None => Ok(Some(self.exited(status).await)),
+                    None => self.exited(status).await.map(Some),
                 }
             }
         }

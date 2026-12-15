@@ -158,6 +158,22 @@ async fn keep_update_answers_a_refactored_call_and_remove_kept_only() {
 }
 
 #[tokio::test]
+async fn app_that_dies_before_answering_is_an_error_not_a_verdict() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let id = project(dir, &["/a"]).await.1.to_string();
+    assert_eq!(reproit(dir, "/a", &["keep", &id]).status.code(), Some(0));
+    // The app listens and then exits on the request. That is a config error, so it is not
+    // `still_fails` (exit 1) but an error with the app's stderr (exit 2).
+    for args in [&[id.as_str()][..], &["check"]] {
+        let out = reproit(dir, "late_crash", args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(text(&out).contains("app output:\n    KeyError: 'STRIPE_URL'"), "{out:?}");
+        assert!(!text(&out).contains("still_fails"), "{out:?}");
+    }
+}
+
+#[tokio::test]
 async fn startup_crash_shows_its_reason_and_kept_traces_take_names() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -187,6 +203,16 @@ fn fake_app() {
         std::process::exit(1);
     }
     let var = |name: &str| std::env::var(name).unwrap();
+    if calls == "late_crash" {
+        // Listens, passes the readiness probe, then dies on the replayed request.
+        let listener = TcpListener::bind(("127.0.0.1", var("PORT").parse::<u16>().unwrap()));
+        let listener = listener.unwrap();
+        let _probe = listener.accept().unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&mut stream);
+        eprintln!("KeyError: 'STRIPE_URL'");
+        std::process::exit(1);
+    }
     let mut control = Shim::connect(&var("REPROIT_CONTROL"));
     let proxy = var("HTTP_PROXY").trim_start_matches("http://").to_owned();
     let listener = TcpListener::bind(("127.0.0.1", var("PORT").parse::<u16>().unwrap())).unwrap();

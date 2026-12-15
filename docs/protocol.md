@@ -232,11 +232,11 @@ call.
 | Result | Meaning | `reproit <id>` exit |
 |---|---|---|
 | `fixed` | status under 500 and no unhandled exception. For a `process_crashed` capture: a 2xx status and no unhandled exception | 0 |
-| `still_fails` | status 500 or more, or an unhandled exception, or the app exited before it answered (error kind `app_exited`, the message gives the exit code or signal). For a `process_crashed` capture also: no answer within `[app] request_timeout_ms` (error kind `no_response`) | 1 |
+| `still_fails` | status 500 or more, or an unhandled exception. For a `process_crashed` capture also: the app exited before it answered (error kind `app_exited`), or no answer within `[app] request_timeout_ms` (error kind `no_response`) | 1 |
 | `pass` | success check: a 2xx status, no unhandled exception, and no failed assert | 0 |
 | `regression` | success check: anything else | 1 |
 | `diverged` | a call had no recorded reply | 3 |
-| error | config, key, capture, or app start problem | 2 |
+| error | config, key, capture, or app start problem, or the app exited before it answered and the capture is not `process_crashed`. The message carries the exit status and the app's last stderr lines | 2 |
 
 `reproit check` replays every kept check in `.reproit/checks/`. It prints `PASS [bug] <id>` or
 `PASS [success] <id>` for each check (`name (id)` when named) and exits 0 when all are `fixed`

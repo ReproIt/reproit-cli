@@ -5,5 +5,4 @@ node_modules/
 **/.reproit/ca.pem
 **/.reproit/ca-bundle.pem
 **/.reproit/captures/
-**/.reproit/checks/
 **/.reproit/record-source

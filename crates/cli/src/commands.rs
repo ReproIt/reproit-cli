@@ -261,7 +261,9 @@ impl Tally {
             }
             Verdict::StillFails | Verdict::Regression => {
                 self.fails += 1;
-                lines.push(format!("REGRESSION {name}: {summary}"));
+                let detail =
+                    if summary.is_empty() { String::new() } else { format!(": {summary}") };
+                lines.push(format!("REGRESSION {name}{detail}"));
             }
             Verdict::Diverged => {
                 self.diverged += 1;

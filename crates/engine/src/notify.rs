@@ -95,7 +95,7 @@ impl Notifier {
         }
         let redactor = Arc::clone(&to.redactor);
         let (errors, dedup, suppressed) =
-            (AtomicU64::new(0), Dedup::new(cooldown).across_traces(), AtomicU64::new(0));
+            (AtomicU64::new(0), Dedup::new(cooldown), AtomicU64::new(0));
         let this = Arc::new(Self { targets, redactor, client, slots, errors, dedup, suppressed });
         to.set_notifier(Arc::clone(&this));
         Ok(Some(this))
