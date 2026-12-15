@@ -101,7 +101,9 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
 
 Shims never patch database or cache drivers on their own. The opt-in SQL auto-taggers (Node
 `instrumentPg`, Python `PgConnection`, `PgAsyncConnection`, `AsyncpgConnection`) call `tagSql`
-for every query of one driver. Node skips named statements and `pg.Query` objects. Python skips
+for every query of one driver. The opt-in Redis taggers (Node `instrumentRedis` for ioredis and
+node-redis, Python `instrument_redis` for redis-py) send `REPROIT.OP <op>` before each command
+and drop its reply. Node skips named statements and `pg.Query` objects. Python skips
 t-strings, `copy()`, and `stream()`. A shim never changes app behavior in record
 mode: any shim or socket error makes it run the handler as if Repro It were absent.
 
@@ -110,7 +112,12 @@ mode: any shim or socket error makes it run the handler as if Repro It were abse
 - Postgres v3: `SSLRequest` gets `N`. The proxy strips the first `/*reproit:<op>*/` comment
   (and one following space) from `Query` and `Parse` SQL before it forwards, and uses `<op>`
   for attribution. One call is one round trip: client messages up to `Sync`, or one `Query`.
-- Redis RESP2 and RESP3: one call is one command and its reply frame.
+- Redis RESP2 and RESP3: one call is one command and its reply frame. `REPROIT.OP <op>` tags
+  the next command on the same connection with `<op>`, which has the same rules as
+  `x-reproit-op`. The proxy answers it with `+OK` in reply order, just before the reply of the
+  command after it, and never sends it upstream. A malformed tag gets `-ERR` and tags nothing.
+  Replay answers `+OK` and records nothing. Send the tag and its command together: the `+OK`
+  waits for the next reply from the server.
 - MySQL (protocol 4.1): the greeting that the app gets does not offer TLS, compression,
   optional metadata, or query attributes. Authentication (auth switch, `caching_sha2_password`
   fast and full) is relayed unchanged. One call is one command and its full reply:
