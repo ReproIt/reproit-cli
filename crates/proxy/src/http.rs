@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use reproit_record::{Answer, Body, Call, Reply};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 use crate::http_codec::{
@@ -15,7 +15,7 @@ use crate::http_codec::{
     is_bodiless, parse_request_head, request_body_kind,
 };
 use crate::pump::read_frame;
-use crate::{Ca, Hub, Parsed, ProxyError, Replayed, Stats, WireProxy, check_size, http_record};
+use crate::{Ca, Hub, Io, Parsed, ProxyError, Replayed, Stats, WireProxy, check_size, http_record};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HttpMode {
@@ -55,9 +55,6 @@ pub(crate) struct Ctx {
     pub(crate) hub: Arc<dyn Hub>,
     pub(crate) stats: Arc<Stats>,
 }
-
-pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 /// A stream and the bytes read from it that no frame has used yet.
 pub(crate) struct Conn {

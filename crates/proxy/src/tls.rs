@@ -1,5 +1,6 @@
 //! TLS for HTTPS interception: a local CA that signs a leaf certificate for each intercepted
-//! host, and the client side that record mode uses to reach the real HTTPS server.
+//! host, and the client side that record mode uses to reach the real HTTPS server. Also the
+//! upstream TLS that database and cache proxies use when their URL asks for it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -125,6 +126,59 @@ fn client_config() -> Result<ClientConfig, ProxyError> {
         .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)
+}
+
+/// TLS from a proxy to a real database or cache server, checked against the system roots and an
+/// optional extra CA (a private CA, or a test CA).
+pub struct UpstreamTls {
+    config: Arc<ClientConfig>,
+    name: ServerName<'static>,
+}
+
+impl std::fmt::Debug for UpstreamTls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "UpstreamTls({:?})", self.name)
+    }
+}
+
+impl UpstreamTls {
+    /// TLS to `host`. `extra_ca_pem` holds more trusted CA certificates in PEM.
+    ///
+    /// # Errors
+    /// `host` is not a valid server name, the PEM holds no certificate, or no root loads.
+    pub fn new(host: &str, extra_ca_pem: Option<&[u8]>) -> Result<Self, ProxyError> {
+        let mut roots = RootCertStore::empty();
+        // Unreadable system certificates are skipped: the remaining roots still verify.
+        let system = rustls_native_certs::load_native_certs();
+        roots.add_parsable_certificates(system.certs);
+        if let Some(pem) = extra_ca_pem {
+            let mut added = 0;
+            for cert in rustls_pemfile::certs(&mut &pem[..]) {
+                roots.add(cert.map_err(tls_err)?).map_err(tls_err)?;
+                added += 1;
+            }
+            if added == 0 {
+                return Err(ProxyError::Tls("the CA file holds no certificate".into()));
+            }
+        }
+        if roots.is_empty() {
+            return Err(ProxyError::Tls("no trusted root certificate".into()));
+        }
+        let config = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .map_err(tls_err)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let name = ServerName::try_from(host.to_owned()).map_err(tls_err)?;
+        Ok(Self { config: Arc::new(config), name })
+    }
+
+    /// Runs the TLS handshake on an open upstream socket.
+    pub(crate) async fn connect(&self, tcp: TcpStream) -> Result<TlsStream<TcpStream>, ProxyError> {
+        let connector = TlsConnector::from(Arc::clone(&self.config));
+        Ok(connector.connect(self.name.clone(), tcp).await?)
+    }
 }
 
 /// An explicit provider, so a second rustls provider elsewhere in the process cannot make the

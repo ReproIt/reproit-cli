@@ -28,7 +28,8 @@ async fn record_then_replay_pipelined_commands() {
     ])
     .await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) = start(RedisProxy { mode: Mode::Record { upstream } }, &hub).await;
+    let (addr, stats) =
+        start(RedisProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     assert_eq!(exchange(&mut client, &ping, b"+PONG\r\n").await, b"+PONG\r\n");
     assert_eq!(exchange(&mut client, &set, b"+OK\r\n").await, b"+OK\r\n");
@@ -90,7 +91,8 @@ async fn record_fails_open_on_garbage() {
     ])
     .await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) = start(RedisProxy { mode: Mode::Record { upstream } }, &hub).await;
+    let (addr, stats) =
+        start(RedisProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     assert_eq!(exchange(&mut client, &get, b"$1\r\nv\r\n").await, b"$1\r\nv\r\n");
     let want = b"-ERR Protocol error\r\n";

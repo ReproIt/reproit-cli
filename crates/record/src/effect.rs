@@ -16,6 +16,8 @@ pub enum Protocol {
     Postgres,
     Redis,
     Http,
+    Mysql,
+    Mongo,
 }
 
 impl Protocol {
@@ -26,6 +28,8 @@ impl Protocol {
             Self::Postgres => "pg",
             Self::Redis => "redis",
             Self::Http => "http",
+            Self::Mysql => "mysql",
+            Self::Mongo => "mongo",
         }
     }
 
@@ -35,6 +39,8 @@ impl Protocol {
             "pg" => Some(Self::Postgres),
             "redis" => Some(Self::Redis),
             "http" => Some(Self::Http),
+            "mysql" => Some(Self::Mysql),
+            "mongo" => Some(Self::Mongo),
             _ => None,
         }
     }
@@ -51,16 +57,23 @@ pub struct PgStep {
 }
 
 /// What the app sent. A Postgres call is one round trip: the client messages up to a Sync, or
-/// one simple Query. A Redis call is one command. An HTTP call is one request.
+/// one simple Query. A Redis call is one command. An HTTP call is one request. A MySQL call is
+/// one command (`COM_QUERY`, `COM_STMT_PREPARE`, or `COM_STMT_EXECUTE`): `sql` is the statement
+/// text (for an execute, the text that was prepared), `params` are the execute values in the
+/// binary protocol (`null` is SQL NULL), and `execute` is false for a prepare. A MongoDB call is
+/// one `OP_MSG` command: `db` is its `$db`, `command` its first key, and `doc` the command
+/// document as BSON without the fields that change per process (session and cluster time).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
     Http { method: String, url: String, headers: Vec<(String, String)>, body: Body },
     Postgres { steps: Vec<PgStep> },
     Redis { args: Vec<Body> },
+    Mysql { sql: String, params: Vec<Option<Body>>, execute: bool },
+    Mongo { db: String, command: String, doc: Body },
 }
 
-/// What the dependency sent back. Postgres and Redis replies are the exact backend bytes, so
+/// What the dependency sent back. Database and cache replies are the exact backend bytes, so
 /// that replay gives each driver the bytes it got in production.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -68,6 +81,8 @@ pub enum Reply {
     Http { status: u16, headers: Vec<(String, String)>, body: Body },
     Postgres { wire: Body },
     Redis { wire: Body },
+    Mysql { wire: Body },
+    Mongo { wire: Body },
 }
 
 impl Reply {
@@ -77,6 +92,8 @@ impl Reply {
             Self::Http { .. } => Protocol::Http,
             Self::Postgres { .. } => Protocol::Postgres,
             Self::Redis { .. } => Protocol::Redis,
+            Self::Mysql { .. } => Protocol::Mysql,
+            Self::Mongo { .. } => Protocol::Mongo,
         }
     }
 }
@@ -126,6 +143,8 @@ impl Call {
             Self::Http { .. } => Protocol::Http,
             Self::Postgres { .. } => Protocol::Postgres,
             Self::Redis { .. } => Protocol::Redis,
+            Self::Mysql { .. } => Protocol::Mysql,
+            Self::Mongo { .. } => Protocol::Mongo,
         }
     }
 
@@ -156,6 +175,13 @@ impl Call {
                 let verb = args.first().map(bytes).unwrap_or_default();
                 let args: Vec<String> = args.iter().map(|a| hex::encode(bytes(a))).collect();
                 (String::from_utf8_lossy(&verb).into_owned(), json!(["redis", args]))
+            }
+            Self::Mysql { sql, params, execute } => {
+                let verb = if *execute { first_word(sql) } else { "prepare" };
+                (verb.to_owned(), json!(["mysql", collapse_sql(sql), params, execute]))
+            }
+            Self::Mongo { db, command, doc } => {
+                (command.clone(), json!(["mongo", db, command, digest(&bytes(doc))]))
             }
         };
         let hash = digest(identity.to_string().as_bytes());

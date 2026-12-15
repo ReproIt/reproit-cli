@@ -2,12 +2,15 @@
 //! call upstream and gives the engine each call with its reply through `Hub`. In replay mode a
 //! proxy never opens an upstream socket: every reply comes from `Hub::replay`.
 //!
-//! `WireProxy` is the extension point for more protocols. Postgres, Redis, and HTTP ship.
+//! `WireProxy` is the extension point for more protocols. Postgres, Redis, MySQL, MongoDB, and
+//! HTTP ship.
 
 mod http;
 mod http_codec;
 mod http_record;
 mod hub;
+mod mongo;
+mod mysql;
 mod pg;
 mod pg_codec;
 mod pg_replay;
@@ -22,6 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 
 pub use http::{HttpMode, HttpProxy};
@@ -31,6 +35,8 @@ pub use http_codec::{
     request_body_kind, response_body_kind,
 };
 pub use hub::{Attribution, Hub, Replayed};
+pub use mongo::MongoProxy;
+pub use mysql::MysqlProxy;
 pub use pg::PostgresProxy;
 pub use pg_codec::{
     Backend, FrontendMsg, PgFrame, Startup, encode_msg, error_response, last_ready_status,
@@ -40,7 +46,7 @@ pub use pg_replay::{AnswerRows, encode_answer_rows};
 pub use pg_trip::{Trip, TripCall, placeholder_count};
 pub use redis::RedisProxy;
 pub use resp::{ReplyFrame, encode_command, encode_value, parse_command, reply_frame};
-pub use tls::{Ca, GeneratedCa};
+pub use tls::{Ca, GeneratedCa, UpstreamTls};
 
 /// The largest frame, message, or body a proxy handles. Record mode relays bigger ones without
 /// recording them. Replay mode refuses them.
@@ -100,11 +106,18 @@ pub(crate) async fn connect_upstream(addr: &str, stats: &Stats) -> std::io::Resu
     Ok(stream)
 }
 
+/// A byte stream to the app or to a real server: plain TCP or TLS.
+pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
 #[derive(Clone, Debug)]
 pub enum Mode {
     Record {
         /// `host:port` of the real server.
         upstream: String,
+        /// TLS to the real server, when its URL asks for it. The app side stays plaintext on
+        /// loopback.
+        tls: Option<Arc<UpstreamTls>>,
     },
     Replay,
 }

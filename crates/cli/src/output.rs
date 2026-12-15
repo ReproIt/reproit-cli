@@ -76,6 +76,8 @@ pub fn call_line(call: &Call) -> String {
             steps.iter().map(|s| collapse_sql(&s.sql)).collect::<Vec<_>>().join("; ")
         }
         Call::Redis { args } => args.iter().map(arg_text).collect::<Vec<_>>().join(" "),
+        Call::Mysql { sql, .. } => collapse_sql(sql),
+        Call::Mongo { db, command, .. } => format!("{db}.{command}"),
     };
     cut(&text, MAX_CALL_CHARS)
 }

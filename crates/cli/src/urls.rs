@@ -92,6 +92,8 @@ fn default_port(scheme: &str) -> Option<u16> {
     match scheme {
         "postgres" | "postgresql" => Some(5432),
         "redis" | "rediss" => Some(6379),
+        "mysql" => Some(3306),
+        "mongodb" => Some(27017),
         _ => None,
     }
 }

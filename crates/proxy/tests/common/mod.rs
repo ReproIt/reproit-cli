@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use reproit_proxy::{Attribution, Hub, Replayed, Stats, WireProxy, serve};
-use reproit_record::{Call, CallKey, Effect, OpId};
+use reproit_record::{Call, CallKey, Effect, OpId, Protocol};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -20,7 +20,7 @@ pub struct FakeHub {
 }
 
 impl Hub for FakeHub {
-    fn attribute(&self, tag: Option<&OpId>) -> Attribution {
+    fn attribute(&self, _protocol: Protocol, tag: Option<&OpId>) -> Attribution {
         tag.map_or(Attribution::Boot, |op| Attribution::Op(op.clone()))
     }
 

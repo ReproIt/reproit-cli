@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
-    Answer, Call, CallKey, Capture, Effect, EngineMsg, HttpRequest, Mode, OpId, Outcome, Ticks,
+    Answer, Call, CallKey, Capture, Effect, EngineMsg, HttpRequest, Mode, OpId, Outcome, Protocol,
+    Ticks,
 };
 use serde::Serialize;
 use tokio::sync::watch;
@@ -79,7 +80,7 @@ impl Replayer {
 }
 
 impl Hub for Replayer {
-    fn attribute(&self, _tag: Option<&OpId>) -> Attribution {
+    fn attribute(&self, _protocol: Protocol, _tag: Option<&OpId>) -> Attribution {
         Attribution::Dropped
     }
 

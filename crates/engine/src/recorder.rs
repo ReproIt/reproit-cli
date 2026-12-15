@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
     Call, CallKey, Capture, CaptureId, Effect, EngineMsg, FORMAT, HttpRequest, Limits, Mode, OpId,
-    Outcome, RecordError, Ticks,
+    Outcome, Protocol, RecordError, Ticks,
 };
 use serde::Serialize;
 use tokio::sync::Notify;
@@ -195,7 +195,7 @@ impl Recorder {
 }
 
 impl Hub for Recorder {
-    fn attribute(&self, tag: Option<&OpId>) -> Attribution {
+    fn attribute(&self, _protocol: Protocol, tag: Option<&OpId>) -> Attribution {
         let mut state = self.state();
         let attribution = match tag {
             Some(op) if state.in_flight.contains_key(op) => Attribution::Op(op.clone()),

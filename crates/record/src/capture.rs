@@ -200,10 +200,15 @@ fn effect_bodies(effect: &Effect) -> Vec<&Body> {
             out.extend(steps.iter().flat_map(|s| s.params.iter().flatten()));
         }
         Call::Redis { args } => out.extend(args),
+        Call::Mysql { params, .. } => out.extend(params.iter().flatten()),
+        Call::Mongo { doc, .. } => out.push(doc),
     }
     match &effect.reply {
         Reply::Http { body, .. } => out.push(body),
-        Reply::Postgres { wire } | Reply::Redis { wire } => out.push(wire),
+        Reply::Postgres { wire }
+        | Reply::Redis { wire }
+        | Reply::Mysql { wire }
+        | Reply::Mongo { wire } => out.push(wire),
     }
     out
 }

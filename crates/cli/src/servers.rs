@@ -5,7 +5,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use reproit_engine::{Control, serve_control};
 use reproit_proxy::{
-    Ca, HttpMode, HttpProxy, Hub, Mode, PostgresProxy, RedisProxy, Stats, WireProxy, serve,
+    Ca, HttpMode, HttpProxy, Hub, Mode, MongoProxy, MysqlProxy, PostgresProxy, RedisProxy, Stats,
+    WireProxy, serve,
 };
 use serde_json::{Map, Value};
 use tokio::net::TcpListener;
@@ -21,6 +22,8 @@ pub struct Spec<'a> {
     pub ca: Option<Arc<Ca>>,
     pub postgres: Option<(&'a str, Mode)>,
     pub redis: Option<(&'a str, Mode)>,
+    pub mysql: Option<(&'a str, Mode)>,
+    pub mongodb: Option<(&'a str, Mode)>,
 }
 
 pub struct Running {
@@ -76,6 +79,8 @@ pub async fn start(
             http: http_listener.local_addr()?,
             postgres: None,
             redis: None,
+            mysql: None,
+            mongodb: None,
         },
         stats: Vec::new(),
         tasks: vec![tokio::spawn(async move {
@@ -95,6 +100,16 @@ pub async fn start(
         let listener = bind("redis", addr).await?;
         running.addrs.redis = Some(listener.local_addr()?);
         running.add("redis", listener, RedisProxy { mode }, &hub);
+    }
+    if let Some((addr, mode)) = spec.mysql {
+        let listener = bind("mysql", addr).await?;
+        running.addrs.mysql = Some(listener.local_addr()?);
+        running.add("mysql", listener, MysqlProxy { mode }, &hub);
+    }
+    if let Some((addr, mode)) = spec.mongodb {
+        let listener = bind("mongodb", addr).await?;
+        running.addrs.mongodb = Some(listener.local_addr()?);
+        running.add("mongodb", listener, MongoProxy { mode }, &hub);
     }
     Ok(running)
 }

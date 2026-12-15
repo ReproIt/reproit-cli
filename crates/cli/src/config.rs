@@ -50,11 +50,18 @@ impl Default for App {
 pub struct EnvNames {
     pub database: String,
     pub redis: String,
+    pub mysql: String,
+    pub mongodb: String,
 }
 
 impl Default for EnvNames {
     fn default() -> Self {
-        Self { database: "DATABASE_URL".into(), redis: "REDIS_URL".into() }
+        Self {
+            database: "DATABASE_URL".into(),
+            redis: "REDIS_URL".into(),
+            mysql: "MYSQL_URL".into(),
+            mongodb: "MONGODB_URL".into(),
+        }
     }
 }
 
@@ -65,6 +72,8 @@ pub struct Proxy {
     pub http: String,
     pub postgres: String,
     pub redis: String,
+    pub mysql: String,
+    pub mongodb: String,
     pub no_proxy: String,
 }
 
@@ -75,6 +84,8 @@ impl Default for Proxy {
             http: "127.0.0.1:7411".into(),
             postgres: "127.0.0.1:7412".into(),
             redis: "127.0.0.1:7413".into(),
+            mysql: "127.0.0.1:7414".into(),
+            mongodb: "127.0.0.1:7415".into(),
             no_proxy: String::new(),
         }
     }
@@ -145,6 +156,8 @@ impl Config {
             ("[app] port_env", &self.app.port_env),
             ("[env] database", &self.env.database),
             ("[env] redis", &self.env.redis),
+            ("[env] mysql", &self.env.mysql),
+            ("[env] mongodb", &self.env.mongodb),
         ] {
             if !is_env_name(value) {
                 bail!("{name} = {value:?} is not an environment variable name");
@@ -194,12 +207,14 @@ impl Config {
 
 impl Proxy {
     #[must_use]
-    pub fn addresses(&self) -> [(&'static str, &str); 4] {
+    pub fn addresses(&self) -> [(&'static str, &str); 6] {
         [
             ("control", &self.control),
             ("http", &self.http),
             ("postgres", &self.postgres),
             ("redis", &self.redis),
+            ("mysql", &self.mysql),
+            ("mongodb", &self.mongodb),
         ]
     }
 }

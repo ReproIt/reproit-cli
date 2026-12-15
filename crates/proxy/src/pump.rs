@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use reproit_record::{Call, Effect, OpId, Reply};
+use reproit_record::{Call, Effect, OpId, Protocol, Reply};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{Attribution, Hub, MAX_FRAME_BYTES, Parsed, ProxyError, Stats};
@@ -176,6 +176,7 @@ struct Pending {
 /// The record side of one connection: attribution, the FIFO of calls that wait for a reply,
 /// and the fail-open gate.
 pub(crate) struct Recorder {
+    protocol: Protocol,
     hub: Arc<dyn Hub>,
     pub(crate) stats: Arc<Stats>,
     pub(crate) gate: Gate,
@@ -183,8 +184,9 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    pub(crate) fn new(hub: Arc<dyn Hub>, stats: Arc<Stats>) -> Self {
-        Self { hub, stats, gate: Gate::default(), queue: Mutex::new(VecDeque::new()) }
+    pub(crate) fn new(protocol: Protocol, hub: Arc<dyn Hub>, stats: Arc<Stats>) -> Self {
+        let queue = Mutex::new(VecDeque::new());
+        Self { protocol, hub, stats, gate: Gate::default(), queue }
     }
 
     /// A call is complete on the client side. It is attributed now, while its operation is
@@ -201,7 +203,8 @@ impl Recorder {
         }
         // Support calls belong to no operation, so they must not make concurrent ops ambiguous.
         let call = call.map(|call| {
-            let attribution = if support { Attribution::Dropped } else { self.hub.attribute(tag) };
+            let attribution =
+                if support { Attribution::Dropped } else { self.hub.attribute(self.protocol, tag) };
             (call, attribution)
         });
         queue.push_back(Pending { call, support });

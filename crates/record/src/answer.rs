@@ -40,6 +40,10 @@ impl Answer {
             Protocol::Http => parse_http(value),
             Protocol::Postgres => parse_pg(value),
             Protocol::Redis => parse_redis(value).map(Self::Redis),
+            Protocol::Mysql | Protocol::Mongo => Err(RecordError::invalid(
+                "answer",
+                format!("{} calls take no --answer file", protocol.key_prefix()),
+            )),
         }
     }
 

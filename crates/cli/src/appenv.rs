@@ -15,6 +15,8 @@ pub struct Addrs {
     pub http: SocketAddr,
     pub postgres: Option<SocketAddr>,
     pub redis: Option<SocketAddr>,
+    pub mysql: Option<SocketAddr>,
+    pub mongodb: Option<SocketAddr>,
 }
 
 #[derive(Debug)]
@@ -60,6 +62,8 @@ pub fn app_env(
     let deps = [
         (&names.database, addrs.postgres, "postgres://reproit:reproit@127.0.0.1"),
         (&names.redis, addrs.redis, "redis://127.0.0.1"),
+        (&names.mysql, addrs.mysql, "mysql://reproit:reproit@127.0.0.1"),
+        (&names.mongodb, addrs.mongodb, "mongodb://127.0.0.1"),
     ];
     for (name, addr, fallback) in deps {
         let Some(addr) = addr else { continue };
@@ -76,7 +80,10 @@ pub fn app_env(
 }
 
 fn db_suffix(fallback: &str) -> &'static str {
-    if fallback.starts_with("postgres") { "/reproit" } else { "" }
+    match fallback.split_once(':').map(|(scheme, _)| scheme) {
+        Some("postgres" | "mysql" | "mongodb") => "/reproit",
+        _ => "",
+    }
 }
 
 /// The upstream `host:port` for the proxy behind `name`, when the variable is set.

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use reproit_engine::{Cipher, Control, RecordStats, Recorder, Redactor, Sink, Store};
 use reproit_proxy::{Attribution, Hub};
-use reproit_record::{Limits, Ticks};
+use reproit_record::{Limits, Protocol, Ticks};
 
 use crate::common::{capture, http, op, outcome, redis, request, temp_dir};
 use Step::{Call, End, Start};
@@ -86,7 +86,7 @@ async fn attribution_follows_the_protocol_rules() {
                 End(id, status) => drop(recorder.end(op(id), outcome(status), Ticks::default())),
                 Call(tag, expect) => {
                     let tag = tag.map(op);
-                    let got = recorder.attribute(tag.as_ref());
+                    let got = recorder.attribute(Protocol::Redis, tag.as_ref());
                     let expect = match expect {
                         Want::Op(id) => Attribution::Op(op(id)),
                         Want::Boot => Attribution::Boot,
@@ -116,13 +116,13 @@ async fn attribution_follows_the_protocol_rules() {
 async fn saved_capture_holds_boot_support_effects_and_is_redacted() {
     let store = store();
     let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
-    recorder.record(recorder.attribute(None), redis(&["GET", "boot"], "b"), false);
+    recorder.record(recorder.attribute(Protocol::Redis, None), redis(&["GET", "boot"], "b"), false);
     recorder.record(Attribution::Dropped, redis(&["HELLO", "3"], "h"), true);
     let mut req = request();
     req.headers.push(("authorization".to_owned(), "Basic abc".to_owned()));
     recorder.start(op("a"), req);
     let call = http("http://api/x", &[("cookie", "s=1")], "{\"token\":\"t\"}");
-    recorder.record(recorder.attribute(Some(&op("a"))), call, false);
+    recorder.record(recorder.attribute(Protocol::Redis, Some(&op("a"))), call, false);
     let ticks = capture(vec![], vec![], vec![]).ticks;
     recorder.end(op("a"), outcome(500), ticks.clone());
     recorder.flush().await;

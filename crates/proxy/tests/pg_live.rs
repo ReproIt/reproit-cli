@@ -101,7 +101,8 @@ async fn record_then_replay_extended_round_trip() {
     ])
     .await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) = start(PostgresProxy { mode: Mode::Record { upstream } }, &hub).await;
+    let (addr, stats) =
+        start(PostgresProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
 
     let mut client = connect_and_start(addr, &auth(3)).await;
     let wire = [auth(0), session()].concat();

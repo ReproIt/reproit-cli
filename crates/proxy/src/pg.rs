@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use reproit_record::{Body, Call, Reply};
+use reproit_record::{Body, Call, Protocol, Reply};
 use tokio::io::{AsyncWriteExt, copy_bidirectional};
 use tokio::net::TcpStream;
 
@@ -28,7 +28,7 @@ impl WireProxy for PostgresProxy {
         stats: Arc<Stats>,
     ) -> std::io::Result<()> {
         match &self.mode {
-            Mode::Record { upstream } => record(client, upstream, hub, stats).await,
+            Mode::Record { upstream, .. } => record(client, upstream, hub, stats).await,
             Mode::Replay => pg_replay::replay(client, hub, stats).await,
         }
     }
@@ -59,7 +59,7 @@ async fn record(
         }
     };
     server.write_all(&raw).await?;
-    let rec = Arc::new(Recorder::new(hub, stats));
+    let rec = Arc::new(Recorder::new(Protocol::Postgres, hub, stats));
     let mut sbuf = Vec::new();
     match relay_auth(&mut client, &mut server, &mut cbuf, &mut sbuf).await {
         Ok(Some(wire)) => {

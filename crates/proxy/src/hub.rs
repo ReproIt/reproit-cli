@@ -2,7 +2,7 @@
 //! engine knows operations, captures, and matching. Every proxy talks to the engine only
 //! through `Hub`.
 
-use reproit_record::{Answer, Call, Effect, OpId, Reply};
+use reproit_record::{Answer, Call, Effect, OpId, Protocol, Reply};
 
 /// Where a recorded call goes, decided when the call starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,8 +26,9 @@ pub enum Replayed {
 
 pub trait Hub: Send + Sync + 'static {
     /// Record mode. Decide where a call goes. `tag` is the op ID from the `x-reproit-op` header
-    /// or the `/*reproit:<op>*/` SQL comment, when the call had one.
-    fn attribute(&self, tag: Option<&OpId>) -> Attribution;
+    /// or the `/*reproit:<op>*/` SQL comment, when the call had one. `protocol` names the proxy,
+    /// so that untagged concurrent traffic can be reported per protocol.
+    fn attribute(&self, protocol: Protocol, tag: Option<&OpId>) -> Attribution;
 
     /// Record mode. A call completed. `support` marks calls that any connection may repeat
     /// (Postgres startup and prepare-only round trips, Redis connection setup). Support calls are

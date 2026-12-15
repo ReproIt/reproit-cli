@@ -2,10 +2,11 @@
 //! upstream connection with `connection: close`, so a response that ends at close is framed
 //! correctly and no request is ever sent twice on a stale keep-alive connection.
 
-use reproit_record::{Body, Call, OpId, Reply};
+use reproit_record::{Body, Call, OpId, Protocol, Reply};
 use tokio::io::{AsyncWriteExt, copy_bidirectional};
 
-use crate::http::{Conn, Ctx, Io, Target};
+use crate::Io;
+use crate::http::{Conn, Ctx, Target};
 use crate::http_codec::{
     clean_headers, encode_request, encode_response, is_bodiless, parse_response_head,
     response_body_kind,
@@ -32,7 +33,7 @@ pub(crate) async fn exchange(
     body: Vec<u8>,
     tag: Option<&OpId>,
 ) -> Result<bool, ProxyError> {
-    let attribution = ctx.hub.attribute(tag);
+    let attribution = ctx.hub.attribute(Protocol::Http, tag);
     let Call::Http { method, headers, .. } = &call else {
         return Err(ProxyError::Unsupported("not an HTTP call"));
     };

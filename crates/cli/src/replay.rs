@@ -61,8 +61,9 @@ pub struct Report {
 pub fn load_answers(pairs: &[(String, PathBuf)]) -> Result<BTreeMap<CallKey, Answer>> {
     let mut answers = BTreeMap::new();
     for (key, file) in pairs {
-        let key = CallKey::try_from(key.clone())
-            .map_err(|_| anyhow!("{key:?} is not a call key (<pg|redis|http>:<verb>:<12 hex>)"))?;
+        let key = CallKey::try_from(key.clone()).map_err(|_| {
+            anyhow!("{key:?} is not a call key (<pg|redis|http|mysql|mongo>:<verb>:<12 hex>)")
+        })?;
         let text = std::fs::read_to_string(file)
             .with_context(|| format!("cannot read answer file {}", file.display()))?;
         let value: Value = serde_json::from_str(&text)
@@ -94,6 +95,8 @@ pub async fn replay(
         ca,
         postgres: Some((LOOPBACK_ANY, Mode::Replay)),
         redis: Some((LOOPBACK_ANY, Mode::Replay)),
+        mysql: Some((LOOPBACK_ANY, Mode::Replay)),
+        mongodb: Some((LOOPBACK_ANY, Mode::Replay)),
     };
     let running = servers::start(spec, replayer.clone(), replayer.clone()).await?;
     let outcome = run_app(project, &capture, &replayer, &running, bundle.as_deref()).await;
