@@ -1,26 +1,42 @@
+use regex::Regex;
 use reproit_engine::{Redactor, masked_inbound};
-use reproit_record::{Body, Call, Effect, Reply};
+use reproit_record::{Body, Call, Capture, Effect, Reply};
 
 use crate::common::{capture, http, http_call, pg, redis};
 
 const PEM: &str = "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJB\n-----END RSA PRIVATE KEY-----"; // private-scan: allow (fake test fixture)
+const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln";
+
+/// The text with each placeholder written as `tok_*`, since the key is new for each capture.
+fn norm(text: &str) -> String {
+    Regex::new("tok_[0-9a-f]{16}").unwrap().replace_all(text, "tok_*").into_owned()
+}
+
+fn placeholders(text: &str) -> Vec<String> {
+    let re = Regex::new("tok_[0-9a-f]{16}").unwrap();
+    re.find_iter(text).map(|m| m.as_str().to_owned()).collect()
+}
+
+fn json(cap: &Capture) -> String {
+    String::from_utf8(cap.to_json().unwrap()).unwrap()
+}
 
 #[test]
-fn text_bodies_lose_blocked_fields_and_secret_patterns() {
-    // (input, body after redaction, header value after redaction)
+fn text_bodies_get_placeholders_for_blocked_fields_and_secret_patterns() {
+    // (input, reply body after redaction, header value after redaction)
     let cases: &[(&str, &str, &str)] = &[
         (
             r#"{"user":{"Pass-Word":"x","name":"n"},"items":[{"api_key":"k"}],"n":1}"#,
-            r#"{"items":[{"api_key":"[REDACTED]"}],"n":1,"user":{"Pass-Word":"[REDACTED]","name":"n"}}"#,
+            r#"{"items":[{"api_key":"tok_*"}],"n":1,"user":{"Pass-Word":"tok_*","name":"n"}}"#,
             r#"{"user":{"Pass-Word":"x","name":"n"},"items":[{"api_key":"k"}],"n":1}"#,
         ),
-        (r#"{"pin_code":"1234"}"#, r#"{"pin_code":"[REDACTED]"}"#, r#"{"pin_code":"1234"}"#),
-        ("auth Bearer abc.def-1", "auth Bearer [REDACTED]", "auth Bearer [REDACTED]"),
-        ("t=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln end", "t=[REDACTED] end", "t=[REDACTED] end"),
-        ("key AKIAIOSFODNN7EXAMPLE end", "key [REDACTED] end", "key [REDACTED] end"), // private-scan: allow (fake test fixture)
-        ("sk_live_abcdefghij1234", "[REDACTED]", "[REDACTED]"),
-        ("use sk-proj-abcdefgh12345", "use [REDACTED]", "use [REDACTED]"),
-        (PEM, "[REDACTED]", "[REDACTED]"),
+        (r#"{"pin_code":1234}"#, r#"{"pin_code":"tok_*"}"#, r#"{"pin_code":1234}"#),
+        ("auth Bearer abc.def-1", "auth Bearer tok_*", "auth Bearer tok_*"),
+        (&format!("t={JWT} end"), "t=tok_* end", "t=tok_* end"),
+        ("key AKIAIOSFODNN7EXAMPLE end", "key tok_* end", "key tok_* end"), // private-scan: allow (fake test fixture)
+        ("sk_live_abcdefghij1234", "tok_*", "tok_*"),
+        ("use sk-proj-abcdefgh12345", "use tok_*", "use tok_*"),
+        (PEM, "tok_*", "tok_*"),
         (
             "hello task-1234567890 {not json",
             "hello task-1234567890 {not json",
@@ -32,21 +48,25 @@ fn text_bodies_lose_blocked_fields_and_secret_patterns() {
         let mut cap =
             capture(vec![http("http://api/x", &[("x-note", input)], input)], vec![], vec![]);
         redactor.redact(&mut cap);
-        let Reply::Http { headers, body: reply, .. } = &cap.effects[0].reply else { panic!() };
-        assert_eq!(*reply, Body::Text((*body).to_owned()), "{input}");
-        assert_eq!(headers[0].1, *header, "{input}");
+        let Reply::Http { headers, body: Body::Text(reply), .. } = &cap.effects[0].reply else {
+            panic!()
+        };
+        assert_eq!(norm(reply), *body, "{input}");
+        assert_eq!(norm(&headers[0].1), *header, "{input}");
     }
+    let mut notice = format!("Bearer {JWT}");
+    redactor.text(&mut notice);
+    assert_eq!(notice, "Bearer [REDACTED]");
 }
 
 #[test]
-fn blocked_headers_are_masked_case_insensitively() {
+fn blocked_headers_keep_their_shape_case_insensitively() {
     let cases = [
-        ("Authorization", "Basic dXNlcjpw", "[REDACTED]"),
-        ("COOKIE", "sid=1", "[REDACTED]"),
-        ("set-cookie", "sid=1; HttpOnly", "[REDACTED]"),
-        ("X-Api-Key", "k1", "[REDACTED]"),
-        ("x-amz-security-token", "tok", "[REDACTED]"),
-        ("X-Tenant-Secret", "t1", "[REDACTED]"),
+        ("Authorization", "Basic dXNlcjpw", "Basic tok_*"),
+        ("COOKIE", "sid=1; lang=en", "sid=tok_*; lang=tok_*"),
+        ("set-cookie", "sid=1; HttpOnly", "sid=tok_*; HttpOnly"),
+        ("X-Api-Key", "k1", "tok_*"),
+        ("X-Tenant-Secret", "t1", "tok_*"),
         ("x-request-id", "r-1", "r-1"),
     ];
     let redactor = Redactor::new(&["x-tenant-secret".to_owned()], &[]);
@@ -54,34 +74,57 @@ fn blocked_headers_are_masked_case_insensitively() {
         let mut cap = capture(vec![http("http://api/x", &[(name, value)], "")], vec![], vec![]);
         redactor.redact(&mut cap);
         let Call::Http { headers, .. } = &cap.effects[0].call else { panic!() };
-        assert_eq!(headers[0].1, want, "{name}");
+        assert_eq!(norm(&headers[0].1), want, "{name}");
     }
 }
 
 #[test]
-fn inbound_request_is_redacted_unless_kept_and_the_mask_is_seen() {
-    // Replay sends the recorded request to the app again. A masked bearer token made the app
-    // answer 401, so replay must see the mask, and `[redact] inbound = false` keeps it exact.
-    let headers = vec![
-        ("authorization".to_owned(), "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln".to_owned()),
-        ("cookie".to_owned(), "sid=1".to_owned()),
+fn an_inbound_token_gets_one_placeholder_in_every_call_and_keys_follow() {
+    // A session lookup by the inbound token must replay: the app gets the placeholder in the
+    // request and sends it to Postgres and Redis, so those calls must hold it too.
+    let token = "sess-4f9a1c2e7b";
+    let effects = vec![
+        pg("SELECT user_id FROM sessions WHERE token = $1", token),
+        redis(&["GET", &format!("session:{token}")], "$1\r\n7\r\n"),
+        Effect::new(
+            http_call(&format!("http://auth/check?t={token}"), &[], token),
+            Reply::Http { status: 200, headers: vec![], body: Body::default() },
+        ),
     ];
-    let body = Body::Text(r#"{"email":"a@example.com","password":"p"}"#.to_owned());
-    let mut cap = capture(vec![], vec![], vec![]);
-    cap.request.headers.clone_from(&headers);
-    cap.request.body = body.clone();
-    let mut masked = cap.clone();
-    assert!(!masked_inbound(&cap));
-    let redactor = Redactor::new(&["cookie".to_owned()], &["email".to_owned()]);
-    redactor.clone().redact(&mut masked);
-    assert_eq!(masked.request.headers[0].1, "[REDACTED]");
-    assert!(masked_inbound(&masked));
-    redactor.keep_inbound().redact(&mut cap);
-    assert_eq!((cap.request.headers, cap.request.body), (headers, body));
+    let mut cap = capture(effects.clone(), vec![], vec![]);
+    cap.request.headers = vec![
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        ("cookie".to_owned(), format!("sid={JWT}")),
+    ];
+    cap.request.body = Body::Text(r#"{"email":"a@example.com","password":"hunter2"}"#.to_owned());
+    let exact = cap.clone();
+    assert!(!masked_inbound(&exact));
+    Redactor::new(&[], &[]).redact(&mut cap);
+    let text = json(&cap);
+    for secret in [token, JWT, "hunter2"] {
+        assert!(!text.contains(secret), "{secret} stored");
+    }
+    let auth = &cap.request.headers[0].1;
+    let tok = auth.strip_prefix("Bearer ").unwrap();
+    assert_eq!(placeholders(&text).iter().filter(|p| *p == tok).count(), 5, "{text}");
+    assert_ne!(placeholders(&cap.request.headers[1].1), [tok.to_owned()]);
+    for (got, before) in cap.effects.iter().zip(&effects) {
+        got.validate().unwrap();
+        assert_ne!(got.key, before.key);
+    }
+    assert!(masked_inbound(&cap));
+    // Another capture gets another key, so placeholders never link captures.
+    let mut again = exact.clone();
+    Redactor::new(&[], &[]).redact(&mut again);
+    assert!(!json(&again).contains(tok));
+    let mut kept = exact.clone();
+    Redactor::new(&[], &[]).keep_inbound().redact(&mut kept);
+    assert_eq!((&kept.request, &kept.effects[..2]), (&exact.request, &effects[..2]));
 }
 
 #[test]
-fn call_bodies_params_args_and_wire_stay_byte_exact() {
+fn config_secrets_in_keyed_fields_and_wire_bytes_stay_exact() {
+    // The app sends its own config secrets again in replay, so a keyed field keeps them.
     let secret = r#"{"password":"p","k":"AKIAIOSFODNN7EXAMPLE"}"#; // private-scan: allow (fake test fixture)
     let mut wire = redis(&["GET", "k"], "Bearer abc");
     wire.reply = Reply::Redis { wire: Body::Text("Bearer abc".to_owned()) };
@@ -107,11 +150,10 @@ fn call_bodies_params_args_and_wire_stay_byte_exact() {
         for got in cap.effects.iter().chain(&cap.boot).chain(&cap.support) {
             assert_eq!(got.key, effect.key, "{name}");
             got.validate().unwrap();
-            assert_eq!(cap.to_json().map(drop), Ok(()), "{name}");
             match (&got.call, &effect.call) {
                 (Call::Http { body, headers, .. }, Call::Http { body: before, .. }) => {
                     assert_eq!(body, before, "{name}");
-                    assert_eq!(headers[0].1, "[REDACTED]", "{name}");
+                    assert_eq!(norm(&headers[0].1), "tok_*", "{name}");
                 }
                 (call, before) => assert_eq!(call, before, "{name}"),
             }

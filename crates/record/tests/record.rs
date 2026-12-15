@@ -112,6 +112,7 @@ fn capture() -> Capture {
             rand: vec![0.123_456_789_012_345_67, 0.0],
             uuid: vec!["0b9c3f6e-8d2a-4c1e-9f7a-2e5d8c4b1a03".to_owned()],
             env: [("A".to_owned(), None)].into_iter().collect(),
+            auth: vec![json!({"sub": "42", "exp": 1_765_803_600}), json!(null)],
         },
         trace_id: Some(TraceId::try_from("4bf92f3577b34da6a3ce929d0e0e4736".to_owned()).unwrap()),
         parent_op_id: Some(OpId::try_from("fedcba9876543210".to_owned()).unwrap()),

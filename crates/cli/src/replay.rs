@@ -252,8 +252,8 @@ impl Service {
         {
             bail!(
                 "{}: the app answered {} to the replayed request, whose secrets were redacted at \
-                 record time, so replay cannot judge the fix. Record with \
-                 `[redact] inbound = false` for this app",
+                 record time, so replay cannot judge the fix. Wrap the token check in the \
+                 shim verify-auth hook, or record with `[redact] inbound = false`",
                 self.capture.id,
                 o.status
             );

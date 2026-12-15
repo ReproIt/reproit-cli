@@ -135,7 +135,8 @@ async fn saved_capture_holds_boot_support_effects_and_is_redacted() {
     let saved = store.load(&ids[0]).await.unwrap();
     assert_eq!((saved.boot.len(), saved.support.len(), saved.effects.len()), (1, 1, 1));
     assert_eq!(saved.ticks, ticks);
-    assert!(saved.request.headers.contains(&("authorization".into(), "[REDACTED]".into())));
+    let auth = saved.request.headers.iter().find(|(n, _)| n == "authorization").unwrap();
+    assert!(auth.1.starts_with("Basic tok_") && !auth.1.contains("abc"), "{auth:?}");
     let json = String::from_utf8(saved.to_json().unwrap()).unwrap();
     assert!(!json.contains("s=1") && !json.contains("\\\"t\\\""), "{json}");
 }
