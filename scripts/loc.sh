@@ -37,3 +37,22 @@ done
 row "sdk/dotnet" "$dotnet_prod" "$(count sdk/dotnet/Reproit.Tests -name '*.cs')"
 row "scripts" "$(count scripts -name '*.py' -o -name '*.rs' -o -name '*.ts')" 0
 echo "| **Total** | **$prod_total** | **$test_total** | **$((prod_total + test_total))** |"
+
+# --check: fail on the size limits. Production at most 13,600, tests at most 6,900, total at most
+# 20,500, and no counted source file over 500 lines.
+[ "${1:-}" = --check ] || exit 0
+status=0
+if ((prod_total > 13600 || test_total > 6900 || prod_total + test_total > 20500)); then
+  echo "over the LOC limits: production $prod_total, tests $test_total" >&2
+  status=1
+fi
+while IFS= read -r -d '' file; do
+  lines="$(wc -l <"$file" | tr -d ' ')"
+  if ((lines > 500)); then
+    echo "$file has $lines lines, over 500" >&2
+    status=1
+  fi
+done < <(find crates sdk scripts \( -name node_modules -o -name dist -o -name target \
+  -o -name .venv -o -name bin -o -name obj -o -name examples -o -name __pycache__ \) -prune \
+  -o -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.py' -o -name '*.cs' \) -print0)
+exit "$status"

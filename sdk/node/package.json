@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "description": "Repro It shim for Node.js: records and replays failed requests through the reproit proxies.",
   "type": "module",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "engines": {
     "node": ">=24"
   },

@@ -1,21 +1,51 @@
-# Replays every kept check in .reproit/checks on each push and pull request.
-# Use it in an app repository that has .reproit/. Replay starts the app from [app] command,
-# so add the steps that install the app's runtime and dependencies before the check.
+# Two jobs on each push and pull request.
+# `ci` runs ./scripts/ci.sh, every check of this repository.
+# `check` replays every kept check in .reproit/checks. It runs only in a repository that has
+# kept checks. Replay starts the app from [app] command, so add the steps that install the app's
+# runtime and dependencies before the replay step.
 name: reproit check
 
 on: [push, pull_request]
 
 jobs:
-  check:
+  ci:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       # rustup reads the channel and components from rust-toolchain.toml.
       - name: Install the Rust toolchain
         run: rustup toolchain install
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Install Postgres and Redis
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql redis-server
+          sudo systemctl stop redis-server postgresql
+          find /usr/lib/postgresql -maxdepth 2 -name bin -type d | sort | tail -1 >> "$GITHUB_PATH"
+      - name: Run every check
+        run: ./scripts/ci.sh
+
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look for kept checks
+        id: kept
+        run: echo "found=$([ -d .reproit/checks ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Install the Rust toolchain
+        if: steps.kept.outputs.found == 'true'
+        run: rustup toolchain install
       - name: Build reproit
+        if: steps.kept.outputs.found == 'true'
         run: cargo build --release -p reproit-cli
       - name: Replay the kept checks
+        if: steps.kept.outputs.found == 'true'
         env:
           REPROIT_KEY: ${{ secrets.REPROIT_KEY }}
         run: ./target/release/reproit check

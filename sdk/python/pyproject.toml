@@ -3,6 +3,8 @@ name = "reproit"
 version = "0.2.0"
 description = "Repro It shim for Python: op context, deterministic clock, random, UUID, env."
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = []
 
 [dependency-groups]
