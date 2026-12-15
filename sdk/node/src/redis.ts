@@ -12,13 +12,7 @@ interface NodeRedisModule {
   RedisClientPool?: { prototype: object };
 }
 type Fn = (this: unknown, ...args: unknown[]) => unknown;
-interface IoredisCommand {
-  name: string;
-}
-interface IoredisClient {
-  status?: string;
-  condition?: { subscriber?: unknown } | null;
-}
+type IoredisClient = { status?: string; condition?: { subscriber?: unknown } | null };
 
 const PATCHED = Symbol.for('reproit.redis');
 const TAG = 'REPROIT.OP';
@@ -47,7 +41,7 @@ function patch(proto: object, method: string, wrap: (real: Fn) => Fn): void {
 // pass the tag.
 function patchIoredis(mod: IoredisModule): void {
   patch(mod.prototype, 'sendCommand', (real) => function (this: unknown, ...args: unknown[]) {
-    const [command, stream] = args as [IoredisCommand, unknown];
+    const [command, stream] = args as [{ name: string }, unknown];
     const client = this as IoredisClient;
     const op = opFor(command.name);
     if (op && !stream && client.status === 'ready' && !client.condition?.subscriber) {

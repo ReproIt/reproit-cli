@@ -4,6 +4,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{FakeHub, exchange, scripted, start};
 use reproit_proxy::{Attribution, Mode, RedisProxy, Replayed, encode_command};
@@ -152,7 +153,9 @@ async fn op_tag_reply_keeps_its_place_when_the_connection_fails_open() {
     let mut client = TcpStream::connect(addr).await.unwrap();
     let send = [get, cmd(&["REPROIT.OP", "op-1"]), subscribe].concat();
     let want = [b"$-1\r\n".to_vec(), b"+OK\r\n".to_vec(), subscribed].concat();
-    assert_eq!(exchange(&mut client, &send, &want).await, want);
+    // A lost tag reply leaves the client waiting for bytes that never come.
+    let got = tokio::time::timeout(Duration::from_secs(10), exchange(&mut client, &send, &want));
+    assert_eq!(got.await.expect("the tag reply was lost"), want);
     drop(client);
     assert_eq!(server.await.unwrap().last().unwrap().as_slice(), b"", "no tag goes upstream");
     assert_eq!((stats.snapshot().fail_open, hub.effects().len()), (1, 1));
