@@ -173,8 +173,8 @@ count examples, build output, or dependencies.
 | sdk/python | 619 | 512 | 1131 |
 | sdk/rust | 500 | 547 | 1047 |
 | sdk/dotnet | 490 | 450 | 940 |
-| scripts | 209 | 0 | 209 |
-| **Total** | **11412** | **5519** | **16931** |
+| scripts | 212 | 0 | 212 |
+| **Total** | **11415** | **5519** | **16934** |
 
 ## Record-mode overhead
 
