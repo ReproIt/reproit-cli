@@ -7,8 +7,10 @@ use reproit_cli::cli::{Command, Invocation, parse};
 use reproit_cli::config::{CLOUD_URL, Config, SinkKind, find_root};
 use reproit_cli::init::config_text;
 use reproit_cli::key::key_hex;
+use reproit_cli::request::encode;
 use reproit_cli::system::{ServiceSpec, load, parse_flag};
 use reproit_cli::urls::DepUrl;
+use reproit_record::{Body, HttpRequest, OpId};
 
 const NOTIFY: &str = "[notify]\nslack_webhook_env = \"SLACK\"\n\
     [notify.linear]\napi_key_env = \"K\"\nteam_id = \"t\"\n\
@@ -392,5 +394,27 @@ fn authored_spec_builds_a_capture_and_refuses_bad_values() {
     ] {
         let err = format!("{:#}", build(&spec(bad), id.clone(), 7, None).unwrap_err());
         assert!(err.contains(want), "{err}");
+    }
+}
+
+/// Kutt reads the host to find a custom domain. Replay once sent `127.0.0.1:<port>`, so the app
+/// ran a query with another value and replay diverged.
+#[test]
+fn replay_request_keeps_the_recorded_host() {
+    let op = OpId::try_from("op1".to_owned()).unwrap();
+    let req = |headers: &[(&str, &str)]| HttpRequest {
+        method: "POST".into(),
+        target: "/api".into(),
+        headers: headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect(),
+        body: Body::Text("{}".into()),
+    };
+    let head = |r: &HttpRequest| String::from_utf8(encode(r, &op, 4000).unwrap()).unwrap();
+    let kept = head(&req(&[("Host", "links.example.com"), ("accept", "*/*")]));
+    assert!(kept.starts_with("POST /api HTTP/1.1\r\nhost: links.example.com\r\n"), "{kept}");
+    assert_eq!(kept.matches("ost: ").count(), 1, "{kept}");
+    for absent in [&[][..], &[("host", "")][..], &[("host", "a\r\nx: y")][..]] {
+        let sent = head(&req(absent));
+        assert!(sent.starts_with("POST /api HTTP/1.1\r\nhost: 127.0.0.1:4000\r\n"), "{sent}");
+        assert!(!sent.contains("x: y"), "{sent}");
     }
 }
