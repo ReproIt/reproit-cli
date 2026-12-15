@@ -73,7 +73,7 @@ fn typed_messages() {
                 portal: String::new(),
                 statement: "s1".into(),
                 params: vec![Some(b"7".to_vec()), None],
-                binary_results: vec![false, true],
+                binary: vec![false, true],
             },
         ),
         (encode_msg(b'D', b"P\0"), FrontendMsg::Describe { kind: b'P', name: String::new() }),

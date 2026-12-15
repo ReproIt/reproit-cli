@@ -173,8 +173,8 @@ pub fn encode_answer_rows(
     for msg in msgs {
         match msg {
             FrontendMsg::Parse { .. } => out.extend(encode_msg(b'1', &[])),
-            FrontendMsg::Bind { binary_results, .. } => {
-                binary = binary_results;
+            FrontendMsg::Bind { binary: formats, .. } => {
+                binary = formats;
                 out.extend(encode_msg(b'2', &[]));
             }
             FrontendMsg::Close { .. } => out.extend(encode_msg(b'3', &[])),

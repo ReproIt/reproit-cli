@@ -213,78 +213,19 @@ fn diverged(report: &Report) -> Done {
 
 /// A Redis reply of the type that the command returns: the client library checks the type.
 fn redis_snippet(verb: &str) -> Value {
-    const INTEGER: &[&str] = &[
-        "incr",
-        "incrby",
-        "decr",
-        "decrby",
-        "del",
-        "unlink",
-        "exists",
-        "expire",
-        "pexpire",
-        "expireat",
-        "pexpireat",
-        "ttl",
-        "pttl",
-        "persist",
-        "touch",
-        "llen",
-        "lpush",
-        "rpush",
-        "linsert",
-        "lrem",
-        "sadd",
-        "srem",
-        "scard",
-        "sismember",
-        "hset",
-        "hsetnx",
-        "hdel",
-        "hlen",
-        "hexists",
-        "hincrby",
-        "hstrlen",
-        "zadd",
-        "zrem",
-        "zcard",
-        "zcount",
-        "setnx",
-        "append",
-        "strlen",
-        "setrange",
-        "publish",
-        "pfadd",
-        "pfcount",
-        "bitcount",
-        "dbsize",
-    ];
-    const ARRAY: &[&str] = &[
-        "mget",
-        "hmget",
-        "hgetall",
-        "hkeys",
-        "hvals",
-        "lrange",
-        "smembers",
-        "sinter",
-        "sunion",
-        "sdiff",
-        "zrange",
-        "zrangebyscore",
-        "zrevrange",
-        "keys",
-        "scan",
-        "hscan",
-        "sscan",
-    ];
-    const BULK: &[&str] =
-        &["get", "hget", "getset", "getdel", "lpop", "rpop", "lindex", "spop", "incrbyfloat"];
-    match verb {
-        v if INTEGER.contains(&v) => json!(1),
-        v if ARRAY.contains(&v) => json!([]),
-        v if BULK.contains(&v) => json!("value"),
-        _ => json!({"status": "OK"}),
+    const INTEGER: &str = "incr incrby decr decrby del unlink exists expire pexpire expireat \
+        pexpireat ttl pttl persist touch llen lpush rpush linsert lrem sadd srem scard sismember \
+        hset hsetnx hdel hlen hexists hincrby hstrlen zadd zrem zcard zcount setnx append strlen \
+        setrange publish pfadd pfcount bitcount dbsize";
+    const ARRAY: &str = "mget hmget hgetall hkeys hvals lrange smembers sinter sunion sdiff \
+        zrange zrangebyscore zrevrange keys scan hscan sscan";
+    const BULK: &str = "get hget getset getdel lpop rpop lindex spop incrbyfloat";
+    let is = |list: &str| list.split_whitespace().any(|word| word == verb);
+    match () {
+        () if is(INTEGER) => json!(1),
+        () if is(ARRAY) => json!([]),
+        () if is(BULK) => json!("value"),
+        () => json!({"status": "OK"}),
     }
 }
 

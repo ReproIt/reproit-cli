@@ -85,36 +85,16 @@ pub fn encode_msg(tag: u8, body: &[u8]) -> Vec<u8> {
 }
 
 /// A client message in the query phase. Parse keeps the bytes after its SQL (the parameter
-/// types) so that it can be encoded again after the tag is removed.
+/// types) so that it can be encoded again after the tag is removed. `binary` of Bind holds the
+/// result formats: none (all text), one for all columns, or one per column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrontendMsg {
-    Query {
-        sql: String,
-    },
-    Parse {
-        name: String,
-        sql: String,
-        rest: Vec<u8>,
-    },
-    /// `binary_results` holds the result format codes: none (all text), one for all columns,
-    /// or one per column, with `true` for binary.
-    Bind {
-        portal: String,
-        statement: String,
-        params: Vec<Option<Vec<u8>>>,
-        binary_results: Vec<bool>,
-    },
-    Describe {
-        kind: u8,
-        name: String,
-    },
-    Execute {
-        portal: String,
-    },
-    Close {
-        kind: u8,
-        name: String,
-    },
+    Query { sql: String },
+    Parse { name: String, sql: String, rest: Vec<u8> },
+    Bind { portal: String, statement: String, params: Vec<Option<Vec<u8>>>, binary: Vec<bool> },
+    Describe { kind: u8, name: String },
+    Execute { portal: String },
+    Close { kind: u8, name: String },
     Sync,
     Flush,
     Terminate,
@@ -182,14 +162,14 @@ fn parse_bind(cur: &mut Cursor<'_>) -> Result<FrontendMsg, ProxyError> {
             Err(_) => return Err(ProxyError::Malformed("bind parameter length")),
         });
     }
-    let binary_results = (0..cur.count()?)
+    let binary = (0..cur.count()?)
         .map(|_| match cur.count()? {
             0 => Ok(false),
             1 => Ok(true),
             _ => Err(ProxyError::Malformed("bind result format")),
         })
         .collect::<Result<_, _>>()?;
-    Ok(FrontendMsg::Bind { portal, statement, params, binary_results })
+    Ok(FrontendMsg::Bind { portal, statement, params, binary })
 }
 
 /// Removes the first `/*reproit:<op>*/` comment and one space after it, and returns the op ID.
