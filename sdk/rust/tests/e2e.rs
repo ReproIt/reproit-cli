@@ -4,8 +4,6 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
 use std::{fs, thread};
 
@@ -21,9 +19,7 @@ fn root() -> PathBuf {
 fn build(args: &[&str], fixed: bool) {
     let mut cmd = Command::new(env!("CARGO"));
     cmd.arg("build").args(args).current_dir(root()).env_remove("REPROIT_E2E_FIXED");
-    if fixed {
-        cmd.env("REPROIT_E2E_FIXED", "1");
-    }
+    cmd.envs(fixed.then_some(("REPROIT_E2E_FIXED", "1")));
     if args.contains(&"reproit-cli") {
         cmd.env_remove("CARGO_TARGET_DIR");
     }
@@ -76,41 +72,18 @@ impl Drop for Rig {
     }
 }
 
-struct Mock {
-    url: String,
-    stop: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
-}
-
-impl Mock {
-    fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let thread = thread::spawn(move || {
-            while !flag.load(SeqCst) {
-                let Ok((mut sock, _)) = listener.accept() else {
-                    thread::sleep(Duration::from_millis(5));
-                    continue;
-                };
-                sock.set_nonblocking(false).unwrap();
-                let _ = sock.read(&mut [0; 4096]);
-                let _ = sock.write_all(MOCK_BODY.as_bytes());
-            }
-        });
-        Self { url, stop, thread: Some(thread) }
-    }
-}
-
-impl Drop for Mock {
-    fn drop(&mut self) {
-        self.stop.store(true, SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+/// The flow calls the mock twice (orders 7 and 8), so its listener closes itself after two.
+fn start_mock() -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let thread = thread::spawn(move || {
+        for sock in listener.incoming().take(2) {
+            let mut sock = sock.unwrap();
+            let _ = sock.read(&mut [0; 4096]);
+            let _ = sock.write_all(MOCK_BODY.as_bytes());
         }
-    }
+    });
+    (url, thread)
 }
 
 fn sh(program: &str, args: &[&str]) {
@@ -151,8 +124,7 @@ fn json_of(out: &Output) -> Value {
 fn golden_flow_record_replay_fix_keep_check() {
     let tmp = std::env::temp_dir().join(format!("reproit-rust-e2e-{}", std::process::id()));
     fs::create_dir_all(&tmp).unwrap();
-    let mock = Mock::start();
-    let url = mock.url.clone();
+    let (url, mock) = start_mock();
     let mut rig = Rig { svc: tmp.join("svc"), proxy: None };
     let Some((db_url, redis_url)) = start_services(&rig.svc) else { return };
     let bin = std::env::var("REPROIT_BIN").map_or_else(
@@ -199,7 +171,7 @@ fn golden_flow_record_replay_fix_keep_check() {
     sh("kill", &["-TERM", &proxy.id().to_string()]);
     wait_for("reproit proxy to exit", || proxy.try_wait().unwrap().is_some());
     stop_services(&rig.svc);
-    drop(mock);
+    mock.join().unwrap();
 
     let bugs = json_of(&run(&["bugs", "--json"]));
     assert_eq!(bugs["bugs"].as_array().map(Vec::len), Some(1), "bugs: {bugs}");

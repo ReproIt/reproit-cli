@@ -42,13 +42,16 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let running = servers::start(spec, recorder.clone(), recorder.clone()).await?;
     let mode = EnvMode::Record { no_proxy: &config.proxy.no_proxy };
     let env = appenv::app_env(&mode, &running.addrs, &config.env, &inherited, bundle.as_deref())?;
+    // Handlers go in before the spawn: a child inherits an ignored SIGINT (as in a background
+    // shell job), and Python, for one, then never stops on the forwarded signal.
+    let mut signals = Signals::new()?;
     let code = if argv.is_empty() {
         print_env(&env)?;
-        wait_for_signal().await?;
+        signals.next().await;
         0
     } else {
         let mut app = App::spawn(argv, &std::env::current_dir()?, &env, Output::Inherit)?;
-        supervise(&mut app).await?
+        supervise(&mut app, &mut signals).await?
     };
     recorder.flush().await;
     let stats = json!({"record": recorder.stats(), "proxies": running.stats_json()});
@@ -66,26 +69,34 @@ fn print_env(env: &[(String, String)]) -> Result<()> {
     Ok(())
 }
 
-async fn wait_for_signal() -> Result<()> {
-    let mut int = signal(SignalKind::interrupt()).context("cannot watch SIGINT")?;
-    let mut term = signal(SignalKind::terminate()).context("cannot watch SIGTERM")?;
-    tokio::select! {
-        _ = int.recv() => {}
-        _ = term.recv() => {}
+struct Signals {
+    int: tokio::signal::unix::Signal,
+    term: tokio::signal::unix::Signal,
+}
+
+impl Signals {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            int: signal(SignalKind::interrupt()).context("cannot watch SIGINT")?,
+            term: signal(SignalKind::terminate()).context("cannot watch SIGTERM")?,
+        })
     }
-    Ok(())
+
+    async fn next(&mut self) -> Signal {
+        tokio::select! {
+            _ = self.int.recv() => Signal::SIGINT,
+            _ = self.term.recv() => Signal::SIGTERM,
+        }
+    }
 }
 
 /// Waits for the app and forwards SIGINT and SIGTERM to it. The app runs in its own process
 /// group, so a terminal Ctrl-C reaches it only through this forward.
-async fn supervise(app: &mut App) -> Result<i32> {
-    let mut int = signal(SignalKind::interrupt()).context("cannot watch SIGINT")?;
-    let mut term = signal(SignalKind::terminate()).context("cannot watch SIGTERM")?;
+async fn supervise(app: &mut App, signals: &mut Signals) -> Result<i32> {
     loop {
         tokio::select! {
             status = app.wait() => return Ok(app::exit_code(status?)),
-            _ = int.recv() => app.signal(Signal::SIGINT),
-            _ = term.recv() => app.signal(Signal::SIGTERM),
+            sig = signals.next() => app.signal(sig),
         }
     }
 }

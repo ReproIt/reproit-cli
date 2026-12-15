@@ -21,17 +21,16 @@ use crate::OP_HEADER;
 use crate::client::Client;
 use crate::op::{Mode, OP, Op, Ticks, os_bytes};
 
-/// Replay waits for ticks, and its cap only ends a hung engine.
-const RECORD_WAIT: Duration = Duration::from_secs(2);
-const REPLAY_WAIT: Duration = Duration::from_secs(3600);
-/// Larger bodies run unrecorded.
+/// Record never waits long for the engine. Replay waits, and its cap only ends a hung engine.
+const RECORD_SECS: u64 = 2;
+/// The capture limit. A larger body runs unrecorded.
 const MAX_BODY: usize = 4 * 1024 * 1024;
 
 thread_local! {
     static PANIC: Cell<Option<Value>> = const { Cell::new(None) };
 }
 
-/// Tower layer for inbound HTTP. It does nothing when `REPROIT_CONTROL` is unset.
+/// Inbound layer. It does nothing when `REPROIT_CONTROL` is unset.
 #[derive(Clone)]
 pub struct ReproitLayer {
     active: Option<(Arc<Client>, Mode)>,
@@ -54,15 +53,15 @@ impl ReproitLayer {
             let prev = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 let site = info.location().map(|l| format!("{}:{}", l.file(), l.line()));
-                // Cargo gives workspace crates relative paths, and registry crates and std
-                // absolute ones. Rust has no exception type name, so every panic is "panic".
+                // Cargo gives workspace crates relative paths, registry crates and std absolute
+                // ones. Rust has no exception type name, so every panic is "panic".
                 let frame = site.filter(|s| !Path::new(s).is_absolute());
                 let message = info.payload_as_str().unwrap_or_default();
                 PANIC.set(Some(json!({"kind": "panic", "message": message, "frame": frame})));
                 prev(info);
             }));
         });
-        Self { active: Some((Arc::new(Client::new(addr.into())), mode)) }
+        Self { active: Some((Arc::new(Client { addr: addr.into(), ..Client::default() }), mode)) }
     }
 }
 
@@ -101,11 +100,8 @@ where
     fn call(&mut self, req: Request<B>) -> Self::Future {
         // Use the instance that poll_ready prepared and leave a fresh clone behind.
         let ready = self.inner.clone();
-        let mut inner = std::mem::replace(&mut self.inner, ready);
-        match self.active.clone() {
-            Some((client, mode)) => Box::pin(handle(client, mode, inner, req)),
-            None => Box::pin(inner.call(req)),
-        }
+        let inner = std::mem::replace(&mut self.inner, ready);
+        Box::pin(handle(self.active.clone(), inner, req))
     }
 }
 
@@ -144,8 +140,7 @@ fn capture(parts: &http::request::Parts, bytes: &Bytes) -> Value {
 }
 
 async fn handle<S, B, R>(
-    client: Arc<Client>,
-    mode: Mode,
+    active: Option<(Arc<Client>, Mode)>,
     mut inner: S,
     req: Request<B>,
 ) -> Result<Response<R>, S::Error>
@@ -155,6 +150,7 @@ where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     R: From<String>,
 {
+    let Some((client, mode)) = active else { return inner.call(req).await };
     let (parts, body) = req.into_parts();
     // A body is read whole, as the app would, so the app gets the same bytes either way.
     let Ok(collected) = body.collect().await else {
@@ -170,7 +166,7 @@ where
     let Some(op_id) = op_id.filter(|_| bytes.len() <= MAX_BODY) else {
         return inner.call(Request::from_parts(parts, B::from(bytes))).await;
     };
-    let wait = if mode == Mode::Replay { REPLAY_WAIT } else { RECORD_WAIT };
+    let wait = Duration::from_secs(if mode == Mode::Replay { 3600 } else { RECORD_SECS });
     let start = json!({"t": "start", "op": op_id, "req": capture(&parts, &bytes)});
     let reply = client.request(start, wait).await;
     let req = Request::from_parts(parts, B::from(bytes));
@@ -193,7 +189,7 @@ where
     let outcome = json!({"status": status, "error": error});
     let end =
         json!({"t": "end", "op": op.id, "outcome": outcome, "ticks": op.state().seen.clone()});
-    client.notify(end, RECORD_WAIT).await;
+    client.notify(end, Duration::from_secs(RECORD_SECS)).await;
     out
 }
 

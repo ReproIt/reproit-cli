@@ -114,15 +114,14 @@ def main() -> None:
             text=True,
         )
         proxied: dict[str, str] = {}
-        while len(proxied) < 4 or "DATABASE_URL" not in proxied:
+        needed = {"REPROIT_CONTROL", "HTTP_PROXY", "DATABASE_URL", "REDIS_URL"}
+        while not needed <= proxied.keys():
             line = proxy.stdout.readline() if proxy.stdout else ""
             if not line:
                 raise SystemExit("reproit proxy exited before printing its environment")
             if "=" in line:
                 name, value = line.strip().split("=", 1)
                 proxied[name] = value
-            if {"REPROIT_CONTROL", "HTTP_PROXY", "DATABASE_URL", "REDIS_URL"} <= proxied.keys():
-                break
         results = measure(args.calls, upstream, proxied, http_port)
     finally:
         if proxy:
@@ -164,7 +163,7 @@ def measure(
             op = f"bench{i:08d}"
             control.start(op)
         for mode, (pg, rd, web, target) in clients.items():
-            sql = f"/*reproit:{op}*/ SELECT $1::int" if mode == "proxied" else "SELECT $1::int"
+            sql = f"/*reproit:{op}*/ SELECT %s::int" if mode == "proxied" else "SELECT %s::int"
             calls_by_protocol = (
                 ("postgres", pg.execute, (sql, (i,))),
                 ("redis", rd.get, ("bench",)),

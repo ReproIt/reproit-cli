@@ -12,23 +12,20 @@ use tokio::time::{Instant, timeout_at};
 type Rx = oneshot::Receiver<Value>;
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
-struct Conn {
+pub(crate) struct Conn {
     wr: OwnedWriteHalf,
     pending: Pending,
     alive: Arc<AtomicBool>,
 }
 
+#[derive(Default)]
 pub(crate) struct Client {
-    addr: String,
-    next_id: AtomicU64,
-    conn: Mutex<Option<Conn>>,
+    pub addr: String,
+    pub next_id: AtomicU64,
+    pub conn: Mutex<Option<Conn>>,
 }
 
 impl Client {
-    pub fn new(addr: String) -> Self {
-        Self { addr, next_id: AtomicU64::new(1), conn: Mutex::new(None) }
-    }
-
     pub async fn request(&self, msg: Value, wait: Duration) -> Option<Value> {
         let at = Instant::now() + wait;
         let rx = self.send(msg, true, at).await??;
@@ -76,9 +73,7 @@ impl Client {
             alive.store(false, SeqCst);
             pending.lock().await.clear();
         });
-        // The hello reply carries nothing the shim needs, and the reader drops it.
-        let hello =
-            json!({"id": 0, "t": "hello", "sdk": "rust", "version": env!("CARGO_PKG_VERSION")});
+        let hello = json!({"id": self.next_id.fetch_add(1, SeqCst), "t": "hello", "sdk": "rust", "version": env!("CARGO_PKG_VERSION")});
         conn.wr.write_all(format!("{hello}\n").as_bytes()).await.ok()?;
         Some(conn)
     }

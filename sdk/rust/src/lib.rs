@@ -13,7 +13,6 @@ use op::Op;
 
 pub const OP_HEADER: &str = "x-reproit-op";
 
-/// Header name and value for outbound HTTP calls made inside an op.
 #[must_use]
 pub fn op_header() -> Option<(&'static str, String)> {
     Op::with(|op| (OP_HEADER, op.id.clone()))
@@ -25,7 +24,6 @@ pub fn tag_sql(sql: &str) -> String {
     op_header().map_or_else(|| sql.to_owned(), |(_, id)| format!("/*reproit:{id}*/ {sql}"))
 }
 
-/// Reads an environment variable. Inside an op, replay serves the recorded value.
 #[must_use]
 pub fn env(name: &str) -> Option<String> {
     let real = || std::env::var(name).ok();

@@ -13,7 +13,6 @@ pub enum Mode {
     Replay,
 }
 
-/// The `ticks` object of the control protocol.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Ticks {
@@ -26,7 +25,6 @@ pub(crate) struct Ticks {
 #[derive(Default)]
 pub(crate) struct State {
     pub seen: Ticks,
-    /// The kept values to serve. `Some` means replay, and each list shrinks as it is served.
     play: Option<Ticks>,
     last_clock: Option<f64>,
     rng: u64,
@@ -46,7 +44,6 @@ impl Op {
         Self { id, state: Mutex::new(State { play, rng, ..State::default() }) }
     }
 
-    /// Runs `f` on the current op, or returns `None` outside an op.
     pub fn with<T>(f: impl FnOnce(&Self) -> T) -> Option<T> {
         OP.try_with(|op| f(op)).ok()
     }
@@ -96,7 +93,6 @@ fn record<T: Clone>(list: &mut VecDeque<T>, value: T) -> T {
     value
 }
 
-/// splitmix64.
 fn next(rng: &mut u64) -> u64 {
     *rng = rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *rng;

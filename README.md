@@ -1,0 +1,137 @@
+# Repro It v2
+
+Repro It replays a failed production request on your machine. You fix the bug, then you prove
+the fix with the real request, offline, with no database, cache, or network.
+
+v2 is a wire proxy plus thin shims. One Rust binary, `reproit`, runs local proxies for
+Postgres, Redis, and outbound HTTP. A small shim in the app (Node.js, Python, Rust, or .NET)
+marks each inbound request and makes the clock, random values, UUIDs, and environment reads
+deterministic. No native code goes into the app, and no database driver is patched.
+
+## How it works
+
+```text
+app + shim --NDJSON over loopback--> reproit control server
+app --HTTP_PROXY / DATABASE_URL / REDIS_URL--> reproit proxies --> real services (record only)
+```
+
+- Record (`reproit proxy`): the proxies forward every call and record the call and the reply.
+  The shim reports each request start and end. A request that ends with status 500 or more,
+  or with an unhandled exception, becomes a capture. Captures are redacted, encrypted
+  (XChaCha20-Poly1305), and written to a local folder or an S3-compatible bucket. Every proxy
+  or shim fault fails open: the app runs as if Repro It were absent.
+- Replay (`reproit <id>`): the proxies answer from the capture and open no upstream socket.
+  A call that the capture does not hold stops replay with a `diverged` result. The result
+  names the call and gives the exact `--answer` command.
+
+The full contract is in [docs/protocol.md](docs/protocol.md).
+
+## Use
+
+```sh
+reproit init -- node server.js      # writes .reproit/config.toml and the local key
+reproit proxy -- node server.js     # record: runs the app behind the proxies
+reproit bugs                        # list failed requests
+reproit <id>                        # replay: still_fails, then fixed after your fix
+reproit <id> --answer <call_key> answer.json   # give a reply for a new call
+reproit keep <id>                   # keep the fixed replay as a check (commit .reproit/checks)
+reproit check                       # in CI: PASS, or REGRESSION <id>
+reproit remove <id>
+reproit mcp                         # MCP server for coding agents
+```
+
+`init` writes `.reproit/local.key` (ignored by git). `reproit` finds it in development. In
+production and CI, set `REPROIT_KEY` instead.
+
+Add the shim to the app:
+
+| Language | Package | Inbound | Outbound header | Deterministic values |
+|---|---|---|---|---|
+| Node.js | `sdk/node` (`@reproit/node`) | Express, Fastify | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `env()` |
+| Python | `sdk/python` (`reproit`) | ASGI (FastAPI, Starlette) | httpx, `urllib`, `http.client` | `time`, `datetime`, `random`, `uuid4`, `env()` |
+| Rust | `sdk/rust` (`reproit`) | tower layer (axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` |
+| .NET 8 | `sdk/dotnet` (`Reproit`) | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` |
+
+Each shim also has a SQL tagger (`tagSql`, `tag_sql`, `TagSql`) that adds
+`/*reproit:<op>*/`, so that pooled connections are attributed exactly. The .NET package
+`Reproit.EfCore` adds the tag to every EF Core command.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `crates/record` | Capture schema, call keys, answers, control messages, strict validation |
+| `crates/proxy` | Postgres v3, Redis RESP2/3, HTTP/1.1 and CONNECT proxies (`WireProxy` trait) |
+| `crates/engine` | Control server, capture assembly, matcher, redaction, sealing, local and S3 sinks |
+| `crates/cli` | The `reproit` binary |
+| `sdk/*` | The four shims, each with unit tests and one end-to-end golden test |
+| `scripts` | `e2e-services.sh` (test Postgres and Redis), `latency.py`, `loc.sh` |
+
+## Checks
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings   # unsafe_code forbid, all + pedantic deny
+cargo test --workspace                                  # includes the Rust e2e golden test
+(cd sdk/node && npm install && npm test)
+(cd sdk/python && uv run ruff check . && uv run mypy --strict src && uv run pytest -q)
+(cd sdk/dotnet && dotnet format Reproit.sln --verify-no-changes \
+  && dotnet build Reproit.sln -warnaserror && dotnet test Reproit.Tests)
+```
+
+Each SDK's golden test records a real failing request against a real Postgres, a real Redis,
+and a local HTTP server. It then stops all three and checks this sequence: offline replay gives
+`still_fails` with 0 upstream sockets, the fix gives `fixed`, `keep` succeeds, `check` gives
+`PASS`, and after the fix is reverted, `check` gives `REGRESSION`.
+
+## Size
+
+`scripts/loc.sh` counts the physical lines of `.rs`, `.ts`, `.py`, and `.cs` files. It does not
+count examples, build output, or dependencies.
+
+| Component | Production | Tests | Total |
+|---|---:|---:|---:|
+| crates/record | 841 | 213 | 1054 |
+| crates/proxy | 2605 | 1006 | 3611 |
+| crates/engine | 1441 | 800 | 2241 |
+| crates/cli | 1986 | 325 | 2311 |
+| sdk/node | 499 | 449 | 948 |
+| sdk/python | 499 | 452 | 951 |
+| sdk/rust | 500 | 438 | 938 |
+| sdk/dotnet | 490 | 450 | 940 |
+| scripts | 202 | 0 | 202 |
+| **Total** | **9063** | **4133** | **13196** |
+
+## Record-mode overhead
+
+`uv run scripts/latency.py --calls 2000` starts a real Postgres 17 and Redis 8, a local HTTP
+server, and `reproit proxy` (release build). It acts as a shim: it opens an operation on the
+control socket, so each proxied call takes the full record path. It then times each call direct
+and through the proxy, alternating the two. The results below are microseconds over loopback on
+an M1 Ultra Mac, 2,000 calls per protocol after 100 warmup calls.
+
+| Protocol | Direct p50 | Proxied p50 | Overhead p50 | Direct p99 | Proxied p99 | Overhead p99 |
+|---|---:|---:|---:|---:|---:|---:|
+| Postgres (`SELECT $1::int`) | 55 | 85 | +30 | 122 | 184 | +62 |
+| Redis (`GET`) | 151 | 175 | +25 | 275 | 306 | +31 |
+| HTTP (`GET`, 13-byte body) | 109 | 271 | +162 | 213 | 460 | +247 |
+
+The HTTP proxy opens a new upstream connection for each request. It never sends a request
+twice on a reused connection. Most of the HTTP overhead is that connect.
+
+## Limits
+
+- Attribution: a call without an op tag goes to the only request in flight. When two or more
+  requests are in flight, an untagged call (for example any Redis command) makes all of them
+  ambiguous. Ambiguous requests write no capture and are counted as `dropped_ambiguous`.
+- Not supported: TLS from the proxy to upstream Postgres or Redis, Postgres COPY, Redis
+  pub/sub and push frames, HTTP/2, and WebSocket. A connection that uses one of these is
+  relayed without recording.
+- Redaction covers headers, JSON fields, and a small regex pass on request and HTTP reply
+  data. Call keys and database and cache bytes are not redacted, because replay needs them
+  exact. Encryption protects them.
+- In replay, a Postgres client that sends Flush and then waits before it sends Sync is not
+  served.
+- Excluded by design: seeded database replay, crash journaling, MySQL and MongoDB, SQL-AST
+  redaction, card-number detection, source rewriting, lockfile scanning, and native SDK
+  packages.

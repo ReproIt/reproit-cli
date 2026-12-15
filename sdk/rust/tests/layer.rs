@@ -8,11 +8,11 @@ use axum::extract::Query;
 use axum::http::{Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use reproit::{Mode, ReproitLayer};
+use reproit::{Mode, OutboundLayer, ReproitLayer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
-use tower::ServiceExt;
+use tower::{Layer, ServiceExt, service_fn};
 
 type Frames = Arc<Mutex<Vec<Value>>>;
 
@@ -49,13 +49,22 @@ fn record_ok(frame: &Value) -> Option<Value> {
     (frame["t"] != "hello").then(|| json!({"t": "ok"}))
 }
 
+/// The header an outbound request carries after the layer, empty when it adds none.
+async fn outbound() -> String {
+    let echo = |req: Request<()>| async move {
+        let sent = req.headers().get("x-reproit-op").map_or("", |v| v.to_str().unwrap());
+        Ok::<_, std::convert::Infallible>(sent.to_owned())
+    };
+    OutboundLayer.layer(service_fn(echo)).oneshot(Request::new(())).await.unwrap()
+}
+
 async fn ticks_route() -> Json<Value> {
     let ms = || reproit::time::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
     Json(json!({
         "clock": [ms(), ms()], "rand": [reproit::rand::f64(), reproit::rand::f64()],
         "uuid": [reproit::uuid::new_v4(), reproit::uuid::new_v4()],
         "path": reproit::env("PATH"), "shell": reproit::env("SHELL"),
-        "sql": reproit::tag_sql("S"), "header": reproit::op_header().map(|h| h.1),
+        "outbound": outbound().await, "sql": reproit::tag_sql("S"), "header": reproit::op_header().map(|h| h.1),
     }))
 }
 
@@ -66,7 +75,7 @@ async fn slow(Query(q): Query<Vec<(String, u64)>>) -> String {
 
 fn app(addr: &str, mode: Mode) -> Router {
     Router::new()
-        .route("/echo", post(|body: String| async move { body }))
+        .route("/echo", post(|body: Body| async move { body }))
         .route("/boom", get(|| async { panic!("boom") }))
         .route("/five", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
         .route("/ticks", get(ticks_route))
@@ -76,7 +85,7 @@ fn app(addr: &str, mode: Mode) -> Router {
 
 async fn call(app: &Router, req: Request<Body>) -> (StatusCode, Vec<u8>) {
     let resp = app.clone().oneshot(req).await.unwrap();
-    (resp.status(), to_bytes(resp.into_body(), 1 << 20).await.unwrap().to_vec())
+    (resp.status(), to_bytes(resp.into_body(), 8 << 20).await.unwrap().to_vec())
 }
 
 fn get_req(target: &str, op: Option<&str>) -> Request<Body> {
@@ -119,6 +128,11 @@ async fn record_sends_hello_start_end_and_keeps_the_body() {
         (&end[0]["op"], &end[0]["outcome"]),
         (&start[0]["op"], &json!({"status": 200, "error": null}))
     );
+    // A chunked body past 4 MiB reaches the app whole and is not recorded.
+    let chunk = futures::stream::iter((0..5).map(|_| Ok::<_, std::io::Error>(vec![b'x'; 1 << 20])));
+    let big = Request::post("/echo").body(Body::from_stream(chunk)).unwrap();
+    assert_eq!(call(&router, big).await.1.len(), 5 << 20);
+    assert_eq!(frames_of(&frames, "start", 1).await.len(), 1, "only the small request started");
     // A panic is a 500 with its identity, and a 5xx response alone is a failure.
     assert_eq!(call(&router, get_req("/boom", None)).await.0, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(call(&router, get_req("/five", None)).await.0, StatusCode::SERVICE_UNAVAILABLE);
@@ -136,6 +150,7 @@ async fn record_keeps_ticks_and_tags_inside_the_op() {
     let got = json_call(&app(&addr, Mode::Record), get_req("/ticks", None)).await;
     let op = frames_of(&frames, "start", 1).await[0]["op"].as_str().unwrap().to_owned();
     assert_eq!((&got["sql"], &got["header"]), (&json!(format!("/*reproit:{op}*/ S")), &json!(op)));
+    assert_eq!(got["outbound"], op, "the outbound layer adds the op header");
     let ticks = frames_of(&frames, "end", 1).await[0]["ticks"].clone();
     for lane in ["clock", "rand", "uuid"] {
         assert_eq!(ticks[lane], got[lane], "{lane}");
@@ -210,6 +225,7 @@ async fn concurrent_ops_keep_separate_contexts() {
 #[tokio::test]
 async fn outside_an_op_the_real_sources_run_untouched() {
     assert_eq!((reproit::tag_sql("SELECT 1"), reproit::op_header()), ("SELECT 1".into(), None));
+    assert_eq!(outbound().await, "");
     assert_eq!(reproit::env("PATH"), std::env::var("PATH").ok());
     assert!(reproit::time::now().elapsed().unwrap() < Duration::from_secs(1));
     assert_ne!(reproit::uuid::new_v4(), reproit::uuid::new_v4());
