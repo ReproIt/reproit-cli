@@ -13,8 +13,8 @@ use reproit_record::{
 use serde::Serialize;
 use tokio::sync::watch;
 
-use crate::Control;
 use crate::matcher::{KeyedCall, Lookup, Matcher, Phase};
+use crate::{Control, Redactor};
 
 /// The first call that replay had no reply for.
 #[derive(Clone, Debug, Serialize)]
@@ -23,6 +23,19 @@ pub struct Divergence {
     pub expected: Option<KeyedCall>,
     /// The command that supplies the missing reply: `reproit <id> --answer <key> answer.json`.
     pub answer: String,
+}
+
+impl Divergence {
+    /// The divergence with the secrets of both calls masked. `actual` is a live call that no
+    /// redaction has seen, so every output of a divergence takes this form.
+    #[must_use]
+    pub fn masked(mut self, redactor: &Redactor) -> Self {
+        redactor.mask_call(&mut self.actual.call);
+        if let Some(expected) = &mut self.expected {
+            redactor.mask_call(&mut expected.call);
+        }
+        self
+    }
 }
 
 struct State {

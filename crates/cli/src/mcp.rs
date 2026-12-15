@@ -8,7 +8,7 @@ use reproit_record::TraceId;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use crate::commands::{self, Done, Scope};
+use crate::commands::{self, Done, KeepMode, Scope};
 use crate::create;
 use crate::project::{Project, parse_id};
 
@@ -104,8 +104,10 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "required": ["id"],
                          "properties": {"id": id, "answers": answers}}},
         {"name": "keep", "description":
-            "Replay a capture and keep it as a check if fixed (or a passing success check).",
-         "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id}}},
+            "Replay a capture and keep it as a check if fixed (or a passing success check). The \
+            check stores the answers. update: add the answers to the existing kept check.",
+         "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id,
+             "answers": answers, "update": {"type": "boolean"}}}},
         {"name": "check", "description": "Replay every kept check.", "inputSchema": empty},
         {"name": "trace", "description":
             "Replay every capture of one trace across services offline. result as for replay.",
@@ -158,7 +160,12 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
             };
             commands::trace(&trace, &services, &answer_args(&args["answers"])?).await
         }
-        "keep" => commands::keep(&Project::open()?, &id()?, None).await,
+        "keep" => {
+            let (id, answers) = (id()?, answer_args(&args["answers"])?);
+            let update = args["update"].as_bool().unwrap_or(false);
+            let mode = if update { KeepMode::Update } else { KeepMode::New };
+            commands::keep(&Project::open()?, &id, None, &answers, mode).await
+        }
         "replay" => {
             let id = id()?;
             let answers = answer_args(&args["answers"])?;

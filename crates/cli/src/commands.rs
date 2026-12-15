@@ -106,34 +106,60 @@ fn done(report: &Report) -> Done {
     }
 }
 
-/// Replays the capture and keeps it as a check only when the replay is `fixed`. A `name` (empty
-/// clears it) is set on the kept check and, with the cloud sink, in Cloud.
+/// How `reproit keep` treats a capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepMode {
+    /// Keep the sink capture as a new check, or replace the kept one.
+    New,
+    /// Give the kept check new answers. Its stored answers stay unless a new one has its key.
+    Update,
+}
+
+/// Replays the capture with `answers` and keeps it as a check only when the replay is `fixed`
+/// (or `pass`). The kept check stores the answers, so `reproit check` needs no flags. A `name`
+/// (empty clears it) is set on the kept check and, with the cloud sink, in Cloud.
 ///
 /// # Errors
-/// As for [`replay_id`], the name is not valid, or the check cannot be written.
-pub async fn keep(project: &Project, id: &CaptureId, name: Option<&str>) -> Result<Done> {
+/// As for [`replay_id`], the name is not valid, an update has no kept check, or the check
+/// cannot be written.
+pub async fn keep(
+    project: &Project,
+    id: &CaptureId,
+    name: Option<&str>,
+    answers: &[(String, PathBuf)],
+    mode: KeepMode,
+) -> Result<Done> {
     let name = name.map(clean_name).transpose()?;
-    let mut capture = project.load_capture(id).await?;
+    let answers = replay::read_answers(answers)?;
+    let mut capture = match mode {
+        KeepMode::New => project.load_capture(id).await?,
+        KeepMode::Update if project.check_path(id).is_file() => project.load_check(id)?,
+        KeepMode::Update => bail!("{id} is not a kept check, so there is nothing to update"),
+    };
     if let Some(name) = &name {
         capture.name.clone_from(name);
     }
+    capture.answers.extend(answers);
     let report = replay::replay(project, capture.clone(), BTreeMap::new()).await?;
     let mut done = done(&report);
-    if matches!(report.result, Verdict::Fixed | Verdict::Pass) {
-        let path = project.write_check(&capture)?;
-        let shown = path.strip_prefix(&project.root).unwrap_or(&path).display();
-        done.text = format!("{}\nkept {shown} (commit it)", done.text);
-        done.json["kept"] = json!(shown.to_string());
-        if let Some(name) = name.filter(|_| project.config.sink.kind == SinkKind::Cloud)
-            && let Err(err) = cloud_rename(project, id, name.as_deref()).await
-        {
-            done.text = format!("{}\nWARNING: {err:#}", done.text);
-        }
-    } else {
-        done.text = format!(
-            "{}\nnot kept: only a fixed bug or a passing success check becomes a check",
-            done.text
-        );
+    if !matches!(report.result, Verdict::Fixed | Verdict::Pass) {
+        let what = match mode {
+            KeepMode::New => "not kept",
+            KeepMode::Update => "not updated (the kept check stays as it was)",
+        };
+        let why = "only a fixed bug or a passing success check becomes a check";
+        done.text = format!("{}\n{what}: {why}", done.text);
+        return Ok(done);
+    }
+    let path = project.write_check(&capture)?;
+    let shown = path.strip_prefix(&project.root).unwrap_or(&path).display();
+    let verb = if mode == KeepMode::Update { "updated" } else { "kept" };
+    done.text = format!("{}\n{verb} {shown} (commit it)", done.text);
+    done.json["kept"] = json!(shown.to_string());
+    if let Some(name) = name.filter(|_| project.config.sink.kind == SinkKind::Cloud)
+        && let Err(err) = cloud_rename(project, id, name.as_deref()).await
+    {
+        done.text = format!("{}\nWARNING: {err:#}", done.text);
     }
     Ok(done)
 }
@@ -344,18 +370,25 @@ async fn cloud_rename(project: &Project, id: &CaptureId, name: Option<&str>) -> 
         .map_err(|err| anyhow!("cannot rename {id} in Cloud: {err}"))
 }
 
-/// Deletes the capture from the sink and from the kept checks.
+/// Deletes the capture from the sink and from the kept checks. With `kept_only`, it deletes
+/// only the kept check and the sink capture stays.
 ///
 /// # Errors
-/// The capture is in neither place, or a delete fails.
-pub async fn remove(project: &Project, id: &CaptureId) -> Result<Done> {
-    let in_sink = project.store.remove(id).await;
+/// The capture is in neither place (with `kept_only`: it is not kept), or a delete fails.
+pub async fn remove(project: &Project, id: &CaptureId, kept_only: bool) -> Result<Done> {
     let path = project.check_path(id);
-    let in_checks = match std::fs::remove_file(&path) {
-        Ok(()) => true,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(err) => bail!("cannot delete {}: {err}", path.display()),
-    };
+    if kept_only {
+        if !delete_check(&path)? {
+            bail!("{id} is not a kept check");
+        }
+        return Ok(Done {
+            json: json!({"id": id, "removed_from_sink": false, "removed_check": true}),
+            text: format!("removed {}\nthe capture stays in the sink", path.display()),
+            code: 0,
+        });
+    }
+    let in_sink = project.store.remove(id).await;
+    let in_checks = delete_check(&path)?;
     let mut lines = Vec::new();
     let mut code = 0;
     match (&in_sink, in_checks) {
@@ -376,6 +409,15 @@ pub async fn remove(project: &Project, id: &CaptureId) -> Result<Done> {
         text: lines.join("\n"),
         code,
     })
+}
+
+/// Deletes a kept check file. False when there is none.
+fn delete_check(path: &std::path::Path) -> Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => bail!("cannot delete {}: {err}", path.display()),
+    }
 }
 
 /// `[bug] name (id)` or `[success] id`: the label of a capture in lists and check lines.

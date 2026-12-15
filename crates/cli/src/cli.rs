@@ -8,7 +8,7 @@ use clap::{ArgAction, Parser, Subcommand};
 use reproit_record::{CaptureId, TraceId};
 use serde_json::json;
 
-use crate::commands::{self, Done, Scope};
+use crate::commands::{self, Done, KeepMode, Scope};
 use crate::project::{Project, parse_id};
 use crate::{config, create, init, mcp, record};
 
@@ -20,7 +20,9 @@ pub const EXIT_ERROR: i32 = 2;
     name = "reproit",
     version,
     about = "Record failed requests in production and replay them offline.",
-    after_help = "Replay a capture: reproit <id> [--answer <call_key> <file.json>]... [--json]"
+    after_help = "Replay a capture: reproit <id> [--answer <call_key> <file.json>]... [--json]\n\
+                  Keep it with answers: reproit keep <id> --answer <call_key> <file.json>\n\
+                  Update a kept check: reproit keep --update <id> --answer <call_key> <file.json>"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -72,6 +74,12 @@ pub enum Command {
         /// A display name for the kept check; empty clears it. Commands still take the ID.
         #[arg(long)]
         name: Option<String>,
+        /// Give the call with this key the reply in this JSON file. The kept check stores it.
+        #[arg(long, num_args = 2, value_names = ["CALL_KEY", "FILE"], action = ArgAction::Append)]
+        answer: Vec<String>,
+        /// Add the answers to the kept check (not the sink capture). Same keys are replaced.
+        #[arg(long)]
+        update: bool,
         /// A service of the system as name=path[:command] (default: .reproit/system.toml).
         #[arg(long = "service")]
         services: Vec<String>,
@@ -113,7 +121,14 @@ pub enum Command {
     /// Set the display name of a kept check (and in Cloud with the cloud sink); "" clears it.
     Rename { id: String, name: String },
     /// Delete a capture from the sink (also from Repro It Cloud) and from the kept checks.
-    Remove { id: String },
+    Remove {
+        id: String,
+        /// Delete only the kept check. The capture stays in the sink.
+        #[arg(long)]
+        kept_only: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Serve the tools over MCP on stdio.
     Mcp,
 }
@@ -163,6 +178,7 @@ pub fn run(invocation: Invocation) -> i32 {
                     | Command::Check { json: true, .. }
                     | Command::Trace { json: true, .. }
                     | Command::Create { json: true, .. }
+                    | Command::Remove { json: true, .. }
             )
     );
     let runtime = match tokio::runtime::Runtime::new() {
@@ -223,11 +239,23 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::Check { services, report, .. } => {
             commands::check(&Project::open()?, &services, report).await?
         }
-        Command::Keep { id, name, services } => match TraceId::try_from(id.clone()) {
-            Ok(_) if name.is_some() && parse_id(&id).is_err() => bail!("a trace has no name"),
-            Ok(trace) if parse_id(&id).is_err() => commands::keep_trace(&trace, &services).await?,
-            _ => commands::keep(&Project::open()?, &parse_id(&id)?, name.as_deref()).await?,
-        },
+        Command::Keep { id, name, services, answer, update } => {
+            let mode = if update { KeepMode::Update } else { KeepMode::New };
+            match TraceId::try_from(id.clone()) {
+                Ok(_) if name.is_some() && parse_id(&id).is_err() => bail!("a trace has no name"),
+                Ok(_) if (update || !answer.is_empty()) && parse_id(&id).is_err() => {
+                    bail!("--answer and --update are for a capture, not a trace")
+                }
+                Ok(trace) if parse_id(&id).is_err() => {
+                    commands::keep_trace(&trace, &services).await?
+                }
+                _ => {
+                    let (project, id) = (Project::open()?, parse_id(&id)?);
+                    let answers = answer_pairs(&answer);
+                    commands::keep(&project, &id, name.as_deref(), &answers, mode).await?
+                }
+            }
+        }
         Command::Trace { id, services, answer, .. } => {
             let trace = TraceId::try_from(id).map_err(|e| anyhow::anyhow!("{e}"))?;
             commands::trace(&trace, &services, &answer_pairs(&answer)).await?
@@ -238,7 +266,9 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::Rename { id, name } => {
             commands::rename(&Project::open()?, &parse_id(&id)?, &name).await?
         }
-        Command::Remove { id } => commands::remove(&Project::open()?, &parse_id(&id)?).await?,
+        Command::Remove { id, kept_only, .. } => {
+            commands::remove(&Project::open()?, &parse_id(&id)?, kept_only).await?
+        }
     };
     Ok(Outcome::Done(done))
 }

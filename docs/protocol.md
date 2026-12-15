@@ -209,7 +209,10 @@ so do MySQL prepares, the MySQL greeting (a call with empty SQL), and MongoDB `h
              "answer":"reproit f-... --answer pg:select:... answer.json"}}
 ```
 
-`expected` is the first unused effect of the same protocol, or `null`.
+`expected` is the first unused effect of the same protocol, or `null`. Both calls are masked
+before any output (text, `--json`, and MCP): blocked headers, blocked JSON, query, and form
+fields, and secret patterns become `[REDACTED]`. The keys stay, so the output still names the
+call.
 
 ## Results and exit codes
 
@@ -224,9 +227,19 @@ so do MySQL prepares, the MySQL greeting (a call with empty SQL), and MongoDB `h
 
 `reproit check` replays every kept check in `.reproit/checks/`. It prints `PASS [bug] <id>` or
 `PASS [success] <id>` for each check (`name (id)` when named) and exits 0 when all are `fixed`
-or `pass`. It prints `REGRESSION [bug] <id>` or `REGRESSION [success] <id>` and exits 1 when one
+or `pass`. It replays each check with the answers that the check stores, so it needs no
+`--answer`. It prints `REGRESSION [bug] <id>` or `REGRESSION [success] <id>` and exits 1 when one
 is `still_fails` or `regression`. A
 divergence exits 3.
+
+`reproit keep <id>` replays the sink capture and writes `.reproit/checks/<id>.cap` only when
+the result is `fixed` or `pass`. `--answer <call_key> <file>` (repeatable) is read and checked
+as for `reproit <id>`, and the kept check stores each answer in `answers`. `keep --update <id>
+--answer ...` starts from the kept check instead of the sink capture. It fails when there is no
+kept check. It replays with the stored answers plus the new ones (a new answer replaces a stored
+one with the same key) and writes the check only when the result is `fixed` or `pass`. The sink
+capture does not change. `reproit remove <id>` deletes the capture from the sink and the kept
+check. `--kept-only` deletes only the kept check, and its JSON has `"removed_from_sink": false`.
 
 `--json` makes `reproit <id>`, `list`, and `check` print one JSON object on stdout, with
 fields `result`, `id`, `capture_status` (`failed` or `process_crashed`), `status`, `error`,

@@ -90,6 +90,8 @@ reproit <id>                        # replay: still_fails, then fixed after your
 reproit <id> --answer <call_key> answer.json   # give a reply for a new call
 reproit keep <id>                   # keep the fixed replay as a check (commit .reproit/checks)
 reproit keep <id> --name "<name>"   # the same, with a display name: lists show name (id)
+reproit keep <id> --answer <call_key> answer.json   # keep it with the answer stored in the check
+reproit keep --update <id> --answer <call_key> answer.json   # new answers for a kept check
 reproit trace <trace_id>            # replay one request across all services of the system
 reproit keep <trace_id>             # keep a fixed trace as a check
 reproit check [--report]            # in CI: PASS [bug] <id>, or REGRESSION [success] <id> ...
@@ -98,6 +100,7 @@ reproit create <spec.json|-> [--name N] [--json]   # author a bug capture: seale
 reproit create <spec.json> --success   # author a success check: sealed if it passes (2xx)
 reproit rename <id> "<name>"        # rename a kept check (Cloud too); "" clears; IDs stay the key
 reproit remove <id>                 # delete from the sink (Cloud too) and from the checks
+reproit remove <id> --kept-only     # delete only the kept check, the capture stays in the sink
 reproit init --cloud [URL]          # send captures to Repro It Cloud
 reproit mcp                         # MCP server for coding agents
 ```

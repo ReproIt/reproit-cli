@@ -186,6 +186,127 @@ impl Redactor {
     pub fn text(&self, text: &mut String) {
         replace_patterns(&self.patterns, text, |_| MASK.to_owned());
     }
+
+    /// Masks the secrets of a call that is shown, not replayed, such as a divergence: blocked
+    /// headers, blocked JSON, query, and form fields, and secret patterns. Live calls are not
+    /// redacted at record time, so this is the last step before a person or a log sees one.
+    /// The key stays as it is, so the output still names the call.
+    pub fn mask_call(&self, call: &mut Call) {
+        match call {
+            Call::Http { url, headers, body, .. } => {
+                for (name, value) in headers.iter_mut() {
+                    let name = name.to_ascii_lowercase();
+                    if self.headers.contains(&name) {
+                        *value = blocked_header(&name, value, &mut |_| MASK.to_owned());
+                    } else {
+                        self.text(value);
+                    }
+                }
+                if let Some((path, query)) = url.split_once('?') {
+                    *url = format!("{path}?{}", self.mask_pairs(query));
+                }
+                self.text(url);
+                self.mask_body(body);
+            }
+            Call::Postgres { steps } => {
+                for step in steps {
+                    self.text(&mut step.sql);
+                    step.params.iter_mut().flatten().for_each(|p| self.mask_body(p));
+                }
+            }
+            Call::Redis { args } => args.iter_mut().for_each(|a| self.mask_body(a)),
+            Call::Mysql { sql, params, .. } => {
+                self.text(sql);
+                params.iter_mut().flatten().for_each(|p| self.mask_body(p));
+            }
+            Call::Mongo { doc, .. } => self.mask_body(doc),
+        }
+    }
+
+    fn mask_body(&self, body: &mut Body) {
+        let Body::Text(text) = body else { return };
+        match serde_json::from_str::<Value>(text) {
+            Ok(mut json) => {
+                if blocked_fields(&self.fields, &mut json, &mut |_| MASK.to_owned())
+                    && let Ok(masked) = serde_json::to_string(&json)
+                {
+                    *text = masked;
+                }
+            }
+            Err(_) => *text = self.mask_pairs(text),
+        }
+        self.text(text);
+    }
+
+    /// `name=value` pairs joined by `&` (a query or a form body) with blocked values masked.
+    fn mask_pairs(&self, pairs: &str) -> String {
+        let pair = |pair: &str| match pair.split_once('=') {
+            Some((name, value)) if !value.is_empty() && is_blocked_field(&self.fields, name) => {
+                format!("{name}={MASK}")
+            }
+            _ => pair.to_owned(),
+        };
+        pairs.split('&').map(pair).collect::<Vec<_>>().join("&")
+    }
+}
+
+/// The value of a blocked header with each secret part rewritten by `with`: cookie values, the
+/// first pair of a `set-cookie`, the credential after an auth scheme, or else the whole value.
+fn blocked_header(name: &str, value: &str, with: &mut impl FnMut(&str) -> String) -> String {
+    match name {
+        "cookie" => value.split(';').map(|p| cookie(p, with)).collect::<Vec<_>>().join(";"),
+        "set-cookie" => match value.split_once(';') {
+            Some((pair, attrs)) => format!("{};{attrs}", cookie(pair, with)),
+            None => cookie(value, with),
+        },
+        _ => match value.split_once(' ') {
+            Some((scheme, cred))
+                if scheme.bytes().all(|b| b.is_ascii_alphabetic()) && !cred.trim().is_empty() =>
+            {
+                format!("{scheme} {}", with(cred.trim()))
+            }
+            _ => with(value),
+        },
+    }
+}
+
+fn cookie(pair: &str, with: &mut impl FnMut(&str) -> String) -> String {
+    match pair.split_once('=') {
+        Some((name, value)) if !value.trim().is_empty() => format!("{name}={}", with(value.trim())),
+        _ => pair.to_owned(),
+    }
+}
+
+fn is_blocked_field(fields: &[String], name: &str) -> bool {
+    let form = field_form(name);
+    fields.iter().any(|f| form.contains(f.as_str()))
+}
+
+/// Rewrites blocked JSON fields in place with `with`. Returns whether anything changed.
+fn blocked_fields(
+    fields: &[String],
+    value: &mut Value,
+    with: &mut impl FnMut(&str) -> String,
+) -> bool {
+    match value {
+        Value::Object(map) => {
+            let mut changed = false;
+            for (key, value) in map.iter_mut() {
+                if !is_blocked_field(fields, key) {
+                    changed |= blocked_fields(fields, value, with);
+                } else if !value.is_null() && value.as_str() != Some("") {
+                    let secret = value.as_str().map_or_else(|| value.to_string(), Into::into);
+                    *value = Value::String(with(&secret));
+                    changed = true;
+                }
+            }
+            changed
+        }
+        Value::Array(items) => {
+            items.iter_mut().fold(false, |acc, v| blocked_fields(fields, v, with) | acc)
+        }
+        _ => false,
+    }
 }
 
 fn inbound_text(req: &reproit_record::HttpRequest) -> String {
@@ -220,40 +341,10 @@ impl Pass<'_> {
         for (name, value) in headers {
             let name = name.to_ascii_lowercase();
             if self.redactor.headers.contains(&name) {
-                *value = self.header(&name, value);
+                *value = blocked_header(&name, value, &mut |secret| self.token(secret));
             } else {
                 self.free(value);
             }
-        }
-    }
-
-    /// The value of a blocked header with each secret part replaced: cookie values, the first
-    /// pair of a `set-cookie`, the credential after an auth scheme, or else the whole value.
-    fn header(&mut self, name: &str, value: &str) -> String {
-        match name {
-            "cookie" => value.split(';').map(|p| self.cookie(p)).collect::<Vec<_>>().join(";"),
-            "set-cookie" => match value.split_once(';') {
-                Some((pair, attrs)) => format!("{};{attrs}", self.cookie(pair)),
-                None => self.cookie(value),
-            },
-            _ => match value.split_once(' ') {
-                Some((scheme, cred))
-                    if scheme.bytes().all(|b| b.is_ascii_alphabetic())
-                        && !cred.trim().is_empty() =>
-                {
-                    format!("{scheme} {}", self.token(cred.trim()))
-                }
-                _ => self.token(value),
-            },
-        }
-    }
-
-    fn cookie(&mut self, pair: &str) -> String {
-        match pair.split_once('=') {
-            Some((name, value)) if !value.trim().is_empty() => {
-                format!("{name}={}", self.token(value.trim()))
-            }
-            _ => pair.to_owned(),
         }
     }
 
@@ -268,26 +359,9 @@ impl Pass<'_> {
         self.free(text);
     }
 
-    /// Replaces blocked fields in place. Returns whether anything changed.
     fn json(&mut self, value: &mut Value) -> bool {
-        match value {
-            Value::Object(map) => {
-                let mut changed = false;
-                for (key, value) in map.iter_mut() {
-                    let form = field_form(key);
-                    if !self.redactor.fields.iter().any(|f| form.contains(f.as_str())) {
-                        changed |= self.json(value);
-                    } else if !value.is_null() && value.as_str() != Some("") {
-                        let secret = value.as_str().map_or_else(|| value.to_string(), Into::into);
-                        *value = Value::String(self.token(&secret));
-                        changed = true;
-                    }
-                }
-                changed
-            }
-            Value::Array(items) => items.iter_mut().fold(false, |acc, v| self.json(v) | acc),
-            _ => false,
-        }
+        let redactor = self.redactor;
+        blocked_fields(&redactor.fields, value, &mut |secret| self.token(secret))
     }
 
     fn free(&mut self, text: &mut String) {
