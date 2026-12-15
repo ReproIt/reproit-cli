@@ -4,12 +4,12 @@
 
 use std::sync::Arc;
 
-use reproit_record::{Answer, Call, Reply};
+use reproit_record::{Answer, Call, PgType, Reply};
 use tokio::net::TcpStream;
 
 use crate::pg_codec::{
-    Backend, FrontendMsg, Startup, encode_msg, error_response, last_ready_status, parse_frontend,
-    pg_frame, startup_frame,
+    Backend, FrontendMsg, Startup, encode_msg, error_response, is_binary, last_ready_status,
+    parse_frontend, pg_frame, startup_frame,
 };
 use crate::pg_trip::{Trip, placeholder_count};
 use crate::pump::{Direction, Step, pump};
@@ -108,24 +108,24 @@ impl Replayer {
     fn answer(&mut self, out: &mut Vec<u8>, hold_ready: bool) {
         let (trip, tx_status) = (self.trip.finish(), self.tx_status);
         let msgs = std::mem::take(&mut self.msgs);
-        if trip.is_empty() {
+        let reply = if trip.is_empty() {
             // Record mode does not record these (see `pg.rs`): the protocol fixes the reply.
-            let fixed = AnswerRows { columns: &[], rows: &[], command: "", tx_status };
-            out.extend(encode_answer_rows(&msgs, &self.trip, &fixed));
-            return;
-        }
-        self.stats.add_call();
-        let reply = match self.hub.replay(&trip.call) {
-            Some(Replayed::Recorded(Reply::Postgres { wire })) => wire.to_bytes().ok(),
-            Some(Replayed::Answer(Answer::Rows { columns, rows, command })) => {
-                let rows =
-                    AnswerRows { columns: &columns, rows: &rows, command: &command, tx_status };
-                Some(encode_answer_rows(&msgs, &self.trip, &rows))
+            let fixed = AnswerRows { columns: &[], types: &[], rows: &[], command: "", tx_status };
+            encode_answer_rows(&msgs, &self.trip, &fixed)
+        } else {
+            self.stats.add_call();
+            match self.hub.replay(&trip.call) {
+                Some(Replayed::Recorded(Reply::Postgres { wire })) => wire.to_bytes().ok(),
+                Some(Replayed::Answer(Answer::Rows { columns, types, rows, command })) => {
+                    let (columns, types, rows) = (&columns, &types, &rows);
+                    let answer = AnswerRows { columns, types, rows, command: &command, tx_status };
+                    encode_answer_rows(&msgs, &self.trip, &answer)
+                }
+                Some(Replayed::Answer(Answer::PgError { code, message })) => {
+                    Some([error_response(&code, &message), Backend::ready(tx_status)].concat())
+                }
+                _ => None,
             }
-            Some(Replayed::Answer(Answer::PgError { code, message })) => {
-                Some([error_response(&code, &message), Backend::ready(tx_status)].concat())
-            }
-            _ => None,
         };
         let mut bytes = reply.unwrap_or_else(|| {
             self.stats.add_divergent();
@@ -144,52 +144,90 @@ impl Replayer {
 /// The rows of a Postgres `--answer`, with the transaction status for `ReadyForQuery`.
 pub struct AnswerRows<'a> {
     pub columns: &'a [String],
+    pub types: &'a [PgType],
     pub rows: &'a [Vec<Option<String>>],
     pub command: &'a str,
     pub tx_status: u8,
 }
 
 /// Encodes an answer as the reply to the actual messages of a round trip, so that a driver
-/// gets one backend message for each message it sent.
+/// gets one backend message for each message it sent. Columns go in the formats that the Bind
+/// of the round trip asks for. `None` when a cell does not encode, which replay treats as a
+/// divergence.
 #[must_use]
-pub fn encode_answer_rows(msgs: &[FrontendMsg], trip: &Trip, answer: &AnswerRows<'_>) -> Vec<u8> {
-    let describe = || {
+pub fn encode_answer_rows(
+    msgs: &[FrontendMsg],
+    trip: &Trip,
+    answer: &AnswerRows<'_>,
+) -> Option<Vec<u8>> {
+    let describe = |binary: &[bool]| {
         if answer.columns.is_empty() {
             encode_msg(b'n', &[])
         } else {
-            Backend::row_description(answer.columns)
+            Backend::typed_row_description(answer.columns, answer.types, binary)
         }
     };
-    let rows = || {
-        let mut out: Vec<u8> = answer.rows.iter().flat_map(|row| Backend::data_row(row)).collect();
-        out.extend(Backend::command_complete(answer.command));
-        out
-    };
+    // A Describe of a statement comes before any Bind, so its formats are text (all zero).
+    let mut binary: &[bool] = &[];
     let mut out = Vec::new();
     for msg in msgs {
         match msg {
             FrontendMsg::Parse { .. } => out.extend(encode_msg(b'1', &[])),
-            FrontendMsg::Bind { .. } => out.extend(encode_msg(b'2', &[])),
+            FrontendMsg::Bind { binary: formats, .. } => {
+                binary = formats;
+                out.extend(encode_msg(b'2', &[]));
+            }
             FrontendMsg::Close { .. } => out.extend(encode_msg(b'3', &[])),
             FrontendMsg::Describe { kind: b'S', name } => {
                 let sql = trip.statement_sql(name).unwrap_or_default();
                 out.extend(Backend::parameter_description(placeholder_count(sql)));
-                out.extend(describe());
+                out.extend(describe(&[]));
             }
-            FrontendMsg::Describe { .. } => out.extend(describe()),
-            FrontendMsg::Execute { .. } => out.extend(rows()),
+            FrontendMsg::Describe { .. } => out.extend(describe(binary)),
+            FrontendMsg::Execute { .. } => out.extend(data_rows(answer, binary)?),
             FrontendMsg::Query { .. } => {
                 if !answer.columns.is_empty() {
-                    out.extend(describe());
+                    out.extend(describe(&[]));
                 }
-                out.extend(rows());
+                out.extend(data_rows(answer, &[])?);
                 out.extend(Backend::ready(answer.tx_status));
             }
             FrontendMsg::Sync => out.extend(Backend::ready(answer.tx_status)),
             FrontendMsg::Flush | FrontendMsg::Terminate => {}
         }
     }
-    out
+    Some(out)
+}
+
+/// The `DataRow` messages and the `CommandComplete` of an answer.
+fn data_rows(answer: &AnswerRows<'_>, binary: &[bool]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    for row in answer.rows {
+        let cells = row.iter().enumerate().map(|(i, cell)| match cell {
+            None => Some(None),
+            Some(text) if is_binary(binary, i) => {
+                binary_cell(answer.types.get(i).copied()?, text).map(Some)
+            }
+            Some(text) => Some(Some(text.as_bytes().to_vec())),
+        });
+        out.extend(Backend::data_row(&cells.collect::<Option<Vec<_>>>()?));
+    }
+    out.extend(Backend::command_complete(answer.command));
+    Some(out)
+}
+
+/// The binary form of a cell from its text form, which `Answer::parse` made from a JSON value
+/// of the same type.
+fn binary_cell(ty: PgType, text: &str) -> Option<Vec<u8>> {
+    Some(match ty {
+        PgType::Int4 => text.parse::<i32>().ok()?.to_be_bytes().to_vec(),
+        PgType::Int8 => text.parse::<i64>().ok()?.to_be_bytes().to_vec(),
+        PgType::Float8 => text.parse::<f64>().ok()?.to_be_bytes().to_vec(),
+        PgType::Bool => vec![u8::from(text == "t")],
+        PgType::Text => text.as_bytes().to_vec(),
+        // The binary jsonb format is a version byte (1), then the JSON text.
+        PgType::Jsonb => [&[1], text.as_bytes()].concat(),
+    })
 }
 
 /// Session parameters for a replay that has no recorded startup.

@@ -1,7 +1,7 @@
 use reproit_record::{
     Answer, Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineFrame, EngineMsg,
-    ErrorIdentity, FORMAT, HttpRequest, JOB_METHOD, OpId, Outcome, PgStep, Protocol, RecordError,
-    RedisValue, Reply, ShimFrame, ShimMsg, Ticks, TraceId,
+    ErrorIdentity, FORMAT, HttpRequest, JOB_METHOD, OpId, Outcome, PgStep, PgType, Protocol,
+    RecordError, RedisValue, Reply, ShimFrame, ShimMsg, Ticks, TraceId,
 };
 use serde_json::json;
 
@@ -203,9 +203,10 @@ fn answers_parse_per_protocol() {
         ),
         (
             Protocol::Postgres,
-            json!({"columns": ["id", "p"], "rows": [[1, null], [true, "x"]]}),
+            json!({"columns": ["id", "p"], "rows": [[1, null], [true, "x"]], "types": ["text", null]}),
             Answer::Rows {
                 columns: vec!["id".to_owned(), "p".to_owned()],
+                types: vec![PgType::Text, PgType::Text],
                 rows: vec![
                     vec![Some("1".to_owned()), None],
                     vec![Some("t".to_owned()), Some("x".to_owned())],
@@ -241,6 +242,77 @@ fn answers_parse_per_protocol() {
     for (protocol, value) in bad {
         assert!(Answer::parse(protocol, &value).is_err(), "{value}");
     }
+}
+
+/// Postgres column types come from the values, widen integers, and fall back to text for a
+/// column of only nulls. `"types"` sets a column, and bad names and mixes are refused.
+#[test]
+fn pg_answer_types_are_inferred_or_set() {
+    use PgType::{Bool, Float8, Int4, Int8, Jsonb, Text};
+    let columns = ["i", "big", "f", "mix", "b", "s", "j", "none", "set"];
+    let rows = json!([
+        [2900, 5_000_000_000_i64, 0.25, 1, true, "a", {"k": [1]}, null, null],
+        [null, 1, null, 1.5, false, null, [2], null, 7],
+    ]);
+    let value = json!({"columns": columns, "rows": rows,
+        "types": [null, null, null, null, null, null, null, null, "int8"]});
+    let Answer::Rows { types, rows, .. } = Answer::parse(Protocol::Postgres, &value).unwrap()
+    else {
+        panic!("not rows")
+    };
+    assert_eq!(types, [Int4, Int8, Float8, Float8, Bool, Text, Jsonb, Text, Int8]);
+    let text = |row: &[Option<String>]| -> Vec<String> {
+        row.iter().map(|c| c.clone().unwrap_or_else(|| "NULL".into())).collect()
+    };
+    let want = ["2900", "5000000000", "0.25", "1", "t", "a", r#"{"k":[1]}"#, "NULL", "NULL"];
+    assert_eq!(text(&rows[0]), want);
+    let want = ["NULL", "1", "NULL", "1.5", "f", "NULL", "[2]", "NULL", "7"];
+    assert_eq!(text(&rows[1]), want);
+    let one = |types: serde_json::Value, row: serde_json::Value| {
+        let value = json!({"columns": ["a"], "rows": [row], "types": types});
+        Answer::parse(Protocol::Postgres, &value).map_err(|e| e.to_string())
+    };
+    let Ok(Answer::Rows { types, .. }) = one(json!(["jsonb"]), json!([null])) else { panic!() };
+    assert_eq!(types, [Jsonb]);
+    let names = "use one of int4, int8, float8, bool, text, jsonb, or null";
+    for (types, row, want) in [
+        (json!(["integer"]), json!([1]), names),
+        (json!([1]), json!([1]), names),
+        (json!([]), json!([1]), "one entry per column (1)"),
+        (json!(["int4"]), json!([5_000_000_000_i64]), "does not fit int4"),
+        (json!(["bool"]), json!([1]), "does not fit bool"),
+        (json!([null]), json!([u64::MAX]), "does not fit int8"),
+    ] {
+        let err = one(types, row).unwrap_err();
+        assert!(err.contains(want), "{err}");
+    }
+    let mixed = json!({"columns": ["a"], "rows": [[1], ["x"]]});
+    let err = Answer::parse(Protocol::Postgres, &mixed).unwrap_err().to_string();
+    assert!(err.contains(r#"column "a" mixes int4 and text, set it in "types""#), "{err}");
+    let typo = json!({"columns": ["a"], "rows": [], "type": ["int4"]});
+    let err = Answer::parse(Protocol::Postgres, &typo).unwrap_err().to_string();
+    assert!(err.contains(r#""type" is not a key, use columns, rows, command, types, error"#));
+}
+
+/// A Redis object answer that is not `{"status"}` or `{"error"}` names both keys and the plain
+/// JSON shapes, so an integer reply is easy to find.
+#[test]
+fn redis_answer_error_lists_the_keys() {
+    for value in [
+        json!({"integer": 1}),
+        json!({"status": 1}),
+        json!({"status": "OK", "error": "x"}),
+        json!({"status": "OK", "note": "x"}),
+    ] {
+        let err = Answer::parse(Protocol::Redis, &value).unwrap_err().to_string();
+        for part in [r#""status""#, r#""error""#, "an integer such as 1 for INCR"] {
+            assert!(err.contains(part), "{err}");
+        }
+    }
+    assert_eq!(
+        Answer::parse(Protocol::Redis, &json!(3)).unwrap(),
+        Answer::Redis(RedisValue::Int(3))
+    );
 }
 
 #[test]

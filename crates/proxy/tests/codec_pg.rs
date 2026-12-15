@@ -28,7 +28,8 @@ fn bind(statement: &str, params: &[Option<&str>]) -> Vec<u8> {
             None => body.extend((-1i32).to_be_bytes()),
         }
     }
-    body.extend([0, 0]);
+    // Result formats: two columns, the second in binary.
+    body.extend([0, 2, 0, 0, 0, 1]);
     encode_msg(b'B', &body)
 }
 
@@ -72,6 +73,7 @@ fn typed_messages() {
                 portal: String::new(),
                 statement: "s1".into(),
                 params: vec![Some(b"7".to_vec()), None],
+                binary: vec![false, true],
             },
         ),
         (encode_msg(b'D', b"P\0"), FrontendMsg::Describe { kind: b'P', name: String::new() }),

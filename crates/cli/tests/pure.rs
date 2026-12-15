@@ -428,6 +428,31 @@ fn authored_spec_builds_a_capture_and_refuses_bad_values() {
     }
 }
 
+/// The reply that `create` prints for a diverged call is a valid answer of the reply type that
+/// the command returns, so it works as written: INCR gets an integer, not `{"status": "OK"}`.
+#[test]
+fn diverged_snippets_are_valid_answers_of_the_right_type() {
+    use reproit_cli::create::snippet;
+    use reproit_record::{Answer, CallKey, PgType, RedisValue};
+    let redis = |verb: &str| {
+        let key = CallKey::try_from(format!("redis:{verb}:0123456789ab")).unwrap();
+        let value = snippet(&key, &serde_json::Value::Null);
+        match Answer::parse(key.protocol(), &value) {
+            Ok(Answer::Redis(reply)) => reply,
+            other => panic!("{verb}: {value} gives {other:?}"),
+        }
+    };
+    for verb in ["incr", "decr", "del", "exists", "expire", "ttl", "llen", "sadd", "hset"] {
+        assert_eq!(redis(verb), RedisValue::Int(1), "{verb}");
+    }
+    assert_eq!(redis("get"), RedisValue::Bulk(b"value".to_vec()));
+    assert_eq!(redis("lrange"), RedisValue::Array(vec![]));
+    assert_eq!(redis("set"), RedisValue::Simple("OK".into()));
+    let key = CallKey::try_from("pg:select:0123456789ab".to_owned()).unwrap();
+    let rows = Answer::parse(key.protocol(), &snippet(&key, &serde_json::Value::Null)).unwrap();
+    assert!(matches!(rows, Answer::Rows { types, .. } if types == [PgType::Int4]));
+}
+
 /// Kutt reads the host to find a custom domain. Replay once sent `127.0.0.1:<port>`, so the app
 /// ran a query with another value and replay diverged.
 #[test]

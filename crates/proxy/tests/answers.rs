@@ -8,7 +8,10 @@ use mongodb::Client;
 use mongodb::bson::{Document, doc};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts};
-use reproit_proxy::{Attribution, Hub, Mode, MongoProxy, MysqlProxy, Replayed, Stats, serve};
+use reproit_proxy::{
+    Attribution, Hub, Mode, MongoProxy, MysqlProxy, RedisProxy, Replayed, Stats, encode_command,
+    serve,
+};
 use reproit_record::{Answer, Call, Effect, OpId, Protocol};
 use serde_json::json;
 
@@ -111,5 +114,32 @@ async fn mongo_answers_find_from_extended_json() {
     assert_eq!((found.get_str("name").unwrap(), found.get_i32("n").unwrap()), ("pen", 7));
     assert_eq!(found.get_object_id("_id").unwrap().to_hex(), "65a1b2c3d4e5f60718293a4b");
     assert!(!cursor.advance().await.unwrap());
+    assert!(hub.missed.lock().unwrap().is_empty(), "{:?}", hub.missed.lock().unwrap());
+}
+
+fn redis_answer(call: &Call) -> Option<serde_json::Value> {
+    let Call::Redis { args } = call else { return None };
+    let words: Vec<&str> = args.iter().filter_map(reproit_record::Body::as_text).collect();
+    match words.as_slice() {
+        ["INCR", "visits"] => Some(json!(42)),
+        ["DEL", "cart:7"] => Some(json!(0)),
+        _ => None,
+    }
+}
+
+/// Integer answers, as the `create` template writes them for INCR and DEL, reach the client as
+/// RESP integers (`:N`), not as bulk strings.
+#[tokio::test]
+async fn redis_integer_answers_are_resp_integers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (addr, hub) = start(RedisProxy { mode: Mode::Replay }, redis_answer).await;
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    for (args, want) in [(["INCR", "visits"], ":42\r\n"), (["DEL", "cart:7"], ":0\r\n")] {
+        let args: Vec<&[u8]> = args.iter().map(|a| a.as_bytes()).collect();
+        client.write_all(&encode_command(&args)).await.unwrap();
+        let mut got = vec![0; want.len()];
+        client.read_exact(&mut got).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&got), want);
+    }
     assert!(hub.missed.lock().unwrap().is_empty(), "{:?}", hub.missed.lock().unwrap());
 }

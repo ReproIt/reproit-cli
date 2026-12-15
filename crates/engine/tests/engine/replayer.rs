@@ -148,6 +148,7 @@ fn answer_files_parse_and_serve_by_protocol() {
     let pg_call = crate::common::pg("SELECT price FROM items WHERE id = $1", "1").call;
     let rows = Answer::Rows {
         columns: vec!["id".into()],
+        types: vec![reproit_record::PgType::Int4],
         rows: vec![vec![Some("1".into())], vec![None]],
         command: "SELECT 2".into(),
     };
