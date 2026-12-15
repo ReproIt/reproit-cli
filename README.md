@@ -19,7 +19,34 @@ dotnet add package Reproit       # .NET 8 (and Reproit.EfCore for EF Core)
 
 The package registries are not set up yet. `.github/workflows/publish-sdks.yml` publishes the
 four shims when its registry secrets are set. Until the first publish, install each shim from a
-checkout of this repository, as [docs/releasing.md](docs/releasing.md) shows.
+checkout of this repository, as shown next.
+
+## Build from source
+
+Build the CLI from a checkout of this repository:
+
+```sh
+cargo build --release -p reproit-cli
+```
+
+The binary is `target/release/reproit`. Copy it onto your `PATH`.
+
+Install a shim from the same checkout. The paths below are relative to your app, and assume
+the checkout sits next to it as `../reproit-cli`:
+
+```sh
+(cd ../reproit-cli/sdk/node && npm ci && npm run build)   # once: the package ships `dist`
+npm install ../reproit-cli/sdk/node
+uv add --editable ../reproit-cli/sdk/python
+cargo add reproit --path ../reproit-cli/sdk/rust
+dotnet add reference ../reproit-cli/sdk/dotnet/Reproit/Reproit.csproj
+```
+
+`reproit init` writes `.reproit/local.key`, the capture key. It also writes a development
+HTTPS CA for the proxy: `.reproit/ca.pem` (certificate), `.reproit/ca.key` (its private key),
+and `.reproit/ca-bundle.pem` (the CA plus your system roots). `reproit proxy` hands the bundle to
+the app through `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE`. The CA is not
+added to the system trust store. See [docs/security.md](docs/security.md).
 
 Repro It replays a failed production request on your machine. You fix the bug, then you prove
 the fix with the real request, offline, with no database, cache, or network.
@@ -78,6 +105,11 @@ reproit mcp                         # MCP server for coding agents
 `init` writes `.reproit/local.key` (ignored by git). `reproit` finds it in development. In
 production and CI, set `REPROIT_KEY` instead.
 
+If a capture cannot be written to the sink, `reproit proxy` prints one line to stderr at once,
+for example `reproit: could not save capture <id> to Repro It Cloud: <reason>`. It prints at most
+one such line every 10 seconds, with a count of the failures it held back. The exit stats count
+every failed write as `sink_errors`.
+
 Add the shim to the app:
 
 | Language | Package | Inbound | Outbound header | Deterministic values |
@@ -106,6 +138,8 @@ When untagged calls make concurrent requests ambiguous, `reproit proxy` and `rep
 print a warning that names each protocol with untagged concurrent traffic.
 
 ## Auth and redaction
+
+Key handling, rotation, and the HTTPS CA are in [docs/security.md](docs/security.md).
 
 Redaction is on by default. Each secret becomes a placeholder `tok_<16 hex>`, an HMAC of the
 secret under a random key that exists only while one capture is redacted. Secrets are the
