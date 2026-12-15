@@ -106,6 +106,33 @@ impl Origin {
     }
 }
 
+/// What a capture checks. Captures from before this field read as `Failure`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A bug: replay passes when the failure is gone.
+    #[default]
+    Failure,
+    /// A happy path: replay passes while it answers 2xx with no failed `reproit.assert`.
+    Success,
+}
+
+impl Kind {
+    #[must_use]
+    pub fn is_failure(&self) -> bool {
+        *self == Self::Failure
+    }
+
+    /// The tag in lists and check lines.
+    #[must_use]
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Failure => "[bug]",
+            Self::Success => "[success]",
+        }
+    }
+}
+
 /// Values the app read from the clock, the random source, and the environment, in read order.
 /// `clock` is Unix time in milliseconds. `rand` values are in `[0, 1)`. `auth` holds the claims
 /// that each auth verification returned at record time (`null` when it failed), never a token.
@@ -185,6 +212,8 @@ pub struct Capture {
     pub service: Option<String>,
     #[serde(default, skip_serializing_if = "Origin::is_recorded")]
     pub origin: Origin,
+    #[serde(default, skip_serializing_if = "Kind::is_failure")]
+    pub kind: Kind,
     /// Replies by call key, in the `--answer` file shapes. Replay serves them before `effects`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub answers: BTreeMap<CallKey, serde_json::Value>,

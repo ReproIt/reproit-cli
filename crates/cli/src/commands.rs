@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
 use reproit_engine::{CheckReport, EngineError};
-use reproit_record::{CaptureId, TraceId, clean_name, label};
+use reproit_record::{CaptureId, Kind, TraceId, clean_name, label};
 use serde_json::{Value, json};
 
 use crate::config::SinkKind;
@@ -40,11 +40,12 @@ impl Scope {
     }
 }
 
-/// Lists captures, newest first, and the warning for requests dropped as ambiguous.
+/// Lists captures, newest first (only success checks with `success`), and the warning for
+/// requests dropped as ambiguous.
 ///
 /// # Errors
 /// The sink or the checks folder cannot be listed.
-pub async fn list(project: &Project, scope: Scope) -> Result<Done> {
+pub async fn list(project: &Project, scope: Scope, success: bool) -> Result<Done> {
     let err = |err| anyhow!("cannot list captures: {err}");
     let mut in_sink = BTreeSet::from_iter(project.store.list().await.map_err(err)?);
     let kept = BTreeSet::from_iter(project.check_ids()?);
@@ -61,6 +62,7 @@ pub async fn list(project: &Project, scope: Scope) -> Result<Done> {
             project.load_check(id)
         };
         match loaded {
+            Ok(capture) if success && capture.kind != Kind::Success => {}
             Ok(capture) => {
                 let row = BugRow { kept: kept.contains(id), ..BugRow::from(&capture) };
                 lines.push(output::bug_line(&row));
@@ -72,7 +74,7 @@ pub async fn list(project: &Project, scope: Scope) -> Result<Done> {
             }
         }
     }
-    if ids.is_empty() {
+    if rows.is_empty() && unreadable.is_empty() {
         lines.push("no captures".to_owned());
     }
     let json = json!({"bugs": rows, "unreadable": unreadable, "warnings": warnings,
@@ -117,7 +119,7 @@ pub async fn keep(project: &Project, id: &CaptureId, name: Option<&str>) -> Resu
     }
     let report = replay::replay(project, capture.clone(), BTreeMap::new()).await?;
     let mut done = done(&report);
-    if report.result == Verdict::Fixed {
+    if matches!(report.result, Verdict::Fixed | Verdict::Pass) {
         let path = project.write_check(&capture)?;
         let shown = path.strip_prefix(&project.root).unwrap_or(&path).display();
         done.text = format!("{}\nkept {shown} (commit it)", done.text);
@@ -128,7 +130,10 @@ pub async fn keep(project: &Project, id: &CaptureId, name: Option<&str>) -> Resu
             done.text = format!("{}\nWARNING: {err:#}", done.text);
         }
     } else {
-        done.text = format!("{}\nnot kept: only a fixed capture becomes a check", done.text);
+        done.text = format!(
+            "{}\nnot kept: only a fixed bug or a passing success check becomes a check",
+            done.text
+        );
     }
     Ok(done)
 }
@@ -150,7 +155,8 @@ pub async fn check(project: &Project, services: &[String], report: bool) -> Resu
             Ok(capture) => replay::replay(project, capture, BTreeMap::new()).await,
             Err(err) => Err(err),
         };
-        let shown = replayed.as_ref().map_or(id.to_string(), |r| label(r.name.as_deref(), id));
+        let shown =
+            replayed.as_ref().map_or(id.to_string(), |r| tagged(r.kind, r.name.as_deref(), id));
         let replayed = replayed.map(|report| {
             let summary = output::outcome_summary(report.status, report.error.as_ref());
             let json = serde_json::to_value(&report).unwrap_or(Value::Null);
@@ -214,11 +220,11 @@ impl Tally {
         };
         results.push(json);
         match verdict {
-            Verdict::Fixed | Verdict::NotCalled => {
-                lines.push(format!("pass {name}"));
+            Verdict::Fixed | Verdict::NotCalled | Verdict::Pass => {
+                lines.push(format!("PASS {name}"));
                 return true;
             }
-            Verdict::StillFails => {
+            Verdict::StillFails | Verdict::Regression => {
                 self.fails += 1;
                 lines.push(format!("REGRESSION {name}: {summary}"));
             }
@@ -370,4 +376,10 @@ pub async fn remove(project: &Project, id: &CaptureId) -> Result<Done> {
         text: lines.join("\n"),
         code,
     })
+}
+
+/// `[bug] name (id)` or `[success] id`: the label of a capture in lists and check lines.
+#[must_use]
+pub fn tagged(kind: Kind, name: Option<&str>, id: &CaptureId) -> String {
+    format!("{} {}", kind.tag(), label(name, id))
 }

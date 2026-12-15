@@ -271,6 +271,7 @@ impl Recorder {
             parent_op_id: flight.link.parent,
             service: self.service.get().cloned(),
             origin: reproit_record::Origin::Recorded,
+            kind: reproit_record::Kind::Failure,
             answers: BTreeMap::new(),
             name: None,
         };

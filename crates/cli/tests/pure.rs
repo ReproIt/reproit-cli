@@ -191,9 +191,15 @@ fn id_versus_subcommand_dispatch() {
         other @ Invocation::Command(_) => panic!("{other:?}"),
     }
     let table: &[(&[&str], Command)] = &[
-        (&["list"], Command::List { kept: false, all: false, json: false }),
-        (&["bugs", "--kept"], Command::List { kept: true, all: false, json: false }),
-        (&["list", "--all", "--json"], Command::List { kept: false, all: true, json: true }),
+        (&["list"], Command::List { kept: false, all: false, success: false, json: false }),
+        (
+            &["bugs", "--kept", "--success"],
+            Command::List { kept: true, all: false, success: true, json: false },
+        ),
+        (
+            &["list", "--all", "--json"],
+            Command::List { kept: false, all: true, success: false, json: true },
+        ),
         (&["check", "--json"], Command::Check { json: true, report: false, services: vec![] }),
         (&["keep", id], Command::Keep { id: id.into(), name: None, services: vec![] }),
         (
@@ -224,7 +230,19 @@ fn id_versus_subcommand_dispatch() {
                 argv: vec![],
             },
         ),
-        (&["create", "-", "--json"], Command::Create { spec: "-".into(), name: None, json: true }),
+        (
+            &["create", "-", "--json"],
+            Command::Create { spec: "-".into(), name: None, success: false, json: true },
+        ),
+        (
+            &["create", "s.json", "--success", "--name", "ok"],
+            Command::Create {
+                spec: "s.json".into(),
+                name: Some("ok".into()),
+                success: true,
+                json: false,
+            },
+        ),
         (
             &["trace", "t1", "--service", "a=.", "--json"],
             Command::Trace {

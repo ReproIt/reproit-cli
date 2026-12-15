@@ -94,14 +94,17 @@ fn tools() -> Value {
     let empty = json!({"type": "object", "properties": {}});
     json!([
         {"name": "list", "description":
-            "List captured failures, newest first. kept: only kept checks. all: both (wins).",
-         "inputSchema": {"type": "object", "properties": {
-             "kept": {"type": "boolean"}, "all": {"type": "boolean"}}}},
+            "List captures, newest first. kept: only kept checks. all: both (wins). success: only \
+            success checks.",
+         "inputSchema": {"type": "object", "properties": {"kept": {"type": "boolean"},
+             "all": {"type": "boolean"}, "success": {"type": "boolean"}}}},
         {"name": "replay", "description":
-            "Replay a capture offline. result is fixed, still_fails, or diverged.",
+            "Replay a capture offline. result is fixed, still_fails, or diverged (pass or \
+            regression for a success check).",
          "inputSchema": {"type": "object", "required": ["id"],
                          "properties": {"id": id, "answers": answers}}},
-        {"name": "keep", "description": "Replay a capture and keep it as a check if fixed.",
+        {"name": "keep", "description":
+            "Replay a capture and keep it as a check if fixed (or a passing success check).",
          "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id}}},
         {"name": "check", "description": "Replay every kept check.", "inputSchema": empty},
         {"name": "trace", "description":
@@ -113,11 +116,13 @@ fn tools() -> Value {
              "answers": answers}}},
         {"name": "create", "description": "Author a capture from a spec and verify it offline. \
             result is created (with the f-... id), or diverged (call_key and a snippet to add \
-            to calls). A spec that does not fail is refused.",
-         "inputSchema": {"type": "object", "required": ["spec"], "properties": {"spec": {
+            to calls). A spec that does not fail is refused. success: a happy-path check, \
+            published only when replay answers 2xx with no failed assert.",
+         "inputSchema": {"type": "object", "required": ["spec"], "properties": {
+             "success": {"type": "boolean"}, "spec": {
              "type": "object", "required": ["request"], "description":
                  "request {method, path, headers, body}, calls {call_key: answer}, clock, env, \
-                  auth_claims, service, expect_failure {status, error_kind}, name"}}}},
+                  auth_claims, service, expect_failure {status, error_kind}, name, success"}}}},
     ])
 }
 
@@ -136,10 +141,14 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
     match name {
         "list" => {
             let flag = |name: &str| args[name].as_bool().unwrap_or(false);
-            commands::list(&Project::open()?, Scope::from_flags(flag("kept"), flag("all"))).await
+            let scope = Scope::from_flags(flag("kept"), flag("all"));
+            commands::list(&Project::open()?, scope, flag("success")).await
         }
         "check" => commands::check(&Project::open()?, &[], false).await,
-        "create" => create::create(&Project::open()?, &args["spec"], None).await,
+        "create" => {
+            let success = args["success"].as_bool().unwrap_or(false);
+            create::create(&Project::open()?, &args["spec"], None, success).await
+        }
         "trace" => {
             let trace = args["trace_id"].as_str().context("argument trace_id is required")?;
             let trace = TraceId::try_from(trace.to_owned()).map_err(|e| anyhow!("{e}"))?;

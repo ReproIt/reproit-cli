@@ -118,6 +118,7 @@ fn capture() -> Capture {
         parent_op_id: Some(OpId::try_from("fedcba9876543210".to_owned()).unwrap()),
         service: Some("billing".to_owned()),
         origin: reproit_record::Origin::Recorded,
+        kind: reproit_record::Kind::Failure,
         answers: std::collections::BTreeMap::new(),
         name: None,
     }

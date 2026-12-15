@@ -8,13 +8,13 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, anyhow, bail};
 use reproit_engine::{now_ms, os_random};
 use reproit_record::{
-    Answer, Body, CallKey, Capture, CaptureId, CaptureStatus, FORMAT, HttpRequest, Limits, OpId,
-    Origin, Outcome, Protocol, Ticks, clean_name, label,
+    Answer, Body, CallKey, Capture, CaptureId, CaptureStatus, FORMAT, HttpRequest, Kind, Limits,
+    OpId, Origin, Outcome, Protocol, Ticks, clean_name,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::commands::Done;
+use crate::commands::{self, Done};
 use crate::output;
 use crate::project::Project;
 use crate::replay::{self, Report, Verdict};
@@ -36,6 +36,9 @@ pub struct Spec {
     pub expect_failure: Option<Expect>,
     /// A display name for the capture.
     pub name: Option<String>,
+    /// A success check: a happy path that must answer 2xx with no failed assert.
+    #[serde(default)]
+    pub success: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,6 +110,7 @@ pub fn build(spec: &Spec, id: CaptureId, now_ms: u64, service: Option<String>) -
         parent_op_id: None,
         service: spec.service.clone().or(service),
         origin: Origin::Authored,
+        kind: if spec.success { Kind::Success } else { Kind::Failure },
         answers,
         name: None,
     };
@@ -122,13 +126,23 @@ fn one_or_list(value: Option<&Value>) -> Vec<Value> {
     }
 }
 
-/// Replays the spec, then seals it into the sink only when the failure reproduces offline.
+/// Replays the spec, then seals it into the sink only when the failure reproduces offline, or
+/// for a success spec, when the app answers 2xx with no failed assert.
 ///
 /// # Errors
 /// The spec is not valid, the app does not start, the failure does not reproduce, or the sink
 /// write fails.
-pub async fn create(project: &Project, spec: &Value, name: Option<String>) -> Result<Done> {
-    let spec: Spec = serde_json::from_value(spec.clone()).context("invalid spec")?;
+pub async fn create(
+    project: &Project,
+    spec: &Value,
+    name: Option<String>,
+    success: bool,
+) -> Result<Done> {
+    let mut spec: Spec = serde_json::from_value(spec.clone()).context("invalid spec")?;
+    spec.success |= success;
+    if spec.success && spec.expect_failure.is_some() {
+        bail!("a success spec cannot have expect_failure");
+    }
     let name = name.or(spec.name.clone()).map(|n| clean_name(&n)).transpose()?.flatten();
     let now = now_ms();
     let mut random = [0u8; 4];
@@ -139,16 +153,17 @@ pub async fn create(project: &Project, spec: &Value, name: Option<String>) -> Re
     capture.name = name;
     let report = replay::replay(project, capture.clone(), BTreeMap::new()).await?;
     let got = output::outcome_summary(report.status, report.error.as_ref());
+    if report.result == Verdict::Diverged {
+        return Ok(diverged(&report));
+    }
+    let sockets = report.upstream_sockets;
+    if sockets > 0 {
+        bail!("replay opened {sockets} upstream sockets, so the spec is not offline");
+    }
     match report.result {
-        Verdict::Diverged => return Ok(diverged(&report)),
-        Verdict::StillFails if report.upstream_sockets > 0 => {
-            bail!(
-                "replay opened {} upstream sockets, so the spec is not offline",
-                report.upstream_sockets
-            )
-        }
-        Verdict::StillFails => {}
-        Verdict::Fixed | Verdict::NotCalled => {
+        Verdict::StillFails | Verdict::Pass => {}
+        Verdict::Regression => bail!("success capsule did not pass: the app gave {got}"),
+        Verdict::Fixed | Verdict::NotCalled | Verdict::Diverged => {
             bail!("authored capsule did not reproduce a failure (the app gave {got})")
         }
     }
@@ -169,10 +184,14 @@ pub async fn create(project: &Project, spec: &Value, name: Option<String>) -> Re
     capture.outcome = redacted.outcome;
     let id = capture.id.clone();
     project.store.save(&capture).await.map_err(|err| anyhow!("cannot save {id}: {err}"))?;
-    let shown = label(capture.name.as_deref(), &id);
-    let text = format!("created {shown} (authored): replay still fails with {got}\nreproit {id}");
+    let shown = commands::tagged(capture.kind, capture.name.as_deref(), &id);
+    let text = if spec.success {
+        format!("created {shown} (authored): replay passes with {got}\nreproit keep {id}")
+    } else {
+        format!("created {shown} (authored): replay still fails with {got}\nreproit {id}")
+    };
     let json = json!({"result": "created", "id": id, "name": capture.name, "origin": "authored",
-        "replay": report});
+        "kind": capture.kind, "replay": report});
     Ok(Done { json, text, code: 0 })
 }
 

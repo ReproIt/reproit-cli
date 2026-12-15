@@ -297,6 +297,7 @@ pub fn metadata(redactor: &Redactor, capture: &Capture) -> Value {
         "error_kind": kind.map(|k| clean(k, MAX_TEXT)),
         "error_message": message.map(|m| clean(m, MAX_TEXT)),
         "origin": capture.origin,
+        "kind": capture.kind,
         "name": capture.name.clone().map(|n| clean(n, usize::MAX)),
     })
 }
