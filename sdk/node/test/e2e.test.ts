@@ -191,7 +191,7 @@ test('concurrent requests: the pg tagger keeps every capture, without it they dr
       const n = target.slice(-1);
       const sql = openCapture(project, id).effects.flatMap((e) => e.call.postgres?.steps ?? []);
       const mine = sql.filter((s) => s.execute && s.sql.includes(`mark${n}`));
-      assert.equal(mine.length, 2, `pg and Drizzle query of request ${n}`);
+      assert.equal(mine.length, 3, `pg, Drizzle, and Prisma adapter query of request ${n}`);
       assert.ok(!sql.some((s) => s.sql.includes(`mark${3 - Number(n)}`)), 'no foreign query');
     }
   } finally {

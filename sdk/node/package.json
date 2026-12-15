@@ -34,6 +34,7 @@
   },
   "devDependencies": {
     "@noble/ciphers": "^2.5.0",
+    "@prisma/adapter-pg": "^7.10.1",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
