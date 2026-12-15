@@ -17,7 +17,9 @@ app --HTTP_PROXY / DATABASE_URL / REDIS_URL--> reproit proxies --> real services
 
 - Record (`reproit proxy`): the proxies forward every call and record the call and the reply.
   The shim reports each request start and end. A request that ends with status 500 or more,
-  or with an unhandled exception, becomes a capture. Captures are redacted, encrypted
+  or with an unhandled exception, becomes a capture. A request that is open when the app
+  process ends (crash, SIGKILL, OOM kill) becomes a `process_crashed` capture with the calls
+  recorded before the end. Captures are redacted, encrypted
   (XChaCha20-Poly1305), and written to a local folder or an S3-compatible bucket. Every proxy
   or shim fault fails open: the app runs as if Repro It were absent.
 - Replay (`reproit <id>`): the proxies answer from the capture and open no upstream socket.
@@ -132,6 +134,6 @@ twice on a reused connection. Most of the HTTP overhead is that connect.
   exact. Encryption protects them.
 - In replay, a Postgres client that sends Flush and then waits before it sends Sync is not
   served.
-- Excluded by design: seeded database replay, crash journaling, MySQL and MongoDB, SQL-AST
+- Excluded by design: seeded database replay, on-disk crash journals, MySQL and MongoDB, SQL-AST
   redaction, card-number detection, source rewriting, lockfile scanning, and native SDK
   packages.

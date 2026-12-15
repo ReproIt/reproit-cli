@@ -1,6 +1,6 @@
 use reproit_record::{
-    Answer, Body, Call, CallKey, Capture, CaptureId, Effect, FORMAT, HttpRequest, OpId, Outcome,
-    PgStep, Protocol, RecordError, RedisValue, Reply, ShimFrame, ShimMsg, Ticks,
+    Answer, Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, FORMAT, HttpRequest,
+    OpId, Outcome, PgStep, Protocol, RecordError, RedisValue, Reply, ShimFrame, ShimMsg, Ticks,
 };
 use serde_json::json;
 
@@ -92,6 +92,7 @@ fn capture() -> Capture {
         id: CaptureId::new(1_797_166_492_921, 7),
         recorded_at_ms: 1_797_166_492_921,
         op_id: OpId::try_from("0123456789abcdef".to_owned()).unwrap(),
+        status: CaptureStatus::ProcessCrashed,
         request: HttpRequest {
             method: "GET".to_owned(),
             target: "/orders/7".to_owned(),
@@ -120,6 +121,11 @@ fn captures_round_trip_floats_exactly() {
     let back = Capture::from_json(&original.to_json().unwrap()).unwrap();
     assert_eq!(back, original);
     assert_eq!(back.ticks.clock[1].to_bits(), (0.1_f64 + 0.2).to_bits());
+    // A capture from before the status field reads as an ordinary failure.
+    let mut old: serde_json::Value = serde_json::from_slice(&original.to_json().unwrap()).unwrap();
+    assert_eq!(old.as_object_mut().unwrap().remove("status"), Some(json!("process_crashed")));
+    let old = Capture::from_json(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert_eq!(old.status, CaptureStatus::Failed);
 }
 
 #[test]

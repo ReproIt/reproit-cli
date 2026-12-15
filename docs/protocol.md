@@ -59,6 +59,15 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
   ticks and fails the request with status 500 if they do not come (fail closed).
 - `end` is fire-and-forget. Record mode sends the ticks the operation read. Replay mode sends
   `"ticks":{}`.
+- A closed connection (EOF, reset, or read error) means that the app process ended. In record
+  mode, each op that got `start` and no `end` on that connection becomes a capture with
+  `"status":"process_crashed"` and the outcome `{"status":500,"error":{"kind":
+  "process_crashed","message":"the app process ended with the request open","frame":null}}`.
+  It holds the calls that the proxies recorded for the op before the close, and `boot` and
+  `support`. It has no ticks, because the shim sends them only with `end`. A call whose reply
+  did not come back before the close is not in it. Ambiguous and too large ops are dropped and
+  counted as usual. `crashed` in the record stats counts the open ops. Replay ignores a close.
+  Captures without `status` read as `"failed"`.
 
 ## What a shim does
 
@@ -132,8 +141,8 @@ unchanged (fail open). Postgres prepare-only round trips and Redis connection se
 
 | Result | Meaning | `reproit <id>` exit |
 |---|---|---|
-| `fixed` | status under 500 and no unhandled exception | 0 |
-| `still_fails` | status 500 or more, or an unhandled exception | 1 |
+| `fixed` | status under 500 and no unhandled exception. For a `process_crashed` capture: a 2xx status and no unhandled exception | 0 |
+| `still_fails` | status 500 or more, or an unhandled exception, or the app exited before it answered (error kind `app_exited`, the message gives the exit code or signal). For a `process_crashed` capture also: no answer within `[app] request_timeout_ms` (error kind `no_response`) | 1 |
 | `diverged` | a call had no recorded reply | 3 |
 | error | config, key, capture, or app start problem | 2 |
 
@@ -142,4 +151,5 @@ when all are `fixed`. It prints `REGRESSION <id>` and exits 1 when one is `still
 divergence exits 3.
 
 `--json` makes `reproit <id>`, `bugs`, and `check` print one JSON object on stdout, with
-fields `result`, `id`, `status`, `error`, `upstream_sockets`, and `diverged` when present.
+fields `result`, `id`, `capture_status` (`failed` or `process_crashed`), `status`, `error`,
+`upstream_sockets`, and `diverged` when present. Each `bugs` row also has `capture_status`.
