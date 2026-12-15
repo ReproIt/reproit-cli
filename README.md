@@ -213,7 +213,7 @@ args = ["mcp"]
 | `sdk/*` | The four shims, each with unit tests and one end-to-end golden test |
 | `scripts` | `e2e-services.sh` (test Postgres and Redis), `latency.py`, `loc.sh` |
 | `examples/demo-outage` | Two services (Node.js and Python) for the trace demo and its golden test |
-| `docs` | `protocol.md` (the contract), `demo.md`, `real-world-validation.md` |
+| `docs` | `protocol.md` (the contract), `demo.md`, `real-world-validation.md` (a real upstream fix: still_fails, then fixed) |
 
 ## Checks
 
@@ -308,11 +308,19 @@ measure the MySQL and MongoDB proxies.
   With upstream TLS, a `caching_sha2_password` login works only when the server has the
   password in its cache (fast authentication): the full exchange needs the app to send the
   password in clear text, and it does not do that to a plaintext proxy.
-- Redaction covers headers, JSON fields, and a small regex pass on request and HTTP reply
-  data. Call keys and database and cache bytes are not redacted, because replay needs them
-  exact. Encryption protects them.
-- In replay, a Postgres client that sends Flush and then waits before it sends Sync is not
-  served.
+- Redaction covers outbound HTTP call headers, and HTTP reply headers and bodies (headers, JSON
+  fields, and a small regex pass). The inbound request is not redacted: replay sends it to the
+  app again, and a masked `authorization` header or `password` field made the app answer 401,
+  so replay reported `fixed` for a bug that never ran. Call keys and database and cache bytes
+  are not redacted either, because replay needs them exact. Encryption protects all of them,
+  and notices never hold headers or bodies.
+- Postgres: a prepare that the client flushes and waits on before Sync (asyncpg) is recorded
+  and replayed as its own call. A client that sends Flush after Bind or Execute and then waits
+  (for example `pg-cursor`) is not served in replay.
+- Lazy setup: calls that an app makes on its first request only, such as the setup queries of a
+  SQLAlchemy pool that connects lazily, belong to that first request. A capture of a later
+  request does not hold them, and its replay gives `diverged` on the first of them. Calls made
+  before the first request go to `boot` and replay for every capture.
 - MongoDB: one host per URL (no `mongodb+srv://`, no host list). The app gets
   `directConnection=true`. Compression, exhaust cursors, and messages over 4 MiB are relayed
   without recording. Replay does not log in, so X.509 and AWS logins are not supported.
