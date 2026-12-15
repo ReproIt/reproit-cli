@@ -375,7 +375,7 @@ Or add this to `.mcp.json` in the project:
 ### Agent skill
 
 [skill/reproit](skill/reproit/SKILL.md) teaches an agent to reproduce and fix bugs, write bug
-capsules, and write golden checks with these tools. Copy the folder to `.claude/skills/reproit`
+capsules, and write success checks with these tools. Copy the folder to `.claude/skills/reproit`
 (project) or `~/.claude/skills/reproit` (all projects).
 
 ## Codex

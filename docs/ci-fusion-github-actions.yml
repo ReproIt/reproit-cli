@@ -50,17 +50,26 @@ jobs:
       - name: Check out the system repository
         uses: actions/checkout@v4
 
-      # The gateway is the system repository itself (path "."), so it needs no second checkout.
-      - name: Check out billing
-        uses: actions/checkout@v4
-        with:
-          repository: acme/billing
-          path: services/billing
-          token: ${{ secrets.FUSION_TOKEN }}
-          # The dispatched sha when billing changed, else its default branch.
-          ref: ${{ env.CHANGED_REPO == 'acme/billing' && env.CHANGED_SHA || '' }}
-
-      # Add one checkout step like the one above for each more [[service]] in system.toml.
+      # Each [[service]] of .reproit/system.toml with a path other than "." is the repository
+      # $SERVICE_ORG/<name>, checked out into its path: at the dispatched sha when it is the
+      # service that changed, else at its default branch.
+      - name: Check out the services of .reproit/system.toml
+        env:
+          SERVICE_ORG: acme
+          TOKEN: ${{ secrets.FUSION_TOKEN }}
+        run: |
+          python3 -c 'import tomllib
+          for s in tomllib.load(open(".reproit/system.toml", "rb"))["service"]:
+              print(s["name"], s["path"])' |
+          while read -r name path; do
+            [ "$path" = . ] && continue
+            repo="$SERVICE_ORG/$name"
+            git clone --quiet "https://x-access-token:$TOKEN@github.com/$repo.git" "$path"
+            if [ "$repo" = "$CHANGED_REPO" ] && [ -n "$CHANGED_SHA" ]; then
+              git -C "$path" checkout --quiet "$CHANGED_SHA"
+            fi
+            echo "$name: $repo at $(git -C "$path" rev-parse --short HEAD)"
+          done
 
       - name: Install reproit
         run: |

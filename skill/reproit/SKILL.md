@@ -1,24 +1,24 @@
 ---
 name: reproit
-description: Use with the reproit MCP server to reproduce and fix production bugs that reproit captured, to write verified bug capsules for pull requests, and to write golden regression checks for happy-path requests.
+description: Use with the reproit MCP server to reproduce and fix production bugs that reproit captured, to write verified bug capsules for pull requests, and to write success checks for happy-path requests.
 ---
 
 # reproit
 
 reproit replays a captured request offline (no upstream socket). Use the MCP tools `list`,
-`replay`, `keep`, `check`, `trace`, and `create`. Every replay returns `still_fails`, `fixed`,
-or `diverged`. `diverged` means the app made a call that has no recorded answer. The output
+`replay`, `keep`, `check`, `trace`, and `create`. A bug replay returns `still_fails`, `fixed`,
+or `diverged`. A success check replay returns `pass`, `regression`, or `diverged`. `diverged` means the app made a call that has no recorded answer. The output
 names the call key and gives a snippet. Add that answer, then run the same tool again.
 
 Rules:
 - Never weaken a check to make it pass. Fix the code, not the capture, the spec, or the
   assertion.
-- Do not call `keep` before `replay` says `fixed` (or a golden says pass).
+- Do not call `keep` before `replay` says `fixed` (or a success check says pass).
 - End with `check`. Every line must be PASS.
 
 ## A. Reproduce and fix a bug
 
-1. `list` with `{}`. Pick a failed id (`f-...`). Lines show `[bug]` or `[golden]` before the name.
+1. `list` with `{}`. Pick a failed id (`f-...`). Lines show `[bug]` or `[success]` before the name.
 2. `replay` with `{"id": "f-..."}`. Expect `still_fails`. If it says `fixed`, the bug is
    already gone. Stop and say so.
 3. Read the error, the frames, and the status. Find the cause in the code and fix it.
@@ -40,17 +40,17 @@ Use this when the bug was never recorded (a bug report or a test case).
    request or the calls. Do not change `expect_failure` to match a pass.
 4. Fix the code. `replay` the new id until `fixed`, then `keep`, then `check`.
 
-## C. Write a golden regression check
+## C. Write a success check
 
-A golden is a passing request that must keep passing.
+A success check is a passing request that must keep passing.
 
-1. Call `create` with `{"golden": true, "spec": {"request": {"method": "GET",
-   "path": "/orders/7"}, "calls": {}}, "name": "orders-happy-path"}`. You can put
-   `"golden": true` in the spec instead.
+1. Call `create` with `{"success": true, "spec": {"request": {"method": "GET",
+   "path": "/orders/7"}, "calls": {}, "name": "orders-happy-path"}}`. You can put
+   `"success": true` in the spec instead.
 2. On `diverged`, add the named snippet to `calls` and call `create` again. Repeat.
 3. It is published only if offline replay gives a 2xx status and no `reproit.assert`
    violation. Otherwise `create` refuses (exit 2). Fix the spec so the path is valid. Do not
    drop assertions.
-4. `keep` the id at once (a passing golden is kept without a fix). Then `check`.
-5. `list` with `{"golden": true}` shows only goldens. Replay says pass or regression.
-   On regression, fix the code and never edit the golden.
+4. `keep` the id at once (a passing success check is kept without a fix). Then `check`.
+5. `list` with `{"success": true}` shows only success checks. Replay says pass or regression.
+   On regression, fix the code and never edit the success check.
