@@ -6,6 +6,7 @@ export type Json = Record<string, any>;
 export interface FakeOpts {
   mode: 'record' | 'replay';
   ticks?: Json;
+  payload?: Json;
   garbage?: boolean;
   startError?: boolean;
 }
@@ -35,12 +36,12 @@ export class FakeControl {
 
   #handle(sock: net.Socket, f: Json): void {
     this.frames.push(f);
-    const { mode, ticks, garbage, startError } = this.opts;
+    const { mode, ticks, payload, garbage, startError } = this.opts;
     if (garbage) return void sock.write('this is not json\n{"id":"x"}\n');
     const reply: Json =
       f.t === 'hello' ? { t: 'hello', mode }
       : f.t === 'start' && startError ? { t: 'error', message: 'refused' }
-      : f.t === 'start' && mode === 'replay' ? { t: 'ticks', ticks: ticks ?? {} }
+      : f.t === 'start' && mode === 'replay' ? { t: 'ticks', ticks: ticks ?? {}, payload }
       : { t: 'ok' };
     sock.write(`${JSON.stringify({ id: f.id, ...reply })}\n`);
   }

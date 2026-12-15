@@ -10,6 +10,7 @@ export interface Reply {
   t: string;
   mode?: unknown;
   ticks?: unknown;
+  payload?: unknown;
   message?: unknown;
 }
 

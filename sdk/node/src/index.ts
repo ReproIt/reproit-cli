@@ -1,5 +1,7 @@
 export { install } from './core.ts';
-export { env, tagSql } from './context.ts';
+export { captureNow, env, tagSql } from './context.ts';
+export { runOp } from './job.ts';
+export { withReproit } from './web.ts';
 export { expressMiddleware, expressErrors } from './express.ts';
 export { fastifyPlugin } from './fastify.ts';
 export { instrumentPg } from './pg.ts';

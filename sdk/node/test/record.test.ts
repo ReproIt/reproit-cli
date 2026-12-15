@@ -74,10 +74,12 @@ describe('record mode', () => {
     test(`${name}: start and end frames, ticks, and outbound tags`, async () => {
       process.env['REPROIT_TEST_ENV'] = 'blue';
       const before = fake.of('start').length;
-      const res = await fetch(`${url()}/ok?a=1`, { headers: { 'X-Custom': 'Yes' } });
+      const headers = { 'X-Custom': 'Yes', 'x-reproit-trace': 'tr-1' };
+      const res = await fetch(`${url()}/ok?a=1`, { headers });
       const body = (await res.json()) as Json;
       const start = await fake.frame('start', before + 1);
       assert.match(start.op, /^[0-9a-f]{16}$/);
+      assert.deepEqual([start.trace, start.parent], ['tr-1', undefined]);
       const { method, target, body: sent } = start.req;
       assert.deepEqual([method, target, sent], ['GET', '/ok?a=1', { text: '' }]);
       assert.ok(start.req.headers.some((h: string[]) => h[0] === 'x-custom' && h[1] === 'Yes'));
