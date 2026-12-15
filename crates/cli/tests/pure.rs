@@ -95,6 +95,50 @@ fn url_rewrite_table() {
     }
 }
 
+#[test]
+fn upstream_tls_and_plaintext_app_url() {
+    let proxy: SocketAddr = "127.0.0.1:7412".parse().unwrap();
+    // (inherited URL, needs TLS upstream, URL for the app)
+    let table: &[(&str, bool, &str)] = &[
+        ("postgres://db/a", false, "postgres://127.0.0.1:7412/a"),
+        ("postgres://db/a?sslmode=prefer", false, "postgres://127.0.0.1:7412/a?sslmode=prefer"),
+        ("postgres://db/a?sslmode=disable", false, "postgres://127.0.0.1:7412/a?sslmode=disable"),
+        (
+            "postgresql://db/a?sslmode=require",
+            true,
+            "postgresql://127.0.0.1:7412/a?sslmode=disable",
+        ),
+        (
+            "postgres://u:p@db/a?x=1&sslmode=verify-full&sslrootcert=ca.pem#f",
+            true,
+            "postgres://u:p@127.0.0.1:7412/a?x=1&sslmode=disable&sslrootcert=ca.pem#f",
+        ),
+        ("postgres://db/a?sslmode=verify-ca", true, "postgres://127.0.0.1:7412/a?sslmode=disable"),
+        ("postgres://db/a#sslmode=require", false, "postgres://127.0.0.1:7412/a#sslmode=require"),
+        ("redis://cache/0", false, "redis://127.0.0.1:7412/0"),
+        ("rediss://:pw@cache:6380/1", true, "redis://:pw@127.0.0.1:7412/1"),
+        ("mysql://db/a?sslmode=require", false, "mysql://127.0.0.1:7412/a?sslmode=require"),
+    ];
+    for (url, tls, app) in table {
+        let parsed = DepUrl::parse(url).unwrap();
+        assert_eq!(parsed.wants_tls(), *tls, "{url}");
+        assert_eq!(parsed.app_url(proxy), *app, "{url}");
+    }
+}
+
+#[test]
+fn upstream_ca_must_exist() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".reproit")).unwrap();
+    std::fs::write(tmp.path().join(".reproit/config.toml"), "[proxy]\nupstream_ca = \"ca.pem\"")
+        .unwrap();
+    let err = format!("{:#}", Config::load(tmp.path()).unwrap_err());
+    assert!(err.contains("upstream_ca"), "{err}");
+    std::fs::write(tmp.path().join("ca.pem"), "").unwrap();
+    let config = Config::load(tmp.path()).unwrap();
+    assert_eq!(config.proxy.upstream_ca.as_deref(), Some("ca.pem"));
+}
+
 fn args(list: &[&str]) -> Vec<String> {
     std::iter::once("reproit").chain(list.iter().copied()).map(str::to_owned).collect()
 }

@@ -124,9 +124,11 @@ twice on a reused connection. Most of the HTTP overhead is that connect.
 - Attribution: a call without an op tag goes to the only request in flight. When two or more
   requests are in flight, an untagged call (for example any Redis command) makes all of them
   ambiguous. Ambiguous requests write no capture and are counted as `dropped_ambiguous`.
-- Not supported: TLS from the proxy to upstream Postgres or Redis, Postgres COPY, Redis
-  pub/sub and push frames, HTTP/2, and WebSocket. A connection that uses one of these is
-  relayed without recording.
+- Not supported: Postgres COPY, Redis pub/sub and push frames, HTTP/2, and WebSocket. A
+  connection that uses one of these is relayed without recording.
+- TLS to upstream Postgres (`sslmode=require` or stricter) and Redis (`rediss://`) uses the
+  system roots. For a private CA, set `[proxy] upstream_ca = "path/to/ca.pem"`. Client
+  certificates are not supported.
 - Redaction covers headers, JSON fields, and a small regex pass on request and HTTP reply
   data. Call keys and database and cache bytes are not redacted, because replay needs them
   exact. Encryption protects them.

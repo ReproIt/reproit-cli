@@ -75,6 +75,9 @@ pub struct Proxy {
     pub mysql: String,
     pub mongodb: String,
     pub no_proxy: String,
+    /// A PEM file of extra CA certificates for TLS to the real Postgres and Redis servers,
+    /// relative to the project root. For a private CA. The system roots are always trusted.
+    pub upstream_ca: Option<String>,
 }
 
 impl Default for Proxy {
@@ -87,6 +90,7 @@ impl Default for Proxy {
             mysql: "127.0.0.1:7414".into(),
             mongodb: "127.0.0.1:7415".into(),
             no_proxy: String::new(),
+            upstream_ca: None,
         }
     }
 }
@@ -145,7 +149,13 @@ impl Config {
         let path = root.join(DIR).join(FILE);
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("cannot read {}", path.display()))?;
-        Self::parse(&text).with_context(|| format!("in {}", path.display()))
+        let config = Self::parse(&text).with_context(|| format!("in {}", path.display()))?;
+        if let Some(ca) = &config.proxy.upstream_ca
+            && !root.join(ca).is_file()
+        {
+            bail!("[proxy] upstream_ca = {ca:?} is not a file under {}", root.display());
+        }
+        Ok(config)
     }
 
     fn validate(&self) -> Result<()> {

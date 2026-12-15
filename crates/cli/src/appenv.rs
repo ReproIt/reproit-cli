@@ -68,7 +68,7 @@ pub fn app_env(
     for (name, addr, fallback) in deps {
         let Some(addr) = addr else { continue };
         let url = match inherited(name) {
-            Some(url) => DepUrl::parse(&url)?.with_addr(addr),
+            Some(url) => DepUrl::parse(&url)?.app_url(addr),
             None if matches!(mode, EnvMode::Replay { .. }) => {
                 format!("{fallback}:{}{}", addr.port(), db_suffix(fallback))
             }
