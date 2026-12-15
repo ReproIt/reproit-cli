@@ -5,6 +5,7 @@ use reproit_record::{Body, Call, Capture, Effect, Reply};
 use crate::common::{capture, http, http_call, pg, redis};
 
 const PEM: &str = "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJB\n-----END RSA PRIVATE KEY-----"; // private-scan: allow (fake test fixture)
+const MASK: &str = "[REDACTED]";
 const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln";
 
 /// The text with each placeholder written as `tok_*`, since the key is new for each capture.
@@ -185,4 +186,34 @@ fn outcome_text_loses_the_secrets_found_in_the_capture() {
         let meta = reproit_engine::metadata(&redactor, &c).to_string();
         assert!(!meta.contains(key) && !meta.contains("abcdefgh1"), "{meta}");
     }
+}
+
+#[test]
+fn mask_call_hides_secrets_of_a_shown_call_and_keeps_the_rest() {
+    let redactor = Redactor::new(&[], &["pin".to_owned()]);
+    let headers = [("Cookie", "sid=s1; lang=en"), ("X-Api-Key", "k1"), ("x-request-id", "r-1")];
+    let body = r#"{"password":"p1","pin":7,"user":"u"}"#;
+    let mut call = http_call("http://api/x?token=t1&page=2", &headers, body);
+    redactor.mask_call(&mut call);
+    let Call::Http { url, headers, body, .. } = &call else { panic!() };
+    assert_eq!(url, "http://api/x?token=[REDACTED]&page=2");
+    let values: Vec<&str> = headers.iter().map(|(_, v)| v.as_str()).collect();
+    assert_eq!(values, ["sid=[REDACTED]; lang=[REDACTED]", "[REDACTED]", "r-1"]);
+    let body = body.as_text().unwrap();
+    assert_eq!(body, r#"{"password":"[REDACTED]","pin":"[REDACTED]","user":"u"}"#);
+    // Free text and form bodies of the other protocols.
+    let mut pg = pg(&format!("SELECT 1 /* {JWT} */"), "password=p1&n=2").call;
+    redactor.mask_call(&mut pg);
+    let Call::Postgres { steps } = &pg else { panic!() };
+    assert_eq!(steps[0].sql, "SELECT 1 /* [REDACTED] */");
+    assert_eq!(
+        steps[0].params[0].as_ref().and_then(Body::as_text),
+        Some("password=[REDACTED]&n=2")
+    );
+    let mut redis = redis(&["GET", "sk_live_abcdefghij1234"], "").call;
+    redactor.mask_call(&mut redis);
+    assert_eq!(
+        redis,
+        Call::Redis { args: vec![Body::Text("GET".into()), Body::Text(MASK.into())] }
+    );
 }

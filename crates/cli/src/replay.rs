@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use reproit_engine::{Replayer, masked_inbound};
+use reproit_engine::{Redactor, Replayer, masked_inbound};
 use reproit_proxy::{HttpMode, Mode, Route};
 use reproit_record::{
     Answer, CallKey, Capture, CaptureId, CaptureStatus, ErrorIdentity, Kind, Outcome,
@@ -129,6 +129,7 @@ pub async fn replay(
 pub struct Service {
     pub capture: Capture,
     replayer: Arc<Replayer>,
+    redactor: Redactor,
     running: Running,
     app: App,
     port: u16,
@@ -174,7 +175,8 @@ impl Service {
         let app = App::spawn(&cfg.app.command, &project.root, &env, Output::Stderr)?;
         let ready_timeout = Duration::from_millis(cfg.app.ready_timeout_ms);
         let request_timeout = Duration::from_millis(cfg.app.request_timeout_ms);
-        Ok(Self { capture, replayer, running, app, port, ready_timeout, request_timeout })
+        let redactor = project.redactor();
+        Ok(Self { capture, replayer, redactor, running, app, port, ready_timeout, request_timeout })
     }
 
     /// Waits until the app listens. A job has no port to wait for.
@@ -253,9 +255,11 @@ impl Service {
         let upstream_sockets = self.running.upstream_sockets();
         self.running.stop();
         let outcome = outcome?;
+        // Masked here, before the report exists, so text, JSON, and MCP output all get it.
         let diverged = self
             .replayer
             .divergence()
+            .map(|d| d.masked(&self.redactor))
             .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
             .transpose()?;
         // A crash capture is fixed only by a real answer, so it needs a 2xx status. So does a
