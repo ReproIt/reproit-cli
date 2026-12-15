@@ -1,7 +1,7 @@
 //! Postgres protocol v3 framing: the startup packet, typed messages, the client messages that
 //! make up a round trip, the SQL tag, and the backend messages that replay writes.
 
-use reproit_record::OpId;
+use reproit_record::{OpId, PgType};
 
 use crate::{ProxyError, check_size};
 
@@ -88,12 +88,33 @@ pub fn encode_msg(tag: u8, body: &[u8]) -> Vec<u8> {
 /// types) so that it can be encoded again after the tag is removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrontendMsg {
-    Query { sql: String },
-    Parse { name: String, sql: String, rest: Vec<u8> },
-    Bind { portal: String, statement: String, params: Vec<Option<Vec<u8>>> },
-    Describe { kind: u8, name: String },
-    Execute { portal: String },
-    Close { kind: u8, name: String },
+    Query {
+        sql: String,
+    },
+    Parse {
+        name: String,
+        sql: String,
+        rest: Vec<u8>,
+    },
+    /// `binary_results` holds the result format codes: none (all text), one for all columns,
+    /// or one per column, with `true` for binary.
+    Bind {
+        portal: String,
+        statement: String,
+        params: Vec<Option<Vec<u8>>>,
+        binary_results: Vec<bool>,
+    },
+    Describe {
+        kind: u8,
+        name: String,
+    },
+    Execute {
+        portal: String,
+    },
+    Close {
+        kind: u8,
+        name: String,
+    },
     Sync,
     Flush,
     Terminate,
@@ -161,7 +182,14 @@ fn parse_bind(cur: &mut Cursor<'_>) -> Result<FrontendMsg, ProxyError> {
             Err(_) => return Err(ProxyError::Malformed("bind parameter length")),
         });
     }
-    Ok(FrontendMsg::Bind { portal, statement, params })
+    let binary_results = (0..cur.count()?)
+        .map(|_| match cur.count()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(ProxyError::Malformed("bind result format")),
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(FrontendMsg::Bind { portal, statement, params, binary_results })
 }
 
 /// Removes the first `/*reproit:<op>*/` comment and one space after it, and returns the op ID.
@@ -209,15 +237,23 @@ impl Backend {
     /// `RowDescription` with every column as `text` (OID 25) in text format.
     #[must_use]
     pub fn row_description(columns: &[String]) -> Vec<u8> {
+        Self::typed_row_description(columns, &[], &[])
+    }
+
+    /// `RowDescription` with a type per column (`text` when there is none) and the result
+    /// formats of a Bind (see [`is_binary`]).
+    #[must_use]
+    pub fn typed_row_description(columns: &[String], types: &[PgType], binary: &[bool]) -> Vec<u8> {
         let mut body = len_u16(columns.len()).to_be_bytes().to_vec();
-        for column in columns {
+        for (i, column) in columns.iter().enumerate() {
+            let (oid, size) = type_oid(types.get(i).copied().unwrap_or(PgType::Text));
             body.extend(cstr_bytes(column));
             body.extend_from_slice(&0u32.to_be_bytes()); // table OID
             body.extend_from_slice(&0u16.to_be_bytes()); // column number
-            body.extend_from_slice(&25u32.to_be_bytes()); // type OID: text
-            body.extend_from_slice(&(-1i16).to_be_bytes()); // type size: variable
+            body.extend_from_slice(&oid.to_be_bytes());
+            body.extend_from_slice(&size.to_be_bytes());
             body.extend_from_slice(&(-1i32).to_be_bytes()); // type modifier
-            body.extend_from_slice(&0u16.to_be_bytes()); // format: text
+            body.extend_from_slice(&u16::from(is_binary(binary, i)).to_be_bytes());
         }
         encode_msg(b'T', &body)
     }
@@ -233,13 +269,14 @@ impl Backend {
     }
 
     #[must_use]
-    pub fn data_row(cells: &[Option<String>]) -> Vec<u8> {
+    pub fn data_row<T: AsRef<[u8]>>(cells: &[Option<T>]) -> Vec<u8> {
         let mut body = len_u16(cells.len()).to_be_bytes().to_vec();
         for cell in cells {
             match cell {
-                Some(text) => {
-                    body.extend_from_slice(&len_u32(text.len()).to_be_bytes());
-                    body.extend_from_slice(text.as_bytes());
+                Some(value) => {
+                    let value = value.as_ref();
+                    body.extend_from_slice(&len_u32(value.len()).to_be_bytes());
+                    body.extend_from_slice(value);
                 }
                 None => body.extend_from_slice(&(-1i32).to_be_bytes()),
             }
@@ -271,6 +308,27 @@ pub fn last_ready_status(wire: &[u8]) -> Option<u8> {
     match wire {
         [.., b'Z', 0, 0, 0, 5, status] => Some(*status),
         _ => None,
+    }
+}
+
+/// True when the result formats of a Bind ask for `column` in binary.
+#[must_use]
+pub fn is_binary(formats: &[bool], column: usize) -> bool {
+    match formats {
+        [all] => *all,
+        each => each.get(column).copied().unwrap_or(false),
+    }
+}
+
+/// The type OID and the type size (-1 is variable) of a column type.
+fn type_oid(ty: PgType) -> (u32, i16) {
+    match ty {
+        PgType::Int4 => (23, 4),
+        PgType::Int8 => (20, 8),
+        PgType::Float8 => (701, 8),
+        PgType::Bool => (16, 1),
+        PgType::Text => (25, -1),
+        PgType::Jsonb => (3802, -1),
     }
 }
 

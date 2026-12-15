@@ -10,7 +10,7 @@ use common::{FakeHub, exchange, scripted, start};
 use reproit_proxy::{
     Attribution, Backend, Mode, PostgresProxy, Replayed, encode_msg, error_response,
 };
-use reproit_record::{Answer, Body, Call, PgStep, Reply};
+use reproit_record::{Answer, Body, Call, PgStep, PgType, Reply};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
@@ -149,6 +149,7 @@ async fn replay_encodes_answer_rows() {
     let hub = Arc::new(FakeHub::default());
     let rows = Answer::Rows {
         columns: vec!["id".into(), "price".into()],
+        types: vec![PgType::Text; 2],
         rows: vec![vec![Some("1".into()), None]],
         command: "SELECT 1".into(),
     };
@@ -186,6 +187,73 @@ async fn replay_encodes_answer_rows() {
     let query = encode_msg(b'Q', b"select id, price from t\0");
     let want = [columns, row, done, Backend::ready(b'I')].concat();
     assert_eq!(exchange(&mut client, &query, &want).await, want);
+    assert_eq!(stats.snapshot().divergent_replies, 0);
+}
+
+/// One `RowDescription` field: name, no table, the type OID and size, and the format.
+fn field(name: &str, oid: u32, size: i16, format: u16) -> Vec<u8> {
+    let mut out = format!("{name}\0").into_bytes();
+    out.extend([0u8; 6]);
+    out.extend(oid.to_be_bytes());
+    out.extend(size.to_be_bytes());
+    out.extend((-1i32).to_be_bytes());
+    out.extend(format.to_be_bytes());
+    out
+}
+
+/// A typed answer from JSON: a simple Query gets text values, and an extended round trip whose
+/// Bind asks for binary results gets the binary form of each type, jsonb with its version byte.
+#[tokio::test]
+async fn replay_encodes_typed_answers_in_text_and_binary() {
+    let hub = Arc::new(FakeHub::default());
+    let json = serde_json::json!({"columns": ["n", "big", "f", "ok", "j", "s"],
+        "rows": [[7, 5_000_000_000_i64, 0.5, true, {"a": 1}, null]]});
+    let answer = Answer::parse(reproit_record::Protocol::Postgres, &json).unwrap();
+    let step = |execute| PgStep { sql: "select typed".into(), params: vec![], execute };
+    hub.answer(&Call::Postgres { steps: vec![step(true)] }, Replayed::Answer(answer.clone()));
+    let extended_call = Call::Postgres { steps: vec![step(false), step(true)] };
+    hub.answer(&extended_call, Replayed::Answer(answer));
+    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let session = synthesized_session();
+    assert_eq!(exchange(&mut client, &startup_message(), &session).await, session);
+
+    let types = [("n", 23, 4), ("big", 20, 8), ("f", 701, 8), ("ok", 16, 1), ("j", 3802, -1)];
+    let description = |format: u16| {
+        let mut body = 6u16.to_be_bytes().to_vec();
+        for (name, oid, size) in types {
+            body.extend(field(name, oid, size, format));
+        }
+        body.extend(field("s", 25, -1, format));
+        encode_msg(b'T', &body)
+    };
+    let done = Backend::command_complete("SELECT 1");
+    let text: [Option<&[u8]>; 6] =
+        [Some(b"7"), Some(b"5000000000"), Some(b"0.5"), Some(b"t"), Some(br#"{"a":1}"#), None];
+    let want = [description(0), Backend::data_row(&text), done.clone(), Backend::ready(b'I')];
+    let query = encode_msg(b'Q', b"select typed\0");
+    assert_eq!(exchange(&mut client, &query, &want.concat()).await, want.concat());
+
+    let (n, big, f) = (7i32.to_be_bytes(), 5_000_000_000_i64.to_be_bytes(), 0.5f64.to_be_bytes());
+    let binary: [Option<&[u8]>; 6] =
+        [Some(&n), Some(&big), Some(&f), Some(&[1]), Some(b"\x01{\"a\":1}"), None];
+    let messages = [
+        encode_msg(b'P', b"\0select typed\0\0\0"),
+        // No parameters, and one result format for all columns: binary.
+        encode_msg(b'B', b"\0\0\0\0\0\0\0\x01\0\x01"),
+        encode_msg(b'D', b"P\0"),
+        encode_msg(b'E', b"\0\0\0\0\0"),
+        encode_msg(b'S', b""),
+    ];
+    let want = [
+        encode_msg(b'1', b""),
+        encode_msg(b'2', b""),
+        description(1),
+        Backend::data_row(&binary),
+        done,
+        Backend::ready(b'I'),
+    ];
+    assert_eq!(exchange(&mut client, &messages.concat(), &want.concat()).await, want.concat());
     assert_eq!(stats.snapshot().divergent_replies, 0);
 }
 

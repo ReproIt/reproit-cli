@@ -9,6 +9,7 @@ mod control;
 mod effect;
 mod error;
 mod id;
+mod pg_answer;
 
 pub use answer::{Answer, RedisValue};
 pub use body::Body;
@@ -19,3 +20,4 @@ pub use capture::{
 pub use control::{EngineFrame, EngineMsg, Mode, ShimFrame, ShimMsg, TraceLink};
 pub use effect::{Call, CallKey, Effect, PgStep, Protocol, Reply, collapse_sql};
 pub use error::RecordError;
+pub use pg_answer::PgType;

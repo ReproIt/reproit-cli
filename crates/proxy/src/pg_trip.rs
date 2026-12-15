@@ -75,7 +75,7 @@ impl Trip {
                 self.statements.insert(name.clone(), (sql.clone(), msg_tag));
                 self.push_step(sql.clone(), Vec::new(), false);
             }
-            FrontendMsg::Bind { portal, statement, params } => {
+            FrontendMsg::Bind { portal, statement, params, .. } => {
                 self.bind(portal, statement, params)?;
             }
             FrontendMsg::Execute { portal } => self.execute(portal)?,

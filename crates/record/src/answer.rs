@@ -4,8 +4,9 @@
 //!
 //! - `http`: `{"status": 200, "headers": {"content-type": "application/json"}, "body": ...}`.
 //!   A string body is sent as it is. Any other JSON body is sent as JSON text.
-//! - `pg`: `{"columns": ["id", "price"], "rows": [[1, null]], "command": "SELECT 1"}`, or
-//!   `{"error": {"code": "23505", "message": "duplicate key"}}`. Values go in text format.
+//! - `pg`: `{"columns": ["id", "price"], "rows": [[1, null]], "command": "SELECT 1"}`, with an
+//!   optional `"types": ["int4", null]` (see [`PgType`]), or
+//!   `{"error": {"code": "23505", "message": "duplicate key"}}`.
 //! - `redis`: any JSON value. A string is a bulk string, an integer is an integer, `null` is a
 //!   null reply, an array is an array, `{"status": "OK"}` is a simple string, and
 //!   `{"error": "ERR ..."}` is an error.
@@ -18,7 +19,11 @@
 
 use serde_json::Value;
 
+use crate::pg_answer::{PgType, pg_table};
 use crate::{Body, Protocol, RecordError};
+
+/// The keys of a Postgres answer object.
+const PG_KEYS: [&str; 5] = ["columns", "rows", "command", "types", "error"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -29,6 +34,8 @@ pub enum Answer {
     },
     Rows {
         columns: Vec<String>,
+        /// One type per column. Cells hold the text form of their type.
+        types: Vec<PgType>,
         rows: Vec<Vec<Option<String>>>,
         command: String,
     },
@@ -129,6 +136,10 @@ fn parse_http(value: &Value) -> Result<Answer, RecordError> {
 
 fn parse_pg(value: &Value) -> Result<Answer, RecordError> {
     let obj = object(value)?;
+    if let Some(key) = obj.keys().find(|k| !PG_KEYS.contains(&k.as_str())) {
+        let why = format!("{key:?} is not a key, use {}", PG_KEYS.join(", "));
+        return Err(RecordError::invalid("answer", why));
+    }
     if let Some(error) = obj.get("error") {
         let error = object(error)?;
         let text = |field: &'static str| {
@@ -141,16 +152,17 @@ fn parse_pg(value: &Value) -> Result<Answer, RecordError> {
         return Ok(Answer::PgError { code: text("code")?, message: text("message")? });
     }
     let (columns, rows) = table(obj)?;
+    let (columns, types, rows) = pg_table(obj, columns, &rows)?;
     let command = match obj.get("command").and_then(Value::as_str) {
         Some(command) => command.to_owned(),
         None => format!("SELECT {}", rows.len()),
     };
-    Ok(Answer::Rows { columns, rows, command })
+    Ok(Answer::Rows { columns, types, rows, command })
 }
 
-type Table = (Vec<String>, Vec<Vec<Option<String>>>);
+type Table<'a> = (Vec<String>, Vec<&'a Vec<Value>>);
 
-fn table(obj: &serde_json::Map<String, Value>) -> Result<Table, RecordError> {
+fn table(obj: &serde_json::Map<String, Value>) -> Result<Table<'_>, RecordError> {
     let columns: Vec<String> = obj
         .get("columns")
         .and_then(Value::as_array)
@@ -165,7 +177,7 @@ fn table(obj: &serde_json::Map<String, Value>) -> Result<Table, RecordError> {
             row.as_array().filter(|cells| cells.len() == columns.len()).ok_or_else(|| {
                 RecordError::invalid("answer.rows", "each row needs one value per column")
             })?;
-        rows.push(cells.iter().map(pg_text).collect());
+        rows.push(cells);
     }
     Ok((columns, rows))
 }
@@ -192,6 +204,7 @@ fn parse_mysql(value: &Value) -> Result<Answer, RecordError> {
     }
     if obj.contains_key("columns") {
         let (columns, rows) = table(obj)?;
+        let rows = rows.iter().map(|row| row.iter().map(mysql_text).collect()).collect();
         return Ok(Answer::MysqlRows { columns, rows });
     }
     let (affected_rows, last_insert_id) =
@@ -199,7 +212,7 @@ fn parse_mysql(value: &Value) -> Result<Answer, RecordError> {
     Ok(Answer::MysqlOk { affected_rows, last_insert_id })
 }
 
-fn pg_text(value: &Value) -> Option<String> {
+fn mysql_text(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
         Value::Bool(b) => Some(if *b { "t" } else { "f" }.to_owned()),
