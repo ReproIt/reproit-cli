@@ -120,9 +120,15 @@ pub(crate) async fn prune(dir: &Path, keep: &str, max_bytes: u64) -> Result<u64,
         return Ok(0);
     }
     let (mut total, mut old) = (0u64, Vec::new());
-    // Temp files of writes in flight start with a dot, so `check_name` skips them.
-    for name in list_dir(dir).await?.into_iter().filter(|n| check_name(n).is_ok()) {
-        let meta = tokio::fs::metadata(dir.join(&name)).await?;
+    // Only captures count, so other files in a custom sink path stay. Temp files of writes in
+    // flight start with a dot, so `check_name` skips them. Another process can delete a file
+    // at any time, so a missing file is skipped.
+    let caps = list_dir(dir)
+        .await?
+        .into_iter()
+        .filter(|n| n.rsplit_once('.').is_some_and(|(_, e)| e == "cap") && check_name(n).is_ok());
+    for name in caps {
+        let Ok(meta) = tokio::fs::metadata(dir.join(&name)).await else { continue };
         if meta.is_file() {
             total += meta.len();
             if name != keep {
@@ -136,8 +142,10 @@ pub(crate) async fn prune(dir: &Path, keep: &str, max_bytes: u64) -> Result<u64,
         if total <= max_bytes {
             break;
         }
-        tokio::fs::remove_file(dir.join(name)).await?;
-        total -= len;
+        match tokio::fs::remove_file(dir.join(name)).await {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => total -= len,
+        }
         evicted += 1;
     }
     Ok(evicted)

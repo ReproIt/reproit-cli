@@ -58,15 +58,17 @@ The full contract is in [docs/protocol.md](docs/protocol.md).
 ```sh
 reproit init -- node server.js      # writes .reproit/config.toml and the local key
 reproit proxy -- node server.js     # record: runs the app behind the proxies
-reproit list [--kept|--all] [--json]   # list failed requests (or kept checks, or both)
+reproit list [--kept|--all] [--success] [--json]   # [bug] and [success] captures
 reproit <id>                        # replay: still_fails, then fixed after your fix
 reproit <id> --answer <call_key> answer.json   # give a reply for a new call
 reproit keep <id>                   # keep the fixed replay as a check (commit .reproit/checks)
 reproit keep <id> --name "<name>"   # the same, with a display name: lists show name (id)
 reproit trace <trace_id>            # replay one request across all services of the system
 reproit keep <trace_id>             # keep a fixed trace as a check
-reproit check [--report]            # in CI: PASS, or REGRESSION <id> / REGRESSION trace <id>
-reproit create <spec.json|-> [--name N] [--json]   # author a capture; sealed if it fails offline
+reproit check [--report]            # in CI: PASS [bug] <id>, or REGRESSION [success] <id> ...
+                                    # or REGRESSION trace <id>
+reproit create <spec.json|-> [--name N] [--json]   # author a bug capture: sealed if it fails
+reproit create <spec.json> --success   # author a success check: sealed if it passes (2xx)
 reproit rename <id> "<name>"        # rename a kept check (Cloud too); "" clears; IDs stay the key
 reproit remove <id>                 # delete from the sink (Cloud too) and from the checks
 reproit init --cloud [URL]          # send captures to Repro It Cloud
@@ -287,6 +289,22 @@ status of 500 or more, or an unhandled exception. `create` replays the spec agai
 - `still_fails` with `upstream_sockets` 0: `create` seals a normal capture with
   `origin = "authored"`, writes it to the sink (Cloud shows an "authored" badge), and prints
   `reproit <id>`. From there it replays, keeps, and checks like a recorded capture.
+
+### Success checks
+
+A success check keeps a happy path working. `reproit create spec.json --success --name
+checkout-happy-path` (or `"success": true` in the spec, or `success: true` for the MCP `create`
+tool) runs the same offline replay. It seals the capture with `kind = "success"` only when the
+app answers 2xx with no failed `reproit.assert` and `upstream_sockets` is 0. Any other answer is
+refused (exit 2) and nothing is written. `diverged` works as for a bug capture.
+
+`reproit <id>` on a success check gives `pass` (exit 0) while the app answers 2xx with no failed
+assert, and `regression` (exit 1) on a failure, a non-2xx status, or a failed assert.
+`reproit keep <id>` keeps a passing success check at once. `reproit list` and `reproit check`
+put `[bug]` or `[success]` before `name (id)`, for example
+`PASS [success] checkout-happy-path (f-...)`. `reproit list --success` shows only success
+checks. Cloud opens no ticket when a success check is created. It notifies Slack, Linear, and
+Jira only when a kept success check reports `regression`.
 
 Postgres answers send text values, so they suit drivers that read text results (psycopg,
 node-postgres). A driver that asks for binary results gets wrong values.
