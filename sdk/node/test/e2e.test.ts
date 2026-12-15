@@ -199,3 +199,80 @@ test('concurrent requests: the pg tagger keeps every capture, without it they dr
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 });
+
+type RecordStats = { dropped_ambiguous: number; captures: number; ambiguous_by_protocol: object };
+type RedisCall = { call: { redis?: { args: { text?: string }[] } } };
+
+test('checkouts under health traffic: Redis and Postgres tags keep all 10 captures', {
+  timeout: 240_000,
+}, async (t) => {
+  if (['initdb', 'redis-server'].some((c) => spawnSync('which', [c]).status)) return t.skip('no db');
+  buildPackage();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reproit-redis-'));
+  const project = path.join(tmp, 'project');
+  makeProject(project);
+  fs.copyFileSync(path.join(root, 'examples/checkout.mjs'), path.join(project, 'app.mjs'));
+  const run = (args: string[]) => spawnSync(bin, args, { cwd: project, encoding: 'utf8' });
+  let url: Record<string, string> = {};
+  // Health checks every 15 ms, and 10 checkouts in overlapping pairs. Returns the record stats.
+  const record = async (extra: NodeJS.ProcessEnv): Promise<RecordStats> => {
+    const port = await freePort();
+    const env = { ...process.env, ...url, ...extra, PORT: String(port) };
+    const proxy = spawn(bin, ['proxy', '--', 'node', 'app.mjs'], { cwd: project, env });
+    let log = '';
+    proxy.stderr.on('data', (d) => (log += d));
+    try {
+      await waitPort(port, proxy);
+      const get = async (p: string) => (await fetch(`http://127.0.0.1:${port}${p}`)).status;
+      let stop = false;
+      const health: number[] = [];
+      const pinger = (async () => {
+        for (; !stop; await sleep(15)) health.push(await get('/health'));
+      })();
+      const statuses: number[] = [];
+      for (let pair = 0; pair < 5; pair++) {
+        statuses.push(...(await Promise.all([1, 2].map((i) => get(`/checkout/${2 * pair + i}`)))));
+      }
+      stop = true;
+      await pinger;
+      assert.deepEqual(statuses, Array(10).fill(500));
+      assert.ok(health.length > 5 && health.every((s) => s === 200), `health ${health}`);
+      proxy.kill('SIGTERM');
+      await new Promise((r) => proxy.once('exit', r));
+    } finally {
+      if (proxy.exitCode === null) proxy.kill('SIGKILL');
+    }
+    const stats = log.split('\n').findLast((l) => l.startsWith('{') && l.includes('"record"'));
+    return JSON.parse(stats ?? assert.fail(log)).record;
+  };
+  try {
+    const up = spawnSync(services, ['start', path.join(tmp, 'svc')], { encoding: 'utf8' });
+    assert.equal(up.status, 0, up.stderr);
+    url = Object.fromEntries(up.stdout.trim().split('\n').map((l) => l.split(/=(.*)/s)));
+    assert.equal(run(['init', '--', 'node', 'app.mjs']).status, 0);
+    const cfg = path.join(project, '.reproit/config.toml');
+    const addr = /^(control|http|postgres|redis) = "127\.0\.0\.1:\d+"$/gm;
+    fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace(addr, '$1 = "127.0.0.1:0"'));
+
+    const untagged = await record({ NO_REDIS_TAG: '1' });
+    t.diagnostic(`without the Redis tagger: ${JSON.stringify(untagged)}`);
+    assert.ok(untagged.dropped_ambiguous > 0, 'the negative control drops captures');
+    assert.deepEqual(Object.keys(untagged.ambiguous_by_protocol), ['redis']);
+    fs.rmSync(path.join(project, '.reproit/captures'), { recursive: true, force: true });
+    const tagged = await record({});
+    t.diagnostic(`with the Redis tagger: ${JSON.stringify(tagged)}`);
+    assert.deepEqual([tagged.dropped_ambiguous, tagged.captures], [0, 10], JSON.stringify(tagged));
+    const bugs: { id: string; target: string }[] = JSON.parse(run(['bugs', '--json']).stdout).bugs;
+    const want = Array.from({ length: 10 }, (_, i) => `/checkout/${i + 1}`);
+    assert.deepEqual(bugs.map((b) => b.target).sort(), want.sort());
+    for (const { id, target } of bugs) {
+      const n = target.split('/').pop();
+      const effects = openCapture(project, id).effects as unknown as RedisCall[];
+      const keys = effects.map((e) => e.call.redis?.args[1]?.text).filter((k) => k !== undefined);
+      assert.deepEqual(keys.sort(), [`cart:${n}`, `cart:${n}`, `rl:${n}`], `capture of ${target}`);
+    }
+  } finally {
+    spawnSync(services, ['stop', path.join(tmp, 'svc')]);
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+});

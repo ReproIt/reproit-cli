@@ -5,3 +5,4 @@ export { withReproit } from './web.ts';
 export { expressMiddleware, expressErrors } from './express.ts';
 export { fastifyPlugin } from './fastify.ts';
 export { instrumentPg } from './pg.ts';
+export { instrumentRedis } from './redis.ts';
