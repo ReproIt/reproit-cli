@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 tokio::task_local! {
     pub(crate) static OP: Arc<Op>;
@@ -20,6 +21,8 @@ pub(crate) struct Ticks {
     rand: VecDeque<f64>,
     uuid: VecDeque<String>,
     env: BTreeMap<String, Option<String>>,
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    pub auth: VecDeque<Value>,
 }
 
 #[derive(Default)]
@@ -56,6 +59,10 @@ impl Op {
 }
 
 impl State {
+    pub fn replay_auth(&mut self) -> Option<Value> {
+        self.play.as_mut().map(|play| play.auth.pop_front().unwrap_or_default())
+    }
+
     pub fn clock(&mut self, real: impl Fn() -> f64) -> f64 {
         let Some(play) = &mut self.play else { return record(&mut self.seen.clock, real()) };
         // A spent clock holds its last value. One never recorded reads the real clock.

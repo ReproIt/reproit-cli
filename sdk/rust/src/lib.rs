@@ -54,6 +54,39 @@ pub fn env(name: &str) -> Option<String> {
     Op::with(|op| op.state().env(name, real)).unwrap_or_else(real)
 }
 
+#[derive(Debug)]
+pub enum AuthError<E> {
+    Verify(E),
+    Replay(String),
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for AuthError<E> {
+    #[rustfmt::skip]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self { Self::Verify(e) => e.fmt(f), Self::Replay(m) => m.fmt(f) }
+    }
+}
+
+impl<E: std::fmt::Debug + std::fmt::Display> std::error::Error for AuthError<E> {}
+
+/// Records the claims, never the token. Replay never calls `verify`, so an expired token replays.
+/// # Errors
+/// `Verify` from `verify`, or `Replay` when the recorded check failed or ran out.
+pub fn verify_auth<T: serde::Serialize + serde::de::DeserializeOwned, E>(
+    token: &str,
+    verify: impl FnOnce(&str) -> Result<T, E>,
+) -> Result<T, AuthError<E>> {
+    if let Some(Some(claims)) = Op::with(|op| op.state().replay_auth()) {
+        let replayed =
+            Some(claims).filter(|c| !c.is_null()).and_then(|c| serde_json::from_value(c).ok());
+        return replayed.ok_or(AuthError::Replay("the recorded auth verification failed".into()));
+    }
+    let result = verify(token).map_err(AuthError::Verify);
+    let claims = result.as_ref().ok().and_then(|c| serde_json::to_value(c).ok());
+    Op::with(|op| op.state().seen.auth.push_back(claims.unwrap_or_default()));
+    result
+}
+
 pub mod time {
     use super::{Duration, Op, SystemTime, UNIX_EPOCH};
 
