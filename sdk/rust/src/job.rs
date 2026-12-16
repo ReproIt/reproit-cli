@@ -54,7 +54,8 @@ where
     let out = OP.scope(op.clone(), async move { f(payload).await }).await;
     let (kind, status) = (std::any::type_name::<E>(), if out.is_ok() { 200 } else { 500 });
     let error = |e: &E| json!({"kind": kind, "message": e.to_string(), "frame": null});
-    finish(&client, &op, status, out.as_ref().err().map_or(Value::Null, error)).await;
+    let error = out.as_ref().err().map_or(Value::Null, error);
+    finish(&client, &op, (status, error, None)).await;
     out
 }
 

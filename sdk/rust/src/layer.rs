@@ -87,7 +87,9 @@ where
     B: Body + From<Bytes> + Send + 'static,
     B::Data: Send,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    R: From<String> + Send + 'static,
+    R: Body + From<Bytes> + From<String> + Send + 'static,
+    R::Data: Send,
+    R::Error: Send,
 {
     type Response = Response<R>;
     type Error = S::Error;
@@ -129,11 +131,18 @@ pub(crate) async fn begin(
 }
 
 /// Sends `end`. Replay reads nothing new, so its seen ticks are empty, as the protocol wants.
-pub(crate) async fn finish(client: &Client, op: &Op, status: u16, error: Value) {
+pub(crate) async fn finish(
+    client: &Client,
+    op: &Op,
+    (status, error, response): (u16, Value, Option<Value>),
+) {
     let outcome = json!({"status": status, "error": error});
     let mut end = json!({"t": "end", "op": op.id, "outcome": outcome, "ticks": op.state().seen});
     if let Some(reason) = op.state().reason.clone() {
         end["outcome"]["capture_reason"] = reason.into();
+    }
+    if let Some(response) = response {
+        end["outcome"]["response"] = response;
     }
     client.notify(end, Duration::from_secs(RECORD_SECS)).await;
 }
@@ -144,15 +153,42 @@ fn plain<R: From<String>>(status: StatusCode, msg: &str) -> Response<R> {
     resp
 }
 
+fn body_json(bytes: &[u8]) -> Value {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => json!({"text": text}),
+        Err(_) => json!({"b64": STANDARD.encode(bytes)}),
+    }
+}
+
+/// Reads the response body whole so the engine can have a copy, and gives the app's response
+/// back unchanged. The copy is `None` when the body is over the cap: never a cut-off body.
+/// The body is read only here, so a response that nobody asked for is never buffered.
+async fn buffer_response<R>(resp: Response<R>) -> (Response<R>, Option<Value>)
+where
+    R: Body + From<Bytes> + From<String>,
+{
+    let (parts, body) = resp.into_parts();
+    let Ok(collected) = body.collect().await else {
+        return (plain(StatusCode::INTERNAL_SERVER_ERROR, "response body unreadable"), None);
+    };
+    let bytes = collected.to_bytes();
+    let headers: Vec<_> = parts
+        .headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+        .collect();
+    let copy = (bytes.len() <= MAX_BODY).then(
+        || json!({"status": parts.status.as_u16(), "headers": headers, "body": body_json(&bytes)}),
+    );
+    (Response::from_parts(parts, R::from(bytes)), copy)
+}
+
 fn capture(parts: &http::request::Parts, bytes: &Bytes) -> Value {
     let headers = parts
         .headers
         .iter()
         .map(|(k, v)| (k.as_str(), String::from_utf8_lossy(v.as_bytes()).into_owned()));
-    let body = match std::str::from_utf8(bytes) {
-        Ok(text) => json!({"text": text}),
-        Err(_) => json!({"b64": STANDARD.encode(bytes)}),
-    };
+    let body = body_json(bytes);
     let target = parts.uri.path_and_query().map_or("/", http::uri::PathAndQuery::as_str);
     json!({
         "method": parts.method.as_str(), "target": target,
@@ -169,7 +205,7 @@ where
     S: Service<Request<B>, Response = Response<R>>,
     B: Body + From<Bytes>,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    R: From<String>,
+    R: Body + From<Bytes> + From<String>,
 {
     let Some((client, mode)) = active else { return inner.call(req).await };
     let (parts, body) = req.into_parts();
@@ -190,22 +226,27 @@ where
     };
     let started = begin(&client, mode, (op_id, trace, parent), capture(&parts, &bytes)).await;
     let req = Request::from_parts(parts, B::from(bytes));
-    let Some((op, _)) = started else {
+    let Some((op, reply)) = started else {
         return match mode {
             Mode::Replay => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "reproit: no ticks")),
             Mode::Record => inner.call(req).await,
         };
     };
     let guarded = AssertUnwindSafe(async { inner.call(req).await }).catch_unwind();
-    let (status, error, out) = match OP.scope(op.clone(), guarded).await {
-        Ok(Ok(resp)) => (resp.status().as_u16(), Value::Null, Ok(resp)),
-        Ok(Err(err)) => (500, Value::Null, Err(err)),
+    // Replay always captures. Record captures only when the engine asked for this op.
+    let want = mode == Mode::Replay || reply["capture_response"] == true;
+    let (status, error, response, out) = match OP.scope(op.clone(), guarded).await {
+        Ok(Ok(resp)) => {
+            let (resp, copy) = if want { buffer_response(resp).await } else { (resp, None) };
+            (resp.status().as_u16(), Value::Null, copy, Ok(resp))
+        }
+        Ok(Err(err)) => (500, Value::Null, None, Err(err)),
         Err(_) => {
             let resp = plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-            (500, PANIC.take().unwrap_or(Value::Null), Ok(resp))
+            (500, PANIC.take().unwrap_or(Value::Null), None, Ok(resp))
         }
     };
-    finish(&client, &op, status, error).await;
+    finish(&client, &op, (status, error, response)).await;
     out
 }
 

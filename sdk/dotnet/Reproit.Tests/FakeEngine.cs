@@ -13,10 +13,11 @@ internal sealed class FakeEngine : IDisposable
     private readonly JsonObject _ticks;
     private readonly string? _garbage;
     private readonly string? _payload;
+    private readonly bool? _capture;
 
-    public FakeEngine(string mode = "record", JsonObject? ticks = null, string? garbage = null, string? payload = null)
+    public FakeEngine(string mode = "record", JsonObject? ticks = null, string? garbage = null, string? payload = null, bool? captureResponse = null)
     {
-        (Mode, _ticks, _garbage, _payload) = (mode, ticks ?? [], garbage, payload);
+        (Mode, _ticks, _garbage, _payload, _capture) = (mode, ticks ?? [], garbage, payload, captureResponse);
         _listener.Start();
         _ = Task.Run(AcceptLoop);
     }
@@ -76,6 +77,7 @@ internal sealed class FakeEngine : IDisposable
         ["id"] = (long)frame["id"]!,
         ["t"] = (string?)frame["t"] switch { "hello" => "hello", "start" when Mode == "replay" => "ticks", _ => "ok" },
         ["mode"] = Mode,
+        ["capture_response"] = _capture,
         ["ticks"] = JsonNode.Parse(_ticks.ToJsonString()),
         ["payload"] = _payload is null ? null : new JsonObject { ["text"] = _payload },
     };

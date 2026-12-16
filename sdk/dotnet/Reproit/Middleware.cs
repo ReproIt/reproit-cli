@@ -32,6 +32,10 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         }
         OpContext.Current = op;
         JsonObject? error = null;
+        // The tee exists only when the engine wants this response, so other requests pay nothing.
+        var original = ctx.Response.Body;
+        var tee = op.CaptureResponse ? new TeeStream(original) : null;
+        if (tee is not null) ctx.Response.Body = tee;
         try
         {
             await next(ctx);
@@ -43,7 +47,9 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         }
         finally
         {
-            await EndAsync(control, op, error is null ? ctx.Response.StatusCode : StatusCodes.Status500InternalServerError, error);
+            ctx.Response.Body = original;
+            var status = error is null ? ctx.Response.StatusCode : StatusCodes.Status500InternalServerError;
+            await EndAsync(control, op, status, error, error is null ? tee?.Capture(ctx.Response) : null);
         }
     }
 
@@ -70,7 +76,9 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         var start = new JsonObject { ["t"] = "start", ["op"] = op, ["req"] = req, ["trace"] = trace };
         if (parent is not null) start["parent"] = parent;
         var reply = await control.RequestAsync(start, cts.Token);
-        return (new OpContext(op, replay ? reply["ticks"] as JsonObject ?? throw new InvalidOperationException("no ticks") : null, trace), reply);
+        var ticks = replay ? reply["ticks"] as JsonObject ?? throw new InvalidOperationException("no ticks") : null;
+        // Replay always captures. Record captures only when the engine asked for this op.
+        return (new OpContext(op, ticks, trace) { CaptureResponse = replay || (bool?)reply["capture_response"] == true }, reply);
     }
 
     // Reads the body once and rewinds, so the app reads the same bytes.
@@ -97,28 +105,35 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
 
     private static JsonObject CaptureRequest(HttpContext ctx, byte[] body)
     {
-        var headers = new JsonArray([.. ctx.Request.Headers.SelectMany(h => h.Value.Select(v => (JsonNode)new JsonArray(h.Key.ToLowerInvariant(), v)))]);
-        JsonObject payload;
-        try
-        {
-            payload = new JsonObject { ["text"] = new UTF8Encoding(false, true).GetString(body) };
-        }
-        catch (DecoderFallbackException)
-        {
-            payload = new JsonObject { ["b64"] = Convert.ToBase64String(body) };
-        }
         return new JsonObject
         {
             ["method"] = ctx.Request.Method,
             ["target"] = ctx.Features.Get<IHttpRequestFeature>()?.RawTarget ?? ctx.Request.Path + ctx.Request.QueryString,
-            ["headers"] = headers,
-            ["body"] = payload,
+            ["headers"] = HeadersJson(ctx.Request.Headers),
+            ["body"] = BodyJson(body),
         };
     }
 
-    internal static async Task EndAsync(Control control, OpContext op, int status, JsonObject? error)
+    internal static JsonArray HeadersJson(IHeaderDictionary headers) =>
+        new([.. headers.SelectMany(h => h.Value.Select(v => (JsonNode)new JsonArray(h.Key.ToLowerInvariant(), v)))]);
+
+    // {"text"} for valid UTF-8, else {"b64"}.
+    internal static JsonObject BodyJson(byte[] body)
+    {
+        try
+        {
+            return new JsonObject { ["text"] = new UTF8Encoding(false, true).GetString(body) };
+        }
+        catch (DecoderFallbackException)
+        {
+            return new JsonObject { ["b64"] = Convert.ToBase64String(body) };
+        }
+    }
+
+    internal static async Task EndAsync(Control control, OpContext op, int status, JsonObject? error, JsonObject? response = null)
     {
         var outcome = new JsonObject { ["status"] = status, ["error"] = error };
+        if (response is not null) outcome["response"] = response;
         if (op.Reason is { } reason) outcome["capture_reason"] = reason;
         var end = new JsonObject { ["t"] = "end", ["op"] = op.Op, ["outcome"] = outcome, ["ticks"] = op.TicksJson() };
         try
@@ -149,5 +164,63 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
             .Where(x => !x.Path.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(x.Path))
             .Select(x => $"{x.Path}:{x.Item2}")
             .FirstOrDefault();
+    }
+}
+
+// Copies what the app writes into a buffer of at most 4 MiB. Past the cap it drops the copy
+// and keeps passing bytes on, so the client always gets the whole body and the engine never a cut one.
+internal sealed class TeeStream(Stream inner) : Stream
+{
+    private readonly MemoryStream _copy = new();
+    private bool _over;
+
+    public override bool CanRead => false;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() => inner.Flush();
+    public override Task FlushAsync(CancellationToken ct) => inner.FlushAsync(ct);
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+    public override void Write(ReadOnlySpan<byte> buffer)
+    {
+        Keep(buffer);
+        inner.Write(buffer);
+    }
+
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
+        WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();
+
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+    {
+        Keep(buffer.Span);
+        return inner.WriteAsync(buffer, ct);
+    }
+
+    private void Keep(ReadOnlySpan<byte> bytes)
+    {
+        if (_over) return;
+        if (_copy.Length + bytes.Length > ReproitMiddleware.MaxBodyBytes)
+        {
+            _over = true;
+            _copy.SetLength(0);
+            return;
+        }
+        _copy.Write(bytes);
+    }
+
+    // The `response` object for `end`, or null when the body went over the cap.
+    public JsonObject? Capture(HttpResponse response)
+    {
+        if (_over) return null;
+        return new JsonObject
+        {
+            ["status"] = response.StatusCode,
+            ["headers"] = ReproitMiddleware.HeadersJson(response.Headers),
+            ["body"] = ReproitMiddleware.BodyJson(_copy.ToArray()),
+        };
     }
 }

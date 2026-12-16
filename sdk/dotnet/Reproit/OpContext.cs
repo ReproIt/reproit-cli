@@ -54,6 +54,7 @@ internal sealed class OpContext
     public bool Replaying => _inEnv is not null;
     public string Op { get; }
     public string Trace { get; }
+    public bool CaptureResponse { get; init; }
     public string? Reason => Volatile.Read(ref _reason);
 
     // The first reason wins. A long reason is cut to 1000 UTF-16 units, and never inside a surrogate pair.
