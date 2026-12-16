@@ -17,7 +17,10 @@ use crate::http_codec::{
 };
 use crate::http_hop::{Route, hop};
 use crate::pump::{Activity, read_frame};
-use crate::{Ca, Hub, Io, Parsed, ProxyError, Replayed, Stats, WireProxy, check_size, http_record};
+use crate::{
+    Ca, HttpUpstreamTls, Hub, Io, Parsed, ProxyError, Replayed, Stats, WireProxy, check_size,
+    http_record,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HttpMode {
@@ -32,6 +35,8 @@ pub struct HttpProxy {
     pub ca: Option<Arc<Ca>>,
     /// Replay of a trace: calls to these services go live to their local replay apps.
     pub routes: Arc<[Route]>,
+    /// Extra trusted CAs for HTTPS upstreams in record mode, from `[proxy] upstream_ca`.
+    pub upstream_tls: Option<Arc<HttpUpstreamTls>>,
 }
 
 const DIVERGED_BODY: &[u8] = br#"{"reproit":"diverged"}"#;
@@ -40,6 +45,8 @@ const DIVERGED_STATUS: u16 = 599;
 impl WireProxy for HttpProxy {
     // Above the outbound calls one app has in flight, and a hung storm holds about 1,000 sockets.
     const MAX_CONNECTIONS: usize = 512;
+    // Connections over the cap are relayed raw. A storm of app calls cannot exceed this many.
+    const MAX_OVERFLOW: usize = 4096;
 
     async fn handle(
         self: Arc<Self>,
@@ -47,8 +54,40 @@ impl WireProxy for HttpProxy {
         hub: Arc<dyn Hub>,
         stats: Arc<Stats>,
     ) -> std::io::Result<()> {
-        let routes = Arc::clone(&self.routes);
-        let ctx = Ctx { mode: self.mode, ca: self.ca.clone(), hub, stats, routes };
+        self.run(client, hub, stats, false).await
+    }
+
+    async fn overflow(
+        self: Arc<Self>,
+        client: TcpStream,
+        hub: Arc<dyn Hub>,
+        stats: Arc<Stats>,
+    ) -> std::io::Result<()> {
+        // Replay has no upstream to relay to, so it keeps closing the connection.
+        if self.mode == HttpMode::Replay {
+            return Ok(());
+        }
+        self.run(client, hub, stats, true).await
+    }
+}
+
+impl HttpProxy {
+    async fn run(
+        &self,
+        client: TcpStream,
+        hub: Arc<dyn Hub>,
+        stats: Arc<Stats>,
+        relay_only: bool,
+    ) -> std::io::Result<()> {
+        let ctx = Ctx {
+            mode: self.mode,
+            ca: self.ca.clone(),
+            hub,
+            stats,
+            routes: Arc::clone(&self.routes),
+            upstream_tls: self.upstream_tls.clone(),
+            relay_only,
+        };
         match serve_conn(&ctx, Conn::new(Box::new(client)), None).await {
             Err(ProxyError::Io(err)) => Err(err),
             // A request the proxy cannot follow ends only its own connection.
@@ -63,6 +102,9 @@ pub(crate) struct Ctx {
     pub(crate) hub: Arc<dyn Hub>,
     pub(crate) stats: Arc<Stats>,
     routes: Arc<[Route]>,
+    pub(crate) upstream_tls: Option<Arc<HttpUpstreamTls>>,
+    /// The connection is over the cap: relay its bytes and record nothing.
+    relay_only: bool,
 }
 
 /// A stream and the bytes read from it that no frame has used yet.
@@ -225,7 +267,7 @@ async fn request(
     raw: Vec<u8>,
     target: &Target,
 ) -> Result<bool, ProxyError> {
-    if header(&head.headers, "upgrade").is_some() {
+    if ctx.relay_only || header(&head.headers, "upgrade").is_some() {
         return match ctx.mode {
             HttpMode::Record => http_record::tunnel(ctx, conn, &raw, target).await.map(|()| false),
             HttpMode::Replay => conn.write_status(502).await.map(|()| false),
@@ -305,6 +347,9 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
     };
     let origin = Target::new(true, host, port, "/");
     match (&ctx.ca, ctx.mode) {
+        (_, HttpMode::Record) if ctx.relay_only => {
+            http_record::blind_tunnel(ctx, conn, &origin).await
+        }
         // A client sends nothing before the 200, so leftover bytes mean a protocol error.
         (Some(ca), _) if conn.buf.is_empty() => {
             let acceptor = ca.acceptor(&origin.host)?;

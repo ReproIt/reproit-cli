@@ -18,7 +18,7 @@ use crate::{ProxyError, connect_upstream};
 async fn open(ctx: &Ctx, target: &Target) -> Result<Box<dyn Io>, ProxyError> {
     let tcp = connect_upstream(&target.addr(), &ctx.stats).await?;
     if target.https {
-        Ok(Box::new(connect_tls(tcp, &target.host).await?))
+        Ok(Box::new(connect_tls(tcp, &target.host, ctx.upstream_tls.as_deref()).await?))
     } else {
         Ok(Box::new(tcp))
     }

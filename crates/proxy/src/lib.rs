@@ -29,7 +29,7 @@ mod tls;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
@@ -58,7 +58,7 @@ pub use pg_trip::{Trip, TripCall, placeholder_count};
 pub use pump::{set_idle_timeout_ms, set_upstream_timeout_ms};
 pub use redis::RedisProxy;
 pub use resp::{ReplyFrame, encode_command, encode_value, parse_command, reply_frame};
-pub use tls::{Ca, GeneratedCa, UpstreamTls};
+pub use tls::{Ca, GeneratedCa, HttpUpstreamTls, UpstreamTls};
 
 /// The largest frame, message, or body a proxy handles. Record mode relays bigger ones without
 /// recording them. Replay mode refuses them.
@@ -71,7 +71,12 @@ pub struct Stats {
     fail_open: AtomicU64,
     calls: AtomicU64,
     divergent_replies: AtomicU64,
+    last_overflow_warning: std::sync::Mutex<Option<Instant>>,
 }
+
+/// The least time between two overflow warnings. The engine's capture-write warnings use the
+/// same interval, but its throttle lives in a crate that depends on this one.
+const OVERFLOW_WARN_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct StatsSnapshot {
@@ -94,6 +99,23 @@ impl Stats {
 
     pub(crate) fn add_fail_open(&self) {
         self.fail_open.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Prints one stderr line, at most once per `OVERFLOW_WARN_INTERVAL`, when a connection
+    /// arrives over the cap. `fail_open` counts the connections that were relayed.
+    pub(crate) fn warn_overflow(&self, cap: usize) {
+        let mut last =
+            self.last_overflow_warning.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        if last.is_some_and(|at| now.saturating_duration_since(at) < OVERFLOW_WARN_INTERVAL) {
+            return;
+        }
+        *last = Some(now);
+        let relayed = self.fail_open.load(Ordering::Relaxed);
+        eprintln!(
+            "reproit: over {cap} open connections, so new ones are relayed without recording \
+             ({relayed} relayed so far, see fail_open in the stats)"
+        );
     }
 
     pub(crate) fn add_call(&self) {
@@ -135,14 +157,29 @@ pub enum Mode {
 }
 
 pub trait WireProxy: Send + Sync + 'static {
-    /// Connections served at once. `serve` closes one over the cap, so memory stays bounded.
+    /// Connections recorded at once. `serve` hands a connection over the cap to `overflow`.
     const MAX_CONNECTIONS: usize = tokio::sync::Semaphore::MAX_PERMITS;
+    /// Connections `overflow` serves at once. Over this, `serve` closes the connection, so
+    /// memory stays bounded.
+    const MAX_OVERFLOW: usize = 0;
     fn handle(
         self: Arc<Self>,
         client: TcpStream,
         hub: Arc<dyn Hub>,
         stats: Arc<Stats>,
     ) -> impl Future<Output = std::io::Result<()>> + Send;
+
+    /// Serves a connection over `MAX_CONNECTIONS` without recording it, so the app's call
+    /// still works. The default closes it, which a proxy with `MAX_OVERFLOW` of 0 never reaches.
+    fn overflow(
+        self: Arc<Self>,
+        client: TcpStream,
+        _hub: Arc<dyn Hub>,
+        _stats: Arc<Stats>,
+    ) -> impl Future<Output = std::io::Result<()>> + Send {
+        drop(client);
+        async { Ok(()) }
+    }
 }
 
 /// Accept loop: one spawned task per connection. A connection error never stops the loop.
@@ -156,18 +193,30 @@ pub async fn serve<P: WireProxy>(
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
     let slots = Arc::new(tokio::sync::Semaphore::new(P::MAX_CONNECTIONS));
+    let spill = Arc::new(tokio::sync::Semaphore::new(P::MAX_OVERFLOW));
     loop {
         match listener.accept().await {
             Ok((client, _)) => {
-                let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else { continue };
                 // Small frames go out at once. Latency matters more than packet count here.
                 let _ = client.set_nodelay(true);
-                let task = Arc::clone(&proxy).handle(client, Arc::clone(&hub), Arc::clone(&stats));
-                tokio::spawn(async move {
-                    // A broken connection concerns that connection only.
-                    let _ = task.await;
-                    drop(slot);
-                });
+                let (hub, stats) = (Arc::clone(&hub), Arc::clone(&stats));
+                // A broken connection concerns that connection only.
+                if let Ok(slot) = Arc::clone(&slots).try_acquire_owned() {
+                    let task = Arc::clone(&proxy).handle(client, hub, stats);
+                    tokio::spawn(async move {
+                        let _ = task.await;
+                        drop(slot);
+                    });
+                } else {
+                    // Fail open: a busy app keeps working and only loses its captures.
+                    stats.warn_overflow(P::MAX_CONNECTIONS);
+                    let Ok(slot) = Arc::clone(&spill).try_acquire_owned() else { continue };
+                    let task = Arc::clone(&proxy).overflow(client, hub, stats);
+                    tokio::spawn(async move {
+                        let _ = task.await;
+                        drop(slot);
+                    });
+                }
             }
             // A pause so that a lasting accept error (no file descriptors) does not spin.
             Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,

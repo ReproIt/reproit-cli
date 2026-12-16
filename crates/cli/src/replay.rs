@@ -171,6 +171,7 @@ impl Service {
             control: LOOPBACK_ANY,
             http: LOOPBACK_ANY,
             http_mode: HttpMode::Replay,
+            upstream_tls: None,
             ca,
             routes,
             postgres: any(),

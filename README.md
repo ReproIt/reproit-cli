@@ -179,6 +179,11 @@ var total = await Reproit.RunOp("nightly-close", payload, async p => await Close
 options.UseNpgsql(connectionString).AddInterceptors(new ReproitCommandInterceptor());
 ```
 
+On macOS, .NET ignores `SSL_CERT_FILE`, so an outbound HTTPS call through `reproit proxy` fails
+with `PartialChain` unless the system trusts the proxy CA. Trust `.reproit/ca.pem` in the macOS
+Keychain with `security add-trusted-cert` (see [docs/security.md](docs/security.md)). On Linux,
+.NET reads `SSL_CERT_FILE`, which `reproit proxy` sets.
+
 ## Attribution
 
 Each database and cache call must carry the op ID of its request when requests overlap. A call
@@ -628,7 +633,13 @@ measure the MySQL and MongoDB proxies.
 - TLS to upstream Postgres (`sslmode=require` or stricter), Redis (`rediss://`), MySQL
   (`ssl-mode=REQUIRED` or stricter), and MongoDB (`tls=true`) uses the system roots. The app
   side stays plaintext on loopback. For a private CA, set
-  `[proxy] upstream_ca = "path/to/ca.pem"`. Client certificates are not supported.
+  `[proxy] upstream_ca = "path/to/ca.pem"`. The HTTP proxy trusts that CA too for HTTPS
+  upstreams. Client certificates are not supported. A missing, unreadable, or empty
+  `upstream_ca` file stops `reproit proxy` at start with an error.
+- Connection cap: the HTTP proxy records 512 connections at once. A connection over the cap is
+  relayed without recording (it is not dropped), `fail_open` in the proxy stats counts it, and
+  stderr gets a warning at most every 10 seconds. Over 4,096 extra connections, the proxy
+  closes the new ones.
 - Idle connections: a proxied connection (tunnel or database) that moves no byte in either
   direction for `[proxy] idle_timeout_secs` (default 300, 1 to 604800) is closed on both sides.
 - MySQL: `COM_QUERY` and prepared statements are recorded. `LOAD DATA LOCAL`, cursors,

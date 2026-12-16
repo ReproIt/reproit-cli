@@ -45,9 +45,24 @@ The proxy uses it to read HTTPS traffic of your app. `reproit proxy` passes the 
 app it starts through `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE`.
 
 The CA is not added to the system or browser trust store. Only the app that `reproit proxy`
-starts trusts it. Do not add `ca.pem` to a trust store and do not share `ca.key`. A holder of
+starts trusts it. Do not add `ca.pem` to a trust store (except for .NET on macOS, below) and
+do not share `ca.key`. A holder of
 `ca.key` can mint a certificate for any host that a client trusts this CA for. To replace the
 CA, delete `ca.pem` and `ca.key` and run `reproit init` again.
+
+### .NET on macOS
+
+.NET on macOS validates certificates with the system Keychain and ignores `SSL_CERT_FILE`, so
+the `SslStream` of an app that `reproit proxy` starts rejects the proxy CA (`PartialChain`).
+Trust `.reproit/ca.pem` in the macOS Keychain:
+
+```sh
+security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db .reproit/ca.pem
+```
+
+This makes every app of that user trust the CA, so remove it with `security remove-trusted-cert`
+when you stop using `reproit proxy`, and never share `ca.key`. On Linux, .NET reads
+`SSL_CERT_FILE`, which `reproit proxy` sets, so no step is needed.
 
 ## What redaction protects
 

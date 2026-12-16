@@ -103,22 +103,64 @@ impl Ca {
     }
 }
 
-/// Opens TLS to a real server, checked against the Mozilla roots.
+/// Opens TLS to a real server, checked against the Mozilla roots and, when `extra` is set, the
+/// CAs of `[proxy] upstream_ca`.
 pub(crate) async fn connect_tls(
     tcp: TcpStream,
     host: &str,
+    extra: Option<&HttpUpstreamTls>,
 ) -> Result<TlsStream<TcpStream>, ProxyError> {
     static CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
-    let config = CONFIG
-        .get_or_init(|| client_config().map(Arc::new).map_err(|err| err.to_string()))
-        .clone()
-        .map_err(ProxyError::Tls)?;
+    let config = match extra {
+        Some(extra) => Arc::clone(&extra.config),
+        None => CONFIG
+            .get_or_init(|| client_config(None).map(Arc::new).map_err(|err| err.to_string()))
+            .clone()
+            .map_err(ProxyError::Tls)?,
+    };
     let name = ServerName::try_from(host.to_owned()).map_err(tls_err)?;
     Ok(TlsConnector::from(config).connect(name, tcp).await?)
 }
 
-fn client_config() -> Result<ClientConfig, ProxyError> {
-    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+/// The trust for HTTPS upstreams of the HTTP proxy: the Mozilla roots plus the private CAs of
+/// `[proxy] upstream_ca`.
+pub struct HttpUpstreamTls {
+    config: Arc<ClientConfig>,
+}
+
+impl std::fmt::Debug for HttpUpstreamTls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HttpUpstreamTls")
+    }
+}
+
+impl HttpUpstreamTls {
+    /// # Errors
+    /// `extra_ca_pem` holds no certificate or a bad one. A wrong file is an error at start
+    /// and never a silent fall back to the public roots.
+    pub fn new(extra_ca_pem: &[u8]) -> Result<Self, ProxyError> {
+        Ok(Self { config: Arc::new(client_config(Some(extra_ca_pem))?) })
+    }
+}
+
+/// Adds every certificate of `pem` to `roots`. Fails when the PEM holds none.
+fn add_pem_roots(roots: &mut RootCertStore, pem: &[u8]) -> Result<(), ProxyError> {
+    let mut added = 0;
+    for cert in rustls_pemfile::certs(&mut &pem[..]) {
+        roots.add(cert.map_err(tls_err)?).map_err(tls_err)?;
+        added += 1;
+    }
+    if added == 0 {
+        return Err(ProxyError::Tls("the CA file holds no certificate".into()));
+    }
+    Ok(())
+}
+
+fn client_config(extra_ca_pem: Option<&[u8]>) -> Result<ClientConfig, ProxyError> {
+    let mut roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    if let Some(pem) = extra_ca_pem {
+        add_pem_roots(&mut roots, pem)?;
+    }
     let mut config = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .map_err(tls_err)?
@@ -152,14 +194,7 @@ impl UpstreamTls {
         let system = rustls_native_certs::load_native_certs();
         roots.add_parsable_certificates(system.certs);
         if let Some(pem) = extra_ca_pem {
-            let mut added = 0;
-            for cert in rustls_pemfile::certs(&mut &pem[..]) {
-                roots.add(cert.map_err(tls_err)?).map_err(tls_err)?;
-                added += 1;
-            }
-            if added == 0 {
-                return Err(ProxyError::Tls("the CA file holds no certificate".into()));
-            }
+            add_pem_roots(&mut roots, pem)?;
         }
         if roots.is_empty() {
             return Err(ProxyError::Tls("no trusted root certificate".into()));

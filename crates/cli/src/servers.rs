@@ -5,8 +5,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use reproit_engine::{Control, serve_control};
 use reproit_proxy::{
-    Ca, HttpMode, HttpProxy, Hub, Mode, MongoProxy, MysqlProxy, PostgresProxy, RedisProxy, Route,
-    Stats, WireProxy, serve,
+    Ca, HttpMode, HttpProxy, HttpUpstreamTls, Hub, Mode, MongoProxy, MysqlProxy, PostgresProxy,
+    RedisProxy, Route, Stats, WireProxy, serve,
 };
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -22,6 +22,8 @@ pub struct Spec<'a> {
     pub ca: Option<Arc<Ca>>,
     /// Trace replay: the services whose calls go live to their local apps.
     pub routes: Arc<[Route]>,
+    /// Extra trusted CAs for HTTPS upstreams of the HTTP proxy.
+    pub upstream_tls: Option<Arc<HttpUpstreamTls>>,
     pub postgres: Option<(&'a str, Mode)>,
     pub redis: Option<(&'a str, Mode)>,
     pub mysql: Option<(&'a str, Mode)>,
@@ -91,7 +93,12 @@ pub async fn start(
             }
         })],
     };
-    let http = HttpProxy { mode: spec.http_mode, ca: spec.ca, routes: spec.routes };
+    let http = HttpProxy {
+        mode: spec.http_mode,
+        ca: spec.ca,
+        routes: spec.routes,
+        upstream_tls: spec.upstream_tls,
+    };
     running.add("http", http_listener, http, &hub);
     if let Some((addr, mode)) = spec.postgres {
         let listener = bind("postgres", addr).await?;

@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use nix::sys::signal::Signal;
 use reproit_engine::{DEFAULT_COOLDOWN, Notifier, RecordStats, Recorder, Store};
-use reproit_proxy::{HttpMode, Mode, UpstreamTls};
+use reproit_proxy::{HttpMode, HttpUpstreamTls, Mode, UpstreamTls};
 use reproit_record::Limits;
 use serde_json::json;
 use tokio::signal::unix::{SignalKind, signal};
@@ -51,6 +51,11 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         Some(path) => Some(std::fs::read(project.root.join(path)).context("[proxy] upstream_ca")?),
         None => None,
     };
+    let upstream_tls = ca_pem
+        .as_deref()
+        .map(|pem| HttpUpstreamTls::new(pem).context("[proxy] upstream_ca"))
+        .transpose()?
+        .map(Arc::new);
     let pg = tls_mode(&config.env.database, &inherited, ca_pem.as_deref())?;
     let redis = tls_mode(&config.env.redis, &inherited, ca_pem.as_deref())?;
     let mysql = tls_mode(&config.env.mysql, &inherited, ca_pem.as_deref())?;
@@ -68,6 +73,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         http_mode: HttpMode::Record,
         ca,
         routes: Arc::new([]),
+        upstream_tls,
         postgres: pg.map(|mode| (config.proxy.postgres.as_str(), mode)),
         redis: redis.map(|mode| (config.proxy.redis.as_str(), mode)),
         mysql: mysql.map(|mode| (config.proxy.mysql.as_str(), mode)),
