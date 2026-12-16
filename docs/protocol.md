@@ -421,3 +421,37 @@ service sends a call to the `host:port` of a hop's recorded `host` header live t
 of that service, with `x-reproit-op` set to the hop's recorded op. Every other call (Postgres,
 MySQL, MongoDB, Redis, third-party HTTP) replays from the capture. The roots get their recorded
 request. The report gives one line per service and the sum of `upstream_sockets`.
+
+### Tail capture
+
+`[trace] tail_capture_secs` (default 0, off, at most 300, a larger value is a config error) and
+`[trace] tail_buffer_mb` (default 32, 1 to 1024) turn on a ring buffer in record mode.
+
+- A completed op with a 2xx status, a trace ID, and a path that is not in `ignore_paths` goes
+  into the buffer. Until a flush, it gets no redaction, no encryption, no disk write, and no
+  network call. The buffer holds the request, outcome, effects, ticks, link, and op ID.
+- Entries leave after `tail_capture_secs`, and the oldest leave first when the estimated size
+  passes `tail_buffer_mb`. An entry larger than the cap is not kept.
+- With tail capture on, the engine answers `capture_response: true` to the `start` of every
+  traced request, so that the shim sends the response with `end`.
+- `Recorder::flush_trace(trace_id)` takes the buffered ops of that trace and writes each as a
+  `kind: "success"` capture with its response, effects, boot, support, and service, through the
+  normal redaction and sink path. `stats.sampled_success` counts them.
+- Replay of such a trace: a `success` member whose response changed but is still 2xx counts as
+  `fixed`, because fixing that service changes its response on purpose. The verdict of the trace
+  comes from the failing members.
+
+The signal that makes a service flush:
+
+| Sink | Signal |
+|---|---|
+| local | A `kind: "failure"` capture with a trace ID writes an empty file `.flush-<trace_id>` in the sink folder. `reproit proxy` reads the folder every 250 ms, ignores markers older than 60 s, and prunes old markers when it writes one. All services of the trace must share the sink folder |
+| cloud | `reproit proxy` calls `GET /v1/traces/flushes?since_ms=<u64>` every 1 s with `Authorization: Bearer <org API key>` |
+| s3 | None. Nothing is flushed |
+
+The Cloud reply is `{"now_ms": <u64>, "trace_ids": ["<trace id>", ...]}`: the trace IDs whose
+failure capture arrived at or after `since_ms` (Cloud clock, in ms since the Unix epoch), and the
+Cloud clock to pass as `since_ms` next time. The first call sends the time `tail_capture_secs`
+ago. The client drops a value that is not a valid trace ID, reads at most 1,000 IDs, and treats a
+reply without `now_ms` as an error. A signal error prints a throttled warning and never changes
+the app. Each trace ID is flushed once in 120 s.

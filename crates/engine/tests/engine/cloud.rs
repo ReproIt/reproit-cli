@@ -92,3 +92,40 @@ async fn reports_go_in_batches_and_traces_by_id() {
     assert!(cloud.trace_ids(&trace).await.is_err());
     assert_eq!(seen.recv().await.unwrap().0, "GET /v1/captures?trace_id=t-1 HTTP/1.1");
 }
+
+/// Serves one canned JSON reply and returns the request head that it saw.
+async fn serve_once(reply: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = tokio::spawn(async move {
+        let (mut conn, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = conn.read(&mut buf).await.unwrap();
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{reply}", reply.len());
+        conn.write_all(head.as_bytes()).await.unwrap();
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    });
+    (url, seen)
+}
+
+#[tokio::test]
+async fn trace_flushes_sends_the_key_and_keeps_only_valid_ids() {
+    let reply = r#"{"now_ms":1700000000123,"trace_ids":["t-1","bad id","x/y","t_2",7,""]}"#;
+    let (url, seen) = serve_once(reply).await;
+    let cloud = Cloud::new(&url, "reproit_live_test".to_owned());
+    let (now, ids) = cloud.trace_flushes(1_699_999_999_000).await.unwrap();
+    assert_eq!(now, 1_700_000_000_123);
+    let ids: Vec<_> = ids.iter().map(ToString::to_string).collect();
+    assert_eq!(ids, ["t-1", "t_2"]);
+    let head = seen.await.unwrap();
+    assert!(head.starts_with("GET /v1/traces/flushes?since_ms=1699999999000 "), "{head}");
+    assert!(head.to_lowercase().contains("authorization: bearer reproit_live_test"), "{head}");
+}
+
+#[tokio::test]
+async fn trace_flushes_rejects_a_reply_without_now_ms() {
+    let (url, _seen) = serve_once(r#"{"trace_ids":["t1"]}"#).await;
+    let cloud = Cloud::new(&url, "reproit_live_test".to_owned());
+    assert!(cloud.trace_flushes(0).await.is_err());
+}

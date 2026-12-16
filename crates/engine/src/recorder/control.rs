@@ -26,7 +26,7 @@ impl Control for Recorder {
             self.count(|s| s.ignored_requests += 1);
             return EngineMsg::OK;
         }
-        let capture_response = self.wants_response(&req);
+        let capture_response = self.wants_response(&req, &link);
         {
             let mut state = self.state();
             state.started = true;

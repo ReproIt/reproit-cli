@@ -7,7 +7,7 @@ use std::hash::BuildHasher;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use reproit_record::{HttpRequest, Outcome};
+use reproit_record::{HttpRequest, Outcome, TraceLink};
 
 use super::Recorder;
 
@@ -67,9 +67,10 @@ impl Sampler {
 
 impl Recorder {
     /// True when the shim should send the response of this request.
-    pub(super) fn wants_response(&self, request: &HttpRequest) -> bool {
+    pub(super) fn wants_response(&self, request: &HttpRequest, link: &TraceLink) -> bool {
         let sampler = self.sampler.get();
         sampler.is_some_and(|s| s.wants(&request.method, path_of(&request.target)))
+            || self.tail_wants(link)
     }
 
     /// True for the one 2xx response per route and status in each sampling window.

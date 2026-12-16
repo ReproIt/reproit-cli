@@ -32,7 +32,10 @@ app.post('/webhooks/stripe', async (c) => {
     }),
   });
   if (!res.ok) return c.json({ error: `billing-svc answered ${res.status}` }, 500);
-  return c.json({ invoice: await res.json() });
+  const invoice = await res.json();
+  // billing-svc can answer 200 with bad data. The failure shows here, one service downstream.
+  if (invoice.amount_cents < 0) return c.json({ error: 'billing-svc sent a negative amount' }, 500);
+  return c.json({ invoice });
 });
 
 serve({ fetch: withReproit(app.fetch), port: Number(process.env.PORT), hostname: '127.0.0.1' });

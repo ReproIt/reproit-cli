@@ -4,9 +4,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use reproit_record::{Capture, CaptureId};
+use reproit_record::{Capture, CaptureId, Kind, TraceId};
 
-use crate::sink::prune;
+use crate::sink::{flush_signals, prune, signal_flush};
 use crate::{Cipher, EngineError, RecordStats, Sink};
 
 pub struct Store {
@@ -65,7 +65,27 @@ impl Store {
             Sink::Cloud(cloud) => cloud.save(capture, sealed).await?,
             sink => sink.put(&name, sealed).await?,
         }
+        // The capture is safe by now, so a marker that cannot be written costs only the flush.
+        if let (Sink::Local { dir }, Kind::Failure, Some(trace)) =
+            (&self.sink, capture.kind, &capture.trace_id)
+        {
+            let _ = signal_flush(dir, trace).await;
+        }
         self.enforce(&name).await
+    }
+
+    /// The traces that another service asked this service to flush, and the sink clock to pass
+    /// as `since_ms` next time. A local folder answers with its live markers, so every caller
+    /// remembers the IDs it flushed. S3 has no signal and answers with none.
+    ///
+    /// # Errors
+    /// The folder or Cloud cannot be read.
+    pub async fn trace_flushes(&self, since_ms: u64) -> Result<(u64, Vec<TraceId>), EngineError> {
+        match &self.sink {
+            Sink::Local { dir } => Ok((crate::now_ms(), flush_signals(dir).await?)),
+            Sink::Cloud(cloud) => cloud.cloud().trace_flushes(since_ms).await,
+            Sink::S3(_) => Ok((crate::now_ms(), Vec::new())),
+        }
     }
 
     /// # Errors

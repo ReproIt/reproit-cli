@@ -9,3 +9,4 @@ mod redact;
 mod replayer;
 mod s3;
 mod store;
+mod tail;

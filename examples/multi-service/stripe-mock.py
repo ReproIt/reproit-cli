@@ -8,6 +8,8 @@ import sys
 CUSTOMERS = {
     "cus_vip": {"id": "cus_vip", "discount": {"coupon": {"percent_off": 20}}},
     "cus_plain": {"id": "cus_plain", "discount": None},
+    # A mistyped coupon: more than 100 percent off. billing-svc answers 200 with a negative amount.
+    "cus_promo": {"id": "cus_promo", "discount": {"coupon": {"percent_off": 150}}},
 }
 
 

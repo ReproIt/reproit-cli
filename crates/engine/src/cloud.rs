@@ -19,6 +19,8 @@ const MAX_TEXT: usize = 500;
 const MAX_REPORT: usize = 1_000;
 /// The largest JSON reply the client reads from the Cloud API.
 const MAX_API_BYTES: usize = 8 * 1024 * 1024;
+/// The most trace IDs that the client takes from one flush reply.
+const MAX_FLUSHES: usize = 1_000;
 
 /// One check result for `POST /v1/checks/report`.
 pub struct CheckReport {
@@ -140,6 +142,21 @@ impl Cloud {
         Ok(ids.into_iter().filter_map(|id| CaptureId::try_from(id).ok()).collect())
     }
 
+    /// The traces whose services must flush their tail buffers since `since_ms`, and the Cloud
+    /// clock to pass next time. An ID that is not a trace ID is dropped.
+    ///
+    /// # Errors
+    /// The request fails, the Cloud API refuses it, or the reply has no `now_ms`.
+    pub async fn trace_flushes(&self, since_ms: u64) -> Result<(u64, Vec<TraceId>), EngineError> {
+        let path = format!("/v1/traces/flushes?since_ms={since_ms}");
+        let reply = self.api(reqwest::Method::GET, &path, None).await?;
+        let bad = || EngineError::Transport("the Cloud API flush reply is malformed".to_owned());
+        let now = reply["now_ms"].as_u64().ok_or_else(bad)?;
+        let ids = reply["trace_ids"].as_array().ok_or_else(bad)?;
+        let ids = ids.iter().take(MAX_FLUSHES).filter_map(Value::as_str);
+        Ok((now, ids.filter_map(|id| TraceId::try_from(id.to_owned()).ok()).collect()))
+    }
+
     /// Sets the display name of a capture in Cloud, or clears it with `None`.
     ///
     /// # Errors
@@ -199,6 +216,10 @@ impl CloudSink {
 
     pub(crate) fn cache(&self) -> &PathBuf {
         &self.inner.1
+    }
+
+    pub(crate) fn cloud(&self) -> &Cloud {
+        &self.inner.0
     }
 
     /// Caches the sealed blob, then uploads it with its metadata. The cache write comes first,

@@ -55,3 +55,12 @@ Two services in separate folders with no shared code:
    names billing-svc.
 
 The script removes the kept check at the end, so each run starts clean.
+
+## Second act: tail capture
+
+The script then runs a second case. Order 43 has a customer whose coupon is 150 percent off.
+billing-svc answers 200 with a negative amount, and checkout-api fails on it. billing-svc has
+no failure, but `[trace] tail_capture_secs` keeps its request in memory. Both services use one
+sink folder, so the failure capture of checkout-api leaves a `.flush-<trace_id>` marker there.
+billing-svc sees it and writes its 200 as a `success` capture. `reproit trace` replays both
+offline (`still_fails`). Clamping the coupon in billing-svc gives `fixed`.

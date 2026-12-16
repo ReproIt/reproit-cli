@@ -3,7 +3,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use reproit_record::TraceId;
+
 use crate::{CloudSink, EngineError, S3Sink};
+
+/// A dot file in the sink folder that asks every service on this folder to flush a trace. It
+/// starts with a dot, so `check_name` and `list` never show it.
+const FLUSH_PREFIX: &str = ".flush-";
+/// How long a flush marker stays. A watcher polls in well under a second.
+const FLUSH_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+/// The most markers one scan returns.
+const MAX_FLUSHES: usize = 1_000;
 
 /// Object names are plain file names so that no name can leave the directory or prefix.
 pub(crate) fn check_name(name: &str) -> Result<(), EngineError> {
@@ -174,4 +184,39 @@ async fn claim_and_remove(dir: &Path, name: &str) -> std::io::Result<bool> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err),
     }
+}
+
+/// Asks the services that share `dir` to flush `trace`, and prunes the markers past their TTL.
+/// The marker is empty, so a plain write is enough and no reader can see a torn file.
+pub(crate) async fn signal_flush(dir: &Path, trace: &TraceId) -> Result<(), EngineError> {
+    tokio::fs::create_dir_all(dir).await?;
+    tokio::fs::write(dir.join(format!("{FLUSH_PREFIX}{trace}")), b"").await?;
+    for (name, age) in flush_markers(dir).await? {
+        if age >= FLUSH_TTL {
+            // Another process may prune it first.
+            let _ = tokio::fs::remove_file(dir.join(name)).await;
+        }
+    }
+    Ok(())
+}
+
+/// The trace IDs of the live flush markers in `dir`.
+pub(crate) async fn flush_signals(dir: &Path) -> Result<Vec<TraceId>, EngineError> {
+    let markers = flush_markers(dir).await?;
+    let live = markers.into_iter().filter(|(_, age)| *age < FLUSH_TTL);
+    let ids = live.filter_map(|(name, _)| name.strip_prefix(FLUSH_PREFIX).map(str::to_owned));
+    Ok(ids.filter_map(|id| TraceId::try_from(id).ok()).take(MAX_FLUSHES).collect())
+}
+
+/// The marker file names of `dir` with their age.
+async fn flush_markers(dir: &Path) -> Result<Vec<(String, std::time::Duration)>, EngineError> {
+    let mut markers = Vec::new();
+    for name in list_dir(dir).await?.into_iter().filter(|n| n.starts_with(FLUSH_PREFIX)) {
+        let modified = tokio::fs::metadata(dir.join(&name)).await.and_then(|m| m.modified());
+        // A marker that vanished or has no time is skipped.
+        if let Ok(modified) = modified {
+            markers.push((name, modified.elapsed().unwrap_or_default()));
+        }
+    }
+    Ok(markers)
 }

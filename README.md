@@ -340,6 +340,33 @@ Shared databases: when service A writes a row that service B then reads, replay 
 A's write to B. B's read stays pinned to the reply that B recorded, also after a fix in A. To
 give B a different read, use `--answer` with the key of B's call.
 
+### Tail capture: the service that answered 200
+
+A service can return bad data with a 200, and the next service in the trace fails on it. That
+service has no failure of its own, so it has no capture. Set `[trace] tail_capture_secs` (default
+0, off, at most 300) in that service. Its recorder then keeps each traced 2xx request in memory
+for that many seconds, in at most `[trace] tail_buffer_mb` (default 32, 1 to 1024). Nothing is
+redacted, encrypted, or written until a failure elsewhere in the trace asks for it. Then the
+service writes those requests as `success` captures with their response, and `reproit trace`
+replays the whole trace offline.
+
+```toml
+[trace]
+tail_capture_secs = 30
+tail_buffer_mb = 32
+```
+
+The failing service writes its capture, and that write signals the trace ID to the others:
+
+- Local sink: an empty file `.flush-<trace_id>` in the sink folder, pruned after 60 seconds.
+  The services must use the same sink folder (`[sink] path`), or the signal does not arrive.
+  Each service still reads only the captures that its own key opens.
+- Cloud sink: `GET /v1/traces/flushes`, see [docs/protocol.md](docs/protocol.md#tail-capture).
+- S3 sink: no signal. The buffer only expires, and nothing is flushed.
+
+A flush reaches only the requests that are still in the buffer, so the window must be longer
+than the longest request chain. Tail capture costs memory only: the bound is the byte cap.
+
 [docs/demo.md](docs/demo.md) is a 3-minute run of a Stripe webhook outage across a Node.js and a
 Python service.
 

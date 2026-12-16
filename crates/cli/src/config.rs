@@ -8,6 +8,9 @@ use anyhow::{Context, Result, bail, ensure};
 use reproit_engine::Target;
 use serde::Deserialize;
 
+mod trace;
+pub use trace::Trace;
+
 /// The folder that holds the config, the key, the CA, and the kept checks.
 pub const DIR: &str = ".reproit";
 pub const FILE: &str = "config.toml";
@@ -61,17 +64,6 @@ impl Default for Record {
             upstream_timeout_secs: 30,
         }
     }
-}
-
-/// Multi-service traces. See "Traces, jobs, and forced captures" in docs/protocol.md.
-#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, default)]
-pub struct Trace {
-    /// The service name in captures. Default: the name of the project folder.
-    pub service: Option<String>,
-    /// `host` or `host:port` of the services that this app calls and that record too. Calls to
-    /// them carry the trace headers. The shim gets them in `REPROIT_INTERNAL_HOSTS`.
-    pub internal_hosts: Vec<String>,
 }
 
 const MAX_IGNORE_PATHS: usize = 64;
@@ -379,13 +371,7 @@ impl Config {
         }
         self.validate_sink()?;
         ensure!(self.store.max_bytes >= 1 << 20, "[store] max_bytes must be at least 1048576");
-        if let Some(name) = self.trace.service.as_ref().filter(|n| !is_service_name(n)) {
-            bail!("[trace] service = {name:?} must be 1 to 64 of A-Z a-z 0-9 _ . -");
-        }
-        let bad_host = |h: &&String| h.is_empty() || h.contains([',', ' ', '/']);
-        if let Some(host) = self.trace.internal_hosts.iter().find(bad_host) {
-            bail!("[trace] internal_hosts entry {host:?} is not a host or host:port");
-        }
+        self.trace.validate()?;
         if self.notify.cooldown_secs.is_some_and(|s| s > MAX_COOLDOWN_SECS) {
             bail!("[notify] cooldown_secs must be at most {MAX_COOLDOWN_SECS}");
         }

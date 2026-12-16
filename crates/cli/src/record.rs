@@ -12,12 +12,14 @@ use reproit_proxy::{HttpMode, HttpUpstreamTls, Mode, UpstreamTls};
 use reproit_record::Limits;
 use serde_json::json;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::task::JoinHandle;
 
 use crate::app::{self, App, Output};
 use crate::appenv::{self, EnvMode};
 use crate::output;
 use crate::project::Project;
 use crate::servers::{self, Spec};
+use crate::tail;
 use crate::urls::DepUrl;
 
 /// How long a stopped app may leave ops in flight before their crash captures are given up.
@@ -45,6 +47,9 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     recorder.set_cooldown(Duration::from_secs(config.record.cooldown_secs));
     recorder.set_ignore_paths(config.record.ignore_paths.clone());
     recorder.set_sample_success(Duration::from_secs(config.record.sample_success_cooldown_secs));
+    let trace = &config.trace;
+    let tail_bytes = usize::try_from(trace.tail_buffer_mb << 20)?;
+    recorder.set_tail_capture(Duration::from_secs(trace.tail_capture_secs), tail_bytes);
     if let Some(service) = config.service_name(&project.root) {
         recorder.set_service(service);
     }
@@ -68,6 +73,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let source = project.record_source()?;
     save(&project.store, &source, &recorder.stats()).await;
     let watcher = tokio::spawn(watch(recorder.clone(), project.store.clone(), source.clone()));
+    let tail = tail::spawn(project, recorder.clone());
     let spec = Spec {
         control: &config.proxy.control,
         http: &config.proxy.http,
@@ -110,6 +116,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         eprintln!("reproit: stopped before {unwritten} captures were written to the sink");
     }
     watcher.abort();
+    tail.iter().for_each(JoinHandle::abort);
     let record = RecordStats { evicted: project.store.evicted(), ..recorder.stats() };
     let saved = tokio::time::timeout(FLUSH_LIMIT, save(&project.store, &source, &record)).await;
     if saved.is_err() {
