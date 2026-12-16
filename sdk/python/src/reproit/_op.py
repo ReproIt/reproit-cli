@@ -6,11 +6,13 @@ The real functions are captured at import time, so the shim itself never reads a
 from __future__ import annotations
 
 import contextvars
+import json
 import os
 import random
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -21,6 +23,7 @@ real_uuid4 = uuid.uuid4
 TRACE_HEADER = "x-reproit-trace"
 PARENT_HEADER = "x-reproit-parent"
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+MAX_VALUE_NAME_BYTES = 256  # The engine refuses a capture with a longer name.
 
 
 class AuthReplayError(Exception):
@@ -46,6 +49,13 @@ class Op:
             "auth": list(src.get("auth", [])),
         }
         self._pos = {"clock": 0, "rand": 0, "uuid": 0, "auth": 0}
+        # Kept apart from `ticks` so that an op without reads sends no `values` key.
+        self.values: dict[str, list[Any]] = {}
+        recorded = src.get("values", {})
+        self._replay_values: dict[str, list[Any]] = {
+            name: list(vals) for name, vals in recorded.items() if isinstance(vals, list)
+        }
+        self._value_pos: dict[str, int] = {}
         self._lock = threading.Lock()
         self._prng = random.Random(op_id)  # Seeded by the op id, so replays agree with each other.
 
@@ -101,10 +111,32 @@ class Op:
             raise AuthReplayError("the recorded auth verification failed")
         return claims
 
+    def record_value[T](self, name: str, fn: Callable[[], T]) -> T:
+        if not valid_value_name(name):
+            return fn()  # A bad name would make the engine drop the whole capture.
+        if not self.replay:
+            result = fn()
+            try:  # A snapshot, so later changes to the result do not change the capture.
+                stored: Any = json.loads(json.dumps(result, allow_nan=False))
+            except (TypeError, ValueError):
+                stored = None  # Keeps the later reads of this name in order.
+            with self._lock:
+                self.values.setdefault(name, []).append(stored)
+            return result
+        with self._lock:
+            pos = self._value_pos.get(name, 0)
+            recorded = self._replay_values.get(name, [])
+            if pos < len(recorded):
+                self._value_pos[name] = pos + 1
+                return recorded[pos]  # type: ignore[no-any-return]
+        return fn()
+
     def end_frame(self, status: int, error: dict[str, Any] | None) -> dict[str, Any]:
         reason = {} if self.reason is None else {"capture_reason": self.reason}
         outcome = {"status": status, "error": error, **reason}
-        ticks = {} if self.replay else self.ticks
+        ticks: dict[str, Any] = {}
+        if not self.replay:
+            ticks = {**self.ticks, "values": self.values} if self.values else self.ticks
         return {"t": "end", "op": self.id, "outcome": outcome, "ticks": ticks}
 
 
@@ -156,3 +188,21 @@ def verify_auth[T](token: str, verify: Callable[[str], T]) -> T:
     """Verify a token. Inside an op the claims (never the token) are recorded or replayed."""
     op = context.get()
     return op.verify_auth(token, verify) if op else verify(token)
+
+
+def valid_value_name(name: object) -> bool:
+    """The name limit of the contract: 1 to 256 UTF-8 bytes and no control character."""
+    if not isinstance(name, str) or not name:
+        return False
+    if any(unicodedata.category(c) == "Cc" for c in name):
+        return False
+    try:
+        return len(name.encode()) <= MAX_VALUE_NAME_BYTES
+    except UnicodeEncodeError:
+        return False  # A lone surrogate cannot be sent as UTF-8.
+
+
+def record_value[T](name: str, fn: Callable[[], T]) -> T:
+    """Read in-memory state. Inside an op the result is recorded or replayed."""
+    op = context.get()
+    return op.record_value(name, fn) if op else fn()

@@ -403,3 +403,68 @@ def test_verify_auth_replay_never_verifies(ctl: FakeControl) -> None:
 
 def test_verify_auth_outside_op_calls_verify() -> None:
     assert reproit.verify_auth("a", lambda t: t + "!") == "a!"
+
+
+def test_record_value_sends_values_in_end_frame_in_read_order(ctl: FakeControl) -> None:
+    flags = iter([{"beta": True}, {"beta": False}])
+
+    def handler(request: Request) -> JSONResponse:
+        first = reproit.record_value("flags", lambda: next(flags))
+        reproit.record_value("user", lambda: "ada")
+        second = reproit.record_value("flags", lambda: next(flags))
+        return JSONResponse([first, second])
+
+    assert call(make_app(handler)).json() == [{"beta": True}, {"beta": False}]
+    ticks = ctl.wait_for("end")[0]["ticks"]
+    assert ticks["values"] == {"flags": [{"beta": True}, {"beta": False}], "user": ["ada"]}
+    assert not [f for f in ctl.frames if f["t"] not in ("hello", "start", "end")]
+
+
+def test_end_frame_has_no_values_key_without_reads(ctl: FakeControl) -> None:
+    call(make_app(lambda request: Response("ok")))
+    assert "values" not in ctl.wait_for("end")[0]["ticks"]
+
+
+def test_record_value_replay_serves_then_falls_back(ctl: FakeControl) -> None:
+    def live() -> str:
+        return "live"
+
+    def handler(request: Request) -> JSONResponse:
+        reads = [reproit.record_value("cache", live) for _ in range(3)]
+        return JSONResponse([*reads, reproit.record_value("other", live)])
+
+    headers = replay_ctl(ctl, {"values": {"cache": [None, "ada"]}})
+    assert call(make_app(handler), headers=headers).json() == [None, "ada", "live", "live"]
+    assert ctl.wait_for("end")[0]["ticks"] == {}
+
+
+def test_record_value_outside_op_only_calls_fn(ctl: FakeControl) -> None:
+    assert reproit.record_value("flags", lambda: 7) == 7
+    assert [f["t"] for f in ctl.frames] == []
+
+
+def test_record_value_non_serializable_records_null(ctl: FakeControl) -> None:
+    marker = object()
+
+    def handler(request: Request) -> JSONResponse:
+        seen = [reproit.record_value("v", lambda: marker), reproit.record_value("v", lambda: 1)]
+        seen.append(reproit.record_value("v", lambda: float("nan")))
+        return JSONResponse([seen[0] is marker, seen[1]])
+
+    assert call(make_app(handler)).json() == [True, 1]
+    assert ctl.wait_for("end")[0]["ticks"]["values"] == {"v": [None, 1, None]}
+
+
+def test_record_value_bad_name_is_never_recorded(ctl: FakeControl) -> None:
+    bad = ["", "x" * 257, "a\nb", "a\x00b", "\ud800"]
+
+    def handler(request: Request) -> JSONResponse:
+        out = [reproit.record_value(name, lambda: "live") for name in bad]
+        return JSONResponse([*out, reproit.record_value("x" * 256, lambda: "ok")])
+
+    assert call(make_app(handler)).json() == ["live"] * len(bad) + ["ok"]
+    assert ctl.wait_for("end")[0]["ticks"]["values"] == {"x" * 256: ["ok"]}
+
+    ctl.frames.clear()
+    headers = replay_ctl(ctl, {"values": {"a\nb": ["recorded"]}})
+    assert call(make_app(handler), headers=headers).json()[2] == "live"

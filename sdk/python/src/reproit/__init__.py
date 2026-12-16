@@ -19,6 +19,7 @@ from ._op import (
     capture_now,
     current,
     env,
+    record_value,
     tag_sql,
     unreachable,
     verify_auth,
@@ -34,7 +35,7 @@ _LAZY = {**dict.fromkeys(_PSYCOPG, "_psycopg"), "AsyncpgConnection": "_asyncpg"}
 _LAZY["instrument_redis"] = "_redis"
 __all__ = ["ReproItMiddleware", "capture_now", "current", "env", "get_client", "install"]
 __all__ += ["AuthReplayError", "run_op", "run_op_async", "tag_sql", "verify_auth", *_LAZY]
-__all__ += ["assert_invariant", "unreachable"]
+__all__ += ["assert_invariant", "record_value", "unreachable"]
 
 
 def __getattr__(name: str) -> Any:
