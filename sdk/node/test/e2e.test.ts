@@ -62,7 +62,7 @@ test('golden flow: record, replay offline, fix, keep, check', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reproit-node-'));
   const project = path.join(tmp, 'project');
   makeProject(project);
-  const buggy = fs.readFileSync(path.join(root, 'examples/app.mjs'), 'utf8');
+  const buggy = fs.readFileSync(path.join(root, 'test/fixtures/app.mjs'), 'utf8');
   const fixed = buggy.replace('row.price_cents.toFixed(0)', '(row.price_cents ?? 0).toFixed(0)');
   assert.notEqual(buggy, fixed);
   const appFile = path.join(project, 'app.mjs');
@@ -151,7 +151,7 @@ test('concurrent requests: the pg tagger keeps every capture, without it they dr
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reproit-pg-'));
   const project = path.join(tmp, 'project');
   makeProject(project);
-  fs.copyFileSync(path.join(root, 'examples/overlap.mjs'), path.join(project, 'app.mjs'));
+  fs.copyFileSync(path.join(root, 'test/fixtures/overlap.mjs'), path.join(project, 'app.mjs'));
   const run = (args: string[]) => spawnSync(bin, args, { cwd: project, encoding: 'utf8' });
   // Starts the proxy and the app, sends two requests at once, and returns the ambiguous drops.
   const record = async (extra: NodeJS.ProcessEnv): Promise<number> => {
@@ -211,7 +211,7 @@ test('checkouts under health traffic: Redis and Postgres tags keep all 10 captur
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reproit-redis-'));
   const project = path.join(tmp, 'project');
   makeProject(project);
-  fs.copyFileSync(path.join(root, 'examples/checkout.mjs'), path.join(project, 'app.mjs'));
+  fs.copyFileSync(path.join(root, 'test/fixtures/checkout.mjs'), path.join(project, 'app.mjs'));
   const run = (args: string[]) => spawnSync(bin, args, { cwd: project, encoding: 'utf8' });
   let url: Record<string, string> = {};
   // Health checks every 15 ms, and 10 checkouts in overlapping pairs. Returns the record stats.

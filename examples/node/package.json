@@ -1,0 +1,11 @@
+{
+  "name": "reproit-node-starter",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": {
+    "@reproit/node": "file:../../sdk/node",
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  }
+}

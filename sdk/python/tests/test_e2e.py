@@ -31,7 +31,7 @@ SDK = Path(__file__).resolve().parents[1]
 REPO = SDK.parents[1]
 REPROIT = os.environ.get("REPROIT_BIN") or str(REPO / "target/debug/reproit")
 SERVICES = REPO / "scripts/e2e-services.sh"
-BUGGY = (SDK / "examples/app.py").read_text()
+BUGGY = (SDK / "tests/fixtures/app.py").read_text()
 FIXED = BUGGY.replace("row[2] * rate", "(row[2] or 0) * rate")
 APP_ARGV = [sys.executable, "app.py"]
 LIMIT_S = 120
@@ -207,7 +207,9 @@ def pg_sql(project: Path, cid: str) -> list[str]:
 def test_concurrent_requests_need_the_tagger(
     tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
 ) -> None:
-    project, env = init_project(tmp_path, stack[0], (SDK / "examples/overlap_app.py").read_text())
+    project, env = init_project(
+        tmp_path, stack[0], (SDK / "tests/fixtures/overlap_app.py").read_text()
+    )
     assert run_overlap(project, {**env, "NO_TAG": "1"}) == 2  # The negative control.
     shutil.rmtree(project / ".reproit/captures", ignore_errors=True)
     assert run_overlap(project, env) == 0
@@ -263,7 +265,9 @@ def run_checkouts(project: Path, env: dict[str, str]) -> dict[str, Any]:
 def test_checkouts_under_health_traffic_keep_every_capture(
     tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
 ) -> None:
-    project, env = init_project(tmp_path, stack[0], (SDK / "examples/checkout_app.py").read_text())
+    project, env = init_project(
+        tmp_path, stack[0], (SDK / "tests/fixtures/checkout_app.py").read_text()
+    )
     untagged = run_checkouts(project, {**env, "NO_REDIS_TAG": "1"})  # The negative control.
     assert untagged["dropped_ambiguous"] > 0 and list(untagged["ambiguous_by_protocol"]) == [
         "redis"
@@ -323,7 +327,7 @@ def test_int_array_pool_keeps_captures_and_replays_warm_offline(
     # concurrent ops ambiguous, and a request on a warm connection replayed as diverged in a
     # fresh process, where the driver looks the type up again.
     urls, stop_upstreams = stack
-    project, env = init_project(tmp_path, urls, (SDK / "examples/pool_app.py").read_text())
+    project, env = init_project(tmp_path, urls, (SDK / "tests/fixtures/pool_app.py").read_text())
     paths = [f"/{'fail' if n % 2 else 'sum'}/{n}" for n in range(200)]
     busy = run_paths(project, {**env, "POOL_SIZE": "10"}, paths, workers=32)
     assert busy["dropped_ambiguous"] == 0, busy
@@ -356,7 +360,7 @@ def test_create_refuses_a_failure_from_guessed_parameter_types(
     # Regression: asyncpg declares no parameter types. Replay described the UUID parameter as
     # text, asyncpg refused to encode the UUID, and create sealed that 500 as the bug.
     urls, stop_upstreams = stack
-    project, env = init_project(tmp_path, urls, (SDK / "examples/pool_app.py").read_text())
+    project, env = init_project(tmp_path, urls, (SDK / "tests/fixtures/pool_app.py").read_text())
     stop_upstreams()
     env = {k: v for k, v in env.items() if k not in ("DATABASE_URL", "REDIS_URL")}
     env = {**env, "DATABASE_URL": "postgres://app:secret@127.0.0.1:1/shop", "POOL_SIZE": "1"}

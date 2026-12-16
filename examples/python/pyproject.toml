@@ -1,0 +1,11 @@
+[project]
+name = "reproit-python-starter"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["asyncpg>=0.32.0", "fastapi>=0.115", "uvicorn>=0.30", "reproit"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+reproit = { path = "../../sdk/python", editable = true }

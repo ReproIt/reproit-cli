@@ -546,10 +546,10 @@ Copy [skill/reproit](skill/reproit/SKILL.md) to `~/.codex/skills/reproit`, or po
 | `crates/engine` | Control server, capture assembly, matcher, redaction, sealing, local, S3, and Cloud sinks |
 | `crates/cli` | The `reproit` binary |
 | `sdk/*` | The four shims, each with unit tests and one end-to-end golden test |
-| `scripts` | `ci.sh` (every check), `prepare-demo.sh` (stage demo), `e2e-services.sh` (test Postgres and Redis), `latency.py`, `loc.sh` |
-| `examples/demo-outage` | Two services (Node.js and Python) for the trace demo and its golden test |
-| `examples/demo-stripe-webhook` | A Stripe webhook that bills twice on redelivery: an assert, offline replay, a success check, and `check` |
-| `docs` | `protocol.md` (the contract), `demo.md`, `stage-demo.md` (a real FastAPI fix in four offline commands), `real-world-validation.md` (a real upstream fix: still_fails, then fixed) |
+| `scripts` | `ci.sh` (every check), `e2e-services.sh` (test Postgres and Redis), `latency.py`, `loc.sh` |
+| `examples/node`, `examples/python`, `examples/rust`, `examples/dotnet` | One starter app per language with the shim wiring: middleware or layer, DB and outbound tagging, `assert` |
+| `examples/multi-service` | Two services (Node.js and Python) for the trace demo and its golden test |
+| `docs` | `protocol.md` (the contract), `demo.md`, `real-world-validation.md` (a real upstream fix: still_fails, then fixed) |
 
 ## Checks
 
@@ -564,7 +564,7 @@ cargo test --workspace                                  # includes the Rust e2e 
   && uv run mypy --strict && uv run pytest -q)
 (cd sdk/dotnet && dotnet format Reproit.sln --verify-no-changes \
   && dotnet build Reproit.sln -warnaserror && dotnet test Reproit.Tests)
-examples/demo-outage/demo.sh                            # golden test of trace replay
+examples/multi-service/demo.sh                          # golden test of trace replay
 scripts/loc.sh --check                                  # size limits
 ```
 

@@ -9,7 +9,7 @@ count() { # dir, find predicates...
   shift
   [ -d "$dir" ] || { echo 0; return; }
   find "$dir" \( -name node_modules -o -name dist -o -name target -o -name .venv -o -name bin \
-    -o -name obj -o -name examples -o -name __pycache__ \) -prune -o -type f \( "$@" \) -print0 |
+    -o -name obj -o -name examples -o -name fixtures -o -name __pycache__ \) -prune -o -type f \( "$@" \) -print0 |
     xargs -0 cat 2>/dev/null | wc -l | tr -d ' '
 }
 
@@ -54,6 +54,6 @@ while IFS= read -r -d '' file; do
     status=1
   fi
 done < <(find crates sdk scripts \( -name node_modules -o -name dist -o -name target \
-  -o -name .venv -o -name bin -o -name obj -o -name examples -o -name __pycache__ \) -prune \
+  -o -name .venv -o -name bin -o -name obj -o -name examples -o -name fixtures -o -name __pycache__ \) -prune \
   -o -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.py' -o -name '*.cs' \) -print0)
 exit "$status"

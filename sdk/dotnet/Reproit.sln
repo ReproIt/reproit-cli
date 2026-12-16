@@ -9,9 +9,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Reproit.Tests", "Reproit.Te
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Reproit.EfCore", "Reproit.EfCore\Reproit.EfCore.csproj", "{B76C073D-920C-442A-9347-45FF64A899D4}"
 EndProject
-Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "examples", "examples", "{791973F7-9816-4DDC-BB4E-049DF0EB7ED4}"
-EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "E2eApp", "examples\E2eApp\E2eApp.csproj", "{459B7118-BD0B-4EB1-B669-40693CFB74BD}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "E2eApp", "Reproit.Tests\Fixtures\E2eApp\E2eApp.csproj", "{459B7118-BD0B-4EB1-B669-40693CFB74BD}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -38,8 +36,5 @@ Global
 		{459B7118-BD0B-4EB1-B669-40693CFB74BD}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{459B7118-BD0B-4EB1-B669-40693CFB74BD}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{459B7118-BD0B-4EB1-B669-40693CFB74BD}.Release|Any CPU.Build.0 = Release|Any CPU
-	EndGlobalSection
-	GlobalSection(NestedProjects) = preSolution
-		{459B7118-BD0B-4EB1-B669-40693CFB74BD} = {791973F7-9816-4DDC-BB4E-049DF0EB7ED4}
 	EndGlobalSection
 EndGlobal

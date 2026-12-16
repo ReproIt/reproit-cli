@@ -34,3 +34,8 @@ tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true
+
+# The e2e fixture app: `cargo build --example e2e_app` builds it for tests/e2e.rs.
+[[example]]
+name = "e2e_app"
+path = "tests/fixtures/e2e_app.rs"

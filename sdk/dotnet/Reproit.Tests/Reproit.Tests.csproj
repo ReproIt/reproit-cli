@@ -20,6 +20,9 @@
     <ProjectReference Include="../Reproit/Reproit.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Remove="Fixtures/**" />
+  </ItemGroup>
+  <ItemGroup>
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>

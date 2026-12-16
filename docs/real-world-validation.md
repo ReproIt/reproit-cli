@@ -224,7 +224,7 @@ is the same as in the first run.
 ## Rerun on v2.2.1: auth hook with default redaction
 
 v2.2.1 stores each secret as a keyed placeholder `tok_<16 hex>` and adds the verify-auth hook
-to the shims. The run was repeated with `scripts/prepare-demo.sh`, from a fresh clone of the
+to the shims. The run was repeated with the stage-demo prepare script, from a fresh clone of the
 parent commit, with the default config (no `[redact]` opt-out). One change was added to the
 wiring above, in `app/api/deps.py`:
 
@@ -258,7 +258,7 @@ secret is stored. The same capture was replayed once more with the hook taken ou
 `deps.py`. The app answered 401 to the placeholder, and replay refused a verdict with exit 2:
 "the app answered 401 to the replayed request, whose secrets were redacted at record time, so
 replay cannot judge the fix. Wrap the token check in the shim verify-auth hook, or record with
-`[redact] inbound = false`". The steps are in [stage-demo.md](stage-demo.md).
+`[redact] inbound = false`".
 
 ## Second app: Kutt, a Node.js and Express app on Postgres
 

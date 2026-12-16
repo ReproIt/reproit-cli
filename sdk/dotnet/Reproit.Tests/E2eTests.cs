@@ -75,9 +75,9 @@ public sealed class E2eTests(Xunit.Abstractions.ITestOutputHelper output)
             mock.MapGet("/rates", () => Results.Json(new { rate = 1.5 }));
             await mock.StartAsync();
             var proj = Directory.CreateDirectory(Path.Combine(tmp, "proj")).FullName;
-            var example = Path.Combine(Repo, "sdk/dotnet/examples/E2eApp");
+            var example = Path.Combine(Repo, "sdk/dotnet/Reproit.Tests/Fixtures/E2eApp");
             File.WriteAllText(Path.Combine(proj, "E2eApp.csproj"), File.ReadAllText(Path.Combine(example, "E2eApp.csproj"))
-                .Replace("../../Reproit/Reproit.csproj", Path.Combine(Repo, "sdk/dotnet/Reproit/Reproit.csproj"), StringComparison.Ordinal));
+                .Replace("../../../Reproit/Reproit.csproj", Path.Combine(Repo, "sdk/dotnet/Reproit/Reproit.csproj"), StringComparison.Ordinal));
             var buggy = File.ReadAllText(Path.Combine(example, "Program.cs"));
             var fixedSource = buggy.Replace("var price = rows.GetInt32(2);", "var price = rows.IsDBNull(2) ? 0 : rows.GetInt32(2);", StringComparison.Ordinal);
             Assert.NotEqual(buggy, fixedSource);

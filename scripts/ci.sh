@@ -28,7 +28,7 @@ step ".NET: format, build with warnings as errors, tests"
   "$dotnet" build Reproit.sln -warnaserror && "$dotnet" test Reproit.Tests)
 
 step "trace demo golden test"
-examples/demo-outage/demo.sh
+examples/multi-service/demo.sh
 
 step "size limits"
 scripts/loc.sh --check

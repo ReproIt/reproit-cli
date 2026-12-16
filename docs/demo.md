@@ -3,7 +3,7 @@
 This is a 3-minute stage run of `reproit trace`. One command runs it:
 
 ```sh
-examples/demo-outage/demo.sh
+examples/multi-service/demo.sh
 ```
 
 The script needs Rust, Node.js 24 or later, `uv`, `jq`, and the Postgres and Redis server
