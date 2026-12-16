@@ -44,6 +44,18 @@ impl Project {
         Ok(Self { root, config, store, cipher })
     }
 
+    /// For `reproit <id> --debug` (`Some`): a paused breakpoint must not end the replay, so no
+    /// time limit applies, and `argv` (when not empty) replaces `[app] command`.
+    pub fn debug(&mut self, argv: Option<Vec<String>>) {
+        let Some(argv) = argv else { return };
+        let app = &mut self.config.app;
+        (app.debug, app.ready_timeout_ms, app.request_timeout_ms) = (true, u64::MAX, u64::MAX);
+        if !argv.is_empty() {
+            app.command = argv;
+        }
+        reproit_proxy::set_idle_timeout_ms(u64::MAX);
+    }
+
     #[must_use]
     pub fn redactor(&self) -> Redactor {
         redactor(&self.config)

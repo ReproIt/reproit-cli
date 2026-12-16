@@ -14,10 +14,16 @@ const PLACEHOLDER: &str = "tok_";
 #[must_use]
 pub fn masked_inbound(capture: &Capture) -> bool {
     let req = &capture.request;
-    let changed = |text: &str| text.contains(MASK) || has_placeholder(text);
-    req.headers.iter().any(|(_, v)| changed(v))
-        || changed(&req.target)
-        || req.body.as_text().is_some_and(changed)
+    req.headers.iter().any(|(_, v)| is_redacted(v))
+        || is_redacted(&req.target)
+        || req.body.as_text().is_some_and(is_redacted)
+}
+
+/// True when record-time redaction (`tok_<16 hex>`) or masking changed the text. Its exact
+/// value is gone, so it cannot be compared.
+#[must_use]
+pub fn is_redacted(text: &str) -> bool {
+    text.contains(MASK) || has_placeholder(text)
 }
 
 fn has_placeholder(text: &str) -> bool {

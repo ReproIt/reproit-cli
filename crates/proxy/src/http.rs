@@ -177,11 +177,9 @@ impl Target {
 
     /// `host:port` for a socket connect.
     pub(crate) fn addr(&self) -> String {
-        if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
-        } else {
-            format!("{}:{}", self.host, self.port)
-        }
+        let host =
+            if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        format!("{host}:{}", self.port)
     }
 
     /// Resolves an absolute-form target, or an origin-form one inside an intercepted tunnel

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{FakeHub, http_proxy, read_http, scripted, start};
-use reproit_proxy::{Attribution, Ca, HttpMode, Replayed};
+use reproit_proxy::{Attribution, Ca, HttpMode, Replayed, Stats};
 use reproit_record::{Answer, Body, Call, Reply};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -95,30 +95,34 @@ async fn record_then_replay() {
     assert_eq!((snap.upstream_connects, snap.divergent_replies, snap.calls), (0, 1, 3));
 }
 
-#[tokio::test]
-async fn connect_interception_in_replay() {
+/// A replay proxy with a new CA that answers `GET url` with 200 `hi`, and a client tunnel to
+/// `authority` through it. Returns the tunnel, the stats, and the CA certificate.
+async fn tunnel(url: &str, authority: &str) -> (TcpStream, Arc<Stats>, String) {
     let generated = Ca::generate().unwrap();
     let ca = Ca::from_pem(&generated.cert_pem, &generated.key_pem).unwrap();
     let hub = Arc::new(FakeHub::default());
     let call = Call::Http {
         method: "GET".into(),
-        url: "https://example.test/hello".into(),
+        url: url.into(),
         headers: vec![],
         body: Body::default(),
     };
     let answer = Answer::Http { status: 200, headers: vec![], body: Body::Text("hi".into()) };
     hub.answer(&call, Replayed::Answer(answer));
-    let proxy = http_proxy(HttpMode::Replay, Some(ca));
-    let (addr, stats) = start(proxy, &hub).await;
-
+    let (addr, stats) = start(http_proxy(HttpMode::Replay, Some(ca)), &hub).await;
     let mut tcp = TcpStream::connect(addr).await.unwrap();
-    tcp.write_all(b"CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n\r\n")
-        .await
-        .unwrap();
+    let connect = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
+    tcp.write_all(connect.as_bytes()).await.unwrap();
     assert_eq!(read_http(&mut tcp).await, "HTTP/1.1 200 Connection Established\r\n\r\n");
+    (tcp, stats, generated.cert_pem)
+}
+
+#[tokio::test]
+async fn connect_interception_in_replay() {
+    let (tcp, stats, cert_pem) = tunnel("https://example.test/hello", "example.test:443").await;
 
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(CertificateDer::from_pem_slice(generated.cert_pem.as_bytes()).unwrap()).unwrap();
+    roots.add(CertificateDer::from_pem_slice(cert_pem.as_bytes()).unwrap()).unwrap();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -138,24 +142,7 @@ async fn connect_interception_in_replay() {
 #[tokio::test]
 async fn plain_http_inside_an_intercepted_connect_is_served() {
     // Node 24's fetch tunnels an http:// URL through CONNECT and then speaks plain HTTP.
-    let generated = Ca::generate().unwrap();
-    let ca = Ca::from_pem(&generated.cert_pem, &generated.key_pem).unwrap();
-    let hub = Arc::new(FakeHub::default());
-    let call = Call::Http {
-        method: "GET".into(),
-        url: "http://example.test:8080/rates".into(),
-        headers: vec![],
-        body: Body::default(),
-    };
-    let answer = Answer::Http { status: 200, headers: vec![], body: Body::Text("hi".into()) };
-    hub.answer(&call, Replayed::Answer(answer));
-    let proxy = http_proxy(HttpMode::Replay, Some(ca));
-    let (addr, stats) = start(proxy, &hub).await;
-    let mut tcp = TcpStream::connect(addr).await.unwrap();
-    tcp.write_all(b"CONNECT example.test:8080 HTTP/1.1\r\nHost: example.test:8080\r\n\r\n")
-        .await
-        .unwrap();
-    assert_eq!(read_http(&mut tcp).await, "HTTP/1.1 200 Connection Established\r\n\r\n");
+    let (mut tcp, stats, _) = tunnel("http://example.test:8080/rates", "example.test:8080").await;
     tcp.write_all(b"GET /rates HTTP/1.1\r\nHost: example.test:8080\r\n\r\n").await.unwrap();
     assert_eq!(read_http(&mut tcp).await, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi");
     let snap = stats.snapshot();

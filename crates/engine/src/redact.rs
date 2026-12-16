@@ -25,9 +25,9 @@ use serde_json::Value;
 
 mod placeholder;
 
-pub use placeholder::masked_inbound;
 use placeholder::placeholder;
 pub(crate) use placeholder::stable_hash;
+pub use placeholder::{is_redacted, masked_inbound};
 
 const MASK: &str = "[REDACTED]";
 /// A shorter secret is replaced only where it was found, never inside other text, where a short

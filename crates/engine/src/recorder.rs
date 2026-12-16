@@ -107,6 +107,7 @@ struct State {
 }
 
 /// The parts that a background sink write needs after `end` has returned.
+#[derive(Default)]
 struct Shared {
     stats: Mutex<RecordStats>,
     pending: AtomicUsize,
@@ -170,13 +171,7 @@ impl Recorder {
             redactor: Arc::new(redactor),
             limits,
             state: Mutex::new(State::default()),
-            shared: Arc::new(Shared {
-                stats: Mutex::new(RecordStats::default()),
-                pending: AtomicUsize::new(0),
-                idle: Notify::new(),
-                dedup: OnceLock::new(),
-                throttle: Mutex::new(Throttle::default()),
-            }),
+            shared: Arc::default(),
             notifier: OnceLock::new(),
             service: OnceLock::new(),
             ignore_paths: OnceLock::new(),

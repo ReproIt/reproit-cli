@@ -53,10 +53,9 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     if let Some(service) = config.service_name(&project.root) {
         recorder.set_service(service);
     }
-    let ca_pem = match &config.proxy.upstream_ca {
-        Some(path) => Some(std::fs::read(project.root.join(path)).context("[proxy] upstream_ca")?),
-        None => None,
-    };
+    let ca_pem = (config.proxy.upstream_ca.as_ref())
+        .map(|path| std::fs::read(project.root.join(path)).context("[proxy] upstream_ca"))
+        .transpose()?;
     let upstream_tls = ca_pem
         .as_deref()
         .map(|pem| HttpUpstreamTls::new(pem).context("[proxy] upstream_ca"))
@@ -136,7 +135,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     {
         eprintln!("{warning}");
     }
-    running.stop();
+    drop(running);
     Ok(code)
 }
 

@@ -2,10 +2,9 @@
 //! this test binary again: `reproit` starts it, and `leak_app` then answers every request with
 //! a 500 whose exception text holds a secret.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Output;
+use std::time::Duration;
 
 use reproit_cli::output;
 use reproit_cli::project::Project;
@@ -22,6 +21,8 @@ const LEAK_ENV: &str = "REPROIT_TEST_LEAK";
 const BODY_ENV: &str = "REPROIT_TEST_BODY";
 /// Set: the app writes the text to stderr and exits before it listens.
 const STDERR_ENV: &str = "REPROIT_TEST_STDERR_LEAK";
+/// Set: the app waits this long (ms) to answer and sends no `end`, as one held at a breakpoint.
+const SLEEP_ENV: &str = "REPROIT_TEST_SLEEP_MS";
 const MAX_CONNECTIONS: usize = 16;
 
 /// A project whose app is `leak_app`, with a failed capture of `GET /x` in the sink.
@@ -190,18 +191,11 @@ fn leak_app() {
         std::process::exit(1);
     }
     let Ok(leak) = std::env::var(LEAK_ENV) else { return };
-    let var = |name: &str| std::env::var(name).unwrap();
-    let mut control = Shim::connect(&var("REPROIT_CONTROL"));
-    let listener = TcpListener::bind(("127.0.0.1", var("PORT").parse::<u16>().unwrap())).unwrap();
-    for stream in listener.incoming().take(MAX_CONNECTIONS) {
-        let mut stream = stream.unwrap();
-        let head = read_head(&mut stream);
-        let op = head.lines().find_map(|l| l.strip_prefix("x-reproit-op: ")).map(str::to_owned);
-        let Some(op) = op else { continue };
-        let req = json!({"method": "GET", "target": "/x", "headers": [], "body": {"text": ""}});
-        let ticks = control.frame(&json!({"id": 2, "t": "start", "op": op, "req": req}));
+    common::serve(MAX_CONNECTIONS, |ticks| {
         // As `recordValue("opt_enabled", ...)` reads it: the flag is on unless replay says off.
         let opt_enabled = ticks["ticks"]["values"]["opt_enabled"][0].as_bool().unwrap_or(true);
+        let sleep_ms = std::env::var(SLEEP_ENV).map_or(0, |ms| ms.parse().unwrap());
+        std::thread::sleep(Duration::from_millis(sleep_ms));
         let failed = !leak.is_empty();
         let status = if failed { 500 } else { 200 };
         let error = failed.then(|| json!({"kind": "Error", "message": leak}));
@@ -210,39 +204,50 @@ fn leak_app() {
         let response = (!body.is_empty())
             .then(|| json!({"status": status, "headers": [], "body": {"text": body}}));
         let outcome = json!({"status": status, "error": error, "response": response});
-        control.frame(&json!({"id": 3, "t": "end", "op": op, "outcome": outcome, "ticks": {}}));
-        let reply = format!(
-            "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = stream.write_all(reply.as_bytes());
-    }
+        (status, (sleep_ms == 0).then_some(outcome), body)
+    });
 }
 
-struct Shim(BufReader<TcpStream>);
-
-impl Shim {
-    fn connect(addr: &str) -> Self {
-        let mut shim = Self(BufReader::new(TcpStream::connect(addr).unwrap()));
-        shim.frame(&json!({"id": 1, "t": "hello", "sdk": "test", "version": "0"}));
-        shim
-    }
-
-    fn frame(&mut self, frame: &Value) -> Value {
-        writeln!(self.0.get_mut(), "{frame}").unwrap();
-        let mut line = String::new();
-        self.0.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
-    }
+/// A project as from `project`, with `from` replaced by `to` in its config. Returns the ID.
+async fn project_with(dir: &Path, from: &str, to: &str) -> String {
+    let id = project(dir).await.1.id.to_string();
+    let config = dir.join(".reproit/config.toml");
+    std::fs::write(&config, std::fs::read_to_string(&config).unwrap().replacen(from, to, 1))
+        .unwrap();
+    id
 }
 
-fn read_head(stream: &mut TcpStream) -> String {
-    let mut head = Vec::new();
-    let mut byte = [0u8];
-    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
-        head.push(byte[0]);
-    }
-    String::from_utf8_lossy(&head).to_ascii_lowercase()
+/// Exit code, result, upstream sockets, and message of `reproit <id> --json <args>`. Its JSON is
+/// the last stdout line: with `--debug` the app's stdout comes first.
+fn replay_json(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Value {
+    let out = reproit(dir, env, &[&args[..1], &["--json"], &args[1..]].concat());
+    let last = String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or_default().to_owned();
+    let json: Value = serde_json::from_str(&last).unwrap_or_else(|_| panic!("{}", text(&out)));
+    json!([out.status.code(), json["result"], json["upstream_sockets"], json["message"]])
+}
+
+#[tokio::test]
+async fn debug_runs_the_command_after_the_dashes_instead_of_the_config_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let id = project_with(tmp.path(), "command = [", r#"command = ["false", "#).await;
+    let exe = std::env::current_exe().unwrap().display().to_string();
+    let env = [(LEAK_ENV, "")];
+    assert_eq!(replay_json(tmp.path(), &env, &[&id])[1], "error");
+    let app = [&id, "--debug", "--", &exe, "--exact", "leak_app", "--nocapture"];
+    assert_eq!(replay_json(tmp.path(), &env, &app), json!([0, "fixed", 0, null]));
+}
+
+#[tokio::test]
+async fn debug_waits_past_the_request_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let id = project_with(tmp.path(), "request_timeout_ms = 30000", "request_timeout_ms = 100");
+    let id = id.await;
+    let env = [(LEAK_ENV, "boom"), (SLEEP_ENV, "300")];
+    let normal = replay_json(tmp.path(), &env, &[&id]);
+    assert_eq!(normal[0], 2, "{normal}");
+    assert!(normal[3].as_str().unwrap().contains("did not answer within 100 ms"), "{normal}");
+    let debug = replay_json(tmp.path(), &env, &[&id, "--debug"]);
+    assert_eq!(debug, json!([1, "still_fails", 0, null]));
 }
 
 const INSERT: &str = "INSERT INTO orders (total_cents) VALUES (2900)";

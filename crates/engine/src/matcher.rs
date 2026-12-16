@@ -65,11 +65,6 @@ impl Matcher {
         }
     }
 
-    #[must_use]
-    pub fn capture(&self) -> &Capture {
-        &self.capture
-    }
-
     /// The reply for `call` in `phase`, in protocol order: an `--answer`, the first unused
     /// effect of the phase list, then a reusable support effect.
     pub fn lookup(&mut self, phase: Phase, call: &Call) -> Lookup {

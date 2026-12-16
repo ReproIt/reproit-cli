@@ -1,7 +1,7 @@
 //! The app as a child process. It runs in its own process group so that `reproit` can signal or
 //! kill the app together with any workers it starts.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -9,9 +9,9 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
+use anyhow::{Context, Result, anyhow, bail};
+use nix::sys::signal::{SigSet, SigmaskHow, Signal, killpg, pthread_sigmask};
+use nix::unistd::{Pid, getpgrp, tcsetpgrp};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::task::JoinHandle;
@@ -22,11 +22,13 @@ const TAIL_BYTES: usize = 2048;
 const TAIL_WAIT: Duration = Duration::from_millis(500);
 
 /// Where the app's stdout goes. Replay keeps reproit's stdout clean for `--json` and MCP, and
-/// keeps the tail of the app's stderr to explain a crash.
+/// keeps the tail of the app's stderr to explain a crash. `Terminal` (`--debug`) also gives the
+/// app stdin and the terminal, so that pdb, gdb, and lldb can read keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Output {
     Inherit,
     Stderr,
+    Terminal,
 }
 
 pub struct App {
@@ -34,6 +36,8 @@ pub struct App {
     group: Pid,
     tail: Arc<Mutex<Vec<u8>>>,
     reader: Option<JoinHandle<()>>,
+    /// The app's group is the terminal's foreground group until `kill` gives it back.
+    terminal: bool,
 }
 
 impl App {
@@ -53,7 +57,7 @@ impl App {
             .args(rest)
             .current_dir(dir)
             .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
+            .stdin(if out == Output::Terminal { Stdio::inherit() } else { Stdio::null() })
             .process_group(0)
             .kill_on_drop(true);
         if out == Output::Stderr {
@@ -66,7 +70,14 @@ impl App {
         let group = Pid::from_raw(i32::try_from(pid).context("app pid out of range")?);
         let tail = Arc::default();
         let reader = child.stderr.take().map(|err| tokio::spawn(copy_tail(err, Arc::clone(&tail))));
-        Ok(Self { child, group, tail, reader })
+        // Only the foreground group may read the terminal. An app that read it before this got
+        // SIGTTIN and stopped, so it gets SIGCONT.
+        let terminal = out == Output::Terminal && std::io::stdin().is_terminal();
+        if terminal {
+            foreground(group).context("cannot give the app the terminal")?;
+            let _ = killpg(group, Signal::SIGCONT);
+        }
+        Ok(Self { child, group, tail, reader, terminal })
     }
 
     /// The last lines of the app's stderr, read until it closes or `TAIL_WAIT` passes.
@@ -86,19 +97,19 @@ impl App {
     /// # Errors
     /// The app exits first or `timeout` passes.
     pub async fn wait_ready(&mut self, port: u16, timeout: Duration) -> Result<()> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-                return Ok(());
+        // `tokio::time::timeout` takes a limit past the end of time (`--debug`) as none.
+        let poll = async {
+            while tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+                if let Some(status) = self.child.try_wait()? {
+                    bail!("the app exited before it listened on port {port}: {status}");
+                }
+                tokio::time::sleep(READY_POLL).await;
             }
-            if let Some(status) = self.child.try_wait()? {
-                bail!("the app exited before it listened on port {port}: {status}");
-            }
-            if tokio::time::Instant::now() >= deadline {
-                bail!("the app did not listen on port {port} within {} ms", timeout.as_millis());
-            }
-            tokio::time::sleep(READY_POLL).await;
-        }
+            Ok(())
+        };
+        let late =
+            || anyhow!("the app did not listen on port {port} within {} ms", timeout.as_millis());
+        tokio::time::timeout(timeout, poll).await.map_err(|_| late())?
     }
 
     /// Sends `signal` to the app's process group.
@@ -117,7 +128,18 @@ impl App {
     pub async fn kill(mut self) {
         self.signal(Signal::SIGKILL);
         let _ = self.child.wait().await;
+        let _ = self.terminal.then(|| foreground(getpgrp()));
     }
+}
+
+/// Makes `group` the terminal's foreground group. A background process that does this gets
+/// SIGTTOU, which would stop it, so this thread blocks SIGTTOU meanwhile.
+fn foreground(group: Pid) -> nix::Result<()> {
+    let mut old = SigSet::empty();
+    pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&Signal::SIGTTOU.into()), Some(&mut old))?;
+    let set = tcsetpgrp(std::io::stdin(), group);
+    pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&old), None)?;
+    set
 }
 
 /// Copies the app's stderr to reproit's stderr and keeps its last `TAIL_BYTES`.

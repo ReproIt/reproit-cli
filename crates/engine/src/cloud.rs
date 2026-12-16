@@ -9,7 +9,7 @@ use reproit_record::{Capture, CaptureId, TraceId};
 use serde_json::{Value, json};
 
 use crate::s3::read_bounded;
-use crate::sink::{check_name, list_dir, local};
+use crate::sink::{MAX_FLUSHES, check_name, list_dir, local};
 use crate::{EngineError, Redactor};
 
 /// The Cloud API limits for metadata text, in characters.
@@ -19,8 +19,6 @@ const MAX_TEXT: usize = 500;
 const MAX_REPORT: usize = 1_000;
 /// The largest JSON reply the client reads from the Cloud API.
 const MAX_API_BYTES: usize = 8 * 1024 * 1024;
-/// The most trace IDs that the client takes from one flush reply.
-const MAX_FLUSHES: usize = 1_000;
 
 /// One check result for `POST /v1/checks/report`.
 pub struct CheckReport {

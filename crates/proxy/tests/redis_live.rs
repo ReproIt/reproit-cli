@@ -7,13 +7,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{FakeHub, exchange, scripted, start};
-use reproit_proxy::{Attribution, Mode, RedisProxy, Replayed, encode_command};
+use reproit_proxy::{Attribution, Mode, RedisProxy, Replayed, Stats, encode_command};
 use reproit_record::{Answer, Body, Call, RedisValue, Reply};
 use tokio::net::TcpStream;
 
 fn cmd(args: &[&str]) -> Vec<u8> {
     let args: Vec<&[u8]> = args.iter().map(|a| a.as_bytes()).collect();
     encode_command(&args)
+}
+
+/// A Redis proxy in `mode` for `hub`, and a client connected to it.
+async fn connect(mode: Mode, hub: &Arc<FakeHub>) -> (TcpStream, Arc<Stats>) {
+    let (addr, stats) = start(RedisProxy { mode }, hub).await;
+    (TcpStream::connect(addr).await.unwrap(), stats)
 }
 
 #[tokio::test]
@@ -29,9 +35,7 @@ async fn record_then_replay_pipelined_commands() {
     ])
     .await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) =
-        start(RedisProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
-    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (mut client, stats) = connect(Mode::Record { upstream, tls: None }, &hub).await;
     assert_eq!(exchange(&mut client, &ping, b"+PONG\r\n").await, b"+PONG\r\n");
     assert_eq!(exchange(&mut client, &set, b"+OK\r\n").await, b"+OK\r\n");
     assert_eq!(exchange(&mut client, &gets, &get_replies).await, get_replies);
@@ -65,8 +69,7 @@ async fn record_then_replay_pipelined_commands() {
     let replay_hub = FakeHub::replaying(&hub);
     let answer = Call::Redis { args: vec![text("INCR"), text("n")] };
     replay_hub.answer(&answer, Replayed::Answer(Answer::Redis(RedisValue::Int(5))));
-    let (addr, stats) = start(RedisProxy { mode: Mode::Replay }, &replay_hub).await;
-    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (mut client, stats) = connect(Mode::Replay, &replay_hub).await;
     let cases: Vec<(Vec<u8>, &[u8])> = vec![
         (gets, &get_replies),
         (set, b"+OK\r\n"),
@@ -92,9 +95,7 @@ async fn record_fails_open_on_garbage() {
     ])
     .await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) =
-        start(RedisProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
-    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (mut client, stats) = connect(Mode::Record { upstream, tls: None }, &hub).await;
     assert_eq!(exchange(&mut client, &get, b"$1\r\nv\r\n").await, b"$1\r\nv\r\n");
     let want = b"-ERR Protocol error\r\n";
     assert_eq!(exchange(&mut client, &garbage, want).await, want, "bytes still relayed");
@@ -117,9 +118,7 @@ async fn op_tag_attributes_the_next_command_and_stays_local() {
     ])
     .await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) =
-        start(RedisProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
-    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (mut client, stats) = connect(Mode::Record { upstream, tls: None }, &hub).await;
     // The client reads the tag reply before the command reply, as the SDK wrappers do.
     assert_eq!(exchange(&mut client, &[tag("op-1"), get_a].concat(), b"+OK\r\n").await, b"+OK\r\n");
     assert_eq!(exchange(&mut client, &[], &reply_a).await, reply_a);
@@ -148,9 +147,7 @@ async fn op_tag_reply_keeps_its_place_when_the_connection_fails_open() {
     )])
     .await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) =
-        start(RedisProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
-    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (mut client, stats) = connect(Mode::Record { upstream, tls: None }, &hub).await;
     let send = [get, cmd(&["REPROIT.OP", "op-1"]), subscribe].concat();
     let want = [b"$-1\r\n".to_vec(), b"+OK\r\n".to_vec(), subscribed].concat();
     // A lost tag reply leaves the client waiting for bytes that never come.
@@ -164,8 +161,7 @@ async fn op_tag_reply_keeps_its_place_when_the_connection_fails_open() {
 #[tokio::test]
 async fn replay_answers_op_tags_locally() {
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) = start(RedisProxy { mode: Mode::Replay }, &hub).await;
-    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (mut client, stats) = connect(Mode::Replay, &hub).await;
     let send = [cmd(&["REPROIT.OP", "op-1"]), cmd(&["REPROIT.OP", "a", "b"])].concat();
     let want = b"+OK\r\n-ERR reproit REPROIT.OP takes one op ID of 1 to 64 [A-Za-z0-9_-]\r\n";
     assert_eq!(exchange(&mut client, &send, want).await, want);

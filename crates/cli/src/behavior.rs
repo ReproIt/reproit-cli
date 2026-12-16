@@ -5,18 +5,17 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Result, bail};
-use reproit_engine::{KeyedCall, Redactor};
+use reproit_engine::{KeyedCall, Redactor, is_redacted};
 use reproit_record::{Body, Call, Capture, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::output::call_line;
+use crate::output::{call_line, cut};
 
 /// The most field differences listed. More only repeat the same finding.
 const MAX_FIELDS: usize = 50;
 const MAX_SHOWN_CHARS: usize = 2_000;
 const MAX_IGNORE_FIELDS: usize = 1_000;
-const REDACTED: &str = "[REDACTED]";
 
 /// `[check]`: how a success check compares the response.
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
@@ -79,13 +78,6 @@ pub struct Behavior {
 }
 
 impl Behavior {
-    fn is_empty(&self) -> bool {
-        self.status.is_none()
-            && self.fields.is_empty()
-            && self.body.is_none()
-            && self.missing_writes.is_empty()
-    }
-
     /// One line per difference, for text and markdown output.
     #[must_use]
     pub fn items(&self) -> Vec<String> {
@@ -141,7 +133,7 @@ pub fn diff(
         let (key, call) = (missing.key.to_string(), call_line(&missing.call));
         behavior.missing_writes.push(MissingWrite { key, call });
     }
-    (!behavior.is_empty()).then_some(behavior)
+    (behavior != Behavior::default()).then_some(behavior)
 }
 
 /// The body with secrets masked, by the same rules as an HTTP call body.
@@ -168,23 +160,6 @@ fn shown(body: &Body) -> String {
         Body::Text(text) => cut(text, MAX_SHOWN_CHARS),
         Body::B64(b64) => format!("<{} bytes, base64 {}>", body.len(), cut(b64, 24)),
     }
-}
-
-fn cut(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}...", &text[..end]),
-        None => text.to_owned(),
-    }
-}
-
-/// True when record-time redaction (`tok_<16 hex>`) or masking changed the text. Its exact
-/// value is gone, so it cannot be compared.
-fn is_redacted(text: &str) -> bool {
-    let placeholder = |at: usize| {
-        let hex = text.get(at + 4..at + 20);
-        hex.is_some_and(|h| h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-    };
-    text.contains(REDACTED) || text.match_indices("tok_").any(|(at, _)| placeholder(at))
 }
 
 fn ignored(path: &str, ignore: &[String]) -> bool {

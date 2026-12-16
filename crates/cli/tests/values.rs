@@ -27,10 +27,16 @@ fn replay_check_and_trace_take_values() {
     let want = vec![("opt_enabled".to_owned(), json!(false)), ("tier".to_owned(), json!("pro"))];
     let flags = ["--value", "opt_enabled=false", "--value", r#"tier="pro""#];
     let id = "f-1797166492921-18bb0d50";
-    match parse(&args(&[&[id][..], &flags].concat())).unwrap() {
-        Invocation::Replay { values, .. } => assert_eq!(values, want),
+    // `--debug` takes the other replay flags, and a command after `--` only with it.
+    let debug = ["--answer", "pg:select:3fa2c4e1b0d9", "a.json", "--debug", "--", "node", "s.js"];
+    match parse(&args(&[&[id][..], &flags, &debug].concat())).unwrap() {
+        Invocation::Replay { values, answers, debug, .. } => {
+            let argv = Some(vec!["node".to_owned(), "s.js".to_owned()]);
+            assert_eq!((values, answers.len(), debug), (want.clone(), 1, argv));
+        }
         other @ Invocation::Command(_) => panic!("{other:?}"),
     }
+    assert!(parse(&args(&[id, "--", "node", "s.js"])).is_err());
     for sub in [&["check"][..], &["trace", "t1"]] {
         let got = match parse(&args(&[sub, &flags].concat())).unwrap() {
             Invocation::Command(Command::Check { values, .. } | Command::Trace { values, .. }) => {

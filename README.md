@@ -122,6 +122,20 @@ for example `reproit: could not save capture <id> to Repro It Cloud: <reason>`. 
 one such line every 10 seconds, with a count of the failures it held back. The exit stats count
 every failed write as `sink_errors`.
 
+### Step through in a debugger
+
+`reproit <id> --debug` turns off the ready, request, and proxy idle time limits, so a paused
+breakpoint does not end the replay. The app gets the terminal (stdin, stdout, and stderr), so
+`pdb`, `gdb`, and `lldb` work in it. A command after `--` replaces `[app] command`, with the same
+replay environment. `--answer` and `--value` work as usual.
+
+```sh
+reproit <id> --debug                # the [app] command, with no time limits
+reproit <id> --debug -- node --inspect-brk=9229 server.js
+reproit <id> --debug -- uv run python -m debugpy --listen 5678 --wait-for-client -m uvicorn app:app
+reproit <id> --debug -- lldb -- ./target/debug/app
+```
+
 Add the shim to the app:
 
 | Language | Package | Inbound | Outbound header | Deterministic values |
@@ -646,9 +660,9 @@ when one is broken.
 | Component | Production | Tests | Total |
 |---|---:|---:|---:|
 | crates/record | 1490 | 461 | 1951 |
-| crates/proxy | 4828 | 2660 | 7488 |
-| crates/engine | 3307 | 2132 | 5439 |
-| crates/cli | 4724 | 1576 | 6300 |
+| crates/proxy | 4826 | 2643 | 7469 |
+| crates/engine | 3296 | 2132 | 5428 |
+| crates/cli | 4737 | 1593 | 6330 |
 | sdk/node | 1059 | 1032 | 2091 |
 | sdk/python | 963 | 979 | 1942 |
 | sdk/rust | 758 | 980 | 1738 |

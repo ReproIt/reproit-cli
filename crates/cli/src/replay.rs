@@ -64,12 +64,6 @@ impl Verdict {
             Self::Diverged => 3,
         }
     }
-
-    /// True when a check with this verdict passes.
-    #[must_use]
-    pub fn passed(self) -> bool {
-        self.exit_code() == 0
-    }
 }
 
 /// One replay result, in the JSON shape of docs/protocol.md.
@@ -209,7 +203,8 @@ impl Service {
         let inherited = |name: &str| std::env::var(name).ok();
         let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle.as_deref())?;
         env.extend(trace_env(&cfg.trace, capture.is_job().then_some(&capture)));
-        let app = App::spawn(&cfg.app.command, &project.root, &env, Output::Stderr)?;
+        let out = if cfg.app.debug { Output::Terminal } else { Output::Stderr };
+        let app = App::spawn(&cfg.app.command, &project.root, &env, out)?;
         let ready_timeout = Duration::from_millis(cfg.app.ready_timeout_ms);
         let request_timeout = Duration::from_millis(cfg.app.request_timeout_ms);
         let redactor = project.redactor();
@@ -328,7 +323,7 @@ impl Service {
         self.app.kill().await;
         let (upstream_sockets, guessed_unbound) =
             (self.running.upstream_sockets(), self.running.guessed_unbound());
-        self.running.stop();
+        drop(self.running);
         let outcome = outcome?;
         // Masked here, before the report exists, so text, JSON, and MCP output all get it.
         let diverged = self

@@ -55,10 +55,6 @@ impl Running {
         let snap = |s: &Stats| serde_json::to_value(s.snapshot()).unwrap_or(Value::Null);
         Value::Object(self.stats.iter().map(|(name, s)| ((*name).to_owned(), snap(s))).collect())
     }
-
-    pub fn stop(self) {
-        drop(self);
-    }
 }
 
 impl Drop for Running {

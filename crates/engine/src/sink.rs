@@ -12,8 +12,8 @@ use crate::{CloudSink, EngineError, S3Sink};
 const FLUSH_PREFIX: &str = ".flush-";
 /// How long a flush marker stays. A watcher polls in well under a second.
 const FLUSH_TTL: std::time::Duration = std::time::Duration::from_secs(60);
-/// The most markers one scan returns.
-const MAX_FLUSHES: usize = 1_000;
+/// The most trace IDs that one marker scan or Cloud flush reply gives.
+pub(crate) const MAX_FLUSHES: usize = 1_000;
 
 /// Object names are plain file names so that no name can leave the directory or prefix.
 pub(crate) fn check_name(name: &str) -> Result<(), EngineError> {

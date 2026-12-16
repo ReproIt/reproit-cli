@@ -22,6 +22,7 @@ pub const EXIT_ERROR: i32 = 2;
     about = "Record failed requests in production and replay them offline.",
     after_help = "Replay a capture: reproit <id> [--answer <call_key> <file.json>]... [--json]\n\
                   Flip a flag in replay: reproit <id> --value <name>=<json>\n\
+                  Step through in a debugger: reproit <id> --debug [-- <cmd>...]\n\
                   Keep it with answers: reproit keep <id> --answer <call_key> <file.json>\n\
                   Update a kept check: reproit keep --update <id> --answer <call_key> <file.json>"
 )]
@@ -164,6 +165,12 @@ struct ReplayArgs {
     /// Also diff the response and writes against the capture.
     #[arg(long)]
     diff: bool,
+    /// For a debugger: no time limits, and the app gets the terminal. A command after `--`
+    /// replaces `[app] command`.
+    #[arg(long)]
+    debug: bool,
+    #[arg(last = true, requires = "debug")]
+    argv: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -175,6 +182,8 @@ pub enum Invocation {
         values: Vec<(String, Value)>,
         json: bool,
         diff: bool,
+        /// `--debug`, with the command that replaces `[app] command` (empty: keep it).
+        debug: Option<Vec<String>>,
     },
 }
 
@@ -188,9 +197,9 @@ pub fn parse(args: &[String]) -> Result<Invocation, clap::Error> {
         return Cli::try_parse_from(args).map(|cli| Invocation::Command(cli.command));
     };
     let parsed = ReplayArgs::try_parse_from(args)?;
-    let answers = answer_pairs(&parsed.answer);
+    let (answers, debug) = (answer_pairs(&parsed.answer), parsed.debug.then_some(parsed.argv));
     let (values, json, diff) = (parsed.values, parsed.json, parsed.diff);
-    Ok(Invocation::Replay { id, answers, values, json, diff })
+    Ok(Invocation::Replay { id, answers, values, json, diff, debug })
 }
 
 fn answer_pairs(flat: &[String]) -> Vec<(String, PathBuf)> {
@@ -244,8 +253,9 @@ enum Outcome {
 
 async fn dispatch(invocation: Invocation) -> Result<Outcome> {
     let command = match invocation {
-        Invocation::Replay { id, answers, values, diff, .. } => {
-            let (project, values) = (Project::open()?, values::collect(values)?);
+        Invocation::Replay { id, answers, values, diff, debug, .. } => {
+            let (mut project, values) = (Project::open()?, values::collect(values)?);
+            project.debug(debug);
             let done = commands::replay_id(&project, &id, &answers, &values, diff).await?;
             return Ok(Outcome::Done(done));
         }

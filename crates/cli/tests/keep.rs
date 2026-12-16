@@ -2,7 +2,7 @@
 //! binary. The app is this test binary again: `reproit` starts it, and the `fake_app` test then
 //! runs a small shim and an HTTP server that calls its dependencies through the replay proxy.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Output;
@@ -12,7 +12,7 @@ use reproit_record::{Body, Call, CaptureId, Effect, Reply};
 use serde_json::{Value, json};
 
 mod common;
-use common::text;
+use common::{read_head, text};
 
 /// The token that the app sends on every outbound call. No output may hold it.
 const SECRET: &str = "sk_test_secret123";
@@ -145,32 +145,20 @@ async fn keep_update_answers_a_refactored_call_and_remove_kept_only() {
 }
 
 #[tokio::test]
-async fn app_that_dies_before_answering_is_an_error_not_a_verdict() {
+async fn app_that_dies_is_an_error_with_its_reason_and_kept_traces_take_names() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let id = project(dir, &["/a"]).await.1.to_string();
     assert_eq!(reproit(dir, "/a", &["keep", &id]).status.code(), Some(0));
-    // The app listens and then exits on the request. That is a config error, so it is not
-    // `still_fails` (exit 1) but an error with the app's stderr (exit 2).
-    for args in [&[id.as_str()][..], &["check"]] {
-        let out = reproit(dir, "late_crash", args);
-        assert_eq!(out.status.code(), Some(2), "{out:?}");
-        assert!(text(&out).contains("app output:\n    KeyError: 'STRIPE_URL'"), "{out:?}");
-        assert!(!text(&out).contains("still_fails"), "{out:?}");
-    }
-}
-
-#[tokio::test]
-async fn startup_crash_shows_its_reason_and_kept_traces_take_names() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    let id = project(dir, &["/a"]).await.1.to_string();
-    assert_eq!(reproit(dir, "/a", &["keep", &id]).status.code(), Some(0));
-    // The app exits before it listens. Replay and check name the reason from its stderr.
-    for args in [&[id.as_str()][..], &["check"]] {
-        let out = reproit(dir, "crash", args);
-        assert_eq!(out.status.code(), Some(2), "{out:?}");
-        assert!(text(&out).contains("app output:\n    KeyError: 'STRIPE_URL'"), "{out:?}");
+    // The app exits before it listens (`crash`), or listens and exits on the request. Either is
+    // a config error, so not `still_fails` (exit 1) but an error with the app's stderr (exit 2).
+    for calls in ["crash", "late_crash"] {
+        for args in [&[id.as_str()][..], &["check"]] {
+            let out = reproit(dir, calls, args);
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(text(&out).contains("app output:\n    KeyError: 'STRIPE_URL'"), "{out:?}");
+            assert!(!text(&out).contains("still_fails"), "{out:?}");
+        }
     }
     let rename = |name: &str| text(&reproit(dir, "", &["rename", "t-cascade", name]));
     assert!(rename("cascade").contains("trace t-cascade is not kept"));
@@ -200,50 +188,13 @@ fn fake_app() {
         eprintln!("KeyError: 'STRIPE_URL'");
         std::process::exit(1);
     }
-    let mut control = Shim::connect(&var("REPROIT_CONTROL"));
     let proxy = var("HTTP_PROXY").trim_start_matches("http://").to_owned();
-    let listener = TcpListener::bind(("127.0.0.1", var("PORT").parse::<u16>().unwrap())).unwrap();
-    for stream in listener.incoming().take(MAX_CONNECTIONS) {
-        let mut stream = stream.unwrap();
-        let head = read_head(&mut stream);
-        let op = head.lines().find_map(|l| l.strip_prefix("x-reproit-op: ")).map(str::to_owned);
-        let Some(op) = op else { continue };
-        let req = json!({"method": "GET", "target": "/x", "headers": [], "body": {"text": ""}});
-        control.frame(&json!({"id": 2, "t": "start", "op": op, "req": req}));
+    common::serve(MAX_CONNECTIONS, |_| {
         let ok = calls.split(',').all(|path| get(&proxy, path) == 200);
         let status = if ok { 200 } else { 500 };
         let error = (!ok).then(|| json!({"kind": "Error", "message": "a call failed"}));
-        let outcome = json!({"status": status, "error": error});
-        control.frame(&json!({"id": 3, "t": "end", "op": op, "outcome": outcome, "ticks": {}}));
-        let reply =
-            format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
-        let _ = stream.write_all(reply.as_bytes());
-    }
-}
-
-struct Shim(BufReader<TcpStream>);
-
-impl Shim {
-    fn connect(addr: &str) -> Self {
-        let mut shim = Self(BufReader::new(TcpStream::connect(addr).unwrap()));
-        shim.frame(&json!({"id": 1, "t": "hello", "sdk": "test", "version": "0"}));
-        shim
-    }
-
-    fn frame(&mut self, frame: &Value) {
-        writeln!(self.0.get_mut(), "{frame}").unwrap();
-        let mut line = String::new();
-        self.0.read_line(&mut line).unwrap();
-    }
-}
-
-fn read_head(stream: &mut TcpStream) -> String {
-    let mut head = Vec::new();
-    let mut byte = [0u8];
-    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
-        head.push(byte[0]);
-    }
-    String::from_utf8_lossy(&head).to_ascii_lowercase()
+        (status, Some(json!({"status": status, "error": error})), String::new())
+    });
 }
 
 /// `GET http://api.test<path>` through the proxy, with the secret token. Returns the status.

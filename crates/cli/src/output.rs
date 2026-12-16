@@ -86,7 +86,7 @@ fn arg_text(body: &Body) -> String {
     body.as_text().map_or_else(|| format!("<{} bytes>", body.len()), str::to_owned)
 }
 
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((end, _)) => format!("{}...", &text[..end]),
         None => text.to_owned(),

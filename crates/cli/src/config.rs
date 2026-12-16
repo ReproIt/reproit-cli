@@ -97,6 +97,9 @@ pub struct App {
     pub port_env: String,
     pub ready_timeout_ms: u64,
     pub request_timeout_ms: u64,
+    /// `reproit <id> --debug`: the app gets the terminal. Never read from the file.
+    #[serde(skip)]
+    pub debug: bool,
 }
 
 impl Default for App {
@@ -106,6 +109,7 @@ impl Default for App {
             port_env: "PORT".into(),
             ready_timeout_ms: 30_000,
             request_timeout_ms: 30_000,
+            debug: false,
         }
     }
 }

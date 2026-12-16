@@ -92,11 +92,6 @@ impl Replayer {
     pub fn unused_effects(&self) -> Vec<KeyedCall> {
         self.state().matcher.unused_effects()
     }
-
-    #[must_use]
-    pub fn phase(&self) -> Phase {
-        self.state().phase
-    }
 }
 
 impl Hub for Replayer {
