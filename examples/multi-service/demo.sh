@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The billing-cascade demo and golden end-to-end test of `reproit trace`. See docs/demo.md.
+# The billing-cascade demo and golden end-to-end test of `reproit trace`. See README.md in this folder.
 # A Stripe webhook reaches checkout-api (Node, Hono), which calls billing-svc (Python, FastAPI).
 # billing-svc fails, so checkout-api fails too. The script records both services, stops every
 # dependency, replays the trace offline, fixes only billing-svc, keeps the trace as a check, and

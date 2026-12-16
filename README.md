@@ -58,7 +58,7 @@ reproit check
 - [Security and encryption](docs/security.md)
 - [Protocol specification](docs/protocol.md)
 - [Build from source, benchmarks, and limits](docs/development.md)
-- [Real-world FastAPI validation](docs/real-world-validation.md)
+- [Real-world validation (FastAPI, Express)](docs/real-world-validation.md)
 - [Releasing](docs/releasing.md)
 
 ## License

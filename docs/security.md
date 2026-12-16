@@ -1,82 +1,35 @@
 # Security
 
-## The capture key
+## Capture key
 
-Every capture is sealed with one key before it leaves the process: XChaCha20-Poly1305 with a
-random nonce. The sink (a local folder, an S3-compatible bucket, or Repro It Cloud) holds only
-ciphertext. The key is 64 hex characters.
+Every capture is sealed before it leaves the process (XChaCha20-Poly1305, random nonce). Sinks hold only ciphertext. The key is 64 hex characters.
 
-- Development: `reproit init` writes the key to `.reproit/local.key` with mode 0600. It adds
-  `local.key` to `.reproit/.gitignore`. Never commit it.
-- Production and CI: set `REPROIT_KEY` to the key. When it is set, it wins over the file.
-- If neither exists, `reproit` stops with an error. It never makes a key on its own after
-  `init`, and `init` never replaces an existing key.
+| Where | Key source |
+|---|---|
+| Development | `reproit init` writes `.reproit/local.key` (mode 0600, git-ignored). Never commit it |
+| Production, CI | `REPROIT_KEY`. It wins over the file |
+| Neither | `reproit` stops with an error. `init` never replaces a key |
 
-## Share the key
+- **Share:** anyone who replays needs the same key. Use a secret store (CI secret, password manager), never chat, email, or git. Cloud never gets the key. `REPROIT_API_KEY` is a separate Cloud secret.
+- **Rotate:** there is no rotate command and captures hold no key ID. Put a new `REPROIT_KEY` in the store. Old captures and kept checks open only with the old key: keep it, re-keep the checks from new captures, or delete old captures with `reproit remove <id>`.
 
-Anyone who replays a capture needs the same key. Put it in a secret store, for example a CI
-secret or a team password manager. Pass it to a teammate through that store. Do not send it by
-chat or email, and do not commit it. In CI, expose it as the `REPROIT_KEY` secret, as in
-[ci-github-actions.yml](ci-github-actions.yml).
+## Redaction
 
-With Repro It Cloud, the capture key stays with you. Cloud gets redacted metadata and the
-sealed blob. It never gets the key. A Cloud API key (`REPROIT_API_KEY`) is a separate secret
-for the Cloud service. Keep it in the secret store too.
+On by default, before sealing. Masks auth headers, cookies, JSON fields like `password` and `token`, bearer tokens, JWTs, AWS, Stripe, `sk-`, and `reproit_live_` keys, private keys, presigned URL signatures, and URL passwords.
 
-## Rotate the key
+- Each secret becomes `tok_<16 hex>` (per-capture HMAC). The same secret gets the same placeholder in the request and all outbound calls, and call keys are recomputed, so token lookups replay with no live token stored.
+- Applies to captures, notices, Cloud metadata, and proxy warnings.
+- Pattern based: a secret with no known shape in free text is not found. Encryption still covers it at rest.
+- Binary wire payloads are never changed. Secrets under 8 characters are replaced only in their source field. Lookups by a hash of a redacted token diverge on replay.
+- `[redact] inbound = false` keeps the inbound request exact (still encrypted). Prefer the `verifyAuth` hook ([sdks.md](sdks.md#hooks)).
 
-The CLI has no rotate command. A capture carries no key ID, and one key opens every capture
-in a sink. Today you rotate like this:
+## Local HTTPS CA
 
-1. Generate a new key and put it in the secret store as `REPROIT_KEY`.
-2. New captures are sealed with the new key.
-3. Captures sealed with the old key cannot be opened with the new one. Keep the old key as long
-   as you need those captures, or delete them with `reproit remove <id>`.
+`reproit init` writes `.reproit/ca.pem`, `ca.key` (0600, git-ignored), and `ca-bundle.pem` (CA plus system roots). `reproit proxy` passes the bundle only to the app it starts, through `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE`. Never add it to a trust store (except below) and never share `ca.key`: it can mint certificates for any host. To replace it, delete `ca.pem` and `ca.key` and rerun `reproit init`.
 
-A kept check in `.reproit/checks` is sealed with the key that was current when you kept it. After
-a rotation, `reproit check` can open it only with that key. Keep the check again from a new
-capture, or keep the old key for CI.
+## TLS notes
 
-## The HTTPS CA
-
-`reproit init` writes a development CA in `.reproit/`: `ca.pem` (certificate), `ca.key`
-(private key, mode 0600, git-ignored), and `ca-bundle.pem` (the CA plus your system roots).
-The proxy uses it to read HTTPS traffic of your app. `reproit proxy` passes the bundle to the
-app it starts through `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE`.
-
-The CA is not added to the system or browser trust store. Only the app that `reproit proxy`
-starts trusts it. Do not add `ca.pem` to a trust store (except for .NET on macOS, below) and
-do not share `ca.key`. A holder of
-`ca.key` can mint a certificate for any host that a client trusts this CA for. To replace the
-CA, delete `ca.pem` and `ca.key` and run `reproit init` again.
-
-### .NET on macOS
-
-.NET on macOS validates certificates with the system Keychain and ignores `SSL_CERT_FILE`, so
-the `SslStream` of an app that `reproit proxy` starts rejects the proxy CA (`PartialChain`).
-Trust `.reproit/ca.pem` in the macOS Keychain:
-
-```sh
-security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db .reproit/ca.pem
-```
-
-This makes every app of that user trust the CA, so remove it with `security remove-trusted-cert`
-when you stop using `reproit proxy`, and never share `ca.key`. On Linux, .NET reads
-`SSL_CERT_FILE`, which `reproit proxy` sets, so no step is needed.
-
-## What redaction protects
-
-Redaction is on by default. It masks, before a capture is sealed:
-
-- auth headers and cookies,
-- JSON fields such as `password` and `token`,
-- bearer tokens, JWTs, AWS keys, `sk-` and `reproit_live_` keys, private keys, presigned URL
-  query signatures, and URL passwords in text.
-
-Each secret becomes a placeholder, so replay still works. Redaction applies to the stored
-capture, to notices (Slack, Linear), to the metadata sent to Cloud, and to the sink warning lines
-that `reproit proxy` prints to stderr. It is pattern based. A secret in a free-text field with
-no known shape is not found. Encryption with the capture key covers that case at rest.
-
-`[redact] inbound = false` in `.reproit/config.toml` keeps the inbound request exact. It stays
-encrypted, but it is not redacted.
+| Platform | Problem | Fix |
+|---|---|---|
+| .NET on macOS | Ignores `SSL_CERT_FILE`, HTTPS fails with `PartialChain` | `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db .reproit/ca.pem`. Every app of the user then trusts it, so remove it with `security remove-trusted-cert` when done. Linux .NET needs nothing |
+| Rust `reqwest` | Default TLS backend may ignore `SSL_CERT_FILE` (502) | Use a backend that reads system roots, or `ClientBuilder::add_root_certificate` with `.reproit/ca.pem` |
