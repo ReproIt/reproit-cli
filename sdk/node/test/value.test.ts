@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { useFake } from './fake.ts';
+
+const fake = await useFake({ mode: 'record' });
+const shim = await import('../src/index.ts');
+after(() => fake.close());
+
+test('recordValue outside an op only calls fn and sends nothing', () => {
+  const n = fake.frames.length;
+  assert.equal(shim.recordValue('flags', () => 7), 7);
+  assert.equal(fake.frames.length, n);
+});
+
+test('record sends the values in the end frame, in read order', async () => {
+  const n = fake.of('end').length;
+  const out = await shim.runOp('job', {}, () => {
+    const a = shim.recordValue('cache', () => null);
+    const b = shim.recordValue('cache', () => 'ada');
+    const c = shim.recordValue('flags', () => ({ beta: true }));
+    return [a, b, c];
+  });
+  assert.deepEqual(out, [null, 'ada', { beta: true }]);
+  const end = await fake.frame('end', n + 1);
+  assert.deepEqual(end.ticks.values, { cache: [null, 'ada'], flags: [{ beta: true }] });
+});
+
+test('values is left out of end when nothing was read', async () => {
+  const n = fake.of('end').length;
+  await shim.runOp('job', {}, () => 1);
+  assert.ok(!('values' in (await fake.frame('end', n + 1)).ticks));
+});
+
+test('a result that does not serialize records null and keeps the order', async () => {
+  const n = fake.of('end').length;
+  const loop: Record<string, unknown> = {};
+  loop['self'] = loop;
+  await shim.runOp('job', {}, () => {
+    shim.recordValue('x', () => undefined);
+    shim.recordValue('x', () => 10n);
+    shim.recordValue('x', () => loop);
+    shim.recordValue('x', () => 3);
+  });
+  assert.deepEqual((await fake.frame('end', n + 1)).ticks.values, { x: [null, null, null, 3] });
+});
+
+test('a bad name is never recorded but fn still runs', async () => {
+  const n = fake.of('end').length;
+  const seen: number[] = [];
+  await shim.runOp('job', {}, () => {
+    for (const name of ['', 'a'.repeat(257), 'line\nbreak', 'nul\u0000']) {
+      seen.push(shim.recordValue(name, () => 1));
+    }
+    shim.recordValue('a'.repeat(256), () => 2);
+  });
+  assert.deepEqual(seen, [1, 1, 1, 1]);
+  assert.deepEqual((await fake.frame('end', n + 1)).ticks.values, { ['a'.repeat(256)]: [2] });
+});

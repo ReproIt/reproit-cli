@@ -78,6 +78,13 @@ function bodyJson(body: Buffer): { text: string } | { b64: string } {
   }
 }
 
+function cleanValues(raw: unknown): Record<string, unknown[]> {
+  const out = Object.create(null) as Record<string, unknown[]>;
+  if (typeof raw !== 'object' || raw === null) return out;
+  for (const [k, v] of Object.entries(raw)) if (Array.isArray(v)) out[k] = v;
+  return out;
+}
+
 function cleanTicks(raw: unknown): Ticks | undefined {
   if (typeof raw !== 'object' || raw === null) return undefined;
   const t = raw as Record<string, unknown>;
@@ -93,6 +100,7 @@ function cleanTicks(raw: unknown): Ticks | undefined {
     uuid: list(t['uuid'], (x): x is string => typeof x === 'string'),
     env,
     auth: Array.isArray(t['auth']) ? t['auth'] : [],
+    values: cleanValues(t['values']),
   };
 }
 
@@ -165,7 +173,8 @@ export function finish(ctx: OpCtx, status: number, err: unknown): void {
     const error = failed ? errorIdentity(err) : null;
     const outcome: Record<string, unknown> = { status: code, error };
     if (ctx.reason !== undefined) outcome['capture_reason'] = ctx.reason;
-    const ticks = ctx.src ? {} : ctx.rec;
+    const { values, ...rest } = ctx.rec;
+    const ticks = ctx.src ? {} : Object.keys(values).length ? { ...rest, values } : rest;
     void control?.call({ t: 'end', op: ctx.op, outcome, ticks }, RECORD_WAIT_MS);
   } catch {
     // Fail open: a shim error must never reach the app.

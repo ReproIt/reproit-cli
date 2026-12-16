@@ -16,6 +16,7 @@ export interface Ticks {
   uuid?: string[];
   env?: Record<string, string | null>;
   auth?: unknown[];
+  values?: Record<string, unknown[]>;
 }
 
 /** Per-operation state: what to serve (replay) or what was read (record). */
@@ -27,6 +28,7 @@ export interface OpCtx {
   rec: Required<Ticks>;
   count: number;
   cursor: { clock: number; rand: number; uuid: number; auth: number };
+  valueCursor: Map<string, number>;
   lastClock: number | undefined;
   rng: () => number;
 }
@@ -45,8 +47,9 @@ export function newCtx(op: string, trace: string, src?: Ticks): OpCtx {
     trace,
     reason: undefined,
     src,
-    rec: { clock: [], rand: [], uuid: [], env: Object.create(null) as Required<Ticks>['env'], auth: [] },
-    count: 0, cursor: { clock: 0, rand: 0, uuid: 0, auth: 0 }, lastClock: undefined, rng: seeded(op),
+    rec: { clock: [], rand: [], uuid: [], env: Object.create(null) as Required<Ticks>['env'], auth: [],
+      values: Object.create(null) as Required<Ticks>['values'] },
+    count: 0, cursor: { clock: 0, rand: 0, uuid: 0, auth: 0 }, valueCursor: new Map(), lastClock: undefined, rng: seeded(op),
   };
 }
 
@@ -140,6 +143,44 @@ export function verifyAuth<T>(token: string, verify: (token: string) => T): T {
   const claims = auth[c.cursor.auth++];
   if (claims === null) throw new AuthReplayError('the recorded auth verification failed');
   return claims as T;
+}
+
+const MAX_VALUE_NAME_BYTES = 256;
+
+// The engine refuses a capture with a bad name, so such a read is never recorded.
+function validValueName(name: string): boolean {
+  return name !== '' && Buffer.byteLength(name) <= MAX_VALUE_NAME_BYTES
+    && !/[\u0000-\u001f\u007f-\u009f]/.test(name);
+}
+
+// A copy through JSON, so that later changes to the result do not change the record.
+function jsonCopy(v: unknown): unknown {
+  try {
+    const text = JSON.stringify(v);
+    return text === undefined ? null : JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads in-memory state (a cache, a flag map) through `fn`. Inside an operation the result is
+ * recorded under `name`, and replay returns the recorded values in order without calling `fn`.
+ * When the recorded list is spent or has no such name, `fn` runs, so a fix that adds a read works.
+ */
+export function recordValue<T>(name: string, fn: () => T): T {
+  const c = als.getStore();
+  if (!c) return fn();
+  if (c.src) {
+    const list = c.src.values && Object.hasOwn(c.src.values, name) ? c.src.values[name] : undefined;
+    const at = c.valueCursor.get(name) ?? 0;
+    if (!list || at >= list.length) return fn();
+    c.valueCursor.set(name, at + 1);
+    return list[at] as T;
+  }
+  const v = fn();
+  if (validValueName(name) && room(c)) (c.rec.values[name] ??= []).push(jsonCopy(v));
+  return v;
 }
 
 /** Tags SQL with the operation ID so the Postgres proxy can attribute the call. */
