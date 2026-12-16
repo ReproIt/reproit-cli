@@ -170,8 +170,8 @@ pub fn warning(stats: &RecordStats) -> Option<String> {
 
 /// The warning for repeated failures that `[record] cooldown_secs` held back.
 #[must_use]
-pub fn suppressed(stats: &RecordStats) -> Option<String> {
+pub fn suppressed(stats: &RecordStats, cooldown_secs: u64) -> Option<String> {
     let n = stats.suppressed_duplicates;
-    let why = "matched a capture within [record] cooldown_secs (0 captures every failure)";
+    let why = format!("matched a capture from the last {cooldown_secs} s ([record] cooldown_secs)");
     (n > 0).then(|| format!("WARNING: {n} repeated failures were not captured: they {why}"))
 }

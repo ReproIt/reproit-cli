@@ -116,7 +116,10 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let stats = json!({"record": &record, "notify_errors": notify, "notify_suppressed": suppressed,
             "proxies": running.stats_json()});
     eprintln!("{stats}");
-    for warning in output::warning(&record).into_iter().chain(output::suppressed(&record)) {
+    for warning in output::warning(&record)
+        .into_iter()
+        .chain(output::suppressed(&record, project.config.record.cooldown_secs))
+    {
         eprintln!("{warning}");
     }
     running.stop();

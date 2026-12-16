@@ -107,7 +107,8 @@ fn tools() -> Value {
             "Replay a capture and keep it as a check if fixed (or a passing success check). The \
             check stores the answers. update: add the answers to the existing kept check.",
          "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id,
-             "answers": answers, "update": {"type": "boolean"}}}},
+             "answers": answers, "update": {"type": "boolean"},
+             "name": {"type": "string", "description": "display name of the kept check"}}}},
         {"name": "check", "description": "Replay every kept check.", "inputSchema": empty},
         {"name": "trace", "description":
             "Replay every capture of one trace across services offline. result as for replay.",
@@ -164,7 +165,8 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
             let (id, answers) = (id()?, answer_args(&args["answers"])?);
             let update = args["update"].as_bool().unwrap_or(false);
             let mode = if update { KeepMode::Update } else { KeepMode::New };
-            commands::keep(&Project::open()?, &id, None, &answers, mode).await
+            let name = args["name"].as_str();
+            commands::keep(&Project::open()?, &id, name, &answers, mode).await
         }
         "replay" => {
             let id = id()?;

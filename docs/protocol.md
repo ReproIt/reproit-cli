@@ -261,8 +261,10 @@ row also has `capture_status` and `kind`.
 
 `reproit list` shows the sink captures, newest first. `--kept` shows only the kept checks, and
 `--all` shows both. `--success` shows only success checks. `bugs` is a hidden alias. Its JSON is
-`{"bugs": [...], "unreadable": [...], "warnings": [...], "dropped_ambiguous": n,
-"ambiguous_by_protocol": {...}}`. Each row has `kept: true` when the capture is a kept check.
+`{"bugs": [...], "traces": [...], "unreadable": [...], "warnings": [...],
+"dropped_ambiguous": n, "ambiguous_by_protocol": {...}}`. Each row has `kept: true` when the
+capture is a kept check. `--kept` and `--all` also list each kept trace, as a `[trace]` line and
+as an entry of `traces` with `trace_id`, `name`, `kept`, and `services`.
 
 After a capture is in the sink, `reproit proxy` sends a notice to each `[notify]` target. The
 notice holds the method, the path without the query, the status, the redacted error, and

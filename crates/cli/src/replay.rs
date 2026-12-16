@@ -326,18 +326,30 @@ impl Service {
             (None, Some(_)) => Verdict::Fixed,
             (None, None) => Verdict::NotCalled,
         };
+        let status = outcome.as_ref().map(|o| o.status);
         Ok(Report {
             result,
             id: self.capture.id,
             name: self.capture.name,
             capture_status: self.capture.status,
             kind: self.capture.kind,
-            status: outcome.as_ref().map(|o| o.status),
-            error: outcome.and_then(|o| o.shown_error()),
+            status,
+            error: outcome.and_then(|o| o.shown_error()).map(|e| mask_error(&self.redactor, e)),
             upstream_sockets,
             diverged,
         })
     }
+}
+
+/// The exception text comes from the live app, so it can hold a secret that record-time
+/// redaction never saw. Text, JSON, and MCP output all print it.
+fn mask_error(redactor: &Redactor, mut error: ErrorIdentity) -> ErrorIdentity {
+    redactor.text(&mut error.kind);
+    redactor.text(&mut error.message);
+    if let Some(frame) = &mut error.frame {
+        redactor.text(frame);
+    }
+    error
 }
 
 fn failed(kind: &str, message: String) -> Outcome {

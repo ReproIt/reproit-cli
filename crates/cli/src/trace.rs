@@ -66,6 +66,21 @@ pub fn kept_name(dir: &Path) -> Result<Option<String>> {
     }
 }
 
+/// The service names of the kept trace in `dir`, sorted. It reads file names only, so it needs
+/// none of the service keys.
+///
+/// # Errors
+/// The folder cannot be read.
+pub fn kept_services(dir: &Path) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
+        let file = entry?.file_name().to_string_lossy().into_owned();
+        names.extend(file.strip_suffix(".cap").map(str::to_owned));
+    }
+    names.sort();
+    Ok(names)
+}
+
 /// Finds the captures of `trace` in the sink of each service, newest captures first.
 ///
 /// # Errors

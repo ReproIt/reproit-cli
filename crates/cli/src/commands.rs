@@ -54,9 +54,19 @@ pub async fn list(project: &Project, scope: Scope, success: bool) -> Result<Done
     let stats = project.store.load_stats().await.map_err(err)?;
     let warnings: Vec<String> = output::warning(&stats).into_iter().collect();
     let (mut rows, mut lines, mut unreadable) = (Vec::new(), warnings.clone(), Vec::new());
+    let mut trace_lines = Vec::new();
     let mut trace_names = BTreeMap::new();
+    let mut traces = Vec::new();
     for (trace, dir) in kept_traces(project)? {
-        trace_names.insert(trace.to_string(), trace::kept_name(&dir)?);
+        let name = trace::kept_name(&dir)?;
+        // Kept traces are checks too, so `--kept` and `--all` list them, as docs/protocol.md says.
+        if scope != Scope::Sink && !success {
+            trace_lines.push(format!("[trace] {}  kept", label(name.as_deref(), &trace)));
+            let services = trace::kept_services(&dir)?;
+            traces
+                .push(json!({"trace_id": trace, "name": name, "kept": true, "services": services}));
+        }
+        trace_names.insert(trace.to_string(), name);
     }
     // The ID starts with the record time, so reverse ID order is newest first.
     for id in ids.iter().rev() {
@@ -79,10 +89,12 @@ pub async fn list(project: &Project, scope: Scope, success: bool) -> Result<Done
             }
         }
     }
-    if rows.is_empty() && unreadable.is_empty() {
+    lines.extend(trace_lines);
+    if rows.is_empty() && unreadable.is_empty() && traces.is_empty() {
         lines.push("no captures".to_owned());
     }
-    let json = json!({"bugs": rows, "unreadable": unreadable, "warnings": warnings,
+    let json = json!({"bugs": rows, "traces": traces, "unreadable": unreadable,
+        "warnings": warnings,
         "dropped_ambiguous": stats.dropped_ambiguous,
         "ambiguous_by_protocol": stats.ambiguous_by_protocol});
     Ok(Done { json, text: lines.join("\n"), code: 0 })

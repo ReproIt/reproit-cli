@@ -226,7 +226,7 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
     let done = match command {
         Command::Init { force, cloud, argv } => {
             let dir = std::env::current_dir()?;
-            init::run(&dir, force, &argv, &mut std::io::stdout())?;
+            init::run(&dir, force, &argv, cloud.is_some(), &mut std::io::stdout())?;
             if let Some(url) = cloud {
                 init::use_cloud(&dir, &url, &mut std::io::stdout())?;
             }

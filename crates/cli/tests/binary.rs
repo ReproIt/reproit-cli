@@ -205,7 +205,7 @@ fn mcp_initialize_list_and_call() {
 }
 
 fn empty_list() -> Value {
-    json!({"bugs": [], "unreadable": [], "warnings": [], "dropped_ambiguous": 0,
+    json!({"bugs": [], "traces": [], "unreadable": [], "warnings": [], "dropped_ambiguous": 0,
            "ambiguous_by_protocol": {}})
 }
 

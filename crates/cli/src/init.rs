@@ -78,7 +78,13 @@ pub fn config_text(argv: &[String]) -> Result<String> {
 
 /// # Errors
 /// A file cannot be written, or key or CA generation fails.
-pub fn run(dir: &Path, force: bool, argv: &[String], out: &mut impl Write) -> Result<()> {
+pub fn run(
+    dir: &Path,
+    force: bool,
+    argv: &[String],
+    cloud: bool,
+    out: &mut impl Write,
+) -> Result<()> {
     let base = dir.join(DIR);
     std::fs::create_dir_all(&base).with_context(|| format!("cannot create {}", base.display()))?;
     let config = base.join(FILE);
@@ -86,7 +92,8 @@ pub fn run(dir: &Path, force: bool, argv: &[String], out: &mut impl Write) -> Re
         std::fs::write(&config, config_text(argv)?)
             .with_context(|| format!("cannot write {}", config.display()))?;
         writeln!(out, "wrote {}", config.display())?;
-    } else {
+    } else if !cloud {
+        // With --cloud the config is rewritten next, so "kept" would be wrong.
         writeln!(out, "kept {} (use --force to replace)", config.display())?;
     }
     // A new key would make every stored capture unreadable, so an existing key always stays.
@@ -128,6 +135,7 @@ pub fn use_cloud(dir: &Path, url: &str, out: &mut impl Write) -> Result<()> {
     };
     Config::parse(&text)?;
     std::fs::write(&path, &text).with_context(|| format!("cannot write {}", path.display()))?;
+    writeln!(out, "updated [sink] in {} to use Cloud", path.display())?;
     let settings = format!("{}/app/settings", url.trim_end_matches('/'));
     writeln!(out, "next: export {CLOUD_KEY_ENV}=<an org API key from {settings}>")?;
     Ok(())
