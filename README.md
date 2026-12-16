@@ -1,6 +1,13 @@
 # Repro It
 
-When a backend request fails in production, Repro It captures everything around it so you can replay the exact bug on your laptop in milliseconds, without running a database, cache, or external APIs. Fix the code, verify the fix offline, and save the capture as a CI check so the bug stays fixed.
+Repro It makes production failures runnable and diagnosable locally, without a database, cache, or external APIs. Once fixed, save any failure as a regression check in CI so it stays fixed.
+
+## Supported
+
+| | |
+|---|---|
+| Languages | Node.js 24+, Python 3.12+, Rust, .NET 8 |
+| Protocols | Postgres, MySQL, MongoDB, Redis, HTTP/HTTPS |
 
 ## Install
 
@@ -8,37 +15,36 @@ When a backend request fails in production, Repro It captures everything around 
 curl -fsSL https://github.com/ReproIt/reproit-cli/releases/latest/download/install.sh | sh
 ```
 
-Add the lightweight SDK (MIT) to your app:
+Add the lightweight SDK (MIT) for your language:
 
 ```sh
-npm install @reproit/node        # Node.js 24+
-uv add reproit                   # Python 3.12+
-cargo add reproit                # Rust
-dotnet add package Reproit       # .NET 8
+npm install @reproit/node
+uv add reproit
+cargo add reproit
+dotnet add package Reproit
 ```
 
 ## Quickstart
 
 ```sh
-reproit init -- node server.js           # create .reproit/config.toml and local encryption key
-reproit proxy -- node server.js          # run your app and record failures
-reproit list                             # see captured failures
-reproit <id>                             # replay the failure offline
-reproit keep <id> --name "checkout-bug"  # save the fixed case as a regression check
-reproit check                            # run all saved checks in CI
+reproit init -- <your app command>
+reproit proxy -- <your app command>
+reproit list
+reproit <id>
+reproit keep <id> --name "checkout-bug"
+reproit check
 ```
 
 ## What it does
 
-- **Works across your stack:** Captures Postgres, MySQL, MongoDB, Redis, and outbound HTTP/HTTPS calls without modifying your database drivers.
-- **Safe for production:** Redacts secrets, encrypts captures locally (`XChaCha20-Poly1305`), and fails open so recording never breaks live traffic.
-- **Interactive debugging:** Run `reproit <id> --debug -- node --inspect-brk=9229 server.js` to pause on breakpoints in VS Code, `debugpy`, or `lldb` with no timeouts.
-- **Multi-service failures:** Replay a bug that crossed multiple services on one machine with `reproit trace <trace_id>`.
-- **Catch silent regressions:** Sample passing requests, check response and write diffs in CI, and test feature-flag flips offline before rollout.
-- **Works with AI coding agents:** Connect Claude Code or Codex over MCP (`reproit mcp`) so agents can reproduce and verify fixes on their own.
-- **Team sharing:** Sync encrypted captures to Repro It Cloud with Slack, Linear, and Jira ticket tracking (`reproit init --cloud`).
+- **Safe for production:** Redacts secrets, encrypts captures locally, and fails open so recording never breaks live traffic.
+- **Debugger ready:** Pause on breakpoints in your IDE or local debugger with no timeouts.
+- **Multi-service:** Replay failures that cross multiple services locally on one machine.
+- **Prevent silent regressions:** Sample passing traffic, catch changed responses or missing writes in CI, and test feature-flag flips before rollout.
+- **AI coding agents:** Connects to Claude Code and Codex over MCP so agents can reproduce and verify fixes offline.
+- **Team sharing:** Sync encrypted captures and tickets (Slack, Linear, Jira) through Repro It Cloud.
 
-## Starter examples
+## Examples
 
 [Node.js](examples/node) | [Python](examples/python) | [Rust](examples/rust) | [.NET](examples/dotnet) | [Multi-service](examples/multi-service)
 
