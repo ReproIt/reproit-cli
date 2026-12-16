@@ -208,7 +208,7 @@ prints it when a protocol first has untagged concurrent calls, and again after t
 
 ```text
 WARNING: 3 failed requests were dropped: untagged concurrent redis traffic made them
-ambiguous. Tag calls with the op ID (see "Attribution" in the README).
+ambiguous. Tag calls with the op ID (see docs/sdks.md#attribution).
 ```
 
 The record process also writes its stats to the sink as `stats-<host name>.json.sealed`. It

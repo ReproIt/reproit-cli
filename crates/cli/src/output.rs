@@ -165,8 +165,7 @@ pub fn warning(stats: &RecordStats) -> Option<String> {
     (dropped > 0).then(|| {
         format!(
             "WARNING: {dropped} failed requests were dropped: untagged concurrent {traffic} \
-             traffic made them ambiguous. Tag calls with the op ID (see \"Attribution\" in the \
-             README)."
+             traffic made them ambiguous. Tag calls with the op ID (see docs/sdks.md#attribution)."
         )
     })
 }

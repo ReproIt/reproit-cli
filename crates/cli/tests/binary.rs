@@ -221,11 +221,11 @@ async fn list_scopes_alias_and_ambiguity_warning() {
     assert_eq!(rows(&["list", "--kept", "--json"]), [(n.clone(), true), (c.clone(), true)]);
     assert_eq!(rows(&["bugs", "--all", "--json"]), [(n, true), (o, false), (c, true)]);
     let warning = "WARNING: 3 failed requests were dropped: untagged concurrent postgres and redis \
-        traffic made them ambiguous. Tag calls with the op ID (see \"Attribution\" in the README).";
+        traffic made them ambiguous. Tag calls with the op ID (see docs/sdks.md#attribution).";
     let json: Value = serde_json::from_slice(&reproit(dir, &["list", "--json"]).stdout).unwrap();
     assert_eq!(json["warnings"], json!([warning]));
-    let readme = include_str!("../../../README.md");
-    assert!(readme.contains("\n## Attribution\n"), "the warning names a README section");
+    let sdks = include_str!("../../../docs/sdks.md");
+    assert!(sdks.contains("\n## Attribution\n"), "the warning names a docs/sdks.md section");
     assert_eq!(json["ambiguous_by_protocol"], json!({"postgres": 2, "redis": 3}));
     assert_eq!(json["dropped_ambiguous"], 3);
     assert_eq!(stdout(&reproit(dir, &["list"])).lines().next(), Some(warning));
