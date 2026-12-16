@@ -31,6 +31,7 @@ const MAX_BOOT: usize = 500;
 /// Captures waiting for the sink. Beyond this a capture is dropped and counted as a sink error,
 /// so a slow sink cannot hold unbounded memory.
 const MAX_PENDING_WRITES: usize = 64;
+const QUEUE_FULL: &str = "the write queue is full, the sink is too slow";
 /// How often [`Recorder::settle`] looks at the ops in flight.
 const SETTLE_POLL: Duration = Duration::from_millis(10);
 /// How long a crash capture waits for replies to calls that were on the wire when the app
@@ -231,6 +232,15 @@ impl Recorder {
         }
     }
 
+    /// A capture that never reached the sink. It counts as a sink error and prints through the
+    /// same throttled warning as a failed write, so a drop is never silent.
+    fn drop_unsaved(&self, shape: Option<u64>, id: &CaptureId, why: &'static str) {
+        self.shared.unwritten(shape);
+        self.count(|s| s.sink_errors += 1);
+        let err = EngineError::Dropped(why);
+        self.shared.warn(&self.redactor, id, self.store.sink_label(), &err);
+    }
+
     fn count(&self, add: impl FnOnce(&mut RecordStats)) {
         add(&mut self.shared.stats());
     }
@@ -316,8 +326,8 @@ impl Recorder {
         }
         // A sink that is behind would drop the capture anyway, so do not copy boot and support.
         if self.shared.pending.load(Ordering::Acquire) >= MAX_PENDING_WRITES {
-            self.shared.unwritten(self.shared.shape(&capture));
-            self.count(|s| s.sink_errors += 1);
+            let shape = self.shared.shape(&capture);
+            self.drop_unsaved(shape, &capture.id, QUEUE_FULL);
             return None;
         }
         {
@@ -329,7 +339,11 @@ impl Recorder {
             Ok(()) => return Some(capture),
             Err(RecordError::TooLarge { .. }) => self.count(|s| s.dropped_too_large += 1),
             // The shim sent a request or ticks that no capture may hold.
-            Err(_) => self.count(|s| s.sink_errors += 1),
+            Err(_) => {
+                let shape = self.shared.shape(&capture);
+                self.drop_unsaved(shape, &capture.id, "the shim sent a value no capture may hold");
+                return None;
+            }
         }
         self.shared.unwritten(self.shared.shape(&capture));
         None
@@ -337,18 +351,17 @@ impl Recorder {
 
     /// Redacts, seals, and writes the capture in the background.
     fn spawn_save(&self, mut capture: Capture) {
+        // The shape before redaction, which can change the reason.
+        let shape = self.shared.shape(&capture);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            self.count(|s| s.sink_errors += 1);
+            self.drop_unsaved(shape, &capture.id, "no async runtime to write it");
             return;
         };
         let shared = Arc::clone(&self.shared);
-        // The shape before redaction, which can change the reason.
-        let shape = shared.shape(&capture);
         let pending = shared.pending.fetch_add(1, Ordering::AcqRel);
         if pending >= MAX_PENDING_WRITES {
-            shared.unwritten(shape);
             shared.write_done();
-            self.count(|s| s.sink_errors += 1);
+            self.drop_unsaved(shape, &capture.id, QUEUE_FULL);
             return;
         }
         let (store, redactor) = (Arc::clone(&self.store), Arc::clone(&self.redactor));

@@ -261,11 +261,22 @@ pub struct Jira {
 }
 
 /// Plain `http` is allowed only to a loopback host (tests and local relays), because notices
-/// carry tokens. The message does not hold the URL, which can be secret.
+/// carry tokens. The host comes from a real URL parse, so `http://localhost:1@10.0.0.1/` is
+/// judged by `10.0.0.1`. Userinfo is refused for every scheme, since it hides the real host and
+/// puts a secret in the URL. The message does not hold the URL, which can be secret.
 fn check_url(field: &str, text: &str) -> Result<()> {
-    let host = text.strip_prefix("http://").and_then(|r| r.split(['/', ':']).next());
-    if !text.starts_with("https://") && !matches!(host, Some("127.0.0.1" | "localhost")) {
-        bail!("{field} must start with https:// (http:// only for 127.0.0.1 or localhost)");
+    let parsed = url::Url::parse(text).ok();
+    let valid = parsed.as_ref().is_some_and(|u| {
+        let userinfo = !u.username().is_empty() || u.password().is_some();
+        let tls = u.scheme() == "https";
+        let local = u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "localhost"));
+        !userinfo && (tls || local)
+    });
+    if !valid {
+        bail!(
+            "{field} must start with https:// and hold no user name or password \
+             (http:// only for 127.0.0.1 or localhost)"
+        );
     }
     Ok(())
 }

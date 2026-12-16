@@ -1,6 +1,7 @@
 //! Where sealed captures live: a local directory, an S3-compatible bucket, or Repro It Cloud.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{CloudSink, EngineError, S3Sink};
 
@@ -113,12 +114,19 @@ pub(crate) async fn list_dir(dir: &Path) -> Result<Vec<String>, EngineError> {
     Ok(names)
 }
 
-/// Deletes the oldest files of `dir` down to `max_bytes`, never `keep`. Returns the count.
-pub(crate) async fn prune(dir: &Path, keep: &str, max_bytes: u64) -> Result<u64, EngineError> {
+/// Deletes the oldest files of `dir` down to `max_bytes`, never `keep`. Adds each file this call
+/// removed to `evicted`, as it goes. A file that another process removed first is not counted,
+/// and a failure part way still counts the files already gone.
+pub(crate) async fn prune(
+    dir: &Path,
+    keep: &str,
+    max_bytes: u64,
+    evicted: &AtomicU64,
+) -> Result<(), EngineError> {
     // A sink path that is the kept checks folder must never lose a file to the quota. A
     // `checks/` folder inside the sink is safe, since only files at the top level are pruned.
     if dir.ends_with("checks") {
-        return Ok(0);
+        return Ok(());
     }
     let (mut total, mut old) = (0u64, Vec::new());
     // Only captures count, so other files in a custom sink path stay. Temp files of writes in
@@ -138,16 +146,32 @@ pub(crate) async fn prune(dir: &Path, keep: &str, max_bytes: u64) -> Result<u64,
         }
     }
     old.sort();
-    let mut evicted = 0;
     for (_, name, len) in old {
         if total <= max_bytes {
             break;
         }
-        match tokio::fs::remove_file(dir.join(name)).await {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
-            _ => total -= len,
+        match claim_and_remove(dir, &name).await {
+            Ok(true) => {
+                evicted.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(false) => {}
+            Err(err) => return Err(err.into()),
         }
-        evicted += 1;
+        total -= len;
     }
-    Ok(evicted)
+    Ok(())
+}
+
+/// Removes `dir/name` and returns whether this call was the one that removed it. Concurrent
+/// `unlink` calls on one path can all report success on some file systems, so the file is first
+/// renamed to a private name. A rename has exactly one winner. A dot name is never listed.
+async fn claim_and_remove(dir: &Path, name: &str) -> std::io::Result<bool> {
+    let mut tag = [0u8; 8];
+    crate::os_random(&mut tag);
+    let claimed = dir.join(format!(".{name}.{}.evict", hex::encode(tag)));
+    match tokio::fs::rename(dir.join(name), &claimed).await {
+        Ok(()) => tokio::fs::remove_file(&claimed).await.map(|()| true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
 }

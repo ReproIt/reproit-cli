@@ -20,6 +20,9 @@ pub enum EngineError {
     S3 { status: u16, message: String },
     #[error("Repro It Cloud refused the request with status {status}: {message}")]
     Cloud { status: u16, message: String },
+    /// A capture that never reached the sink: its write queue was full, or it was not valid.
+    #[error("capture dropped: {0}")]
+    Dropped(&'static str),
     #[error("HTTP transport error: {0}")]
     Transport(String),
 }

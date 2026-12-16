@@ -2,6 +2,8 @@ use std::time::{Duration, SystemTime};
 
 use reproit_engine::{Cipher, EngineError, RecordStats, Sink, Store};
 
+use reproit_record::CaptureId;
+
 use crate::common::{capture, redis, temp_dir};
 
 #[test]
@@ -121,4 +123,39 @@ async fn quota_evicts_oldest_first_and_spares_checks() {
     assert_eq!(tiny.evicted(), 2);
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&probe).unwrap();
+}
+
+/// Two writers prune one folder at once, so each sees files the other already removed. The
+/// counts together must equal the files that are gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn evicted_counts_only_files_this_store_removed() {
+    const SEEDED: usize = 400;
+    const WRITERS: u32 = 4;
+    let cap = capture(vec![redis(&["GET", "k"], "v")], vec![], vec![]);
+    let dir = temp_dir("evict-count");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..SEEDED {
+        seed(&dir, &format!("o{i}.cap"), 1000 + i as u64);
+    }
+    let mut jobs = Vec::new();
+    for n in 0..WRITERS {
+        let store =
+            Store::new(Sink::Local { dir: dir.clone() }, Cipher::generate()).with_max_bytes(1);
+        let mut cap = cap.clone();
+        cap.id = CaptureId::new(1_797_166_492_921, n);
+        jobs.push(tokio::spawn(async move {
+            // The race can fail a prune with a vanished file. Each store still counts its own.
+            let _ = store.save(&cap).await;
+            store.evicted()
+        }));
+    }
+    let mut reported = 0;
+    for job in jobs {
+        reported += job.await.unwrap();
+    }
+    let left = std::fs::read_dir(&dir).unwrap().count() as u64;
+    // Each writer made its own file, so every file ever present was removed at most once.
+    let written = SEEDED as u64 + u64::from(WRITERS);
+    assert_eq!(reported, written - left, "reported {reported}, folder holds {left}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

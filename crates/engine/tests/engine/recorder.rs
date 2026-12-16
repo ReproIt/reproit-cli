@@ -292,6 +292,42 @@ fn failing_sink_prints_a_rate_limited_warning() {
     std::fs::remove_file(&dir).unwrap();
 }
 
+/// Runs only inside the child process that `dropped_captures_print_the_throttled_warning`
+/// starts. The runtime has one thread and never yields, so no write task runs and the queue fills.
+#[tokio::test]
+async fn drop_child_scenario() {
+    let Ok(dir) = std::env::var("REPROIT_DROP_CHILD_DIR") else { return };
+    let store = Arc::new(Store::new(Sink::Local { dir: dir.into() }, Cipher::generate()));
+    let recorder = Arc::new(Recorder::new(store, Redactor::new(&[], &[]), Limits::DEFAULT));
+    for n in 0..70 {
+        fail(&recorder, &format!("q{n}"), 500, None);
+    }
+    assert_eq!(recorder.stats().sink_errors, 6);
+    // A thread without a runtime cannot spawn the write, so the capture is dropped too.
+    let other = Arc::clone(&recorder);
+    std::thread::spawn(move || fail(&other, "nort", 500, None)).join().unwrap();
+    assert_eq!(recorder.stats().sink_errors, 7);
+    recorder.flush().await;
+}
+
+#[test]
+fn dropped_captures_print_the_throttled_warning() {
+    let dir = temp_dir("rec-drop");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["drop_child_scenario", "--nocapture", "--test-threads=1"])
+        .env("REPROIT_DROP_CHILD_DIR", &dir)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let lines: Vec<_> =
+        stderr.lines().filter(|l| l.starts_with("reproit: could not save")).collect();
+    // Seven drops inside one interval print once, with the reason of the first.
+    assert_eq!(lines.len(), 1, "{stderr}");
+    assert!(lines[0].contains("the write queue is full"), "{}", lines[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn ops_in_flight_hold_a_bounded_number_of_body_bytes() {
     // A 100 byte body limit gives a 12,800 byte budget for all ops in flight.

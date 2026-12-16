@@ -53,9 +53,7 @@ impl Store {
             Sink::Cloud(cloud) => cloud.cache(),
             Sink::S3(_) => return Ok(()),
         };
-        let n = prune(dir, keep, self.max_bytes).await?;
-        self.evicted.fetch_add(n, Ordering::Relaxed);
-        Ok(())
+        prune(dir, keep, self.max_bytes, &self.evicted).await
     }
 
     /// # Errors
