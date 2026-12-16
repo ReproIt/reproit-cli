@@ -16,4 +16,6 @@ Each release:
 1. Set the same version in `sdk/node/package.json`, `sdk/python/pyproject.toml`, the workspace `Cargo.toml`, and `sdk/dotnet/Reproit/Reproit.csproj`.
 2. Run the `publish-sdks` workflow. Each job tests its SDK, then publishes. A job without its secret tests but does not publish.
 
+The Rust `edge` feature depends on `reproit-record` and `reproit-capsule`, which are `publish = false` and licensed Elastic-2.0, while `reproit` is MIT. The crates.io job of `reproit` cannot succeed until both crates are published (with a license that fits) or the feature is dropped from the published crate.
+
 Until the first publish, install from a checkout ([development.md](development.md#build-from-source)).

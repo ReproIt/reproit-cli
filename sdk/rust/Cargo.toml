@@ -25,44 +25,29 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "
 tower-layer = "0.3"
 tower-service = "0.3"
 
-# The `edge` feature: in-process capture for Cloudflare Workers, with no `reproit proxy`.
-# `getrandom` 0.2 with `js` reads `crypto.getRandomValues` without a RUSTFLAGS cfg.
+# The `edge` feature: in-process capture for Cloudflare Workers, with no `reproit proxy`. The
+# capture types, redaction, and sealing are the engine's: `reproit-record` and `reproit-capsule`.
 [features]
-edge = ["dep:chacha20poly1305", "dep:getrandom02", "dep:hex", "dep:hmac", "dep:regex", "dep:sha2"]
-
-[dependencies.chacha20poly1305]
-optional = true
-version = "0.10"
-default-features = false
-features = ["alloc"]
-
-[dependencies.getrandom02]
-optional = true
-package = "getrandom"
-version = "0.2"
-features = ["js"]
+edge = ["dep:hex", "dep:reproit-capsule", "dep:reproit-record"]
 
 [dependencies.hex]
 optional = true
 version = "0.4"
 
-[dependencies.hmac]
+[dependencies.reproit-capsule]
 optional = true
-version = "0.12"
+workspace = true
 
-[dependencies.regex]
+[dependencies.reproit-record]
 optional = true
-version = "1"
-
-[dependencies.sha2]
-optional = true
-version = "0.10"
+workspace = true
 
 [dev-dependencies]
 axum = "0.8"
 redis = { version = "0.32", features = ["tokio-comp"] }
 reproit-engine.workspace = true
 reproit-record.workspace = true
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tokio = { version = "1", features = ["full"] }
 tokio-postgres = "0.7"

@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use reproit_engine::{Cipher, EngineError, RecordStats, Sink, Store};
+use reproit_engine::{Cipher, CipherError, EngineError, RecordStats, Sink, Store};
 
 use reproit_record::CaptureId;
 
@@ -31,7 +31,7 @@ fn sealing_round_trips_and_rejects_bad_input() {
         if ok {
             assert_eq!(opened.unwrap(), b"capture json", "{name}");
         } else {
-            assert!(matches!(opened, Err(EngineError::Sealed(_))), "{name}");
+            assert!(matches!(opened, Err(CipherError::Sealed(_))), "{name}");
         }
     }
     assert_ne!(cipher.seal(b"x"), cipher.seal(b"x"), "each seal uses a fresh nonce");

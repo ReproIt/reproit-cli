@@ -132,9 +132,16 @@ impl Redactor {
     }
 
     /// Replaces the secrets of `capture` with placeholders under a new random key.
+    ///
+    /// # Panics
+    /// When the OS random source fails.
     pub fn redact(&self, capture: &mut Capture) {
-        let mut key = [0u8; 32];
-        crate::os_random(&mut key);
+        let key = crate::try_random().expect("the OS random source failed");
+        self.redact_with_key(capture, key);
+    }
+
+    /// Like [`Self::redact`] under a key the caller drew, for a caller that must not panic.
+    pub fn redact_with_key(&self, capture: &mut Capture, key: [u8; 32]) {
         let mut pass = Pass { redactor: self, key, found: BTreeSet::new(), spread: Vec::new() };
         // A kept inbound request is still searched, so that its secrets leave the outcome.
         let mut kept_req = (!self.inbound).then(|| capture.request.clone());

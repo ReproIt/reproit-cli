@@ -145,7 +145,8 @@ impl Store {
     pub async fn load_stats(&self) -> Result<RecordStats, EngineError> {
         let mut sum = RecordStats::default();
         for name in self.sink.list("sealed").await?.iter().filter(|n| n.starts_with("stats-")) {
-            let plain = self.sink.get(name).await.and_then(|sealed| self.cipher.open(&sealed));
+            let plain =
+                self.sink.get(name).await.and_then(|sealed| Ok(self.cipher.open(&sealed)?));
             let stats = plain.ok().and_then(|j| serde_json::from_slice::<RecordStats>(&j).ok());
             let stats = stats.unwrap_or_default();
             sum.dropped_ambiguous += stats.dropped_ambiguous;

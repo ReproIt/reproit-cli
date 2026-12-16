@@ -24,21 +24,22 @@
 //! Time comes from the caller (`Date::now`), because `std::time` panics on Workers. A capture
 //! over a limit (2,000 effects, 4 MiB a body, 100,000 ticks) is dropped, as in the engine.
 
-mod model;
-mod redact;
 mod upload;
 
-use chacha20poly1305::aead::{Aead, KeyInit};
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
+use reproit_capsule::{Cipher, Redactor, try_random};
+use reproit_record::{
+    Body, Call, Capture, CaptureId, CaptureStatus, Effect, ErrorIdentity, FORMAT, HttpRequest,
+    Kind, Limits, MAX_VALUE_NAME_BYTES, OpId, Origin, Outcome, Reply, Ticks, TraceId,
+};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
-use model::{Body, Call, Capture, Effect, ErrorIdentity, Headers, Outcome, Reply, Request, Ticks};
 pub use upload::Transport;
 
-const MAX_EFFECTS: usize = 2_000;
-const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-const MAX_TICKS: usize = 100_000;
-const MAX_VALUE_NAME_BYTES: usize = 256;
+const MAX_EFFECTS: usize = Limits::DEFAULT.max_effects;
+const MAX_BODY_BYTES: usize = Limits::DEFAULT.max_body_bytes;
+const MAX_TICKS: usize = Limits::DEFAULT.max_ticks;
+type Headers = Vec<(String, String)>;
 const MAX_REASON_CHARS: usize = 1_000;
 const HOP_BY_HOP: &[&str] = &[
     "connection",
@@ -71,7 +72,7 @@ pub struct SealedCapture {
 
 #[derive(Clone)]
 pub struct EdgeRecorder {
-    key: [u8; 32],
+    cipher: Cipher,
     cloud: String,
     api_key: String,
     service: Option<String>,
@@ -84,26 +85,14 @@ impl std::fmt::Debug for EdgeRecorder {
     }
 }
 
-fn random<const N: usize>() -> Option<[u8; N]> {
-    let mut buf = [0_u8; N];
-    getrandom02::getrandom(&mut buf).ok()?;
-    Some(buf)
-}
-
-fn is_token(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
 impl EdgeRecorder {
     /// # Errors
     /// `key_hex` is not 64 hex digits.
     pub fn new(key_hex: &str, cloud: &str, api_key: &str, service: &str) -> Result<Self, String> {
-        let bytes = hex::decode(key_hex.trim()).map_err(|_| "key: expected 64 hex digits")?;
-        let key = <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| "key: expected 32 bytes")?;
+        let cipher = Cipher::from_hex(key_hex).map_err(|e| format!("key: {e}"))?;
         let service = Some(service.to_owned()).filter(|s| (1..=64).contains(&s.len()));
         let cloud = cloud.trim_end_matches('/').to_owned();
-        Ok(Self { key, cloud, api_key: api_key.to_owned(), service })
+        Ok(Self { cipher, cloud, api_key: api_key.to_owned(), service })
     }
 
     /// Starts the op of one inbound request. `target` is the path and query, `now_ms` is
@@ -120,14 +109,14 @@ impl EdgeRecorder {
     ) -> EdgeOp {
         let header = |name: &str| {
             let found = headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
-            found.map(|(_, v)| v.trim().to_owned()).filter(|v| is_token(v))
+            found.map(|(_, v)| v.trim().to_owned())
         };
-        let minted = |len: usize| random::<16>().map(|b| hex::encode(b)[..len].to_owned());
-        let ids = header("x-reproit-op")
-            .or_else(|| minted(16))
-            .zip(header("x-reproit-trace").or_else(|| minted(32)));
-        let (op_id, trace_id) = ids.unwrap_or_default();
-        let request = Request {
+        let minted = |len: usize| try_random::<16>().map(|b| hex::encode(b)[..len].to_owned());
+        let op = header("x-reproit-op").and_then(|v| OpId::try_from(v).ok());
+        let trace = header("x-reproit-trace").and_then(|v| TraceId::try_from(v).ok());
+        let op = op.or_else(|| OpId::try_from(minted(16)?).ok());
+        let trace = trace.or_else(|| TraceId::try_from(minted(32)?).ok());
+        let request = HttpRequest {
             method: method.to_ascii_uppercase(),
             target: target.to_owned(),
             headers: headers.to_vec(),
@@ -136,12 +125,11 @@ impl EdgeRecorder {
         // `as` saturates a negative or NaN clock to 0.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let started_ms = now_ms as u64;
-        let overflow = op_id.is_empty() || body.len() > MAX_BODY_BYTES;
+        let overflow = op.is_none() || trace.is_none() || body.len() > MAX_BODY_BYTES;
         EdgeOp {
             recorder: self.clone(),
-            op_id,
-            trace_id,
-            parent: header("x-reproit-parent"),
+            ids: op.zip(trace),
+            parent: header("x-reproit-parent").and_then(|v| OpId::try_from(v).ok()),
             started_ms,
             request,
             effects: Vec::new(),
@@ -155,11 +143,10 @@ impl EdgeRecorder {
 /// One inbound request being recorded.
 pub struct EdgeOp {
     recorder: EdgeRecorder,
-    op_id: String,
-    trace_id: String,
-    parent: Option<String>,
+    ids: Option<(OpId, TraceId)>,
+    parent: Option<OpId>,
     started_ms: u64,
-    request: Request,
+    request: HttpRequest,
     effects: Vec<Effect>,
     ticks: Ticks,
     reason: Option<String>,
@@ -170,7 +157,7 @@ impl EdgeOp {
     /// The op ID, for the `x-reproit-op` header of outbound calls to other Repro It services.
     #[must_use]
     pub fn id(&self) -> &str {
-        &self.op_id
+        self.ids.as_ref().map_or("", |(op, _)| op.as_str())
     }
 
     fn tick<T>(&mut self, push: impl FnOnce(&mut Ticks) -> T) -> T {
@@ -186,7 +173,7 @@ impl EdgeOp {
 
     /// A random float in `[0, 1)`, recorded.
     pub fn rand(&mut self) -> f64 {
-        let bits = u64::from_le_bytes(random::<8>().unwrap_or_default());
+        let bits = u64::from_le_bytes(try_random::<8>().unwrap_or_default());
         // The mantissa of a float in [1, 2) gives [0, 1) without a lossy cast.
         let value = f64::from_bits(0x3ff0_0000_0000_0000 | (bits >> 12)) - 1.0;
         self.tick(|t| t.rand.push(value));
@@ -195,7 +182,7 @@ impl EdgeOp {
 
     /// A random UUID v4, recorded.
     pub fn uuid(&mut self) -> String {
-        let mut b = random::<16>().unwrap_or_default();
+        let mut b = try_random::<16>().unwrap_or_default();
         b[6] = (b[6] & 0x0f) | 0x40;
         b[8] = (b[8] & 0x3f) | 0x80;
         let h = hex::encode(b);
@@ -249,7 +236,7 @@ impl EdgeOp {
         };
         let reply =
             Reply::Http { status, headers: clean(resp_headers), body: Body::from_bytes(resp_body) };
-        self.effects.push(Effect::http(call, reply));
+        self.effects.push(Effect::new(call, reply));
     }
 
     /// Marks the op for a capture with `reason`, also at status 2xx. The first reason wins.
@@ -284,26 +271,35 @@ impl EdgeOp {
         }
         let error =
             error.map(|e| ErrorIdentity { kind: e.kind, message: e.message, frame: e.frame });
-        let id = format!("f-{:013}-{:08x}", self.started_ms, u32::from_le_bytes(random()?));
+        let (op_id, trace_id) = self.ids?;
+        let id = CaptureId::new(self.started_ms, u32::from_le_bytes(try_random()?));
+        let mut outcome = Outcome::new(status, error);
+        outcome.capture_reason = self.reason;
         let mut capture = Capture {
-            format: 1,
+            format: FORMAT,
             id,
             recorded_at_ms: self.started_ms,
-            op_id: self.op_id,
-            status: "failed",
+            op_id,
+            status: CaptureStatus::Failed,
             request: self.request,
-            outcome: Outcome { status, error, capture_reason: self.reason },
+            outcome,
             effects: self.effects,
             boot: Vec::new(),
             support: Vec::new(),
             ticks: self.ticks,
-            trace_id: self.trace_id,
+            trace_id: Some(trace_id),
             parent_op_id: self.parent,
             service: self.recorder.service.clone(),
+            origin: Origin::Recorded,
+            kind: Kind::Failure,
+            answers: BTreeMap::new(),
+            name: None,
         };
-        redact::redact(&mut capture, random()?);
-        let bytes = seal(&self.recorder.key, &serde_json::to_vec(&capture).ok()?)?;
-        Some(SealedCapture { metadata: upload::metadata(&capture), id: capture.id, bytes })
+        let redactor = Redactor::new(&[], &[]);
+        redactor.redact_with_key(&mut capture, try_random()?);
+        let bytes = self.recorder.cipher.try_seal(&capture.to_json().ok()?)?;
+        let metadata = reproit_capsule::metadata(&redactor, &capture);
+        Some(SealedCapture { metadata, id: capture.id.into(), bytes })
     }
 }
 
@@ -318,12 +314,4 @@ fn clean(headers: &[(String, String)]) -> Headers {
         !HOP_BY_HOP.contains(&lower.as_str()) && !named.contains(&lower)
     };
     headers.iter().filter(|(n, _)| keep(n)).cloned().collect()
-}
-
-/// `RPIT1` + a random 24-byte nonce + XChaCha20-Poly1305 ciphertext.
-fn seal(key: &[u8; 32], plain: &[u8]) -> Option<Vec<u8>> {
-    let nonce = random::<24>()?;
-    let aead = XChaCha20Poly1305::new(Key::from_slice(key));
-    let sealed = aead.encrypt(XNonce::from_slice(&nonce), plain).ok()?;
-    Some([b"RPIT1".as_slice(), &nonce, &sealed].concat())
 }

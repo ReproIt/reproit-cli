@@ -1,0 +1,23 @@
+[package]
+name = "reproit-capsule"
+description = "Repro It record-time redaction, RPIT1 sealing, and capture metadata, shared by the engine and the wasm32 edge recorder."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+reproit-record.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+hmac = "0.12"
+regex = "1"
+# `js` reads `crypto.getRandomValues` on wasm32-unknown-unknown without a RUSTFLAGS cfg.
+getrandom = { version = "0.2", features = ["js"] }
+
+[lints]
+workspace = true

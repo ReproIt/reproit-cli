@@ -26,3 +26,12 @@ pub enum EngineError {
     #[error("HTTP transport error: {0}")]
     Transport(String),
 }
+
+impl From<reproit_capsule::CipherError> for EngineError {
+    fn from(err: reproit_capsule::CipherError) -> Self {
+        match err {
+            reproit_capsule::CipherError::InvalidKey(why) => Self::InvalidKey(why),
+            reproit_capsule::CipherError::Sealed(why) => Self::Sealed(why),
+        }
+    }
+}

@@ -2,7 +2,6 @@
 //! into sealed captures in record mode, and serves recorded replies to the proxies in replay
 //! mode. The wire proxies reach it only through `reproit_proxy::Hub`.
 
-mod cipher;
 mod cloud;
 mod control;
 mod dedup;
@@ -10,23 +9,22 @@ mod error;
 mod matcher;
 mod notify;
 mod recorder;
-mod redact;
 mod replayer;
 mod s3;
 mod sink;
 mod store;
 mod warn;
 
-pub use cipher::Cipher;
-pub use cloud::{CheckReport, Cloud, CloudSink, metadata};
+pub use cloud::{CheckReport, Cloud, CloudSink};
 pub use control::{Closing, Control, serve_control};
 pub use dedup::{Dedup, route_shape};
 pub use error::EngineError;
 pub use matcher::{KeyedCall, Lookup, Matcher, Phase};
 pub use notify::{DEFAULT_COOLDOWN, Notifier, Target};
 pub use recorder::{RecordStats, Recorder};
-pub use redact::{Redactor, is_redacted, masked_inbound};
 pub use replayer::{Divergence, Replayer};
+pub use reproit_capsule::metadata;
+pub use reproit_capsule::{Cipher, CipherError, Redactor, is_redacted, masked_inbound};
 pub use s3::{S3Config, S3Sink, SigningInput, sigv4_authorization};
 pub use sink::Sink;
 pub use store::Store;
@@ -36,7 +34,7 @@ pub use store::Store;
 /// # Panics
 /// When the OS random source fails, which leaves no safe way to make keys or nonces.
 pub fn os_random(buf: &mut [u8]) {
-    getrandom::fill(buf).expect("the OS random source failed");
+    reproit_capsule::try_fill_random(buf).expect("the OS random source failed");
 }
 
 /// Unix time in milliseconds. A clock before 1970 reads as 0.
