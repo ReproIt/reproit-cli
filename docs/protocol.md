@@ -122,7 +122,7 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
      to the engine with `end`. Replay shifts the next value from `values[name]` of the `ticks`
      that `start` returned and returns it without calling `f`. When the list is spent, the name
      was never recorded, replay calls `f`, so a fix that adds a read
-     still runs. The helpers have no expected type to check, so they return a recorded value as it is. Outside an op the helper only calls `f` and records nothing.
+     still runs. The .NET helper checks the recorded value against its type `T` and falls back to `f` when it does not fit. The other helpers have no expected type, so they return a recorded value as it is. Outside an op the helper only calls `f` and records nothing.
      A result that does not serialize records `null`. A shim never records a name that breaks
      the name limit above, so the read stays live in replay and the capture stays valid. There
      is no separate control frame: the values travel in `end` and `start` like the other ticks,
