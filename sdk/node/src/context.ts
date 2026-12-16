@@ -31,6 +31,8 @@ export interface OpCtx {
   valueCursor: Map<string, number>;
   lastClock: number | undefined;
   rng: () => number;
+  /** Set only when the engine wants the response. `over` means it passed the size cap. */
+  resp: { chunks: Buffer[]; size: number; over: boolean } | undefined;
 }
 
 export const als = new AsyncLocalStorage<OpCtx>();
@@ -50,6 +52,7 @@ export function newCtx(op: string, trace: string, src?: Ticks): OpCtx {
     rec: { clock: [], rand: [], uuid: [], env: Object.create(null) as Required<Ticks>['env'], auth: [],
       values: Object.create(null) as Required<Ticks>['values'] },
     count: 0, cursor: { clock: 0, rand: 0, uuid: 0, auth: 0 }, valueCursor: new Map(), lastClock: undefined, rng: seeded(op),
+    resp: undefined,
   };
 }
 

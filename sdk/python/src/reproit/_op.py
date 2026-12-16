@@ -5,6 +5,7 @@ The real functions are captured at import time, so the shim itself never reads a
 
 from __future__ import annotations
 
+import base64
 import contextvars
 import json
 import os
@@ -23,6 +24,7 @@ real_uuid4 = uuid.uuid4
 TRACE_HEADER = "x-reproit-trace"
 PARENT_HEADER = "x-reproit-parent"
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+MAX_BODY_BYTES = 4 * 1024 * 1024
 MAX_VALUE_NAME_BYTES = 256  # The engine refuses a capture with a longer name.
 
 
@@ -56,6 +58,9 @@ class Op:
             name: list(vals) for name, vals in recorded.items() if isinstance(vals, list)
         }
         self._value_pos: dict[str, int] = {}
+        # The response body, only when the engine wants it. None again once it passes the cap.
+        self.resp: bytearray | None = None
+        self.resp_headers: list[list[str]] = []
         self._lock = threading.Lock()
         self._prng = random.Random(op_id)  # Seeded by the op id, so replays agree with each other.
 
@@ -131,9 +136,21 @@ class Op:
                 return recorded[pos]  # type: ignore[no-any-return]
         return fn()
 
+    def add_resp(self, chunk: bytes) -> None:
+        if self.resp is not None:
+            self.resp += chunk
+            if len(self.resp) > MAX_BODY_BYTES:
+                self.resp = None  # Never send a cut body.
+
     def end_frame(self, status: int, error: dict[str, Any] | None) -> dict[str, Any]:
         reason = {} if self.reason is None else {"capture_reason": self.reason}
-        outcome = {"status": status, "error": error, **reason}
+        outcome: dict[str, Any] = {"status": status, "error": error, **reason}
+        if self.resp is not None:
+            try:
+                body: dict[str, str] = {"text": self.resp.decode("utf-8")}
+            except UnicodeDecodeError:
+                body = {"b64": base64.b64encode(self.resp).decode("ascii")}
+            outcome["response"] = {"status": status, "headers": self.resp_headers, "body": body}
         ticks: dict[str, Any] = {}
         if not self.replay:
             ticks = {**self.ticks, "values": self.values} if self.values else self.ticks

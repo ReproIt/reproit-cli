@@ -1,5 +1,5 @@
-import { als } from './context.ts';
-import { begin, finish, install, MAX_BODY_BYTES, PASS, type Begin, type StartReq } from './core.ts';
+import { als, type OpCtx } from './context.ts';
+import { addChunk, begin, finish, install, MAX_BODY_BYTES, PASS, type Begin, type StartReq } from './core.ts';
 
 const FAILED = { status: 500 };
 
@@ -15,6 +15,14 @@ async function readCopy(req: Request): Promise<Buffer | null> {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
+}
+
+/** Copies the response body through a clone, so the app's response is never touched. */
+async function readResponse(ctx: OpCtx, res: Response): Promise<void> {
+  for await (const chunk of res.clone().body ?? []) {
+    addChunk(ctx, chunk);
+    if (ctx.resp?.over) return;
+  }
 }
 
 async function webStart(req: Request): Promise<StartReq> {
@@ -44,7 +52,9 @@ export function withReproit<Q extends Request, A extends unknown[]>(
     const ctx = b.ctx;
     try {
       const res = await als.run(ctx, () => handler(req, ...rest));
-      finish(ctx, res.status, undefined);
+      const done = (): void => finish(ctx, res.status, undefined, [...res.headers]);
+      if (ctx.resp) void readResponse(ctx, res).then(done, () => { ctx.resp = undefined; done(); });
+      else done();
       return res;
     } catch (err) {
       finish(ctx, 500, err);

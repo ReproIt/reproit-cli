@@ -9,6 +9,7 @@ export interface FakeOpts {
   payload?: Json;
   garbage?: boolean;
   startError?: boolean;
+  capture?: boolean;
 }
 
 /** A loopback control server that speaks the NDJSON protocol. It keeps every frame it gets. */
@@ -42,6 +43,7 @@ export class FakeControl {
       f.t === 'hello' ? { t: 'hello', mode }
       : f.t === 'start' && startError ? { t: 'error', message: 'refused' }
       : f.t === 'start' && mode === 'replay' ? { t: 'ticks', ticks: ticks ?? {}, payload }
+      : f.t === 'start' && this.opts.capture ? { t: 'ok', capture_response: true }
       : { t: 'ok' };
     sock.write(`${JSON.stringify({ id: f.id, ...reply })}\n`);
   }

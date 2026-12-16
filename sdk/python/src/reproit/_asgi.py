@@ -83,9 +83,13 @@ async def _start(client: Client, request: dict[str, Any]) -> tuple[_op.Op | None
         start = client.request(_op.start_frame(op_id, request, trace, parent))
         reply = await asyncio.wait_for(asyncio.wrap_future(start), timeout)
         if replay and reply.get("t") == "ticks":
-            return _op.Op(op_id, reply["ticks"], trace), 0
+            op = _op.Op(op_id, reply["ticks"], trace)
+            op.resp = bytearray()  # Replay always captures.
+            return op, 0
         if not replay and reply.get("t") == "ok":
-            return _op.Op(op_id, None, trace), 0
+            op = _op.Op(op_id, None, trace)
+            op.resp = bytearray() if reply.get("capture_response") is True else None
+            return op, 0
     except (OSError, TimeoutError, ValueError, TypeError, AttributeError):
         pass
     return None, refuse
@@ -128,7 +132,14 @@ class ReproItMiddleware:
         async def wrapped_send(msg: Message) -> None:
             if msg["type"] == "http.response.start":
                 state["status"] = msg["status"]
-            elif msg["type"] == "http.response.body" and not msg.get("more_body"):
+                if op.resp is not None:
+                    op.resp_headers = [
+                        [k.decode("latin-1").lower(), v.decode("latin-1")]
+                        for k, v in msg.get("headers", [])
+                    ]
+            elif msg["type"] == "http.response.body":
+                op.add_resp(msg.get("body", b""))
+            if msg["type"] == "http.response.body" and not msg.get("more_body"):
                 end()  # Before the last byte, so the engine knows the outcome when the client does.
             await send(msg)
 

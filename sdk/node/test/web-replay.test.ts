@@ -22,6 +22,14 @@ test('web wrapper replay: op from the header, ticks served, no op fails closed',
   assert.equal((await call({})).status, 500);
 });
 
+test('web wrapper replay: the response is always captured', async () => {
+  const n = fake.of('end').length;
+  await call({ 'x-reproit-op': 'op-resp' });
+  const { response } = (await fake.frame('end', n + 1)).outcome;
+  assert.deepEqual([response.status, response.body], [200, { text: response.body.text }]);
+  assert.equal(JSON.parse(response.body.text).body, 'hi');
+});
+
 test('runOp replay: the first matching call gets the recorded op and payload', async () => {
   const n = fake.of('start').length;
   const seen: Json[] = [];

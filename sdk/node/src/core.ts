@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Control, type Frame, type Mode } from './control.ts';
@@ -157,21 +157,76 @@ export async function begin(req: StartReq, ids = inboundIds(req.headers)): Promi
   const start: Frame = { t: 'start', op, trace, parent,
     req: { method, target, headers, body: bodyJson(body) } };
   const reply = await ctl.call(start, Math.max(1, deadline - performance.now()));
-  if (mode === 'record') return reply?.t === 'ok' ? { kind: 'run', ctx: newCtx(op, trace) } : PASS;
+  // A job has no HTTP response to capture.
+  const wantResp = method !== 'JOB';
+  if (mode === 'record') {
+    if (reply?.t !== 'ok') return PASS;
+    const ctx = newCtx(op, trace);
+    if (wantResp && reply.capture_response === true) ctx.resp = { chunks: [], size: 0, over: false };
+    return { kind: 'run', ctx };
+  }
   const ticks = reply?.t === 'ticks' ? cleanTicks(reply.ticks) : undefined;
   if (!ticks || !reply) return FAIL;
   const text = (reply.payload as { text?: unknown } | null | undefined)?.text;
   const ctx = newCtx(op, trace, ticks);
+  if (wantResp) ctx.resp = { chunks: [], size: 0, over: false };
   return typeof text === 'string' ? { kind: 'run', ctx, payload: text } : { kind: 'run', ctx };
 }
 
-/** Sends `end` for an operation. Never throws and never waits. */
-export function finish(ctx: OpCtx, status: number, err: unknown): void {
+/** Adds response bytes. Past the cap the buffer is dropped, so no `response` is ever truncated. */
+export function addChunk(ctx: OpCtx, chunk: Uint8Array): void {
+  const r = ctx.resp;
+  if (!r || r.over) return;
+  r.size += chunk.length;
+  if (r.size > MAX_BODY_BYTES) {
+    r.over = true;
+    r.chunks = [];
+  } else r.chunks.push(Buffer.from(chunk));
+}
+
+/** Copies what a Node response writes, without changing it. Call it only when capturing. */
+export function tapResponse(ctx: OpCtx, res: ServerResponse): void {
+  const take = (c: unknown, enc: unknown): void => {
+    if (typeof c === 'string') addChunk(ctx, Buffer.from(c, typeof enc === 'string' ? (enc as BufferEncoding) : 'utf8'));
+    else if (c instanceof Uint8Array) addChunk(ctx, c);
+  };
+  let inside = false; // some stacks make `end` call `write`: count the bytes once
+  for (const name of ['write', 'end'] as const) {
+    const orig = res[name] as (...a: unknown[]) => unknown;
+    (res as unknown as Record<string, unknown>)[name] = function (this: unknown, ...a: unknown[]) {
+      if (inside) return orig.apply(this, a);
+      inside = true;
+      try {
+        take(a[0], a[1]);
+        return orig.apply(this, a);
+      } finally {
+        inside = false;
+      }
+    };
+  }
+}
+
+/** The response headers of a Node response, one pair per value. */
+export function nodeHeaders(res: ServerResponse): [string, string][] {
+  const out: [string, string][] = [];
+  for (const [k, v] of Object.entries(res.getHeaders())) {
+    for (const x of Array.isArray(v) ? v : [v]) out.push([k, String(x)]);
+  }
+  return out;
+}
+
+/** Sends `end` for an operation. Never throws and never waits. `headers` go with a captured
+ *  response. */
+export function finish(ctx: OpCtx, status: number, err: unknown, headers: [string, string][] = []): void {
   try {
     const failed = status >= 500 && err !== undefined;
     const code = status >= 100 && status <= 599 ? status : 500;
     const error = failed ? errorIdentity(err) : null;
     const outcome: Record<string, unknown> = { status: code, error };
+    if (ctx.resp && !ctx.resp.over) {
+      const body = bodyJson(Buffer.concat(ctx.resp.chunks));
+      outcome['response'] = { status: code, headers, body };
+    }
     if (ctx.reason !== undefined) outcome['capture_reason'] = ctx.reason;
     const { values, ...rest } = ctx.rec;
     const ticks = ctx.src ? {} : Object.keys(values).length ? { ...rest, values } : rest;

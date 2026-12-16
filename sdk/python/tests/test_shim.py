@@ -8,7 +8,6 @@ import threading
 import time
 import urllib.request
 import uuid
-from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -22,16 +21,6 @@ import reproit
 from fake_control import FakeControl
 
 OP = "0123456789abcdef"
-
-
-@pytest.fixture
-def ctl(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeControl]:
-    server = FakeControl()
-    monkeypatch.setenv("REPROIT_CONTROL", server.address)
-    monkeypatch.setattr(reproit, "_client", None)
-    reproit.install()
-    yield server
-    server.close()
 
 
 def make_app(handler: Any, path: str = "/x") -> Any:

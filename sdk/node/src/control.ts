@@ -12,6 +12,7 @@ export interface Reply {
   ticks?: unknown;
   payload?: unknown;
   message?: unknown;
+  capture_response?: unknown;
 }
 
 /** One NDJSON connection to the engine. Frames are multiplexed by `id`. */

@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { als } from './context.ts';
-import { begin, caught, collectBody, finish, install, nodeStart } from './core.ts';
+import { begin, caught, collectBody, finish, install, nodeHeaders, nodeStart, tapResponse } from './core.ts';
 
 type Next = (err?: unknown) => void;
 
@@ -18,7 +18,8 @@ async function run(req: IncomingMessage, res: ServerResponse, next: Next): Promi
   }
   if (b.kind === 'pass') return next();
   const ctx = b.ctx;
-  res.once('close', () => finish(ctx, res.statusCode, caught.get(req)));
+  if (ctx.resp) tapResponse(ctx, res);
+  res.once('close', () => finish(ctx, res.statusCode, caught.get(req), nodeHeaders(res)));
   als.run(ctx, next);
 }
 

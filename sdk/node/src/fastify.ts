@@ -1,5 +1,5 @@
 import type { FastifyPluginCallback } from 'fastify';
-import { begin, caught, collectBody, finish, install, nodeStart } from './core.ts';
+import { begin, caught, collectBody, finish, install, nodeHeaders, nodeStart, tapResponse } from './core.ts';
 import { als, type OpCtx } from './context.ts';
 
 const ops = new WeakMap<object, OpCtx>();
@@ -7,7 +7,7 @@ const ops = new WeakMap<object, OpCtx>();
 /** Fastify plugin: `app.register(reproitFastify)`. It applies to every route. */
 export const fastifyPlugin: FastifyPluginCallback = (app, _opts, done) => {
   if (!install()) return done();
-  app.addHook('preParsing', (request, _reply, payload, next) => {
+  app.addHook('preParsing', (request, reply, payload, next) => {
     const raw = request.raw;
     const go = async (): Promise<void> => {
       const body = payload === raw ? await collectBody(raw) : null;
@@ -15,6 +15,7 @@ export const fastifyPlugin: FastifyPluginCallback = (app, _opts, done) => {
       if (b?.kind === 'fail') return next(new Error('reproit: replay ticks unavailable'));
       if (b?.kind !== 'run') return next(null, payload);
       ops.set(raw, b.ctx);
+      if (b.ctx.resp) tapResponse(b.ctx, reply.raw);
       als.run(b.ctx, () => next(null, payload));
     };
     go().catch(() => next(null, payload));
@@ -25,7 +26,7 @@ export const fastifyPlugin: FastifyPluginCallback = (app, _opts, done) => {
   });
   app.addHook('onResponse', (request, reply, next) => {
     const ctx = ops.get(request.raw);
-    if (ctx) finish(ctx, reply.statusCode, caught.get(request.raw));
+    if (ctx) finish(ctx, reply.statusCode, caught.get(request.raw), nodeHeaders(reply.raw));
     next();
   });
   done();

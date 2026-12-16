@@ -17,6 +17,7 @@ class FakeControl:
         self.mode = mode
         self.ticks = ticks or {}
         self.garbage = False
+        self.capture = False  # The `capture_response` flag of the `ok` reply to `start`.
         self.payload: dict[str, str] | None = None
         self.frames: list[dict[str, Any]] = []
         self._lock = threading.Lock()
@@ -62,6 +63,8 @@ class FakeControl:
         reply: dict[str, Any] = {"id": frame["id"], "t": "ok"}
         if frame["t"] == "hello":
             reply = {"id": frame["id"], "t": "hello", "mode": self.mode}
+        elif frame["t"] == "start" and self.capture:
+            reply["capture_response"] = True
         elif frame["t"] == "start" and self.mode == "replay":
             reply = {"id": frame["id"], "t": "ticks", "ticks": self.ticks}
             if self.payload is not None:
