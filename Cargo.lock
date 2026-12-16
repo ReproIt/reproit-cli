@@ -2101,7 +2101,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "reproit"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2126,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-cli"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2144,7 +2144,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-engine"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.3.4",
@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-proxy"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bson",
  "httparse",
@@ -2186,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-record"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "hex",

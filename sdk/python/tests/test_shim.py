@@ -57,7 +57,7 @@ def test_hello_and_failed_request_frames(ctl: FakeControl) -> None:
     resp = call(make_app(boom), "POST", "/x?a=1", content=b"hi", headers={"x-k": "v"})
     assert resp.status_code == 500
     hello = ctl.wait_for("hello")[0]
-    assert (hello["sdk"], hello["version"]) == ("python", "0.2.0")
+    assert (hello["sdk"], hello["version"]) == ("python", "0.1.0")
     start = ctl.wait_for("start")[0]
     assert len(start["op"]) == 16 and start["op"] == start["op"].lower()
     assert start["req"]["method"] == "POST" and start["req"]["target"] == "/x?a=1"

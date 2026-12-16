@@ -45,7 +45,7 @@ async fn ndjson_frames_get_replies_with_their_ids() {
     let cap = capture(vec![], vec![], vec![]);
     let ticks = serde_json::to_value(&cap.ticks).unwrap();
     let replayer: Arc<dyn Control> = Replayer::new(cap, BTreeMap::new());
-    let hello = br#"{"id":1,"t":"hello","sdk":"node","version":"0.2.0"}"#;
+    let hello = br#"{"id":1,"t":"hello","sdk":"node","version":"0.1.0"}"#;
     let too_long = vec![b'x'; 8 * 1024 * 1024 + 1];
     let cases: Vec<(&str, &Shared, &[u8], Value)> = vec![
         ("record hello", &recorder, hello, json!({"id":1,"t":"hello","mode":"record"})),

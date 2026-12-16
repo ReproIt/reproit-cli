@@ -2,7 +2,7 @@
   <PropertyGroup>
     <RootNamespace>Reproit</RootNamespace>
     <AssemblyName>Reproit</AssemblyName>
-    <Version>0.2.0</Version>
+    <Version>0.1.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Reproit.Tests" />

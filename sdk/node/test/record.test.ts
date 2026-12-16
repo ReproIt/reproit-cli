@@ -63,7 +63,7 @@ after(async () => { server.close(); await fast.close(); sink.close(); fake.close
 describe('record mode', () => {
   test('hello and outside-op behavior is untouched', async () => {
     const hello = await fake.frame('hello');
-    assert.deepEqual([hello.sdk, hello.version], ['node', '0.2.0']);
+    assert.deepEqual([hello.sdk, hello.version], ['node', '0.1.0']);
     assert.equal(shim.tagSql('SELECT 1'), 'SELECT 1');
     assert.equal(shim.env('REPROIT_TEST_ENV'), undefined);
     assert.equal(typeof Date(), 'string');

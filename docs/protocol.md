@@ -46,7 +46,7 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
 
 | Shim sends | Record reply | Replay reply |
 |---|---|---|
-| `{"id":1,"t":"hello","sdk":"node","version":"0.2.0"}` | `{"id":1,"t":"hello","mode":"record"}` | same with `"replay"` |
+| `{"id":1,"t":"hello","sdk":"node","version":"0.1.0"}` | `{"id":1,"t":"hello","mode":"record"}` | same with `"replay"` |
 | `{"id":2,"t":"start","op":"<op>","req":{"method":"GET","target":"/x?a=1","headers":[["host","a"]],"body":{"text":""}}}` | `{"id":2,"t":"ok"}` | `{"id":2,"t":"ticks","ticks":{...}}` |
 | `{"id":3,"t":"end","op":"<op>","outcome":{"status":500,"error":{"kind":"TypeError","message":"...","frame":"server.js:22"}},"ticks":{...}}` | `{"id":3,"t":"ok"}` | `{"id":3,"t":"ok"}` |
 | anything invalid | `{"id":n,"t":"error","message":"..."}` | same |

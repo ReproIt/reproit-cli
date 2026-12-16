@@ -100,7 +100,7 @@ export class Control {
       sock.on('close', drop);
       sock.once('connect', () => {
         this.#sock = sock;
-        void this.call({ t: 'hello', sdk: 'node', version: '0.2.0' }, timeoutMs).then((r) => {
+        void this.call({ t: 'hello', sdk: 'node', version: '0.1.0' }, timeoutMs).then((r) => {
           const mode = r?.t === 'hello' ? r.mode : undefined;
           if (mode !== 'record' && mode !== 'replay') return sock.destroy();
           this.mode = mode;

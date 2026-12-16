@@ -38,12 +38,13 @@ row "sdk/dotnet" "$dotnet_prod" "$(count sdk/dotnet/Reproit.Tests -name '*.cs')"
 row "scripts" "$(count scripts -name '*.py' -o -name '*.rs' -o -name '*.ts')" 0
 echo "| **Total** | **$prod_total** | **$test_total** | **$((prod_total + test_total))** |"
 
-# --check: fail on the size limits. Production at most 16,000, tests at most 8,500, total at most
-# 24,500, and no counted source file over 500 lines. The limits rose from 15,800, 8,300, and 24,100
-# when the proxy timeout, trace names, and free-text redaction were added; each needs its code.
+# --check: fail on the size limits. Production at most 16,450, tests at most 9,200, total at most
+# 25,650, and no counted source file over 500 lines. The limits rose from 16,000, 8,500, and 24,500
+# for the v0.1.0 fixes: session SQL support, upstream_ca on HTTP, the connection overflow relay,
+# notice URL checks, and the drop warnings. Each line added needs its code.
 [ "${1:-}" = --check ] || exit 0
 status=0
-if ((prod_total > 16000 || test_total > 8500 || prod_total + test_total > 24500)); then
+if ((prod_total > 16450 || test_total > 9200 || prod_total + test_total > 25650)); then
   echo "over the LOC limits: production $prod_total, tests $test_total" >&2
   status=1
 fi
