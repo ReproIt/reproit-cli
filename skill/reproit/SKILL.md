@@ -60,3 +60,12 @@ A success check is a passing request that must keep passing.
    writes as recorded. If a field changes by design (a timestamp), put its path in
    `[check] ignore_response_fields` in `.reproit/config.toml`. Pass `{"diff": true}` to see the
    diff of a bug capture too.
+
+## D. Test a flag or config flip before production
+
+1. The app must read the flag through the record hook (`recordValue`, `record_value`,
+   `RecordValue`) under a name, for example `opt_enabled`.
+2. Call `check` with `{"values": {"opt_enabled": false}}`. Every read of the name gets the
+   value, on every kept check. `replay` and `trace` take the same `values` object.
+3. A `regression` with a `behavior` diff, or a crash, shows what the flip breaks. Report it.
+   Do not keep or edit checks for a flip: `values` is never stored.

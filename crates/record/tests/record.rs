@@ -1,7 +1,8 @@
 use reproit_record::{
     Answer, Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineFrame, EngineMsg,
-    ErrorIdentity, FORMAT, HttpRequest, JOB_METHOD, Limits, MAX_VALUE_NAME_BYTES, OpId, Outcome,
-    PgStep, PgType, Protocol, RecordError, RedisValue, Reply, ShimFrame, ShimMsg, Ticks, TraceId,
+    ErrorIdentity, FORMAT, Fault, HttpRequest, JOB_METHOD, Limits, MAX_VALUE_NAME_BYTES, OpId,
+    Outcome, PgStep, PgType, Protocol, RecordError, RedisValue, Reply, ShimFrame, ShimMsg, Ticks,
+    TraceId,
 };
 use serde_json::json;
 
@@ -416,4 +417,54 @@ fn writes_are_classified_by_protocol() {
     ];
     assert!(writes.iter().all(Call::is_write));
     assert!(!reads.iter().any(Call::is_write));
+}
+
+#[test]
+fn fault_answers_parse_for_every_protocol_and_reject_bad_shapes() {
+    let protocols =
+        [Protocol::Http, Protocol::Postgres, Protocol::Redis, Protocol::Mysql, Protocol::Mongo];
+    for protocol in protocols {
+        let parse = |v: serde_json::Value| Answer::parse(protocol, &v);
+        let refused = parse(serde_json::json!({"error": "connection_refused"})).unwrap();
+        assert_eq!(refused, Answer::Fault { protocol, fault: Fault::ConnectionRefused });
+        let timeout = parse(serde_json::json!({"error": "timeout"})).unwrap();
+        assert_eq!(timeout, Answer::Fault { protocol, fault: Fault::Timeout { after_ms: 0 } });
+        let slow = parse(serde_json::json!({"error": "timeout", "after_ms": 60_000})).unwrap();
+        assert_eq!(slow.protocol(), protocol);
+        for bad in [
+            serde_json::json!({"error": "timeout", "after_ms": 60_001}),
+            serde_json::json!({"error": "timeout", "after_ms": 1.5}),
+            serde_json::json!({"error": "timeout", "after_ms": "5"}),
+            serde_json::json!({"error": "timeout", "after_ms": -1}),
+            serde_json::json!({"error": "timeout", "status": 200}),
+            serde_json::json!({"error": "connection_refused", "after_ms": 5}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{protocol:?} {bad}");
+        }
+    }
+    assert!(Answer::parse(Protocol::Http, &serde_json::json!({"error": "boom"})).is_err());
+}
+
+#[test]
+fn error_message_answers_become_protocol_errors() {
+    let msg = serde_json::json!({"error": "disk on fire"});
+    assert_eq!(
+        Answer::parse(Protocol::Postgres, &msg).unwrap(),
+        Answer::PgError { code: "XX000".to_owned(), message: "disk on fire".to_owned() }
+    );
+    assert_eq!(
+        Answer::parse(Protocol::Mysql, &msg).unwrap(),
+        Answer::MysqlError { code: 1105, message: "disk on fire".to_owned() }
+    );
+    assert_eq!(
+        Answer::parse(Protocol::Redis, &msg).unwrap(),
+        Answer::Redis(RedisValue::Error("disk on fire".to_owned()))
+    );
+    let Answer::Mongo(doc) = Answer::parse(Protocol::Mongo, &msg).unwrap() else { panic!() };
+    assert_eq!(
+        serde_json::Value::Object(doc),
+        serde_json::json!(
+            {"ok": 0, "errmsg": "disk on fire", "code": 1}
+        )
+    );
 }

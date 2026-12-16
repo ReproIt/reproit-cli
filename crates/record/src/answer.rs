@@ -4,18 +4,26 @@
 //!
 //! - `http`: `{"status": 200, "headers": {"content-type": "application/json"}, "body": ...}`.
 //!   A string body is sent as it is. Any other JSON body is sent as JSON text.
+//! - Every protocol: a fault, `{"error": "timeout"}` or `{"error": "connection_refused"}`. Replay
+//!   sends no reply and closes the connection, so the app's retry or fallback path runs at once.
+//!   `timeout` takes an optional `"after_ms"` (an integer, 0 to 60000, default 0) that it waits
+//!   before it closes. `connection_refused` closes at once. Both words are reserved: no other
+//!   key is allowed next to them, and Redis no longer answers them as an error message.
 //! - `pg`: `{"columns": ["id", "price"], "rows": [[1, null]], "command": "SELECT 1"}`, with an
 //!   optional `"types": ["int4", null]` (see [`PgType`]), or
-//!   `{"error": {"code": "23505", "message": "duplicate key"}}`.
+//!   `{"error": {"code": "23505", "message": "duplicate key"}}`, or `{"error": "message"}` for
+//!   SQLSTATE `XX000`.
 //! - `redis`: any JSON value. A string is a bulk string, an integer is an integer, `null` is a
 //!   null reply, an array is an array, `{"status": "OK"}` is a simple string, and
 //!   `{"error": "ERR ..."}` is an error.
 //! - `mysql`: `{"columns": ["id"], "rows": [[1]]}` (values go as text), `{"affected_rows": 1,
-//!   "last_insert_id": 7}`, `{"error": {"code": 1062, "message": "duplicate entry"}}`, or for a
+//!   "last_insert_id": 7}`, `{"error": {"code": 1062, "message": "duplicate entry"}}`,
+//!   `{"error": "message"}` for code 1105, or for a
 //!   `mysql:prepare:` key `{"params": 2}`.
 //! - `mongo`: the reply document in extended JSON, for example `{"cursor": {"id":
 //!   {"$numberLong": "0"}, "ns": "shop.orders", "firstBatch": [{"_id": 7}]}}`. A cursor ID is
 //!   an int64, so it needs `$numberLong`. `"ok": 1` is added when it is missing.
+//!   `{"error": "message"}` is `{"ok": 0, "errmsg": "message", "code": 1}`.
 
 use serde_json::Value;
 
@@ -29,8 +37,38 @@ const REDIS_OBJECT: &str = "a Redis answer object has exactly one key, \"status\
     with a string value. Other replies are plain JSON: an integer such as 1 for INCR, DEL, or \
     EXPIRE, a string for a bulk string, null, or an array";
 
+/// The longest `after_ms` of a timeout fault.
+pub const MAX_FAULT_MS: u64 = 60_000;
+/// MongoDB `InternalError`, the code of an error-message answer.
+const MONGO_ERROR_CODE: i32 = 1;
+
+/// A failure of the call itself. Replay sends no reply and closes the connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The server goes silent for `after_ms`, then the connection closes.
+    Timeout {
+        after_ms: u64,
+    },
+    ConnectionRefused,
+}
+
+impl Fault {
+    /// How long replay waits before it closes the connection.
+    #[must_use]
+    pub fn after_ms(self) -> u64 {
+        match self {
+            Self::Timeout { after_ms } => after_ms,
+            Self::ConnectionRefused => 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
+    Fault {
+        protocol: Protocol,
+        fault: Fault,
+    },
     Http {
         status: u16,
         headers: Vec<(String, String)>,
@@ -81,6 +119,9 @@ impl Answer {
     /// # Errors
     /// The value does not have the shape of an answer for `protocol`.
     pub fn parse(protocol: Protocol, value: &Value) -> Result<Self, RecordError> {
+        if let Some(fault) = parse_fault(value)? {
+            return Ok(Self::Fault { protocol, fault });
+        }
         match protocol {
             Protocol::Http => parse_http(value),
             Protocol::Postgres => parse_pg(value),
@@ -88,6 +129,11 @@ impl Answer {
             Protocol::Mysql => parse_mysql(value),
             Protocol::Mongo => {
                 let mut doc = object(value)?.clone();
+                if let (1, Some(Value::String(message))) = (doc.len(), doc.get("error")) {
+                    let fail =
+                        serde_json::json!({"ok": 0, "errmsg": message, "code": MONGO_ERROR_CODE});
+                    return Ok(Self::Mongo(object(&fail)?.clone()));
+                }
                 doc.entry("ok").or_insert(1.into());
                 Ok(Self::Mongo(doc))
             }
@@ -97,6 +143,7 @@ impl Answer {
     #[must_use]
     pub fn protocol(&self) -> Protocol {
         match self {
+            Self::Fault { protocol, .. } => *protocol,
             Self::Http { .. } => Protocol::Http,
             Self::Rows { .. } | Self::PgError { .. } => Protocol::Postgres,
             Self::Redis(_) => Protocol::Redis,
@@ -113,8 +160,34 @@ fn object(value: &Value) -> Result<&serde_json::Map<String, Value>, RecordError>
     value.as_object().ok_or_else(|| RecordError::invalid("answer", "expected a JSON object"))
 }
 
+fn parse_fault(value: &Value) -> Result<Option<Fault>, RecordError> {
+    let Some(obj) = value.as_object() else { return Ok(None) };
+    let timeout = match obj.get("error").and_then(Value::as_str) {
+        Some("timeout") => true,
+        Some("connection_refused") => false,
+        _ => return Ok(None),
+    };
+    let allowed: &[&str] = if timeout { &["error", "after_ms"] } else { &["error"] };
+    if let Some(key) = obj.keys().find(|k| !allowed.contains(&k.as_str())) {
+        return Err(RecordError::invalid("answer", format!("{key:?} is not allowed in a fault")));
+    }
+    if !timeout {
+        return Ok(Some(Fault::ConnectionRefused));
+    }
+    let after_ms =
+        obj.get("after_ms").map_or(Some(0), |v| v.as_u64().filter(|n| *n <= MAX_FAULT_MS));
+    let after_ms = after_ms.ok_or_else(|| {
+        RecordError::invalid("answer.after_ms", format!("expected an integer 0 to {MAX_FAULT_MS}"))
+    })?;
+    Ok(Some(Fault::Timeout { after_ms }))
+}
+
 fn parse_http(value: &Value) -> Result<Answer, RecordError> {
     let obj = object(value)?;
+    if obj.contains_key("error") {
+        let why = "HTTP has only the faults \"timeout\" and \"connection_refused\"";
+        return Err(RecordError::invalid("answer.error", why));
+    }
     let status = obj
         .get("status")
         .and_then(Value::as_u64)
@@ -143,6 +216,9 @@ fn parse_pg(value: &Value) -> Result<Answer, RecordError> {
     if let Some(key) = obj.keys().find(|k| !PG_KEYS.contains(&k.as_str())) {
         let why = format!("{key:?} is not a key, use {}", PG_KEYS.join(", "));
         return Err(RecordError::invalid("answer", why));
+    }
+    if let Some(Value::String(message)) = obj.get("error") {
+        return Ok(Answer::PgError { code: "XX000".to_owned(), message: message.clone() });
     }
     if let Some(error) = obj.get("error") {
         let error = object(error)?;
@@ -196,6 +272,9 @@ fn parse_mysql(value: &Value) -> Result<Answer, RecordError> {
     let small = |n: u64, field: &'static str| {
         u16::try_from(n).map_err(|_| RecordError::invalid("answer", format!("{field} too large")))
     };
+    if let Some(Value::String(message)) = obj.get("error") {
+        return Ok(Answer::MysqlError { code: 1105, message: message.clone() });
+    }
     if let Some(error) = obj.get("error") {
         let error = object(error)?;
         let message = error.get("message").and_then(Value::as_str);

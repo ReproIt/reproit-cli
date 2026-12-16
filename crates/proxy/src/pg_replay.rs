@@ -86,8 +86,10 @@ impl Direction for Replayer {
         // Sync. Sync adds no step, so the call is already complete here.
         let flushed_prepare = msg == FrontendMsg::Flush && self.trip.is_prepare_only();
         self.msgs.push(msg);
-        if ends_trip || flushed_prepare {
-            self.answer(out, flushed_prepare);
+        if (ends_trip || flushed_prepare)
+            && let Some(after_ms) = self.answer(out, flushed_prepare)
+        {
+            return Ok(Step::Hangup { after_ms });
         }
         Ok(Step::Consumed(used))
     }
@@ -128,7 +130,8 @@ impl Replayer {
 
     /// Answers the round trip. With `hold_ready` the client has not sent Sync yet, so the
     /// trailing `ReadyForQuery` is left out: the empty round trip of that Sync sends it.
-    fn answer(&mut self, out: &mut Vec<u8>, hold_ready: bool) {
+    /// Returns the wait of an injected fault, which ends the connection with no reply.
+    fn answer(&mut self, out: &mut Vec<u8>, hold_ready: bool) -> Option<u64> {
         let (trip, tx_status) = (self.trip.finish(), self.tx_status);
         let msgs = std::mem::take(&mut self.msgs);
         let mut encoded = true;
@@ -147,6 +150,9 @@ impl Replayer {
                     let (columns, types, rows) = (&columns, &types, &rows);
                     let answer = AnswerRows { columns, types, rows, command: &command, tx_status };
                     encode_answer_rows(&msgs, &self.trip, &answer)
+                }
+                Some(Replayed::Answer(Answer::Fault { fault, .. })) => {
+                    return Some(fault.after_ms());
                 }
                 Some(Replayed::Answer(Answer::PgError { code, message })) => {
                     Some([error_response(&code, &message), Backend::ready(tx_status)].concat())
@@ -168,6 +174,7 @@ impl Replayer {
             }
         }
         out.extend(bytes);
+        None
     }
 }
 

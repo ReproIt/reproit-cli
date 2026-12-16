@@ -14,6 +14,7 @@ use crate::output::{self, BugRow};
 use crate::project::Project;
 use crate::replay::{self, Report, Verdict};
 use crate::tally::Tally;
+use crate::values::{self, Overrides};
 use crate::{markdown, report, system, trace};
 
 pub struct Done {
@@ -101,7 +102,7 @@ pub async fn list(project: &Project, scope: Scope, success: bool) -> Result<Done
     Ok(Done { json, text: lines.join("\n"), code: 0 })
 }
 
-/// `reproit <id>`: replays one capture from the sink.
+/// `reproit <id>`: replays one capture from the sink, with `values` in place of recorded reads.
 ///
 /// # Errors
 /// The capture, an answer, or the app cannot be loaded or started.
@@ -109,10 +110,12 @@ pub async fn replay_id(
     project: &Project,
     id: &CaptureId,
     answers: &[(String, PathBuf)],
+    values: &Overrides,
     diff: bool,
 ) -> Result<Done> {
     let answers = replay::load_answers(answers)?;
-    let capture = project.load_capture(id).await?;
+    let mut capture = project.load_capture(id).await?;
+    values::apply(&mut capture.ticks, values)?;
     let report = replay::replay_with(project, capture, answers, diff).await?;
     Ok(done(&report))
 }
@@ -195,19 +198,28 @@ pub struct CheckOpts {
 }
 
 /// Replays every kept check, and every kept trace with the services of the system. With the
-/// cloud sink or `opts.report`, it sends the results to Repro It Cloud. A failed report is printed
-/// and does not change the result.
+/// cloud sink or `opts.report`, it sends the results to Repro It Cloud, unless `values` is set.
+/// A failed report is printed and does not change the result.
 ///
 /// # Errors
 /// The checks folder cannot be read, or kept traces exist and the system does not load.
-pub async fn check(project: &Project, services: &[String], opts: CheckOpts) -> Result<Done> {
+pub async fn check(
+    project: &Project,
+    services: &[String],
+    values: &Overrides,
+    opts: CheckOpts,
+) -> Result<Done> {
     let ids = project.check_ids()?;
     let traces = kept_traces(project)?;
     let (mut results, mut lines) = (Vec::new(), Vec::new());
     let mut tally = Tally::default();
     let mut reports = Vec::new();
     for id in &ids {
-        let replayed = match project.load_check(id) {
+        let loaded = project.load_check(id).and_then(|mut capture| {
+            values::apply(&mut capture.ticks, values)?;
+            Ok(capture)
+        });
+        let replayed = match loaded {
             Ok(capture) => replay::replay_with(project, capture, BTreeMap::new(), opts.diff).await,
             Err(err) => Err(err),
         };
@@ -227,7 +239,8 @@ pub async fn check(project: &Project, services: &[String], opts: CheckOpts) -> R
             let name = trace::kept_name(dir);
             let shown =
                 format!("trace {}", label(name.as_ref().ok().and_then(Option::as_deref), trace));
-            let replayed = match name.and_then(|_| trace::load_kept(dir, &system)) {
+            let members = name.and_then(|_| trace::load_kept(dir, &system));
+            let replayed = match members.and_then(|members| with_values(members, values)) {
                 Ok(members) => trace::replay(trace, &members, &BTreeMap::new()).await,
                 Err(err) => Err(err),
             };
@@ -246,7 +259,12 @@ pub async fn check(project: &Project, services: &[String], opts: CheckOpts) -> R
     }
     let mut text = if opts.markdown { markdown::summary(&results) } else { lines.join("\n") };
     let mut json = json!({"result": result, "checks": results});
-    if opts.report || project.config.sink.kind == SinkKind::Cloud {
+    let report = opts.report || project.config.sink.kind == SinkKind::Cloud;
+    // A `--value` run tests a change that is not in production, so its regressions must not
+    // reach Cloud and the issue trackers.
+    if report && !values.is_empty() {
+        text = format!("{text}\nnot reported to Repro It Cloud: --value replays are what-if runs");
+    } else if report {
         let sent = report::send(project, &reports).await;
         json["reported"] = json!(sent.is_ok());
         text = format!("{text}\n{}", sent.unwrap_or_else(|err| format!("WARNING: {err:#}")));
@@ -283,12 +301,20 @@ pub async fn trace(
     trace: &TraceId,
     services: &[String],
     answers: &[(String, PathBuf)],
+    values: &Overrides,
 ) -> Result<Done> {
     let answers = replay::load_answers(answers)?;
     let system = system::load(&std::env::current_dir()?, services)?;
-    let members = trace::find(&system, trace).await?;
+    let members = with_values(trace::find(&system, trace).await?, values)?;
     let run = trace::replay(trace, &members, &answers).await?;
     Ok(Done { json: run.json, text: run.text, code: run.verdict.exit_code() })
+}
+
+fn with_values(mut members: Vec<trace::Member>, values: &Overrides) -> Result<Vec<trace::Member>> {
+    for member in &mut members {
+        values::apply(&mut member.capture.ticks, values)?;
+    }
+    Ok(members)
 }
 
 /// Replays the trace and keeps it as a check only when it is `fixed`. Each capture stays sealed

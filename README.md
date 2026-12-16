@@ -1,4 +1,4 @@
-# Repro It v2
+# Repro It
 
 Install (macOS on Apple silicon, Linux x86_64 and arm64). The script downloads the release
 archive and verifies its SHA-256 checksum. It works only after the first release is published.
@@ -57,7 +57,7 @@ added to the system trust store. See [docs/security.md](docs/security.md).
 Repro It replays a failed production request on your machine. You fix the bug, then you prove
 the fix with the real request, offline, with no database, cache, or network.
 
-v2 is a wire proxy plus thin shims. One Rust binary, `reproit`, runs local proxies for
+Repro It is a wire proxy plus thin shims. One Rust binary, `reproit`, runs local proxies for
 Postgres, Redis, MySQL, MongoDB, and outbound HTTP. A small shim in the app (Node.js, Python,
 Rust, or .NET) marks each inbound request and makes the clock, random values, UUIDs, and
 environment reads deterministic. No native code goes into the app. Database drivers are not
@@ -95,6 +95,8 @@ reproit proxy -- node server.js     # record: runs the app behind the proxies
 reproit list [--kept|--all] [--success] [--json]   # [bug] and [success] captures
 reproit <id>                        # replay: still_fails, then fixed after your fix
 reproit <id> --answer <call_key> answer.json   # give a reply for a new call
+reproit <id> --value opt_enabled=false   # replay with a flag flipped (also check, trace)
+reproit <id> --answer <call_key> fault.json   # {"error": "timeout"}: test a retry path
 reproit keep <id>                   # keep the fixed replay as a check (commit .reproit/checks)
 reproit keep <id> --name "<name>"   # the same, with a display name: lists show name (id)
 reproit keep <id> --answer <call_key> answer.json   # keep it with the answer stored in the check
@@ -256,6 +258,14 @@ not needed and an expired token still replays.
 An app that reads in-memory state (a cache, a feature-flag map) can pass each read through a record
 hook. In record mode the read runs and its result is kept, and replay returns the kept results in
 order, so a fresh process sees the same values. A read that is not recorded runs live.
+
+`--value <name>=<json>` (repeatable, on `reproit <id>`, `trace`, and `check`) gives every
+read of `name` that JSON value in replay, also when the capture never read `name`. Run
+`reproit check --value opt_enabled=false` to replay the kept success checks with a flag
+flipped before you flip it in production: a changed response, a missing write, or a crash
+is a `regression`, all offline with `upstream_sockets` 0. A `--value` check is never reported
+to Repro It Cloud. A string needs JSON quotes:
+`--value 'plan="pro"'`.
 
 | Language | Hook |
 |---|---|
@@ -545,7 +555,8 @@ Two smaller templates install the CLI with `cargo install --git` (no release arc
 
 The MCP server has the tools `list`, `replay`, `keep`, `check`, `trace` (one trace across
 services, with optional `services` and `answers`), and `create` (an inline spec, with the same
-gate as `reproit create`).
+gate as `reproit create`). `replay`, `check`, and `trace` take an optional `values` object
+(`{"opt_enabled": false}`), the same as `--value`.
 
 ```sh
 claude mcp add reproit -- reproit mcp

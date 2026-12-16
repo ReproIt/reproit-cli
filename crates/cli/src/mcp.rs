@@ -11,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use crate::commands::{self, Done, KeepMode, Scope};
 use crate::create;
 use crate::project::{Project, parse_id};
+use crate::values::{self, Overrides};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The longest request line. A longer one is refused, not buffered.
@@ -92,6 +93,8 @@ fn tools() -> Value {
         }},
     });
     let diff = json!({"type": "boolean", "description": "also diff a bug capture"});
+    let values = json!({"type": "object", "description":
+        "name: JSON value given to every record_value read of name (e.g. a flipped flag)"});
     json!([
         {"name": "list", "description":
             "List captures, newest first. kept: only kept checks. all: both (wins). success: only \
@@ -102,7 +105,7 @@ fn tools() -> Value {
             "Replay a capture offline. result is fixed, still_fails, or diverged (pass or \
             regression for a success check). behavior lists the response and write differences.",
          "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id,
-             "answers": answers, "diff": diff}}},
+             "answers": answers, "values": values, "diff": diff}}},
         {"name": "keep", "description":
             "Replay a capture and keep it as a check if fixed (or a passing success check). The \
             check stores the answers. update: add the answers to the existing kept check.",
@@ -111,14 +114,14 @@ fn tools() -> Value {
              "name": {"type": "string", "description": "display name of the kept check"}}}},
         {"name": "check", "description": "Replay every kept check. A success check that answers \
             or writes differently has result regression and a behavior diff.",
-         "inputSchema": {"type": "object", "properties": {"diff": diff}}},
+         "inputSchema": {"type": "object", "properties": {"diff": diff, "values": values}}},
         {"name": "trace", "description":
             "Replay every capture of one trace across services offline. result as for replay.",
          "inputSchema": {"type": "object", "required": ["trace_id"], "properties": {
              "trace_id": {"type": "string"},
              "services": {"type": "array", "items": {"type": "string"},
                           "description": "name=path[:command] (default: .reproit/system.toml)"},
-             "answers": answers}}},
+             "answers": answers, "values": values}}},
         {"name": "create", "description": "Author a capture from a spec and verify it offline. \
             result is created (with the f-... id), or diverged (call_key and a snippet to add \
             to calls). A spec that does not fail is refused. success: a happy-path check, \
@@ -154,7 +157,7 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
                 diff: args["diff"].as_bool().unwrap_or(false),
                 ..Default::default()
             };
-            commands::check(&Project::open()?, &[], opts).await
+            commands::check(&Project::open()?, &[], &value_args(&args["values"])?, opts).await
         }
         "create" => {
             let success = args["success"].as_bool().unwrap_or(false);
@@ -167,7 +170,8 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
                 Value::Null => Vec::new(),
                 list => serde_json::from_value(list.clone()).context("services: strings")?,
             };
-            commands::trace(&trace, &services, &answer_args(&args["answers"])?).await
+            let values = value_args(&args["values"])?;
+            commands::trace(&trace, &services, &answer_args(&args["answers"])?, &values).await
         }
         "keep" => {
             let (id, answers) = (id()?, answer_args(&args["answers"])?);
@@ -179,10 +183,19 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
         "replay" => {
             let id = id()?;
             let answers = answer_args(&args["answers"])?;
-            let diff = args["diff"].as_bool().unwrap_or(false);
-            commands::replay_id(&Project::open()?, &id, &answers, diff).await
+            let (values, diff) = (value_args(&args["values"])?, args["diff"].as_bool());
+            let diff = diff.unwrap_or(false);
+            commands::replay_id(&Project::open()?, &id, &answers, &values, diff).await
         }
         _ => Err(anyhow!("unknown tool {name:?}")),
+    }
+}
+
+fn value_args(value: &Value) -> Result<Overrides> {
+    match value {
+        Value::Null => Ok(Overrides::new()),
+        Value::Object(map) => values::collect(map.clone()),
+        _ => bail!("values must be an object of name: JSON value"),
     }
 }
 

@@ -312,14 +312,19 @@ async fn request(
         HttpMode::Record => {
             http_record::exchange(ctx, conn, target, call, body, tag.as_ref()).await?
         }
-        HttpMode::Replay => replay(ctx, conn, &head.method, &call).await.map(|()| true)?,
+        HttpMode::Replay => replay(ctx, conn, &head.method, &call).await?,
     };
     Ok(keep && !close)
 }
 
-async fn replay(ctx: &Ctx, conn: &mut Conn, method: &str, call: &Call) -> Result<(), ProxyError> {
+/// Replies to one request. Returns false when an injected fault ended the connection.
+async fn replay(ctx: &Ctx, conn: &mut Conn, method: &str, call: &Call) -> Result<bool, ProxyError> {
     ctx.stats.add_call();
     let reply = match ctx.hub.replay(call) {
+        Some(Replayed::Answer(Answer::Fault { fault, .. })) => {
+            tokio::time::sleep(std::time::Duration::from_millis(fault.after_ms())).await;
+            return Ok(false);
+        }
         Some(
             Replayed::Recorded(Reply::Http { status, headers, body })
             | Replayed::Answer(Answer::Http { status, headers, body }),
@@ -332,7 +337,8 @@ async fn replay(ctx: &Ctx, conn: &mut Conn, method: &str, call: &Call) -> Result
         (DIVERGED_STATUS, headers, DIVERGED_BODY.to_vec())
     });
     let bytes = encode_response(status, &headers, &body, is_bodiless(method, status));
-    Ok(conn.io.write_all(&bytes).await?)
+    conn.io.write_all(&bytes).await?;
+    Ok(true)
 }
 
 /// The first byte of a TLS handshake record.

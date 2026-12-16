@@ -230,11 +230,14 @@ fn leak_app() {
         let op = head.lines().find_map(|l| l.strip_prefix("x-reproit-op: ")).map(str::to_owned);
         let Some(op) = op else { continue };
         let req = json!({"method": "GET", "target": "/x", "headers": [], "body": {"text": ""}});
-        control.frame(&json!({"id": 2, "t": "start", "op": op, "req": req}));
+        let ticks = control.frame(&json!({"id": 2, "t": "start", "op": op, "req": req}));
+        // As `recordValue("opt_enabled", ...)` reads it: the flag is on unless replay says off.
+        let opt_enabled = ticks["ticks"]["values"]["opt_enabled"][0].as_bool().unwrap_or(true);
         let failed = !leak.is_empty();
         let status = if failed { 500 } else { 200 };
         let error = failed.then(|| json!({"kind": "Error", "message": leak}));
         let body = std::env::var(BODY_ENV).unwrap_or_default();
+        let body = if opt_enabled { body } else { r#"{"total_cents": 0}"#.to_owned() };
         let response = (!body.is_empty())
             .then(|| json!({"status": status, "headers": [], "body": {"text": body}}));
         let outcome = json!({"status": status, "error": error, "response": response});
@@ -256,10 +259,11 @@ impl Shim {
         shim
     }
 
-    fn frame(&mut self, frame: &Value) {
+    fn frame(&mut self, frame: &Value) -> Value {
         writeln!(self.0.get_mut(), "{frame}").unwrap();
         let mut line = String::new();
         self.0.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
     }
 }
 
@@ -370,5 +374,40 @@ async fn behavior_diff_masks_secrets_of_the_replayed_response() {
         shown += &mcp(dir, &env, &[("check", json!({}))]);
         assert!(!shown.contains("CANARY"), "{shown}");
         assert!(shown.contains("[REDACTED]"), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn value_override_turns_a_passing_success_check_into_a_regression() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let body = r#"{"total_cents": 2900}"#;
+    success_check(dir, body, &[]).await;
+    let project = Project::at(dir.to_path_buf()).unwrap();
+    let id = project.check_ids().unwrap()[0].clone();
+    project.store.save(&project.load_check(&id).unwrap()).await.unwrap();
+    let id = id.to_string();
+    let env = [(LEAK_ENV, ""), (BODY_ENV, body)];
+    assert_eq!(reproit(dir, &env, &["check"]).status.code(), Some(0));
+    let flip = ["--value", "opt_enabled=false", "--json"];
+    for args in [&["check", "--report"][..], &[id.as_str()]] {
+        let out = reproit(dir, &env, &[args, &flip[..]].concat());
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {}", text(&out));
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(json.get("reported").is_none(), "a what-if run reached Cloud: {json}");
+        let report = json["checks"].get(0).unwrap_or(&json);
+        assert_eq!(report["result"], "regression", "{json}");
+        assert_eq!(report["upstream_sockets"], 0, "{json}");
+        let want = json!([{"path": "$.total_cents", "recorded": 2900, "replayed": 0}]);
+        assert_eq!(report["behavior"]["fields"], want, "{json}");
+    }
+    let values = json!({"opt_enabled": false});
+    let calls =
+        [("check", json!({"values": values})), ("replay", json!({"id": id, "values": values}))];
+    for line in mcp(dir, &env, &calls).lines() {
+        let reply: Value = serde_json::from_str(line).unwrap();
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        let report: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(report["result"], "regression", "{report}");
     }
 }

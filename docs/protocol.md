@@ -1,4 +1,4 @@
-# Repro It v2 protocol
+# Repro It protocol
 
 This is the contract between the `reproit` binary, the wire proxies, and the four shims.
 The Rust types in `crates/record` are the source of truth for every JSON shape below.
@@ -329,7 +329,7 @@ and only the first one is printed. Slack gets `{"text": ...}`. Linear gets an `i
 GraphQL mutation with the key in `Authorization`. Jira gets `POST {url}/rest/api/2/issue`
 (REST v2, plain text description, issue type `Bug`) with basic auth `email:token`.
 
-## Traces, jobs, and forced captures (v2.2)
+## Traces, jobs, and forced captures
 
 ### Control frames
 

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use reproit_record::{Call, Reply};
+use reproit_record::{Answer, Call, Reply};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
@@ -69,6 +69,9 @@ impl Direction for Replayer {
             (_, Ok((None, ..))) => ok_packet(1),
             (_, Ok((Some(call), ..))) => {
                 let replayed = self.hub.replay(&call);
+                if let Some(Replayed::Answer(Answer::Fault { fault, .. })) = &replayed {
+                    return Ok(Step::Hangup { after_ms: fault.after_ms() });
+                }
                 let binary = matches!(command, Command::Execute(_));
                 let reply = self.reply(replayed, binary).unwrap_or_else(|| self.diverged());
                 // A prepare reply gives the ID that the app's executes use.

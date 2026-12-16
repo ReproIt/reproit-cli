@@ -196,7 +196,8 @@ fn args(list: &[&str]) -> Vec<String> {
 }
 
 fn check_json() -> Command {
-    Command::Check { json: true, report: false, diff: false, markdown: false, services: vec![] }
+    let (report, diff, markdown) = (false, false, false);
+    Command::Check { json: true, report, diff, markdown, services: vec![], values: vec![] }
 }
 
 #[test]
@@ -283,6 +284,7 @@ fn id_versus_subcommand_dispatch() {
                 id: "t1".into(),
                 services: vec!["a=.".into()],
                 answer: vec![],
+                values: vec![],
                 json: true,
             },
         ),

@@ -11,7 +11,7 @@ mod error;
 mod id;
 mod pg_answer;
 
-pub use answer::{Answer, RedisValue};
+pub use answer::{Answer, Fault, MAX_FAULT_MS, RedisValue};
 pub use body::Body;
 pub use capture::{
     Capture, CaptureId, CaptureStatus, ErrorIdentity, FORMAT, HttpRequest, HttpResponse,

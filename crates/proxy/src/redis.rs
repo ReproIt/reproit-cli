@@ -171,6 +171,9 @@ impl Direction for Replayer {
         let reply = match if setup { self.hub.replay_setup(&call) } else { self.hub.replay(&call) }
         {
             Some(Replayed::Recorded(Reply::Redis { wire })) => wire.to_bytes().ok(),
+            Some(Replayed::Answer(Answer::Fault { fault, .. })) => {
+                return Ok(Step::Hangup { after_ms: fault.after_ms() });
+            }
             Some(Replayed::Answer(Answer::Redis(value))) => Some(encode_value(&value, self.resp3)),
             _ => None,
         };

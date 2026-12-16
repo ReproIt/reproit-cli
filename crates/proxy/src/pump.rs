@@ -78,6 +78,8 @@ pub(crate) enum Step {
     More,
     /// End the connection after the output is written.
     Close,
+    /// An injected fault: write the output, wait `after_ms`, then close with no reply.
+    Hangup { after_ms: u64 },
 }
 
 pub(crate) trait Direction: Send {
@@ -113,6 +115,7 @@ impl Gate {
 
 enum Stop {
     Close,
+    Hangup(u64),
     Fail,
 }
 
@@ -144,6 +147,9 @@ where
             None if buf.len() > MAX_FRAME_BYTES + BUFFER_SLACK => Some(Stop::Fail),
             other => other,
         };
+        if let Some(Stop::Hangup(after_ms)) = stop {
+            tokio::time::sleep(std::time::Duration::from_millis(after_ms)).await;
+        }
         match (stop, relay) {
             (None, _) => {}
             (Some(Stop::Fail), Some((gate, stats))) => {
@@ -197,6 +203,7 @@ fn run_steps<D: Direction>(
             Ok(Step::Consumed(n)) => pos += n,
             Ok(Step::More) => return (pos, None),
             Ok(Step::Close) => return (pos, Some(Stop::Close)),
+            Ok(Step::Hangup { after_ms }) => return (pos, Some(Stop::Hangup(after_ms))),
             Err(_) => return (pos, Some(Stop::Fail)),
         }
     }

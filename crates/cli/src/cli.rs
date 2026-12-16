@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::{ArgAction, Parser, Subcommand};
 use reproit_record::{CaptureId, TraceId};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::commands::{self, Done, KeepMode, Scope};
 use crate::project::{Project, parse_id};
-use crate::{config, create, init, mcp, record};
+use crate::{config, create, init, mcp, record, values};
 
 /// The exit code for config, key, capture, and app start errors.
 pub const EXIT_ERROR: i32 = 2;
@@ -21,6 +21,7 @@ pub const EXIT_ERROR: i32 = 2;
     version,
     about = "Record failed requests in production and replay them offline.",
     after_help = "Replay a capture: reproit <id> [--answer <call_key> <file.json>]... [--json]\n\
+                  Flip a flag in replay: reproit <id> --value <name>=<json>\n\
                   Keep it with answers: reproit keep <id> --answer <call_key> <file.json>\n\
                   Update a kept check: reproit keep --update <id> --answer <call_key> <file.json>"
 )]
@@ -102,6 +103,9 @@ pub enum Command {
         markdown: bool,
         #[arg(long = "service")]
         services: Vec<String>,
+        /// Replay with this JSON as every `record_value` read of NAME (e.g. a flipped flag).
+        #[arg(long = "value", value_name = "NAME=JSON", value_parser = values::parse)]
+        values: Vec<(String, Value)>,
     },
     /// Replay one request across services: every capture with this trace ID.
     Trace {
@@ -111,6 +115,9 @@ pub enum Command {
         /// Give the call with this key the reply in this JSON file.
         #[arg(long, num_args = 2, value_names = ["CALL_KEY", "FILE"], action = ArgAction::Append)]
         answer: Vec<String>,
+        /// Replay with this JSON as every `record_value` read of NAME (e.g. a flipped flag).
+        #[arg(long = "value", value_name = "NAME=JSON", value_parser = values::parse)]
+        values: Vec<(String, Value)>,
         #[arg(long)]
         json: bool,
     },
@@ -149,6 +156,9 @@ struct ReplayArgs {
     /// Give the call with this key the reply in this JSON file.
     #[arg(long, num_args = 2, value_names = ["CALL_KEY", "FILE"], action = ArgAction::Append)]
     answer: Vec<String>,
+    /// Replay with this JSON as every `record_value` read of NAME (e.g. a flipped flag).
+    #[arg(long = "value", value_name = "NAME=JSON", value_parser = values::parse)]
+    values: Vec<(String, Value)>,
     #[arg(long)]
     json: bool,
     /// Also diff the response and writes against the capture.
@@ -159,7 +169,13 @@ struct ReplayArgs {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Invocation {
     Command(Command),
-    Replay { id: CaptureId, answers: Vec<(String, PathBuf)>, json: bool, diff: bool },
+    Replay {
+        id: CaptureId,
+        answers: Vec<(String, PathBuf)>,
+        values: Vec<(String, Value)>,
+        json: bool,
+        diff: bool,
+    },
 }
 
 /// Parses the full argv, program name first.
@@ -173,7 +189,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, clap::Error> {
     };
     let parsed = ReplayArgs::try_parse_from(args)?;
     let answers = answer_pairs(&parsed.answer);
-    Ok(Invocation::Replay { id, answers, json: parsed.json, diff: parsed.diff })
+    let (values, json, diff) = (parsed.values, parsed.json, parsed.diff);
+    Ok(Invocation::Replay { id, answers, values, json, diff })
 }
 
 fn answer_pairs(flat: &[String]) -> Vec<(String, PathBuf)> {
@@ -227,9 +244,10 @@ enum Outcome {
 
 async fn dispatch(invocation: Invocation) -> Result<Outcome> {
     let command = match invocation {
-        Invocation::Replay { id, answers, diff, .. } => {
-            let project = Project::open()?;
-            return Ok(Outcome::Done(commands::replay_id(&project, &id, &answers, diff).await?));
+        Invocation::Replay { id, answers, values, diff, .. } => {
+            let (project, values) = (Project::open()?, values::collect(values)?);
+            let done = commands::replay_id(&project, &id, &answers, &values, diff).await?;
+            return Ok(Outcome::Done(done));
         }
         Invocation::Command(command) => command,
     };
@@ -249,9 +267,9 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::List { kept, all, success, .. } => {
             commands::list(&Project::open()?, Scope::from_flags(kept, all), success).await?
         }
-        Command::Check { services, report, diff, markdown, .. } => {
+        Command::Check { services, report, diff, markdown, values, .. } => {
             let opts = commands::CheckOpts { report, diff, markdown };
-            commands::check(&Project::open()?, &services, opts).await?
+            commands::check(&Project::open()?, &services, &values::collect(values)?, opts).await?
         }
         Command::Keep { id, name, services, answer, update } => {
             let mode = if update { KeepMode::Update } else { KeepMode::New };
@@ -269,9 +287,10 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
                 }
             }
         }
-        Command::Trace { id, services, answer, .. } => {
+        Command::Trace { id, services, answer, values, .. } => {
             let trace = TraceId::try_from(id).map_err(|e| anyhow::anyhow!("{e}"))?;
-            commands::trace(&trace, &services, &answer_pairs(&answer)).await?
+            let values = values::collect(values)?;
+            commands::trace(&trace, &services, &answer_pairs(&answer), &values).await?
         }
         Command::Create { spec, name, success, .. } => {
             create::create(&Project::open()?, &create::read_spec(&spec)?, name, success).await?

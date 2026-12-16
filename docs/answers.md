@@ -207,3 +207,36 @@ Your Redis client reads the reply type, so an `INCR` answer must be an integer, 
 not `{"status": ...}`. The `diverged` output gives a reply of the right type for common
 commands: `1` for integer commands, `[]` for array commands, `"value"` for bulk string commands,
 and `{"status": "OK"}` for the others.
+
+## Faults
+
+A fault makes the call fail, so you can test the retry or fallback path of an app. Replay sends
+no reply and closes the connection. The app sees a closed connection at once, and not a 30 second
+wait. The shapes are the same for every protocol:
+
+```json
+{"error": "connection_refused"}
+```
+
+```json
+{"error": "timeout", "after_ms": 250}
+```
+
+| Fault | Effect |
+|---|---|
+| `connection_refused` | Closes the connection at once. It takes no other key. |
+| `timeout` | Waits `after_ms`, then closes the connection. `after_ms` is an integer from 0 to 60000. The default is 0. |
+
+Both words are reserved. Any other key, a non-integer `after_ms`, or an `after_ms` above 60000
+is refused. For HTTP, no other `error` value is allowed.
+
+For Postgres, MySQL, Redis, and MongoDB, any other `error` string sends a protocol error:
+
+| Protocol | Reply for `{"error": "message"}` |
+|---|---|
+| Postgres | `ErrorResponse` with SQLSTATE `XX000` |
+| MySQL | `ERR` packet with code 1105 |
+| Redis | Error reply `-message` |
+| MongoDB | `{"ok": 0, "errmsg": "message", "code": 1}` |
+
+The object shapes `{"error": {"code": ..., "message": ...}}` of Postgres and MySQL still work.

@@ -173,7 +173,10 @@ impl Direction for Replayer {
             return Ok(Step::Consumed(len));
         }
         self.stats.add_call();
-        let doc = self.answer(&command);
+        let doc = match self.answer(&command) {
+            Ok(doc) => doc,
+            Err(after_ms) => return Ok(Step::Hangup { after_ms }),
+        };
         let op_code = if head.op_code == OP_QUERY { OP_REPLY } else { OP_MSG };
         self.next_id = self.next_id.wrapping_add(1);
         out.extend(encode_reply(op_code, self.next_id, head.request_id, &doc));
@@ -194,18 +197,25 @@ impl Replayer {
         raw(&doc).is_ok().then_some(doc)
     }
 
-    fn answer(&self, command: &Command) -> Vec<u8> {
+    /// The reply document, or the wait of an injected fault that ends the connection.
+    fn answer(&self, command: &Command) -> Result<Vec<u8>, u64> {
         let call = &command.call;
-        match command.kind {
+        Ok(match command.kind {
             CommandKind::Hello => {
                 Self::reply(self.hub.replay_setup(call)).unwrap_or_else(neutral_hello)
             }
             CommandKind::Support => status_reply(None),
             CommandKind::Auth => status_reply(Some(NO_AUTH)),
-            CommandKind::App => Self::reply(self.hub.replay(call)).unwrap_or_else(|| {
-                self.stats.add_divergent();
-                status_reply(Some(DIVERGED))
-            }),
-        }
+            CommandKind::App => {
+                let replayed = self.hub.replay(call);
+                if let Some(Replayed::Answer(Answer::Fault { fault, .. })) = &replayed {
+                    return Err(fault.after_ms());
+                }
+                Self::reply(replayed).unwrap_or_else(|| {
+                    self.stats.add_divergent();
+                    status_reply(Some(DIVERGED))
+                })
+            }
+        })
     }
 }
