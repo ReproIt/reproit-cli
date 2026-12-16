@@ -167,6 +167,14 @@ pub async fn create(
             bail!("authored capsule did not reproduce a failure (the app gave {got})")
         }
     }
+    if report.guessed_unbound > 0 && report.result == Verdict::StillFails {
+        bail!(
+            "authored capsule did not reproduce a failure that replay can trust: the app prepared \
+             a Postgres statement whose parameter types it did not declare, replay guessed text, \
+             and the app never ran the statement, so {got} can come from the guess (for example \
+             asyncpg `expected str, got UUID`)"
+        );
+    }
     if let Some(expect) = &spec.expect_failure {
         let kind = report.error.as_ref().map(|e| e.kind.as_str());
         if expect.status.is_some_and(|s| report.status != Some(s))

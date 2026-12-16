@@ -36,10 +36,21 @@ impl Hub for FakeHub {
 impl FakeHub {
     /// A replay hub that serves every effect another hub recorded.
     pub fn replaying(recorded: &FakeHub) -> Arc<Self> {
+        Self::replaying_only(recorded, |_, _| true)
+    }
+
+    /// A replay hub with what the capture of `op` holds: the support calls and the calls of `op`.
+    pub fn replaying_op(recorded: &FakeHub, op: &Attribution) -> Arc<Self> {
+        Self::replaying_only(recorded, |attribution, support| support || attribution == op)
+    }
+
+    fn replaying_only(recorded: &FakeHub, keep: impl Fn(&Attribution, bool) -> bool) -> Arc<Self> {
         let hub = Self::default();
-        for (_, effect, _) in recorded.recorded.lock().unwrap().iter() {
-            let reply = Replayed::Recorded(effect.reply.clone());
-            hub.replies.lock().unwrap().insert(effect.key.clone(), reply);
+        for (attribution, effect, support) in recorded.recorded.lock().unwrap().iter() {
+            if keep(attribution, *support) {
+                let reply = Replayed::Recorded(effect.reply.clone());
+                hub.replies.lock().unwrap().insert(effect.key.clone(), reply);
+            }
         }
         Arc::new(hub)
     }

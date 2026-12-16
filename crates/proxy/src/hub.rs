@@ -31,8 +31,9 @@ pub trait Hub: Send + Sync + 'static {
     fn attribute(&self, protocol: Protocol, tag: Option<&OpId>) -> Attribution;
 
     /// Record mode. A call completed. `support` marks calls that any connection may repeat
-    /// (Postgres startup and prepare-only round trips, Redis connection setup). Support calls are
-    /// never attributed: their `attribution` is `Dropped` and the engine ignores it.
+    /// (Postgres startup, prepare-only round trips, driver session SQL, Redis connection setup,
+    /// see `is_session_sql`). Support calls are never attributed: their `attribution` is
+    /// `Dropped` and the engine ignores it.
     fn record(&self, attribution: Attribution, effect: Effect, support: bool);
 
     /// Replay mode. The reply for a call, or `None` when there is none. On `None` the proxy

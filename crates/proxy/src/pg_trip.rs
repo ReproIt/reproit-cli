@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use reproit_record::{Body, Call, OpId, PgStep};
 
-use crate::ProxyError;
 use crate::pg_codec::{FrontendMsg, strip_sql_tag};
+use crate::{ProxyError, is_session_sql};
 
 /// Named statements and portals that one connection may hold.
 const MAX_NAMES: usize = 10_000;
@@ -18,7 +18,8 @@ pub struct TripCall {
     pub call: Call,
     /// The op ID of the first tagged Query or Parse.
     pub tag: Option<OpId>,
-    /// No Execute and no Query: a prepare-only round trip.
+    /// A prepare-only round trip (no Execute and no Query), or session SQL that any connection
+    /// may repeat (see [`is_session_sql`]).
     pub support: bool,
 }
 
@@ -33,9 +34,10 @@ impl TripCall {
 /// The per-connection state: statement names, portal names, and the round trip in progress.
 #[derive(Debug, Default)]
 pub struct Trip {
-    /// The SQL of each named statement, and the op tag its Parse had. A Bind in a later round
-    /// trip (asyncpg prepares, flushes, and binds after the reply) takes that tag.
-    statements: HashMap<String, (String, Option<OpId>)>,
+    /// The SQL of each named statement, the op tag its Parse had, and the parameter type OIDs it
+    /// declared. A Bind in a later round trip (asyncpg prepares, flushes, and binds after the
+    /// reply) takes that tag.
+    statements: HashMap<String, (String, Option<OpId>, Vec<u32>)>,
     portals: HashMap<String, (String, Vec<Option<Body>>)>,
     steps: Vec<PgStep>,
     /// The step of the last Bind and its portal, which an Execute completes.
@@ -71,8 +73,9 @@ impl Trip {
         }
         match msg {
             FrontendMsg::Query { sql } => self.push_step(sql.clone(), Vec::new(), true),
-            FrontendMsg::Parse { name, sql, .. } => {
-                self.statements.insert(name.clone(), (sql.clone(), msg_tag));
+            FrontendMsg::Parse { name, sql, rest } => {
+                let declared = declared_types(rest);
+                self.statements.insert(name.clone(), (sql.clone(), msg_tag, declared));
                 self.push_step(sql.clone(), Vec::new(), false);
             }
             FrontendMsg::Bind { portal, statement, params, .. } => {
@@ -98,8 +101,10 @@ impl Trip {
         self.open_bind = None;
         self.bound = false;
         let steps = std::mem::take(&mut self.steps);
-        let support = !steps.iter().any(|step| step.execute);
-        TripCall { call: Call::Postgres { steps }, tag: self.tag.take(), support }
+        let tag = self.tag.take();
+        let session = steps.iter().all(|step| is_session_sql(&step.sql, tag.is_some()));
+        let support = session || !steps.iter().any(|step| step.execute);
+        TripCall { call: Call::Postgres { steps }, tag, support }
     }
 
     /// True when the round trip in progress only prepares statements (Parse, Describe). Its
@@ -109,10 +114,13 @@ impl Trip {
         !self.steps.is_empty() && !self.bound && !self.steps.iter().any(|step| step.execute)
     }
 
-    /// The SQL of a statement this connection prepared.
+    /// The parameter type OIDs of a statement this connection prepared, one for each parameter.
+    /// `None` is a type that the client left to the server (OID 0, or not declared).
     #[must_use]
-    pub fn statement_sql(&self, name: &str) -> Option<&str> {
-        self.statements.get(name).map(|(sql, _)| sql.as_str())
+    pub fn param_types(&self, name: &str) -> Vec<Option<u32>> {
+        let Some((sql, _, declared)) = self.statements.get(name) else { return Vec::new() };
+        let count = placeholder_count(sql).max(declared.len());
+        (0..count).map(|i| declared.get(i).copied().filter(|&oid| oid != 0)).collect()
     }
 
     fn push_step(&mut self, sql: String, params: Vec<Option<Body>>, execute: bool) {
@@ -125,7 +133,7 @@ impl Trip {
         statement: &str,
         params: &[Option<Vec<u8>>],
     ) -> Result<(), ProxyError> {
-        let (sql, tag) = self
+        let (sql, tag, _) = self
             .statements
             .get(statement)
             .ok_or(ProxyError::Unsupported("bind of an unknown statement"))?
@@ -156,6 +164,13 @@ impl Trip {
         self.push_step(sql, params, true);
         Ok(())
     }
+}
+
+/// The type OIDs after the SQL of a Parse message: a count, then one OID each.
+fn declared_types(rest: &[u8]) -> Vec<u32> {
+    let count = rest.get(..2).map_or(0, |n| usize::from(u16::from_be_bytes([n[0], n[1]])));
+    let (oids, _) = rest.get(2..2 + 4 * count).unwrap_or_default().as_chunks::<4>();
+    oids.iter().map(|oid| u32::from_be_bytes(*oid)).collect()
 }
 
 /// The highest `$n` placeholder in `sql`, which is the parameter count of a statement that

@@ -24,6 +24,7 @@ mod pg_trip;
 mod pump;
 mod redis;
 mod resp;
+mod session;
 mod tls;
 
 use std::future::Future;
@@ -58,6 +59,7 @@ pub use pg_trip::{Trip, TripCall, placeholder_count};
 pub use pump::{set_idle_timeout_ms, set_upstream_timeout_ms};
 pub use redis::RedisProxy;
 pub use resp::{ReplyFrame, encode_command, encode_value, parse_command, reply_frame};
+pub use session::is_session_sql;
 pub use tls::{Ca, GeneratedCa, HttpUpstreamTls, UpstreamTls};
 
 /// The largest frame, message, or body a proxy handles. Record mode relays bigger ones without
@@ -72,6 +74,7 @@ pub struct Stats {
     calls: AtomicU64,
     divergent_replies: AtomicU64,
     last_overflow_warning: std::sync::Mutex<Option<Instant>>,
+    guessed_unbound: AtomicU64,
 }
 
 /// The least time between two overflow warnings. The engine's capture-write warnings use the
@@ -84,6 +87,10 @@ pub struct StatsSnapshot {
     pub fail_open: u64,
     pub calls: u64,
     pub divergent_replies: u64,
+    /// Replay: prepared statements whose parameter types replay guessed (the client declared
+    /// none) and that the app never bound. The driver can refuse to encode an argument for the
+    /// guessed type, so a failure of the request can come from the guess.
+    pub guessed_unbound: u64,
 }
 
 impl Stats {
@@ -94,6 +101,7 @@ impl Stats {
             fail_open: self.fail_open.load(Ordering::Relaxed),
             calls: self.calls.load(Ordering::Relaxed),
             divergent_replies: self.divergent_replies.load(Ordering::Relaxed),
+            guessed_unbound: self.guessed_unbound.load(Ordering::Relaxed),
         }
     }
 
@@ -124,6 +132,15 @@ impl Stats {
 
     pub(crate) fn add_divergent(&self) {
         self.divergent_replies.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts a statement with guessed parameter types (`true`) or its first Bind (`false`).
+    pub(crate) fn guessed(&self, open: bool) {
+        if open {
+            self.guessed_unbound.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.guessed_unbound.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn add_upstream_connect(&self) {

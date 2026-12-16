@@ -16,7 +16,7 @@ use crate::mysql_codec::{
 use crate::pg::relay_both;
 use crate::pump::{Direction, Recorder, Step, pump_both, read_frame};
 use crate::{Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size};
-use crate::{connect_upstream, mysql_replay};
+use crate::{connect_upstream, is_session_sql, mysql_replay};
 
 pub struct MysqlProxy {
     pub mode: Mode,
@@ -195,7 +195,9 @@ impl Direction for Commands {
                 Some(Call::Mysql { sql, execute: false, .. }) => Some(stmt(sql)),
                 _ => None,
             };
-            self.rec.push(call, tag.as_ref(), expect.is_some())?;
+            let session = matches!(&call, Some(Call::Mysql { sql, .. })
+                if is_session_sql(sql, tag.is_some()));
+            self.rec.push(call, tag.as_ref(), expect.is_some() || session)?;
             lock(&self.shared.expect).push_back(expect);
         }
         match stripped {

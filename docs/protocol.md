@@ -199,7 +199,12 @@ unchanged (fail open). Postgres prepare-only round trips and Redis connection se
 (`HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`) also go to the `support` list, and
 so do MySQL prepares, the MySQL greeting (a call with empty SQL), and MongoDB `hello`,
 `isMaster`, `ping`, `buildInfo`, `endSessions`, and similar commands. MongoDB logins
-(`saslStart`, `saslContinue`) are not recorded.
+(`saslStart`, `saslContinue`) are not recorded. Postgres and MySQL session SQL also goes to
+`support`: connection setup that drivers send on their own (`SELECT @@max_allowed_packet`,
+`SELECT version()`, `SHOW` of settings, `pg_type` lookups), and pool resets (`DISCARD`,
+`DEALLOCATE`, `RESET`, `UNLISTEN`, `CLOSE ALL`). A `SET` or `set_config` is support only
+without an op tag, because a tagged one can hold request values. A warm pool sends setup SQL
+during an earlier request, and a fresh replay process sends it again on new connections.
 
 ## Replay and matching
 

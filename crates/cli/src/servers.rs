@@ -43,6 +43,12 @@ impl Running {
         self.stats.iter().map(|(_, s)| s.snapshot().upstream_connects).sum()
     }
 
+    /// Prepared statements whose parameter types replay guessed and the app never bound.
+    #[must_use]
+    pub fn guessed_unbound(&self) -> u64 {
+        self.stats.iter().map(|(_, s)| s.snapshot().guessed_unbound).sum()
+    }
+
     /// `{"http": {...}, "postgres": {...}}` with one stats snapshot per proxy.
     #[must_use]
     pub fn stats_json(&self) -> Value {

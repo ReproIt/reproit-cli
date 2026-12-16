@@ -2,6 +2,7 @@
 //! recorded session parameters, and each round trip gets its recorded bytes, an encoded
 //! `--answer`, or an `ErrorResponse` when replay has no reply (fail closed).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use reproit_record::{Answer, Call, PgType, Reply};
@@ -11,13 +12,15 @@ use crate::pg_codec::{
     Backend, FrontendMsg, Startup, encode_msg, error_response, is_binary, last_ready_status,
     parse_frontend, pg_frame, startup_frame,
 };
-use crate::pg_trip::{Trip, placeholder_count};
+use crate::pg_trip::Trip;
 use crate::pump::{Direction, Step, pump};
 use crate::{Hub, ProxyError, Replayed, Stats};
 
 const DIVERGED: &str = "reproit: replay diverged, see the reproit output";
 /// The length of a `ReadyForQuery` message: tag, length, status.
 const READY_LEN: usize = 6;
+/// The type that replay gives a parameter when the client declared none.
+const TEXT_OID: u32 = 25;
 
 pub(crate) async fn replay(
     client: TcpStream,
@@ -32,6 +35,7 @@ pub(crate) async fn replay(
         trip: Trip::default(),
         msgs: Vec::new(),
         tx_status: b'I',
+        guessed: HashSet::new(),
     };
     pump(reader, writer, Vec::new(), &mut replayer, None, None).await
 }
@@ -45,6 +49,8 @@ struct Replayer {
     msgs: Vec<FrontendMsg>,
     /// The transaction status of the last `ReadyForQuery` that replay sent.
     tx_status: u8,
+    /// Statements whose parameter types replay guessed and that the app has not bound yet.
+    guessed: HashSet<String>,
 }
 
 impl Direction for Replayer {
@@ -70,6 +76,11 @@ impl Direction for Replayer {
             out.extend(error_response("XX000", &format!("reproit: {err}")));
             return Err(err);
         }
+        if let FrontendMsg::Bind { statement, .. } = &msg
+            && self.guessed.remove(statement)
+        {
+            self.stats.guessed(false);
+        }
         let ends_trip = matches!(msg, FrontendMsg::Sync | FrontendMsg::Query { .. });
         // asyncpg sends Parse, Describe, Flush, and waits for the description before it sends
         // Sync. Sync adds no step, so the call is already complete here.
@@ -83,6 +94,18 @@ impl Direction for Replayer {
 }
 
 impl Replayer {
+    /// Notes each statement that an encoded reply described with a guessed parameter type.
+    fn note_guesses(&mut self, msgs: &[FrontendMsg]) {
+        for msg in msgs {
+            if let FrontendMsg::Describe { kind: b'S', name } = msg
+                && self.trip.param_types(name).contains(&None)
+                && self.guessed.insert(name.clone())
+            {
+                self.stats.guessed(true);
+            }
+        }
+    }
+
     fn startup(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
         let Some((packet, used)) = startup_frame(buf)? else { return Ok(Step::More) };
         match packet {
@@ -108,6 +131,7 @@ impl Replayer {
     fn answer(&mut self, out: &mut Vec<u8>, hold_ready: bool) {
         let (trip, tx_status) = (self.trip.finish(), self.tx_status);
         let msgs = std::mem::take(&mut self.msgs);
+        let mut encoded = true;
         let reply = if trip.is_empty() {
             // Record mode does not record these (see `pg.rs`): the protocol fixes the reply.
             let fixed = AnswerRows { columns: &[], types: &[], rows: &[], command: "", tx_status };
@@ -115,7 +139,10 @@ impl Replayer {
         } else {
             self.stats.add_call();
             match self.hub.replay(&trip.call) {
-                Some(Replayed::Recorded(Reply::Postgres { wire })) => wire.to_bytes().ok(),
+                Some(Replayed::Recorded(Reply::Postgres { wire })) => {
+                    encoded = false;
+                    wire.to_bytes().ok()
+                }
                 Some(Replayed::Answer(Answer::Rows { columns, types, rows, command })) => {
                     let (columns, types, rows) = (&columns, &types, &rows);
                     let answer = AnswerRows { columns, types, rows, command: &command, tx_status };
@@ -127,6 +154,9 @@ impl Replayer {
                 _ => None,
             }
         };
+        if encoded {
+            self.note_guesses(&msgs);
+        }
         let mut bytes = reply.unwrap_or_else(|| {
             self.stats.add_divergent();
             [error_response("XX000", DIVERGED), Backend::ready(tx_status)].concat()
@@ -179,8 +209,10 @@ pub fn encode_answer_rows(
             }
             FrontendMsg::Close { .. } => out.extend(encode_msg(b'3', &[])),
             FrontendMsg::Describe { kind: b'S', name } => {
-                let sql = trip.statement_sql(name).unwrap_or_default();
-                out.extend(Backend::parameter_description(placeholder_count(sql)));
+                // The types the client declared, as a server keeps them. The rest are a guess.
+                let types = trip.param_types(name).into_iter();
+                let oids: Vec<u32> = types.map(|oid| oid.unwrap_or(TEXT_OID)).collect();
+                out.extend(Backend::parameter_description(&oids));
                 out.extend(describe(&[]));
             }
             FrontendMsg::Describe { .. } => out.extend(describe(binary)),

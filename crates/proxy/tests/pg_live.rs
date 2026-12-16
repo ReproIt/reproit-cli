@@ -299,7 +299,7 @@ fn asyncpg_prepare(sql: &str) -> Vec<u8> {
 fn prepare_reply() -> Vec<u8> {
     [
         encode_msg(b'1', b""),
-        Backend::parameter_description(1),
+        Backend::parameter_description(&[25]),
         Backend::row_description(&["n".to_owned()]),
     ]
     .concat()
@@ -385,4 +385,34 @@ async fn flushed_prepare_error_waits_for_sync() {
     let ready = Backend::ready(b'I');
     assert_eq!(exchange(&mut client, &encode_msg(b'S', b""), &ready).await, ready);
     assert_eq!(stats.snapshot().divergent_replies, 1);
+}
+
+#[tokio::test]
+async fn answered_prepare_keeps_declared_parameter_types() {
+    // Regression: replay described every parameter as text, so a driver that declared uuid or
+    // int8 encoded its arguments as text. An undeclared type stays a counted guess until the
+    // app binds the statement, which `reproit create` needs to trust a failure.
+    let sql = "select n from t where id = $1 and big = $2 and name = $3";
+    let step = PgStep { sql: sql.into(), params: vec![], execute: false };
+    let none =
+        Answer::Rows { columns: vec![], types: vec![], rows: vec![], command: String::new() };
+    let hub = Arc::new(FakeHub::default());
+    hub.answer(&Call::Postgres { steps: vec![step] }, Replayed::Answer(none));
+    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    exchange(&mut client, &startup_message(), &synthesized_session()).await;
+    // Parse declares uuid (2950) and int8 (20), and leaves $3 to the server (0).
+    let mut parse = format!("s1\0{sql}\0").into_bytes();
+    parse.extend([0, 3]);
+    parse.extend([2950u32, 20, 0].iter().flat_map(|oid| oid.to_be_bytes()));
+    let prepare = [encode_msg(b'P', &parse), encode_msg(b'D', b"Ss1\0"), encode_msg(b'H', b"")];
+    let types = Backend::parameter_description(&[2950, 20, 25]);
+    let want = [encode_msg(b'1', b""), types, encode_msg(b'n', b"")].concat();
+    assert_eq!(exchange(&mut client, &prepare.concat(), &want).await, want);
+    assert_eq!(stats.snapshot().guessed_unbound, 1);
+    let bind = encode_msg(b'B', b"\0s1\0\0\0\0\x03\0\0\0\x01a\0\0\0\x011\0\0\0\x01b\0\0");
+    let diverged = error_response("XX000", "reproit: replay diverged, see the reproit output");
+    let want = [diverged, Backend::ready(b'I')].concat();
+    assert_eq!(exchange(&mut client, &[bind, encode_msg(b'S', b"")].concat(), &want).await, want);
+    assert_eq!(stats.snapshot().guessed_unbound, 0, "the app bound the statement");
 }

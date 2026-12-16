@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -282,3 +283,87 @@ def test_checkouts_under_health_traffic_keep_every_capture(
             if len(c.get("redis", {}).get("args", [])) > 1
         ]
         assert sorted(keys) == [f"cart:{n}", f"cart:{n}", f"rl:{n}"], (bug["target"], keys)
+
+
+def run_paths(project: Path, env: dict[str, str], paths: list[str], workers: int) -> dict[str, Any]:
+    """Run the app, GET `paths` with `workers` at once, stop the proxy. Returns the record stats."""
+    # A file, not a pipe: 100 app tracebacks fill a pipe that nobody reads until the end.
+    with tempfile.TemporaryFile("w+") as err:
+        proxy = subprocess.Popen(
+            [REPROIT, "proxy", "--", *APP_ARGV], cwd=project, env=env, text=True,
+            start_new_session=True, stdout=subprocess.DEVNULL, stderr=err,
+        )  # fmt: skip
+        try:
+            for _ in range(600):
+                assert proxy.poll() is None, "reproit proxy exited early"
+                try:
+                    fetch(int(env["PORT"]), "/")
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            with ThreadPoolExecutor(workers) as pool:
+                codes = list(pool.map(lambda p: fetch(int(env["PORT"]), p), paths))
+            assert codes == [500 if "fail" in p else 200 for p in paths], codes
+            proxy.send_signal(signal.SIGTERM)
+            proxy.wait(timeout=LIMIT_S)
+        finally:
+            if proxy.poll() is None:
+                os.killpg(proxy.pid, signal.SIGKILL)
+        err.seek(0)
+        log = err.read()
+    stats = next(ln for ln in log.splitlines() if ln.startswith("{") and '"record"' in ln)
+    record: dict[str, Any] = json.loads(stats)["record"]
+    return record
+
+
+def test_int_array_pool_keeps_captures_and_replays_warm_offline(
+    tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
+) -> None:
+    # Regression: asyncpg's untagged `int[]` type lookup on each new pool connection made
+    # concurrent ops ambiguous, and a request on a warm connection replayed as diverged in a
+    # fresh process, where the driver looks the type up again.
+    urls, stop_upstreams = stack
+    project, env = init_project(tmp_path, urls, (SDK / "examples/pool_app.py").read_text())
+    paths = [f"/{'fail' if n % 2 else 'sum'}/{n}" for n in range(200)]
+    busy = run_paths(project, {**env, "POOL_SIZE": "10"}, paths, workers=32)
+    assert busy["dropped_ambiguous"] == 0, busy
+    shutil.rmtree(project / ".reproit/captures", ignore_errors=True)
+    env = {**env, "POOL_SIZE": "1"}
+    warm = run_paths(project, env, ["/sum/1", "/fail/2"], workers=1)
+    assert warm["captures"] == 1, warm
+    stop_upstreams()
+    [bug] = json.loads(reproit(project, "bugs", "--json", env=env).stdout)["bugs"]
+    offline = {k: v for k, v in env.items() if k not in ("DATABASE_URL", "REDIS_URL")}
+    report = json.loads(reproit(project, bug["id"], "--json", env=offline).stdout)
+    assert (report["result"], report["upstream_sockets"]) == ("still_fails", 0), report
+    assert report["error"]["kind"] == "IndexError", report
+
+
+def create_answering(project: Path, env: dict[str, str], spec: dict[str, Any]) -> Any:
+    """`reproit create`, with the suggested reply for each call that diverges."""
+    for _ in range(8):
+        (project / "spec.json").write_text(json.dumps(spec))
+        out = reproit(project, "create", "spec.json", "--json", env=env)
+        if out.returncode != 3:
+            return out
+        spec["calls"].update(json.loads(out.stdout)["snippet"])
+    raise AssertionError(f"create still diverges: {spec}")
+
+
+def test_create_refuses_a_failure_from_guessed_parameter_types(
+    tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
+) -> None:
+    # Regression: asyncpg declares no parameter types. Replay described the UUID parameter as
+    # text, asyncpg refused to encode the UUID, and create sealed that 500 as the bug.
+    urls, stop_upstreams = stack
+    project, env = init_project(tmp_path, urls, (SDK / "examples/pool_app.py").read_text())
+    stop_upstreams()
+    env = {k: v for k, v in env.items() if k not in ("DATABASE_URL", "REDIS_URL")}
+    env = {**env, "DATABASE_URL": "postgres://app:secret@127.0.0.1:1/shop", "POOL_SIZE": "1"}
+    spec = {"request": {"method": "GET", "path": f"/orders/{uuid.uuid4()}"}, "calls": {}}
+    refused = create_answering(project, env, spec)
+    assert refused.returncode == 2 and "replay guessed text" in refused.stderr, refused
+    # The control: a text parameter binds, so its failure is the authored one.
+    spec = {"request": {"method": "GET", "path": "/named/lamp"}, "calls": {}}
+    created = create_answering(project, env, spec)
+    assert created.returncode == 0 and json.loads(created.stdout)["result"] == "created", created

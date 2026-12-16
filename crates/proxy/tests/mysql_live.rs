@@ -1,7 +1,7 @@
 //! The MySQL proxy against a real MySQL 8.4 in Docker, driven by a real client (`mysql_async`):
 //! record a text query and a prepared statement with a NULL parameter, check that the server
 //! never sees the tag, replay with no upstream socket, diverge on an unrecorded query, and record
-//! over upstream TLS. Without Docker the test prints that it was skipped.
+//! over upstream TLS, and replay one op alone on a new connection. Without Docker the test prints that it was skipped.
 
 mod common;
 
@@ -154,6 +154,17 @@ async fn mysql_record_replay_and_upstream_tls() {
     let err = conn.query_drop("SELECT 42").await.unwrap_err().to_string();
     assert!(err.contains("reproit replay diverged"), "{err}");
     assert_eq!(stats.snapshot().divergent_replies, 1);
+
+    // Regression: op2 ran on a connection that was set up before it, as in a warm pool. A fresh
+    // replay process connects again, and the driver's setup SQL must come from support.
+    let setup = |(_, e, _): &&(_, reproit_record::Effect, _)| matches!(&e.call, Call::Mysql { sql, .. } if sql.starts_with("SELECT @@"));
+    assert!(effects.iter().find(setup).is_some_and(|(_, _, support)| *support), "{effects:?}");
+    let (addr, stats) =
+        start(MysqlProxy { mode: Mode::Replay }, &FakeHub::replaying_op(&hub, &op("op2"))).await;
+    let mut conn = connect(&addr.to_string()).await;
+    let sql = "/*reproit:op2*/ SELECT id, name FROM t WHERE id > ? OR name <=> ? ORDER BY id";
+    let rows: Rows = conn.exec(sql, (2, None::<String>)).await.unwrap();
+    assert_eq!((rows, stats.snapshot().divergent_replies), (recorded.1.clone(), 0));
 
     // Upstream TLS: the app talks plaintext to the proxy, the server sees a TLS session. The
     // login uses caching_sha2_password fast authentication: the full exchange needs the app to

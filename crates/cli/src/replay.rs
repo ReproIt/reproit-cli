@@ -85,6 +85,9 @@ pub struct Report {
     pub upstream_sockets: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diverged: Option<Value>,
+    /// See `StatsSnapshot::guessed_unbound`. `create` refuses a failure that this may explain.
+    #[serde(skip)]
+    pub guessed_unbound: u64,
 }
 
 /// Reads `--answer <key> <file>` pairs as parsed answers. The key decides how the file is read.
@@ -290,7 +293,8 @@ impl Service {
     /// `outcome` is an error, or a divergence cannot be encoded.
     pub async fn finish(self, outcome: Result<Option<Outcome>>) -> Result<Report> {
         self.app.kill().await;
-        let upstream_sockets = self.running.upstream_sockets();
+        let (upstream_sockets, guessed_unbound) =
+            (self.running.upstream_sockets(), self.running.guessed_unbound());
         self.running.stop();
         let outcome = outcome?;
         // Masked here, before the report exists, so text, JSON, and MCP output all get it.
@@ -338,6 +342,7 @@ impl Service {
             error: outcome.and_then(|o| o.shown_error()).map(|e| mask_error(&self.redactor, e)),
             upstream_sockets,
             diverged,
+            guessed_unbound,
         })
     }
 }

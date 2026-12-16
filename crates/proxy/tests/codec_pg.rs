@@ -1,8 +1,8 @@
 //! Postgres v3 framing: startup packets, typed messages, the SQL tag, and named statements.
 
 use reproit_proxy::{
-    FrontendMsg, PgFrame, Startup, Trip, encode_msg, parse_frontend, pg_frame, startup_frame,
-    strip_sql_tag,
+    FrontendMsg, PgFrame, Startup, Trip, encode_msg, is_session_sql, parse_frontend, pg_frame,
+    startup_frame, strip_sql_tag,
 };
 use reproit_record::{Body, Call, PgStep};
 
@@ -209,4 +209,47 @@ fn round_trips_and_named_statements() {
     }
     let mut unknown = parse_frontend(&pg_frame(&bind("nope", &[])).unwrap().unwrap().0).unwrap();
     assert!(Trip::default().feed(&mut unknown).is_err(), "bind of an unknown statement");
+}
+
+/// Regression: setup and reset SQL that drivers send on a pooled connection went to the op that
+/// was in flight, so a fresh replay process of a later request diverged on it.
+#[test]
+fn driver_session_sql_is_support_and_app_sql_is_not() {
+    let session = [
+        "SELECT @@max_allowed_packet,@@wait_timeout,@@socket",
+        "SET NAMES utf8mb4",
+        "SHOW VARIABLES LIKE 'lower_case_table_names'",
+        "SELECT version();\n\n-- Load types\nSELECT ns.nspname, t.oid FROM pg_type AS t",
+        "WITH RECURSIVE typeinfo_tree(oid) AS (SELECT t.oid FROM pg_catalog.pg_type t)",
+        "SELECT current_setting('jit') AS cur, set_config('jit', 'off', false) AS new",
+        "SELECT pg_advisory_unlock_all();\nCLOSE ALL;\nUNLISTEN *;\nRESET ALL;",
+        "DISCARD ALL",
+        "/* driver */ DEALLOCATE ALL",
+        "SHOW server_version",
+    ];
+    for sql in session {
+        assert!(is_session_sql(sql, false), "{sql}");
+    }
+    let app = [
+        "SELECT id FROM orders WHERE id = $1",
+        "SELECT 1",
+        "SELECT nextval('order_ids')",
+        "SELECT version(); DELETE FROM orders",
+        "SELECT @@wait_timeout, (SELECT count(*) FROM orders)",
+        "SHOW WARNINGS",
+        "",
+    ];
+    for sql in app {
+        assert!(!is_session_sql(sql, false), "{sql}");
+    }
+    // A tagged SET can hold request values (row-level security), so it stays with its op.
+    assert!(!is_session_sql("SET app.user_id = '7'", true));
+    assert!(is_session_sql("RESET ALL", true));
+
+    let mut trip = Trip::default();
+    for msg in [parse("j", "SELECT set_config('jit', $1, false)"), bind("j", &[Some("on")])] {
+        trip.feed(&mut parse_frontend(&pg_frame(&msg).unwrap().unwrap().0).unwrap()).unwrap();
+    }
+    trip.feed(&mut FrontendMsg::Execute { portal: String::new() }).unwrap();
+    assert!(trip.finish().support, "an executed session statement is support");
 }
