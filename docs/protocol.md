@@ -54,8 +54,17 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
 - `ticks` is `{"clock":[1765800000000.5],"rand":[0.25],"uuid":["..."],"env":{"NAME":"v"}}`.
   `clock` is Unix milliseconds as a float. `rand` values are in `[0, 1)`. An `env` value of
   `null` means the variable was not set. `auth` (left out when empty) is a list of JSON values:
-  the claims of each verify-auth call in order, `null` for a failed check. Every field may be
-  left out.
+  the claims of each verify-auth call in order, `null` for a failed check. `values` (left out
+  when empty) maps a name to the list of JSON values that the app read under that name with
+  record-value, in read order: `"values":{"flags":[{"beta":true}],"cache:user:7":[null,"ada"]}`.
+  Every field may be left out.
+- Limits on `ticks`: all entries together (each `clock`, `rand`, `uuid`, `env`, and `auth`
+  entry, and each value in every `values` list) are at most 100,000. A `values` name is 1 to
+  256 bytes with no control character, and its list is not empty. Each value is at most 4 MiB
+  as compact JSON. The record engine drops a capture whose ticks break a limit (counted in
+  `dropped_too_large` for a count or size, else warned as a value no capture may hold).
+  Redaction treats each value like an HTTP reply body: blocked JSON fields and secret patterns
+  in strings become `tok_` placeholders, and the same placeholder goes into the calls.
 - A body is `{"text":"..."}` for valid UTF-8, else `{"b64":"..."}`. Bodies are at most 4 MiB.
   A shim truncates nothing: over the limit it sends no `start` and the request runs unrecorded.
 - The shim waits for the `start` reply before the handler runs. In record mode it waits at most
@@ -107,6 +116,17 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
      runs the app's check and appends its claims (never the token), or `null` and the original
      error. Replay returns the next recorded claims and never calls the check. A `null` or an
      exhausted list throws the shim's auth replay error.
+   - Record-value (`recordValue`, `record_value`, `RecordValue`, `reproit::record_value`) takes
+     a name and a function `f` that reads in-memory state (a cache, a feature-flag map, local
+     state). Record calls `f` and appends its result as JSON to `ticks.values[name]`, which goes
+     to the engine with `end`. Replay shifts the next value from `values[name]` of the `ticks`
+     that `start` returned and returns it without calling `f`. When the list is spent, the name
+     was never recorded, or the value does not fit the expected type, replay calls `f`, so a fix
+     that adds a read still runs. Outside an op the helper only calls `f` and records nothing.
+     A result that does not serialize records `null`. A shim never records a name that breaks
+     the name limit above, so the read stays live in replay and the capture stays valid. There
+     is no separate control frame: the values travel in `end` and `start` like the other ticks,
+     so a read costs no round trip and a synchronous helper never waits on the socket.
 3. Outbound: add header `x-reproit-op: <op>` to HTTP calls made inside an operation, and
    offer `tagSql(sql)` (name per language) that returns `/*reproit:<op>*/ <sql>` inside an
    operation and `sql` unchanged outside.

@@ -70,7 +70,12 @@ pub fn capture(effects: Vec<Effect>, boot: Vec<Effect>, support: Vec<Effect>) ->
         effects,
         boot,
         support,
-        ticks: Ticks { clock: vec![1_765_800_000_000.5], rand: vec![0.25], ..Ticks::default() },
+        ticks: Ticks {
+            clock: vec![1_765_800_000_000.5],
+            rand: vec![0.25],
+            values: [("flags".to_owned(), vec![serde_json::json!({"beta": true})])].into(),
+            ..Ticks::default()
+        },
         trace_id: None,
         parent_op_id: None,
         service: None,

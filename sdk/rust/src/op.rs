@@ -23,6 +23,8 @@ pub(crate) struct Ticks {
     env: BTreeMap<String, Option<String>>,
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     pub auth: VecDeque<Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, VecDeque<Value>>,
 }
 
 #[derive(Default)]
@@ -61,6 +63,15 @@ impl Op {
 impl State {
     pub fn replay_auth(&mut self) -> Option<Value> {
         self.play.as_mut().map(|play| play.auth.pop_front().unwrap_or_default())
+    }
+
+    pub fn is_replay(&self) -> bool {
+        self.play.is_some()
+    }
+
+    /// The next recorded value of `name` in replay, if one is left.
+    pub fn next_value(&mut self, name: &str) -> Option<Value> {
+        self.play.as_mut()?.values.get_mut(name)?.pop_front()
     }
 
     pub fn clock(&mut self, real: impl Fn() -> f64) -> f64 {

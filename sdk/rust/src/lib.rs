@@ -89,6 +89,36 @@ pub fn verify_auth<T: serde::Serialize + serde::de::DeserializeOwned, E>(
     result
 }
 
+/// The longest name of a recorded value, in bytes. The engine refuses a capture with a longer one.
+const MAX_VALUE_NAME_BYTES: usize = 256;
+
+/// Records what `f` reads from in-memory state, such as a cache or a feature-flag map, so that a
+/// replay in a fresh process gets the same value. Replay returns the next value recorded under
+/// `name` without calling `f`. With no value left, or one that no longer fits `T`, it calls `f`,
+/// so a fix that adds a read still runs. Outside an op it only calls `f`. A name that is empty,
+/// over 256 bytes, or holds a control character is never recorded.
+pub fn record_value<T: serde::Serialize + serde::de::DeserializeOwned>(
+    name: &str,
+    f: impl FnOnce() -> T,
+) -> T {
+    // The lock is not held while `f` runs, because `f` may read other recorded state.
+    let Some(replay) = Op::with(|op| op.state().is_replay()) else { return f() };
+    if replay {
+        let next = Op::with(|op| op.state().next_value(name)).flatten();
+        return next.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_else(f);
+    }
+    let value = f();
+    let valid = !name.is_empty()
+        && name.len() <= MAX_VALUE_NAME_BYTES
+        && !name.chars().any(char::is_control);
+    if valid {
+        // A value that does not serialize records `null`, which keeps later reads in order.
+        let json = serde_json::to_value(&value).unwrap_or_default();
+        Op::with(|op| op.state().seen.values.entry(name.to_owned()).or_default().push_back(json));
+    }
+    value
+}
+
 pub mod time {
     use super::{Duration, Op, SystemTime, UNIX_EPOCH};
 

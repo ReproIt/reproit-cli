@@ -1,7 +1,7 @@
 use reproit_record::{
     Answer, Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineFrame, EngineMsg,
-    ErrorIdentity, FORMAT, HttpRequest, JOB_METHOD, OpId, Outcome, PgStep, PgType, Protocol,
-    RecordError, RedisValue, Reply, ShimFrame, ShimMsg, Ticks, TraceId,
+    ErrorIdentity, FORMAT, HttpRequest, JOB_METHOD, Limits, MAX_VALUE_NAME_BYTES, OpId, Outcome,
+    PgStep, PgType, Protocol, RecordError, RedisValue, Reply, ShimFrame, ShimMsg, Ticks, TraceId,
 };
 use serde_json::json;
 
@@ -113,6 +113,7 @@ fn capture() -> Capture {
             uuid: vec!["0b9c3f6e-8d2a-4c1e-9f7a-2e5d8c4b1a03".to_owned()],
             env: [("A".to_owned(), None)].into_iter().collect(),
             auth: vec![json!({"sub": "42", "exp": 1_765_803_600}), json!(null)],
+            values: [("flags".to_owned(), vec![json!({"beta": true}), json!(3)])].into(),
         },
         trace_id: Some(TraceId::try_from("4bf92f3577b34da6a3ce929d0e0e4736".to_owned()).unwrap()),
         parent_op_id: Some(OpId::try_from("fedcba9876543210".to_owned()).unwrap()),
@@ -146,7 +147,7 @@ fn captures_round_trip_floats_exactly() {
 #[test]
 fn invalid_captures_are_refused() {
     type Mutate = fn(&mut Capture);
-    let cases: [(&str, Mutate); 11] = [
+    let cases: [(&str, Mutate); 15] = [
         ("empty name", |c| c.name = Some(String::new())),
         ("padded name", |c| c.name = Some(" a".to_owned())),
         ("two-line name", |c| c.name = Some("a\nb".to_owned())),
@@ -157,6 +158,10 @@ fn invalid_captures_are_refused() {
         ("rand", |c| c.ticks.rand.push(1.0)),
         ("clock", |c| c.ticks.clock.push(f64::NAN)),
         ("uuid", |c| c.ticks.uuid.push("nope".to_owned())),
+        ("empty value list", |c| _ = c.ticks.values.insert("a".to_owned(), vec![])),
+        ("empty value name", |c| _ = c.ticks.values.insert(String::new(), vec![json!(1)])),
+        ("value name break", |c| _ = c.ticks.values.insert("a\nb".to_owned(), vec![json!(1)])),
+        ("long value name", |c| _ = c.ticks.values.insert("n".repeat(257), vec![json!(1)])),
         ("key", |c| c.effects[0].key = redis(&["GET"]).key()),
     ];
     for (name, mutate) in cases {
@@ -172,6 +177,32 @@ fn invalid_captures_are_refused() {
     json["format"] = json!(FORMAT);
     json["surprise"] = json!(1);
     assert!(Capture::from_json(json.to_string().as_bytes()).is_err());
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&capture().to_json().unwrap()).unwrap();
+    json["ticks"]["values"]["flags"] = json!({"not": "a list"});
+    assert!(Capture::from_json(json.to_string().as_bytes()).is_err());
+}
+
+/// Recorded values count against `max_ticks`, and one value is at most `max_body_bytes` as JSON.
+#[test]
+fn recorded_values_are_bounded_at_the_tick_and_body_limits() {
+    let mut ticks = Ticks::default();
+    ticks.values.insert("flags".to_owned(), vec![json!(1); 3]);
+    ticks.values.insert("cache".to_owned(), vec![json!(2); 2]);
+    ticks.clock.push(1.0);
+    assert_eq!(ticks.len(), 6);
+    let limits = |max_ticks, max_body_bytes| Limits { max_effects: 1, max_body_bytes, max_ticks };
+    assert!(ticks.validate(limits(6, 16)).is_ok());
+    let over = RecordError::TooLarge { what: "ticks", size: 6, limit: 5 };
+    assert_eq!(ticks.validate(limits(5, 16)), Err(over));
+    // `"abcdefgh"` is 10 bytes of JSON.
+    ticks.values.insert("name".to_owned(), vec![json!("abcdefgh")]);
+    assert!(ticks.validate(limits(7, 10)).is_ok());
+    let over = RecordError::TooLarge { what: "ticks.values value", size: 10, limit: 9 };
+    assert_eq!(ticks.validate(limits(7, 9)), Err(over));
+    let name = "n".repeat(MAX_VALUE_NAME_BYTES);
+    let ticks = Ticks { values: [(name, vec![json!(null)])].into(), ..Ticks::default() };
+    assert!(ticks.validate(Limits::DEFAULT).is_ok());
 }
 
 #[test]

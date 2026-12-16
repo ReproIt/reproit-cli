@@ -146,6 +146,7 @@ impl Kind {
 /// Values the app read from the clock, the random source, and the environment, in read order.
 /// `clock` is Unix time in milliseconds. `rand` values are in `[0, 1)`. `auth` holds the claims
 /// that each auth verification returned at record time (`null` when it failed), never a token.
+/// `values` holds the in-memory state that each `record_value(name, f)` call read, by name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Ticks {
@@ -155,12 +156,19 @@ pub struct Ticks {
     pub env: BTreeMap<String, Option<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub auth: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, Vec<serde_json::Value>>,
 }
+
+/// The longest name of a recorded value, in bytes.
+pub const MAX_VALUE_NAME_BYTES: usize = 256;
 
 impl Ticks {
     #[must_use]
     pub fn len(&self) -> usize {
-        self.clock.len() + self.rand.len() + self.uuid.len() + self.env.len() + self.auth.len()
+        let values: usize = self.values.values().map(Vec::len).sum();
+        let lists = [self.clock.len(), self.rand.len(), self.uuid.len(), self.env.len()];
+        lists.iter().sum::<usize>() + self.auth.len() + values
     }
 
     #[must_use]
@@ -180,6 +188,23 @@ impl Ticks {
         }
         if let Some(bad) = self.uuid.iter().find(|u| !is_uuid(u)) {
             return Err(RecordError::invalid("ticks.uuid", bad.clone()));
+        }
+        self.validate_values(limits)
+    }
+
+    /// An empty list is refused, so that `max_ticks` also bounds the number of names.
+    fn validate_values(&self, limits: Limits) -> Result<(), RecordError> {
+        for (name, list) in &self.values {
+            let bad_name = name.is_empty()
+                || name.len() > MAX_VALUE_NAME_BYTES
+                || name.chars().any(char::is_control);
+            if bad_name || list.is_empty() {
+                return Err(RecordError::invalid("ticks.values", name.clone()));
+            }
+            for value in list {
+                let bytes = serde_json::to_vec(value)?.len();
+                RecordError::check_size("ticks.values value", bytes, limits.max_body_bytes)?;
+            }
         }
         Ok(())
     }

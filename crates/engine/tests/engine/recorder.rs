@@ -158,6 +158,25 @@ async fn saved_capture_holds_boot_support_effects_and_is_redacted() {
     assert!(!json.contains("s=1") && !json.contains("\\\"t\\\""), "{json}");
 }
 
+/// Recorded values count against `max_ticks`: one value over the limit drops the capture.
+#[tokio::test]
+async fn recorded_values_over_max_ticks_drop_the_capture() {
+    let ticks = capture(vec![], vec![], vec![]).ticks;
+    let limits = Limits { max_ticks: ticks.len(), ..Limits::DEFAULT };
+    let store = store();
+    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), limits);
+    let mut over = ticks.clone();
+    over.values.entry("cache".to_owned()).or_default().push(serde_json::json!(1));
+    for (id, ticks) in [("a", ticks), ("b", over)] {
+        recorder.start(op(id), request(), TraceLink::default());
+        recorder.end(op(id), outcome(500), ticks);
+    }
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.dropped_too_large), (1, 1));
+    assert_eq!(store.list().await.unwrap().len(), 1);
+}
+
 /// Ends op `id` with `status` and an optional `captureNow` reason.
 fn fail(recorder: &Recorder, id: &str, status: u16, reason: Option<&str>) {
     recorder.start(op(id), request(), TraceLink::default());

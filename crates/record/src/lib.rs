@@ -15,7 +15,8 @@ pub use answer::{Answer, RedisValue};
 pub use body::Body;
 pub use capture::{
     Capture, CaptureId, CaptureStatus, ErrorIdentity, FORMAT, HttpRequest, JOB_METHOD, Kind,
-    Limits, MAX_NAME_CHARS, OpId, Origin, Outcome, Ticks, TraceId, clean_name, label,
+    Limits, MAX_NAME_CHARS, MAX_VALUE_NAME_BYTES, OpId, Origin, Outcome, Ticks, TraceId,
+    clean_name, label,
 };
 pub use control::{EngineFrame, EngineMsg, Mode, ShimFrame, ShimMsg, TraceLink};
 pub use effect::{Call, CallKey, Effect, PgStep, Protocol, Reply, collapse_sql};

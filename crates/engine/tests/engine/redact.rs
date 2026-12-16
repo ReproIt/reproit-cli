@@ -246,3 +246,36 @@ fn free_text_secret_classes_are_masked_in_text_shown_calls_and_cloud_metadata() 
     let meta = reproit_engine::metadata(&redactor, &cap).to_string();
     assert!(!meta.contains("CANARY"), "{meta}");
 }
+
+/// A value that `record_value` read is given to the app in replay like a reply, so its secrets
+/// get placeholders in the saved capture, and the calls the app made with them follow.
+#[test]
+fn recorded_values_lose_their_secrets_and_calls_follow() {
+    let key = "sk_test_abcdefgh12345";
+    let value = serde_json::json!({
+        "user": "ada",
+        "password": "hunter2",
+        "notes": [format!("stripe {key}"), "login password=s3cr3t-value&x=1", 7],
+    });
+    let mut c = capture(vec![pg("SELECT * FROM keys WHERE k = $1", key)], vec![], vec![]);
+    // A key from the inbound request that the app cached also leaves the value.
+    let inbound = "7c1f9a2b4d6e8f00";
+    c.request.headers.push(("x-api-key".to_owned(), inbound.to_owned()));
+    let cached = serde_json::json!([format!("cached {inbound}")]);
+    c.ticks.values.insert("config".to_owned(), vec![value, serde_json::json!(null), cached]);
+    Redactor::new(&[], &[]).redact(&mut c);
+    let saved = json(&c);
+    for secret in [key, "hunter2", "s3cr3t-value", inbound] {
+        assert!(!saved.contains(secret), "{secret} in {saved}");
+    }
+    let values = &c.ticks.values["config"];
+    assert_eq!(values[0]["user"], "ada");
+    assert_eq!(values[1], serde_json::Value::Null);
+    assert_eq!(norm(values[2][0].as_str().unwrap()), "cached tok_*");
+    let notes = &values[0]["notes"];
+    assert_eq!(norm(notes[0].as_str().unwrap()), "stripe tok_*");
+    assert_eq!(norm(notes[1].as_str().unwrap()), "login password=tok_*&x=1");
+    let Call::Postgres { steps } = &c.effects[0].call else { panic!() };
+    let Some(Body::Text(param)) = &steps[0].params[0] else { panic!() };
+    assert_eq!(placeholders(param), placeholders(notes[0].as_str().unwrap()));
+}

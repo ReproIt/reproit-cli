@@ -93,6 +93,7 @@ fn app(addr: &str, mode: Mode) -> Router {
         .route("/holds", get(|| async { reproit::assert(true, "holds") }))
         .route("/fails", get(|| async { reproit::assert(false, "negative balance") }))
         .route("/never", get(|| async { reproit::unreachable("unknown state") }))
+        .route("/values", get(values_route))
         .layer(ReproitLayer::new(addr, mode))
 }
 
@@ -414,4 +415,36 @@ async fn replay_serves_claims_without_verify_and_fails_closed() {
 #[tokio::test]
 async fn verify_runs_outside_an_op() {
     assert_eq!(reproit::verify_auth("t", |t| Ok::<_, ()>(t.len())).unwrap(), 1);
+}
+
+/// Two reads of `flags`, one of `hits`, and one under a name that is never recorded.
+async fn values_route() -> Json<Value> {
+    let flags = || reproit::record_value("flags", || json!({"beta": "live"}));
+    let hits = reproit::record_value("hits", || 7_u32);
+    let bad = reproit::record_value("a\nb", || 1_u8);
+    Json(json!([flags(), flags(), hits, bad]))
+}
+
+#[tokio::test]
+async fn record_sends_values_by_name_in_read_order() {
+    let (addr, frames) = fake(record_ok).await;
+    let got = json_call(&app(&addr, Mode::Record), get_req("/values", None)).await;
+    assert_eq!(got, json!([{"beta": "live"}, {"beta": "live"}, 7, 1]));
+    let values = &frames_of(&frames, "end", 1).await[0]["ticks"]["values"];
+    assert_eq!(*values, json!({"flags": [{"beta": "live"}, {"beta": "live"}], "hits": [7]}));
+}
+
+/// A spent list, a name with no recording, and a value that no longer fits all call `f`.
+#[tokio::test]
+async fn replay_serves_recorded_values_then_falls_back_to_the_real_read() {
+    let ticks = json!({"values": {"flags": [{"beta": "rec"}], "hits": ["not a number"]}});
+    let (addr, frames) = fake(replay_with(ticks)).await;
+    let got = json_call(&app(&addr, Mode::Replay), get_req("/values", Some("o"))).await;
+    assert_eq!(got, json!([{"beta": "rec"}, {"beta": "live"}, 7, 1]));
+    assert_eq!(frames_of(&frames, "end", 1).await[0]["ticks"].get("values"), None);
+}
+
+#[tokio::test]
+async fn record_value_outside_an_op_only_calls_f() {
+    assert_eq!(reproit::record_value("flags", || vec![1, 2]), vec![1, 2]);
 }

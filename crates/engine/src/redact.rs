@@ -2,12 +2,13 @@
 //! placeholder `tok_<16 hex>`: an HMAC of the secret under a random key that exists only while
 //! one capture is redacted, so no live token is stored and no placeholder can be reversed.
 //!
-//! Secrets come from what replay gives the app: the inbound request and HTTP replies (blocked
-//! headers, blocked JSON fields, and secret patterns). Each such secret gets the same placeholder
-//! everywhere in the capture, also inside the keyed fields of outbound HTTP, Postgres, MySQL, and
-//! Redis calls, and the call keys are computed again. A session or API-key lookup that the app
-//! makes with the token it got then replays with the placeholder it gets. Secrets that the app
-//! reads from its own config stay exact in keyed fields, because replay sends them again.
+//! Secrets come from what replay gives the app: the inbound request, HTTP replies, and recorded
+//! values (blocked headers, blocked JSON fields, and secret patterns). Each such secret gets the
+//! same placeholder everywhere in the capture, also inside the keyed fields of outbound HTTP,
+//! Postgres, MySQL, and Redis calls, and the call keys are computed again. A session or API-key
+//! lookup that the app makes with the token it got then replays with the placeholder it gets.
+//! Secrets that the app reads from its own config stay exact in keyed fields, because replay
+//! sends them again.
 //! Blocked headers of outbound HTTP calls are never in a key and always get a placeholder.
 //! Database, cache, and MongoDB wire bytes and `b64` bodies stay exact: encryption covers them.
 //!
@@ -164,6 +165,10 @@ impl Redactor {
                 pass.body(body);
             }
         }
+        // Replay gives recorded values to the app as it gives replies, so they are searched
+        // the same way and their secrets also leave the calls the app makes with them.
+        let values = capture.ticks.values.values_mut().flatten();
+        values.for_each(|value| pass.value(value));
         let kept_out = |s: &str| kept.as_ref().is_some_and(|(t, f)| t.contains(s) || f.contains(s));
         pass.spread = pass.longest_first(|s| !kept_out(s));
         if self.inbound {
@@ -176,6 +181,8 @@ impl Redactor {
         for effect in effects.chain(&mut capture.support) {
             pass.effect(effect);
         }
+        let values = capture.ticks.values.values_mut().flatten();
+        values.for_each(|value| strings_mut(value, &mut |text| pass.spread(text)));
         // The error text and the assert reason reach Cloud and notices in clear.
         pass.spread = pass.longest_first(|_| true);
         let (error, reason) = (capture.outcome.error.as_mut(), &mut capture.outcome.capture_reason);
@@ -313,6 +320,16 @@ fn blocked_fields(
     }
 }
 
+/// Calls `f` on every string in `value`, but not on object keys.
+fn strings_mut(value: &mut Value, f: &mut impl FnMut(&mut String)) {
+    match value {
+        Value::String(text) => f(text),
+        Value::Array(items) => items.iter_mut().for_each(|v| strings_mut(v, f)),
+        Value::Object(map) => map.values_mut().for_each(|v| strings_mut(v, f)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 fn inbound_text(req: &reproit_record::HttpRequest) -> String {
     let headers = req.headers.iter().map(|(_, v)| v.as_str());
     let body = req.body.as_text().unwrap_or_default();
@@ -366,6 +383,11 @@ impl Pass<'_> {
     fn json(&mut self, value: &mut Value) -> bool {
         let redactor = self.redactor;
         blocked_fields(&redactor.fields, value, &mut |secret| self.token(secret))
+    }
+
+    fn value(&mut self, value: &mut Value) {
+        self.json(value);
+        strings_mut(value, &mut |text| self.free(text));
     }
 
     fn free(&mut self, text: &mut String) {
