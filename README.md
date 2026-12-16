@@ -253,6 +253,17 @@ not needed and an expired token still replays.
 | Rust | `reproit::verify_auth(token, \|t\| decode(t))` gives `Result<T, AuthError<E>>` |
 | .NET | `Reproit.VerifyAuth(token, t => Validate(t))` |
 
+An app that reads in-memory state (a cache, a feature-flag map) can pass each read through a record
+hook. In record mode the read runs and its result is kept, and replay returns the kept results in
+order, so a fresh process sees the same values. A read that is not recorded runs live.
+
+| Language | Hook |
+|---|---|
+| Node.js | `recordValue(name, () => flags.get("beta"))` |
+| Python | `reproit.record_value(name, lambda: flags.get("beta"))` |
+| Rust | `reproit::record_value(name, || flags.get("beta"))` |
+| .NET | `Reproit.RecordValue(name, () => flags["beta"])` |
+
 A failed check in record mode is recorded as `null`, and replay then throws the shim's auth
 replay error. An app without the hook may answer 401 or 403 to the replayed request. Replay
 then refuses to say `fixed` and exits with an error. `[redact] inbound = false` in
