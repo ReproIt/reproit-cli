@@ -1,16 +1,29 @@
 //! Repro It shim for Rust: add [`ReproitLayer`] to an axum or tower stack. The op lives in a
-//! task-local, so work moved to `tokio::spawn` leaves the op.
+//! task-local, so work moved to `tokio::spawn` leaves the op. With the `edge` feature, the `edge`
+//! module records in process for Cloudflare Workers (wasm32), with no `reproit proxy`.
 
+#[cfg(not(target_arch = "wasm32"))]
 mod client;
+#[cfg(not(target_arch = "wasm32"))]
 mod job;
+#[cfg(not(target_arch = "wasm32"))]
 mod layer;
+#[cfg(not(target_arch = "wasm32"))]
 mod op;
 
+#[cfg(feature = "edge")]
+pub mod edge;
+
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use job::{assert, capture_now, run_op, unreachable};
+#[cfg(not(target_arch = "wasm32"))]
 pub use layer::{OutboundLayer, OutboundService, ReproitLayer, ReproitService};
+#[cfg(not(target_arch = "wasm32"))]
 pub use op::Mode;
+#[cfg(not(target_arch = "wasm32"))]
 use op::Op;
 
 pub const OP_HEADER: &str = "x-reproit-op";
@@ -18,6 +31,7 @@ pub const TRACE_HEADER: &str = "x-reproit-trace";
 pub const PARENT_HEADER: &str = "x-reproit-parent";
 
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn op_header() -> Option<(&'static str, String)> {
     Op::with(|op| (OP_HEADER, op.id.clone()))
 }
@@ -25,6 +39,7 @@ pub fn op_header() -> Option<(&'static str, String)> {
 /// The headers for an outbound HTTP call to `uri` inside an op: `x-reproit-op` always, and
 /// `x-reproit-trace` and `x-reproit-parent` only when the host is in `REPROIT_INTERNAL_HOSTS`.
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn outbound_headers(uri: &http::Uri) -> Vec<(&'static str, String)> {
     static HOSTS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let hosts = HOSTS.get_or_init(|| std::env::var("REPROIT_INTERNAL_HOSTS").unwrap_or_default());
@@ -44,11 +59,13 @@ pub fn outbound_headers(uri: &http::Uri) -> Vec<(&'static str, String)> {
 
 /// `/*reproit:<op>*/ <sql>` inside an op, and `sql` unchanged outside.
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn tag_sql(sql: &str) -> String {
     op_header().map_or_else(|| sql.to_owned(), |(_, id)| format!("/*reproit:{id}*/ {sql}"))
 }
 
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn env(name: &str) -> Option<String> {
     let real = || std::env::var(name).ok();
     Op::with(|op| op.state().env(name, real)).unwrap_or_else(real)
@@ -74,6 +91,7 @@ impl<E: std::fmt::Debug + std::fmt::Display> std::error::Error for AuthError<E> 
 /// Records the claims, never the token. Replay never calls `verify`, so an expired token replays.
 /// # Errors
 /// `Verify` from `verify`, or `Replay` when the recorded check failed or ran out.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn verify_auth<T: serde::Serialize + serde::de::DeserializeOwned, E>(
     token: &str,
     verify: impl FnOnce(&str) -> Result<T, E>,
@@ -90,6 +108,7 @@ pub fn verify_auth<T: serde::Serialize + serde::de::DeserializeOwned, E>(
 }
 
 /// The longest name of a recorded value, in bytes. The engine refuses a capture with a longer one.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_VALUE_NAME_BYTES: usize = 256;
 
 /// Records what `f` reads from in-memory state, such as a cache or a feature-flag map, so that a
@@ -97,6 +116,7 @@ const MAX_VALUE_NAME_BYTES: usize = 256;
 /// `name` without calling `f`. With no value left, or one that no longer fits `T`, it calls `f`,
 /// so a fix that adds a read still runs. Outside an op it only calls `f`. A name that is empty,
 /// over 256 bytes, or holds a control character is never recorded.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn record_value<T: serde::Serialize + serde::de::DeserializeOwned>(
     name: &str,
     f: impl FnOnce() -> T,
@@ -119,6 +139,7 @@ pub fn record_value<T: serde::Serialize + serde::de::DeserializeOwned>(
     value
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod time {
     use super::{Duration, Op, SystemTime, UNIX_EPOCH};
 
@@ -134,6 +155,7 @@ pub mod time {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod rand {
     use crate::op::{Op, real_f64};
 
@@ -143,6 +165,7 @@ pub mod rand {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod uuid {
     use crate::op::{Op, real_uuid};
 

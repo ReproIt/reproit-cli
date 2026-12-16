@@ -1,0 +1,229 @@
+//! The `edge` recorder writes what the proxy writes: the engine opens, parses, and redacts the
+//! same way, and the upload follows the Cloud flow.
+#![cfg(feature = "edge")]
+#![allow(clippy::unused_async_trait_impl)] // The fake Transport answers at once.
+
+use std::sync::Mutex;
+
+use regex::Regex;
+use reproit::edge::{EdgeError, EdgeOp, EdgeRecorder, SealedCapture, Transport};
+use reproit_engine::{Cipher, Redactor, metadata};
+use reproit_record::{Body, Call, Capture};
+use serde_json::{Value, json};
+
+const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+const BEARER: &str = "sekret-bearer-token-123";
+const COOKIE: &str = "cookiesecret-abcdef";
+const PASSWORD: &str = "hunter2-password";
+const QUERY: &str = "querysecretvalue1234";
+const FLAG: &str = "flagsecret-value-77";
+const SECRETS: [&str; 5] = [BEARER, COOKIE, PASSWORD, QUERY, FLAG];
+const URL: &str = "https://pay.example.com/charge?b=2&a=1&token=querysecretvalue1234";
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect()
+}
+
+fn recorder() -> EdgeRecorder {
+    EdgeRecorder::new(KEY, "https://cloud.example.com/", "org_key_1", "api").unwrap()
+}
+
+fn inbound() -> Vec<(String, String)> {
+    pairs(&[
+        ("authorization", "Bearer sekret-bearer-token-123"),
+        ("cookie", "session=cookiesecret-abcdef; lang=en"),
+        ("x-reproit-op", "op1"),
+        ("x-reproit-trace", "trace1"),
+    ])
+}
+
+const BODY: &str = r#"{"name":"ann","password":"hunter2-password"}"#;
+
+/// A failed op with secrets in the request, an outbound call that reuses one, and ticks.
+fn failed_op() -> EdgeOp {
+    let target = "/orders/7?token=querysecretvalue1234";
+    let mut op = recorder().start("post", target, &inbound(), BODY.as_bytes(), 1_800_000_000_000.0);
+    let out_headers = pairs(&[
+        ("authorization", "Bearer sekret-bearer-token-123"),
+        ("connection", "close"),
+        ("x-reproit-op", "op1"),
+    ]);
+    let reply = br#"{"ok":false}"#;
+    op.record_http("POST", URL, &out_headers, b"{}", 502, &pairs(&[("a", "b")]), reply);
+    op.record_http("GET", "https://api.example.com/x?b=2&a=1", &[], b"", 200, &[], b"hi");
+    op.clock(1_800_000_000_005.0);
+    let _ = (op.rand(), op.uuid());
+    op.record_value("flags", json!({"api_key": FLAG, "on": true}));
+    op.record_auth(json!({"sub": "u1"}));
+    op
+}
+
+fn error() -> EdgeError {
+    let message = format!("charge failed for {BEARER}");
+    EdgeError { kind: "PayError".into(), message, frame: Some("pay.rs:9".into()) }
+}
+
+fn open(sealed: &SealedCapture) -> (String, Capture) {
+    let plain = Cipher::from_hex(KEY).unwrap().open(&sealed.bytes).unwrap();
+    (String::from_utf8(plain.clone()).unwrap(), Capture::from_json(&plain).unwrap())
+}
+
+#[test]
+fn sealed_capture_opens_validates_and_holds_no_secret() {
+    let sealed = failed_op().finish(502, Some(error())).unwrap();
+    let (text, capture) = open(&sealed);
+    for secret in SECRETS {
+        assert!(!text.contains(secret), "{secret} leaked");
+        assert!(!sealed.metadata.to_string().contains(secret));
+    }
+    assert!(sealed.bytes.starts_with(b"RPIT1"));
+    assert_eq!(capture.id.to_string(), sealed.id);
+    assert_eq!(capture.request.method, "POST");
+    assert_eq!((capture.ticks.clock.len(), capture.ticks.rand.len()), (1, 1));
+    // The clean call keeps its key. The secret call got its key from the placeholders.
+    let plain = Call::Http {
+        method: "GET".into(),
+        url: "https://api.example.com/x?b=2&a=1".into(),
+        headers: vec![],
+        body: Body::Text(String::new()),
+    };
+    assert_eq!(capture.effects[1].key, plain.key());
+    assert_eq!(capture.effects[0].key, capture.effects[0].call.key());
+    let Call::Http { url, headers, .. } = &capture.effects[0].call else { panic!("not http") };
+    assert!(url.contains("token=tok_"), "{url}");
+    assert!(headers.iter().all(|(n, _)| n == "authorization"), "{headers:?}");
+}
+
+/// Placeholders differ per key, so each becomes `tok_<n>` in order of first appearance.
+fn normalize(mut capture: Value) -> Value {
+    for effect in capture["effects"].as_array_mut().unwrap() {
+        effect.as_object_mut().unwrap().remove("key");
+    }
+    let (text, mut seen) = (capture.to_string(), Vec::new());
+    let tok = Regex::new(r"tok_[0-9a-f]{16}").unwrap();
+    let text = tok.replace_all(&text, |c: &regex::Captures| {
+        let at = seen.iter().position(|s| *s == c[0]).unwrap_or_else(|| {
+            seen.push(c[0].to_owned());
+            seen.len() - 1
+        });
+        format!("tok_{at}")
+    });
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn redaction_matches_the_engine() {
+    let sealed = failed_op().finish(502, Some(error())).unwrap();
+    let (_, sdk) = open(&sealed);
+    let call = json!({"http": {"method": "POST", "url": URL, "headers": [
+        ["authorization", "Bearer sekret-bearer-token-123"]], "body": {"text": "{}"}}});
+    let reply = |status: u16, body: &str, headers: Value| {
+        json!({"http": {"status": status, "headers": headers,
+        "body": {"text": body}}})
+    };
+    let get = json!({"http": {"method": "GET", "url": "https://api.example.com/x?b=2&a=1",
+        "headers": [], "body": {"text": ""}}});
+    let raw = json!({
+        "format": 1, "id": sealed.id, "recorded_at_ms": 1_800_000_000_000_u64, "op_id": "op1",
+        "status": "failed",
+        "request": {"method": "POST", "target": "/orders/7?token=querysecretvalue1234",
+            "headers": inbound(), "body": {"text": BODY}},
+        "outcome": {"status": 502, "error": {"kind": "PayError", "frame": "pay.rs:9",
+            "message": format!("charge failed for {BEARER}")}},
+        "effects": [
+            {"key": "http:post:000000000000", "call": call,
+             "reply": reply(502, r#"{"ok":false}"#, json!([["a", "b"]]))},
+            {"key": "http:get:000000000000", "call": get, "reply": reply(200, "hi", json!([]))}],
+        "boot": [], "support": [],
+        "ticks": {"clock": sdk.ticks.clock, "rand": sdk.ticks.rand, "uuid": sdk.ticks.uuid,
+            "env": {}, "auth": [{"sub": "u1"}],
+            "values": {"flags": [{"api_key": FLAG, "on": true}]}},
+        "trace_id": "trace1", "service": "api"});
+    let mut engine: Capture = serde_json::from_value(raw).unwrap();
+    Redactor::new(&[], &[]).redact(&mut engine);
+    engine.validate(reproit_record::Limits::DEFAULT).unwrap();
+    let (sdk, engine) = (serde_json::to_value(&sdk).unwrap(), serde_json::to_value(&engine));
+    assert_eq!(normalize(sdk), normalize(engine.unwrap()));
+}
+
+#[test]
+fn metadata_equals_the_engine() {
+    for status in [502, 200] {
+        let mut op = failed_op();
+        op.capture_now("total mismatch 42 for token=abcdef123456");
+        let error = (status == 502).then(error);
+        let sealed = op.finish(status, error).unwrap();
+        let (_, capture) = open(&sealed);
+        assert_eq!(sealed.metadata, metadata(&Redactor::new(&[], &[]), &capture));
+    }
+}
+
+#[test]
+fn success_and_over_limit_ops_make_no_capture() {
+    let op = recorder().start("GET", "/ok", &[], b"", 1.0e12);
+    assert!(op.finish(200, None).is_none());
+    let mut op = recorder().start("GET", "/x", &[], b"", 1.0e12);
+    for _ in 0..2_001 {
+        op.record_http("GET", "https://a.example.com/", &[], b"", 200, &[], b"");
+    }
+    assert!(op.finish(500, None).is_none());
+    let mut op = recorder().start("GET", "/x", &[], b"", 1.0e12);
+    op.assert(true, "fine");
+    assert!(op.finish(404, None).is_none());
+    let mut op = recorder().start("GET", "/x", &[], b"", 1.0e12);
+    op.unreachable("never");
+    assert!(op.finish(200, None).is_some());
+}
+
+type Seen = Vec<(String, String, Vec<(String, String)>, usize)>;
+
+struct Fake {
+    seen: Mutex<Seen>,
+    fail_on: Option<&'static str>,
+}
+
+impl Transport for Fake {
+    async fn request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let call = (method.to_owned(), url.to_owned(), headers.to_vec(), body.len());
+        self.seen.lock().unwrap().push(call);
+        if self.fail_on == Some(method) {
+            return Err("network down".into());
+        }
+        Ok((200, br#"{"url":"https://bucket.example.com/b?X-Amz-Signature=abc"}"#.to_vec()))
+    }
+}
+
+#[tokio::test]
+async fn upload_follows_the_three_step_flow_and_fails_open() {
+    let sealed = failed_op().finish(502, Some(error())).unwrap();
+    let (len, id) = (sealed.bytes.len(), sealed.id.clone());
+    let fake = Fake { seen: Mutex::new(Vec::new()), fail_on: None };
+    recorder().upload(sealed, &fake).await.unwrap();
+    let seen = fake.seen.lock().unwrap().clone();
+    let steps: Vec<_> = seen.iter().map(|(m, u, _, _)| (m.as_str(), u.as_str())).collect();
+    assert_eq!(
+        steps,
+        [
+            ("POST", "https://cloud.example.com/v1/captures/upload-url"),
+            ("PUT", "https://bucket.example.com/b?X-Amz-Signature=abc"),
+            ("POST", "https://cloud.example.com/v1/captures"),
+        ]
+    );
+    let bearer = ("authorization".to_owned(), "Bearer org_key_1".to_owned());
+    assert!(seen[0].2.contains(&bearer) && seen[2].2.contains(&bearer));
+    assert!(seen[1].2.is_empty(), "the presigned PUT carries no API key");
+    assert_eq!(seen[1].3, len);
+    assert!(seen[0].3 > 0 && id.starts_with("f-"));
+    for method in ["POST", "PUT"] {
+        let sealed = failed_op().finish(502, Some(error())).unwrap();
+        let fake = Fake { seen: Mutex::new(Vec::new()), fail_on: Some(method) };
+        let err = recorder().upload(sealed, &fake).await.unwrap_err();
+        assert!(err.contains("network down") && !err.contains("Signature"), "{err}");
+    }
+}

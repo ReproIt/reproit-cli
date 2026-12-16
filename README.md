@@ -8,6 +8,7 @@ Repro It makes production failures runnable and diagnosable locally, without a d
 |---|---|
 | Languages | Node.js 24+, Python 3.12+, Rust, .NET 8 |
 | Protocols | Postgres, MySQL, MongoDB, Redis, HTTP/HTTPS |
+| Edge | Cloudflare Workers / Vercel Edge (in process, no proxy): [docs/sdks.md](docs/sdks.md#cloudflare-workers-and-vercel-edge) |
 
 ## Install
 

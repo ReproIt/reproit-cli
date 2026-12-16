@@ -63,3 +63,47 @@ Redis taggers send `REPROIT.OP <op>` before each command. The proxy answers it a
 - **Job:** wraps a queue consumer or cron job. Replay runs `[app] command` and feeds the recorded payload to the first matching `runOp`.
 - **Forced capture:** captures a silent failure, even on a `2xx`. Replay gives `still_fails` while the op still calls it.
 - **Assertions:** call `captureNow` when false (`unreachable` always). They never throw.
+
+## Cloudflare Workers and Vercel Edge
+
+A Worker cannot run the `reproit proxy` sidecar, so the edge adapter records in process. It writes the same sealed RPIT1 capture and uploads it to Repro It Cloud with the same three calls as the CLI. Replay, `keep`, and `check` do not change. The adapter uses Web standard APIs only (Web Crypto, `fetch`) and a vetted pure-JS XChaCha20-Poly1305 (`@noble/ciphers`).
+
+```ts
+import { withEdgeReproit, recordValue, verifyAuth, assert } from '@reproit/node/edge';
+
+export default {
+  fetch: withEdgeReproit(async (request, env, ctx) => {
+    const flags = recordValue('flags', () => loadFlags());      // optional hooks
+    const user = await verifyAuth(token, (t) => verifyJwt(t));  // await: replay answers at once
+    const rows = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).all(); // D1
+    assert(rows.results.length > 0, 'order not found');
+    return Response.json(rows.results);
+  }, { service: 'shop' }),
+};
+```
+
+Set three bindings: `wrangler secret put REPROIT_KEY` (the 64 hex digits in `.reproit/local.key`), `wrangler secret put REPROIT_API_KEY`, and the var `REPROIT_CLOUD_URL` (default `https://cloud.reproit.com`). Without a valid key the wrapper does nothing. Add `compatibility_flags = ["nodejs_compat"]` so that concurrent requests stay apart (see the limits below).
+
+| What | Behavior |
+|---|---|
+| Capture | Status 500 or more, an unhandled exception (rethrown unchanged), or a failed `assert`, `unreachable`, or `captureNow`. Redacted with the same rules as the CLI, sealed with `REPROIT_KEY`, and uploaded through `ctx.waitUntil`. Every error fails open |
+| Recorded | The request, `Date.now`, `new Date()`, `Math.random`, `crypto.randomUUID`, `recordValue`, `verifyAuth`, and each `fetch` call with its reply |
+| D1 | Bindings that look like D1 (or `d1: ["DB"]`) record each query and result as a value in the capture. Replay answers them offline |
+| Options | `service`, `cloudUrl`, `d1`, `cooldownSecs` (default 60), `ignorePaths`, `internalHosts`, `headers` and `fields` (extra redaction) |
+
+Replay runs the Worker on Node, offline, with the recorded values and replies. Put this in `.reproit/config.toml`, then use `reproit <id>`, `reproit keep`, and `reproit check` as usual:
+
+```toml
+[app]
+command = ["node", "node_modules/@reproit/node/dist/edge-run.js", "worker.mjs", "--d1", "DB"]
+```
+
+`--d1 NAME` binds a stub that answers only from the capture. The runner passes `process.env` as `env`, so give it the same plain vars the Worker had (such as an API base URL). A request body over 4 MiB, a multipart or stream body on an outbound call, a failed outbound `fetch`, or an overlapping request without isolation makes that capture unreplayable, so it is dropped.
+
+Concurrency limits:
+
+- The adapter patches `Date`, `Math.random`, `crypto.randomUUID`, and `fetch` while any wrapped request runs, and restores them when the last one ends.
+- With `AsyncLocalStorage` (`nodejs_compat` or `nodejs_als` on Workers, the default on Vercel Edge) each request keeps its own ticks and calls.
+- Without it, one isolate has a single shared slot. Requests that overlap in time are marked ambiguous and not captured. A request that runs alone is captured normally. Tested with `wrangler dev`: two overlapping failures give 2 captures with `nodejs_compat` and 0 without.
+- Code that runs after the handler returns (a streamed body, a `waitUntil` task) is outside the request and is not recorded.
+- Rust Workers: build with the `edge` feature (`reproit = { version = "0.1", features = ["edge"] }`, target `wasm32-unknown-unknown`). `reproit::edge::EdgeRecorder` records the same capture. You pass a `Transport` that wraps `worker::Fetch`, then call `ctx.wait_until(recorder.upload(sealed, &transport))`. Time comes from the caller, because `std::time` panics on Workers.

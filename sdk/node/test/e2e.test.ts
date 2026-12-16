@@ -9,10 +9,8 @@ import { test } from 'node:test';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import pg from 'pg';
 import { createClient } from 'redis';
+import { bin, buildPackage, makeProject, repo, root } from './project.ts';
 
-const root = path.resolve(import.meta.dirname, '..');
-const repo = path.resolve(root, '../..');
-const bin = process.env['REPROIT_BIN'] ?? path.join(repo, 'target/debug/reproit');
 const services = path.join(repo, 'scripts/e2e-services.sh');
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const listen = (s: net.Server): Promise<number> =>
@@ -35,22 +33,6 @@ async function waitPort(port: number, app: ChildProcess): Promise<void> {
     await sleep(100);
   }
   throw new Error('the app never listened on its port');
-}
-
-// The project dir gets its own node_modules: links to ours, plus the built package itself.
-function makeProject(dir: string): void {
-  const mods = path.join(dir, 'node_modules');
-  fs.mkdirSync(path.join(mods, '@reproit'), { recursive: true });
-  for (const name of fs.readdirSync(path.join(root, 'node_modules'))) {
-    const from = path.join(root, 'node_modules', name);
-    if (!name.startsWith('.')) fs.symlinkSync(from, path.join(mods, name));
-  }
-  fs.symlinkSync(root, path.join(mods, '@reproit/node'));
-}
-
-function buildPackage(): void {
-  const build = spawnSync('npx', ['tsc', '-p', 'tsconfig.build.json'], { cwd: root, encoding: 'utf8' });
-  assert.equal(build.status, 0, build.stdout + build.stderr);
 }
 
 test('golden flow: record, replay offline, fix, keep, check', async (t) => {

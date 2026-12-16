@@ -1,7 +1,7 @@
 {
   "name": "@reproit/node",
   "version": "0.1.0",
-  "description": "Repro It shim for Node.js: records and replays failed requests through the reproit proxies.",
+  "description": "Repro It shim for Node.js and the edge: records and replays failed requests through the reproit proxies, or in process on Cloudflare Workers and Vercel Edge.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -13,6 +13,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./edge": {
+      "types": "./dist/edge/index.d.ts",
+      "default": "./dist/edge/index.js"
+    },
+    "./edge-run": {
+      "types": "./dist/edge-run.d.ts",
+      "default": "./dist/edge-run.js"
     }
   },
   "files": [
@@ -33,7 +41,6 @@
     }
   },
   "devDependencies": {
-    "@noble/ciphers": "^2.5.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.12",
@@ -47,5 +54,12 @@
     "pg-query-stream": "^4.17.1",
     "redis": "^6.4.0",
     "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/hashes": "^2.5.0"
+  },
+  "bin": {
+    "reproit-edge-run": "./dist/edge-run.js"
   }
 }

@@ -15,6 +15,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 # The shim golden tests run target/debug/reproit.
 cargo build -p reproit-cli
 cargo test --workspace
+# The edge recorder must compile for Workers. Native builds do not use it.
+rustup target add wasm32-unknown-unknown
+cargo check -p reproit --target wasm32-unknown-unknown --features edge
 
 step "node: typecheck and tests"
 (cd sdk/node && npm ci --no-audit --no-fund && npm test)
