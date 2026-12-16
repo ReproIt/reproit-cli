@@ -28,7 +28,7 @@ app --REDIS_URL---------->  Redis proxy     /
 | `[env] mysql` (`MYSQL_URL`) | Pointed at the MySQL proxy. `ssl-mode` becomes `DISABLED`, `sslmode=disable`, `ssl=false` |
 | `[env] mongodb` (`MONGODB_URL`) | Pointed at the MongoDB proxy, no `tls*`/`ssl`, `directConnection=true`. Replay also drops user and `auth*` |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` | `.reproit/ca-bundle.pem` when HTTPS interception is on |
-| `PORT` (`[app] port_env`) | Replay only: the port the app must listen on |
+| `PORT` (`[app] port_env`) | Replay only: a free port for the app. Replay also puts it in the app command: `$PORT`, `${PORT}`, and the number in `--port N`, `-p N`, `--bind host:N`, `-b host:N`, and `--urls http://host:N` |
 | `REPROIT_INTERNAL_HOSTS` | Comma-separated `[trace] internal_hosts`. Empty means none |
 | `REPROIT_REPLAY_JOB`, `REPROIT_REPLAY_OP` | Job replay only: the job name and recorded op ID |
 

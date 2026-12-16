@@ -3,13 +3,12 @@ using ReproitSdk;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddReproit(); // records each request as one op and hooks every HttpClient
-builder.Services.AddHttpClient();
 var app = builder.Build();
 app.UseReproit();
 
 var db = NpgsqlDataSource.Create(ToConnectionString(Environment.GetEnvironmentVariable("DATABASE_URL")!));
 
-app.MapGet("/orders/{id:int}", async (int id, IHttpClientFactory http) =>
+app.MapGet("/orders/{id:int}", async (int id) =>
 {
     // Reproit.TagSql adds the op ID as a comment, so replay can answer this query.
     await using var cmd = db.CreateCommand(Reproit.TagSql("SELECT id, total_cents FROM orders WHERE id = @id"));
@@ -22,8 +21,7 @@ app.MapGet("/orders/{id:int}", async (int id, IHttpClientFactory http) =>
     var total = rows.GetInt32(1);
     // Assert never throws: production keeps its answer, and Repro It keeps the capture.
     Reproit.Assert(total >= 0, $"order {id} has a negative total");
-    var tax = await http.CreateClient().GetFromJsonAsync<Rates>($"{Environment.GetEnvironmentVariable("TAX_URL")}/rates");
-    return Results.Json(new { id, total_cents = total, rate = tax!.Rate });
+    return Results.Json(new { id, total_cents = total });
 });
 
 app.Run($"http://127.0.0.1:{Environment.GetEnvironmentVariable("PORT")}");
@@ -43,5 +41,3 @@ static string ToConnectionString(string url)
         SslMode = SslMode.Disable, // the app talks plaintext to the local proxy
     }.ConnectionString;
 }
-
-internal sealed record Rates(double Rate);

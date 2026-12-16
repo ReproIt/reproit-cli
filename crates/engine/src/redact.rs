@@ -167,9 +167,7 @@ impl Redactor {
             pass.spread_http(&mut response.headers, &mut response.body);
         }
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
-        for effect in effects.chain(&mut capture.support) {
-            pass.effect(effect);
-        }
+        effects.chain(&mut capture.support).for_each(|effect| pass.effect(effect));
         let values = capture.ticks.values.values_mut().flatten();
         values.for_each(|value| strings_mut(value, &mut |text| pass.spread(text)));
         // The error text and the assert reason reach Cloud and notices in clear.

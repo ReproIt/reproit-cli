@@ -64,7 +64,7 @@ pub fn failed_capture(ms: u64, trace_id: Option<&str>) -> Capture {
 pub fn serve(connections: usize, mut answer: impl FnMut(&Value) -> (u16, Option<Value>, String)) {
     let var = |name: &str| std::env::var(name).unwrap();
     let mut control = Shim::connect(&var("REPROIT_CONTROL"));
-    let listener = TcpListener::bind(("127.0.0.1", var("PORT").parse::<u16>().unwrap())).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", app_port())).unwrap();
     for stream in listener.incoming().take(connections) {
         let mut stream = stream.unwrap();
         let head = read_head(&mut stream);
@@ -82,6 +82,12 @@ pub fn serve(connections: usize, mut answer: impl FnMut(&Value) -> (u16, Option<
         );
         let _ = stream.write_all(reply.as_bytes());
     }
+}
+
+/// The number after the app's `--port` argument, which replay sets to its free port.
+pub fn app_port() -> u16 {
+    let args: Vec<String> = std::env::args().collect();
+    args[args.iter().position(|a| a == "--port").unwrap() + 1].parse().unwrap()
 }
 
 /// The shim side of the control protocol. `frame` returns the reply.

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail, ensure};
 use reproit_engine::{CheckReport, EngineError};
 use reproit_record::{CaptureId, Kind, TraceId, clean_name, label};
 use serde_json::{Value, json};
@@ -56,9 +56,7 @@ pub async fn list(project: &Project, scope: Scope, success: bool) -> Result<Done
     let stats = project.store.load_stats().await.map_err(err)?;
     let warnings: Vec<String> = output::warning(&stats).into_iter().collect();
     let (mut rows, mut lines, mut unreadable) = (Vec::new(), warnings.clone(), Vec::new());
-    let mut trace_lines = Vec::new();
-    let mut trace_names = BTreeMap::new();
-    let mut traces = Vec::new();
+    let (mut trace_lines, mut trace_names, mut traces) = (Vec::new(), BTreeMap::new(), Vec::new());
     for (trace, dir) in kept_traces(project)? {
         let name = trace::kept_name(&dir)?;
         // Kept traces are checks too, so `--kept` and `--all` list them, as docs/protocol.md says.
@@ -211,9 +209,8 @@ pub async fn check(
 ) -> Result<Done> {
     let ids = project.check_ids()?;
     let traces = kept_traces(project)?;
-    let (mut results, mut lines) = (Vec::new(), Vec::new());
+    let (mut results, mut lines, mut reports) = (Vec::new(), Vec::new(), Vec::new());
     let mut tally = Tally::default();
-    let mut reports = Vec::new();
     for id in &ids {
         let loaded = project.load_check(id).and_then(|mut capture| {
             values::apply(&mut capture.ticks, values)?;
@@ -372,9 +369,7 @@ pub async fn rename(project: &Project, id: &CaptureId, name: &str) -> Result<Don
 pub fn rename_trace(project: &Project, trace: &TraceId, name: &str) -> Result<Done> {
     let name = clean_name(name)?;
     let dir = trace::kept_dir(project, trace);
-    if !dir.is_dir() {
-        bail!("trace {trace} is not kept, and only kept traces have names");
-    }
+    ensure!(dir.is_dir(), "trace {trace} is not kept, and only kept traces have names");
     trace::set_kept_name(&dir, name.as_deref())?;
     let verb = if name.is_some() { "renamed" } else { "unnamed" };
     let text = format!("{verb} trace {}", label(name.as_deref(), trace));
@@ -386,8 +381,8 @@ async fn cloud_rename(project: &Project, id: &CaptureId, name: Option<&str>) -> 
     if let Some(name) = &mut name {
         project.redactor().text(name);
     }
-    let cloud = project.cloud()?;
-    cloud
+    project
+        .cloud()?
         .rename(id, name.as_deref())
         .await
         .map_err(|err| anyhow!("cannot rename {id} in Cloud: {err}"))
@@ -401,9 +396,7 @@ async fn cloud_rename(project: &Project, id: &CaptureId, name: Option<&str>) -> 
 pub async fn remove(project: &Project, id: &CaptureId, kept_only: bool) -> Result<Done> {
     let path = project.check_path(id);
     if kept_only {
-        if !delete_check(&path)? {
-            bail!("{id} is not a kept check");
-        }
+        ensure!(delete_check(&path)?, "{id} is not a kept check");
         return Ok(Done {
             json: json!({"id": id, "removed_from_sink": false, "removed_check": true}),
             text: format!("removed {}\nthe capture stays in the sink", path.display()),
@@ -412,8 +405,7 @@ pub async fn remove(project: &Project, id: &CaptureId, kept_only: bool) -> Resul
     }
     let in_sink = project.store.remove(id).await;
     let in_checks = delete_check(&path)?;
-    let mut lines = Vec::new();
-    let mut code = 0;
+    let (mut lines, mut code) = (Vec::new(), 0);
     match (&in_sink, in_checks) {
         (Err(err), false) => bail!("cannot remove {id}: {err}"),
         (Ok(()), _) => lines.push(format!("removed {id} from the sink")),

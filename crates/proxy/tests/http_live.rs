@@ -163,8 +163,7 @@ async fn a_hung_upstream_ends_when_the_client_gives_up_or_at_the_upstream_timeou
             while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
         }
     });
-    let hub = Arc::new(FakeHub::default());
-    let (addr, _) = start(http_proxy(HttpMode::Record, None), &hub).await;
+    let (addr, _) = start(http_proxy(HttpMode::Record, None), &Arc::new(FakeHub::default())).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(request(&upstream).as_bytes()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;

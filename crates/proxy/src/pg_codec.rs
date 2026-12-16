@@ -236,9 +236,7 @@ impl Backend {
     #[must_use]
     pub fn parameter_description(oids: &[u32]) -> Vec<u8> {
         let mut body = len_u16(oids.len()).to_be_bytes().to_vec();
-        for oid in oids {
-            body.extend_from_slice(&oid.to_be_bytes());
-        }
+        body.extend(oids.iter().flat_map(|oid| oid.to_be_bytes()));
         encode_msg(b't', &body)
     }
 

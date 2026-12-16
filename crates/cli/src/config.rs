@@ -57,10 +57,9 @@ pub struct Record {
 impl Default for Record {
     fn default() -> Self {
         let paths = ["/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics"];
-        let ignore_paths = paths.map(str::to_owned).to_vec();
         Self {
             cooldown_secs: 60,
-            ignore_paths,
+            ignore_paths: paths.map(str::to_owned).to_vec(),
             sample_success_cooldown_secs: 0,
             upstream_timeout_secs: 30,
         }
@@ -273,9 +272,7 @@ impl Config {
             ("[env] mongodb", &self.env.mongodb),
             ("[sink] api_key_env", &self.sink.api_key_env),
         ] {
-            if !is_env_name(value) {
-                bail!("{name} = {value:?} is not an environment variable name");
-            }
+            ensure!(is_env_name(value), "{name} = {value:?} is not an environment variable name");
         }
         for (name, n, max) in [
             ("[app] ready_timeout_ms", self.app.ready_timeout_ms, MAX_TIMEOUT_MS),
@@ -284,9 +281,7 @@ impl Config {
             // One hour: a longer wait for an answer is almost surely a typo.
             ("[record] upstream_timeout_secs", self.record.upstream_timeout_secs, 3600),
         ] {
-            if n == 0 || n > max {
-                bail!("{name} = {n} must be 1 to {max}");
-            }
+            ensure!((1..=max).contains(&n), "{name} = {n} must be 1 to {max}");
         }
         for (name, addr) in self.proxy.addresses() {
             addr.parse::<SocketAddr>()
@@ -331,9 +326,7 @@ impl Config {
     fn validate_sink(&self) -> Result<()> {
         let sink = &self.sink;
         check_url("[sink] cloud_url", &sink.cloud_url)?;
-        if sink.kind == SinkKind::Local && sink.path.is_empty() {
-            bail!("[sink] path is empty");
-        }
+        ensure!(sink.kind != SinkKind::Local || !sink.path.is_empty(), "[sink] path is empty");
         let s3_only = sink.bucket.is_some() || sink.endpoint.is_some() || sink.region.is_some();
         if sink.kind != SinkKind::S3 && s3_only {
             bail!("[sink] bucket, endpoint, and region need kind = \"s3\"");

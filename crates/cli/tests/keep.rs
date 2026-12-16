@@ -29,7 +29,11 @@ fn reproit(dir: &Path, calls: &str, args: &[&str]) -> Output {
 /// capture holds one recorded call for each of `recorded`.
 async fn project(dir: &Path, recorded: &[&str]) -> (Project, CaptureId) {
     let exe = std::env::current_exe().unwrap().display().to_string();
-    let init = reproit(dir, "", &["init", "--", &exe, "--exact", "fake_app", "--nocapture"]);
+    let init = reproit(
+        dir,
+        "",
+        &["init", "--", &exe, "--exact", "fake_app", "--nocapture", "--", "--port", "8000"],
+    );
     assert!(init.status.success(), "{init:?}");
     let mut capture = common::failed_capture(1_797_166_490_000, Some("t-cascade"));
     for path in recorded {
@@ -180,8 +184,7 @@ fn fake_app() {
     let var = |name: &str| std::env::var(name).unwrap();
     if calls == "late_crash" {
         // Listens, passes the readiness probe, then dies on the replayed request.
-        let listener = TcpListener::bind(("127.0.0.1", var("PORT").parse::<u16>().unwrap()));
-        let listener = listener.unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", common::app_port())).unwrap();
         let _probe = listener.accept().unwrap();
         let (mut stream, _) = listener.accept().unwrap();
         read_head(&mut stream);

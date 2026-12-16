@@ -175,11 +175,9 @@ fn invalid_captures_are_refused() {
     assert_eq!(err, RecordError::Format { found: 2, expected: FORMAT });
     json["format"] = json!(FORMAT);
     // A field from a newer CLI is ignored at every level, so old CLIs read new captures.
-    json["surprise"] = json!(1);
-    json["outcome"]["surprise"] = json!(1);
-    json["request"]["surprise"] = json!(1);
-    json["ticks"]["surprise"] = json!(1);
-    json["effects"][0]["surprise"] = json!(1);
+    for at in ["", "/outcome", "/request", "/ticks", "/effects/0"] {
+        json.pointer_mut(at).unwrap()["surprise"] = json!(1);
+    }
     assert_eq!(Capture::from_json(json.to_string().as_bytes()).unwrap(), capture());
     let mut json: serde_json::Value =
         serde_json::from_slice(&capture().to_json().unwrap()).unwrap();

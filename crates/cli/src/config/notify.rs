@@ -1,6 +1,6 @@
 //! `[notify]`: where failure notices go, and the checks on their URLs.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use reproit_engine::Target;
 use serde::Deserialize;
 
@@ -62,9 +62,7 @@ impl Notify {
     /// A name or URL is not valid, or a named variable is not set.
     pub fn targets(&self, env: impl Fn(&str) -> Option<String>) -> Result<Vec<Target>> {
         let secret = |name: &str| {
-            if !is_env_name(name) {
-                bail!("[notify] {name:?} is not an environment variable name");
-            }
+            ensure!(is_env_name(name), "[notify] {name:?} is not an environment variable name");
             env(name).filter(|v| !v.is_empty()).with_context(|| format!("[notify] needs ${name}"))
         };
         let mut targets = Vec::new();

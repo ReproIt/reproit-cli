@@ -92,8 +92,7 @@ fn typed_messages() {
             assert_eq!(encoded, bytes, "re-encoding is exact");
         }
     }
-    let copy_data = PgFrame { tag: b'd', body: vec![1] };
-    assert!(parse_frontend(&copy_data).is_err(), "COPY data is not followed");
+    assert!(parse_frontend(&PgFrame { tag: b'd', body: vec![1] }).is_err(), "COPY is not followed");
     assert!(pg_frame(&[b'Q', 0, 0, 0, 3]).is_err(), "length below 4");
     assert!(pg_frame(&[b'Q', 0x7f, 0, 0, 0]).is_err(), "over the frame limit");
 }

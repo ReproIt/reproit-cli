@@ -249,34 +249,20 @@ async fn ops_in_flight_hold_a_bounded_number_of_body_bytes() {
     let recorder = Recorder::new(local_store("rec"), Redactor::new(&[], &[]), limits);
     let reply = "x".repeat(100);
     // Each effect holds 103 body bytes ("GET" and the reply), so 124 ops fill the budget.
+    let effect = |id: &str| {
+        recorder.start(op(id), request(), TraceLink::default());
+        let attribution = recorder.attribute(Protocol::Redis, Some(&op(id)));
+        recorder.record(attribution, redis(&["GET"], &reply), false);
+    };
     for n in 0..124 {
-        let id = format!("op{n}");
-        recorder.start(op(&id), request(), TraceLink::default());
-        let tag = op(&id);
-        recorder.record(
-            recorder.attribute(Protocol::Redis, Some(&tag)),
-            redis(&["GET"], &reply),
-            false,
-        );
+        effect(&format!("op{n}"));
     }
     // The budget is full: a further effect makes its op too large.
-    recorder.start(op("over"), request(), TraceLink::default());
-    let tag = op("over");
-    recorder.record(
-        recorder.attribute(Protocol::Redis, Some(&tag)),
-        redis(&["GET"], &reply),
-        false,
-    );
+    effect("over");
     recorder.end(op("over"), outcome(500), Ticks::default());
     // An op that ends frees its bytes, so the next op fits again.
     recorder.end(op("op0"), outcome(500), Ticks::default());
-    recorder.start(op("next"), request(), TraceLink::default());
-    let tag = op("next");
-    recorder.record(
-        recorder.attribute(Protocol::Redis, Some(&tag)),
-        redis(&["GET"], &reply),
-        false,
-    );
+    effect("next");
     recorder.end(op("next"), outcome(500), Ticks::default());
     recorder.flush().await;
     let stats = recorder.stats();

@@ -17,10 +17,8 @@ const BOUND: Duration = Duration::from_secs(5);
 async fn silent_connection_is_closed_on_both_sides() {
     set_idle_timeout_ms(200);
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream_addr = upstream.local_addr().unwrap().to_string();
-    let hub = Arc::new(FakeHub::default());
-    let mode = Mode::Record { upstream: upstream_addr, tls: None };
-    let (addr, _) = start(RedisProxy { mode }, &hub).await;
+    let mode = Mode::Record { upstream: upstream.local_addr().unwrap().to_string(), tls: None };
+    let (addr, _) = start(RedisProxy { mode }, &Arc::new(FakeHub::default())).await;
 
     let mut client = TcpStream::connect(addr).await.unwrap();
     let (mut server_side, _) = upstream.accept().await.unwrap();

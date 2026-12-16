@@ -2,11 +2,11 @@
 
 ## Debugger (`--debug`)
 
-Turns off the ready, request, and idle timeouts and attaches your terminal, so breakpoints never time out. `-- <cmd...>` overrides `[app] command` for one run.
+Turns off the ready, request, and idle timeouts and attaches your terminal, so breakpoints never time out. `-- <cmd...>` replaces `[app] command` for one run. As with `[app] command`, replay changes a port in `--port`, `-p`, `--bind`, `-b`, or `--urls` to its free port.
 
 ```sh
 reproit <id> --debug -- node --inspect-brk=9229 server.js
-reproit <id> --debug -- uv run python -m debugpy --listen 5678 --wait-for-client -m uvicorn app:app
+reproit <id> --debug -- uv run python -m debugpy --listen 5678 --wait-for-client -m uvicorn app:app --port 8000
 reproit <id> --debug -- lldb -- ./target/debug/app
 ```
 
@@ -31,7 +31,7 @@ Turns a JSON spec (bug report, test case, fuzzed input) into a capture. Only `re
 
 - `reproit create spec.json --success --name checkout-happy-path` (or `"success": true`) seals a `kind = "success"` check, only if replay gives `2xx` and no failed assert. It then gives `pass` (exit 0) or `regression` (exit 1).
 - `[record] sample_success_cooldown_secs` (default `0`, off. Try `3600` or `86400`) captures 1 `2xx` per `(method, route, status)` per window, with its response and calls.
-- `reproit keep <id>` it. Each `reproit check` fails as `regression` on a status change, a changed JSON field (`$.total_cents: recorded 2900, replayed 290`) or text body, or a missing write (SQL `INSERT`/`UPDATE`/`DELETE`, mutating Redis, HTTP `POST`/`PUT`/`PATCH`/`DELETE`, MongoDB writes).
+- Keep it with `reproit keep <id>`. Each `reproit check` fails as `regression` on a status change, a changed JSON field (`$.total_cents: recorded 2900, replayed 290`) or text body, or a missing write (SQL `INSERT`/`UPDATE`/`DELETE`, mutating Redis, HTTP `POST`/`PUT`/`PATCH`/`DELETE`, MongoDB writes).
 - Skip volatile fields: `[check] ignore_response_fields = ["$.created_at"]`. On bug captures, `--diff` shows the diff without failing.
 - Cloud notifies only when a kept success check regresses.
 

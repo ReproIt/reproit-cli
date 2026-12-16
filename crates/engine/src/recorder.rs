@@ -292,13 +292,11 @@ impl Recorder {
         ticks: Ticks,
         status: CaptureStatus,
     ) -> Option<Capture> {
-        let flight = {
-            let mut state = self.state();
-            state.ignored.remove(&op);
-            let flight = state.in_flight.remove(&op)?;
-            state.bytes -= flight.bytes;
-            flight
-        };
+        let mut state = self.state();
+        state.ignored.remove(&op);
+        let flight = state.in_flight.remove(&op)?;
+        state.bytes -= flight.bytes;
+        drop(state);
         let failure = outcome.is_failure();
         // A success is only a sample, so it never counts as a drop.
         if flight.ambiguous || flight.too_large {
@@ -346,11 +344,11 @@ impl Recorder {
         let notifier = self.notifier.get().cloned();
         runtime.spawn(async move {
             redactor.redact(&mut capture);
-            let saved = store.save(&capture).await;
-            if let Err(err) = &saved {
-                shared.warn(&redactor, &capture.id, store.sink_label(), err);
-            }
-            if saved.is_ok() {
+            if let Err(err) = store.save(&capture).await {
+                shared.warn(&redactor, &capture.id, store.sink_label(), &err);
+                shared.stats().sink_errors += 1;
+                shared.unwritten(shape);
+            } else {
                 let mut stats = shared.stats();
                 stats.captures += 1;
                 stats.sampled_success += u64::from(!capture.kind.is_failure());
@@ -359,9 +357,6 @@ impl Recorder {
                 if let Some(notifier) = notifier.filter(|_| capture.kind.is_failure()) {
                     notifier.notify(&capture);
                 }
-            } else {
-                shared.stats().sink_errors += 1;
-                shared.unwritten(shape);
             }
             shared.write_done();
         });
@@ -386,9 +381,7 @@ impl Hub for Recorder {
                     op.map_or(Attribution::Dropped, Attribution::Op)
                 }
                 _ => {
-                    for flight in state.in_flight.values_mut() {
-                        flight.ambiguous = true;
-                    }
+                    state.in_flight.values_mut().for_each(|flight| flight.ambiguous = true);
                     self.count(|s| *s.ambiguous_by_protocol.entry(protocol).or_default() += 1);
                     return Attribution::Dropped;
                 }

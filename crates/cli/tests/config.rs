@@ -62,14 +62,12 @@ fn defaults_and_template_agree() {
     assert_eq!(defaults.env.database, "DATABASE_URL");
     assert_eq!(defaults.proxy.control, "127.0.0.1:7410");
     assert_eq!(defaults.proxy.idle_timeout_secs, 300);
-    let set = Config::parse("[proxy]\nidle_timeout_secs = 9").unwrap();
-    assert_eq!(set.proxy.idle_timeout_secs, 9);
+    assert_eq!(Config::parse("[proxy]\nidle_timeout_secs = 9").unwrap().proxy.idle_timeout_secs, 9);
     assert_eq!(defaults.sink.kind, SinkKind::Local);
     assert_eq!(defaults.sink.path, ".reproit/captures");
     // The template that init writes parses to the defaults plus its command.
     let argv = vec!["node".to_owned(), "a \"b\".js".to_owned()];
-    let written = Config::parse(&config_text(&argv).unwrap()).unwrap();
-    assert_eq!(written.app.command, argv);
+    assert_eq!(Config::parse(&config_text(&argv).unwrap()).unwrap().app.command, argv);
     // Init writes six distinct ports that were free, so two projects do not collide.
     let mut written = Config::parse(&config_text(&[]).unwrap()).unwrap();
     let p = &written.proxy;

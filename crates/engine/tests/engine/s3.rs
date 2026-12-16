@@ -98,8 +98,7 @@ async fn s3_sink_and_store_against_minio() {
     assert!(ready, "minio did not start");
 
     let sink = Sink::S3(S3Sink::new(base("bkt")));
-    let names = ["a.cap", "b.cap", "c.txt"];
-    for name in names {
+    for name in ["a.cap", "b.cap", "c.txt"] {
         sink.put(name, name.as_bytes().to_vec()).await.unwrap();
     }
     assert_eq!(sink.list("cap").await.unwrap(), ["a.cap", "b.cap"]);
@@ -113,8 +112,7 @@ async fn s3_sink_and_store_against_minio() {
     assert_eq!(store.load(&cap.id).await.unwrap(), cap);
     assert!(store.list().await.unwrap().contains(&cap.id));
 
-    let mut wrong = base("bkt");
-    wrong.secret_access_key = "wrong".to_owned();
+    let wrong = S3Config { secret_access_key: "wrong".to_owned(), ..base("bkt") };
     let denied = Sink::S3(S3Sink::new(wrong)).get("b.cap").await;
     assert!(matches!(denied, Err(EngineError::S3 { status: 403, .. })), "{denied:?}");
     // A missing bucket is a storage error that names the bucket, never a missing capture.

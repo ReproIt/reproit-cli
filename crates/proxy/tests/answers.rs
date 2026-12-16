@@ -17,6 +17,7 @@ use reproit_proxy::{
 };
 use reproit_record::{Answer, Call, Effect, OpId, Protocol};
 use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Answers by a function of the call, and notes every call it had no answer for.
 struct AnswerHub {
@@ -131,7 +132,6 @@ fn redis_answer(call: &Call) -> Option<serde_json::Value> {
 /// RESP integers (`:N`), not as bulk strings.
 #[tokio::test]
 async fn redis_integer_answers_are_resp_integers() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (addr, hub) = start(RedisProxy { mode: Mode::Replay }, redis_answer).await;
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
     for (args, want) in [(["INCR", "visits"], ":42\r\n"), (["DEL", "cart:7"], ":0\r\n")] {
@@ -185,7 +185,6 @@ async fn http_faults_fail_fast_and_the_fallback_call_works() {
 
 #[tokio::test]
 async fn redis_faults_close_the_connection_and_error_strings_reply() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (addr, _hub) = start(RedisProxy { mode: Mode::Replay }, fault_answer).await;
     let started = Instant::now();
     for key in ["refused", "slow"] {
@@ -240,7 +239,6 @@ fn pg_fault(call: &Call) -> Option<serde_json::Value> {
 
 #[tokio::test]
 async fn postgres_fault_closes_the_connection_after_the_startup() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (addr, _hub) = start(PostgresProxy { mode: Mode::Replay }, pg_fault).await;
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
     let body = [&196_608u32.to_be_bytes()[..], b"user\0app\0\0"].concat();
@@ -254,8 +252,7 @@ async fn postgres_fault_closes_the_connection_after_the_startup() {
         assert!(n > 0, "closed in the startup");
         got.extend(&chunk[..n]);
     }
-    let query = [&b"Q\0\0\0\x0dSELECT 1\0"[..]].concat();
-    client.write_all(&query).await.unwrap();
+    client.write_all(b"Q\0\0\0\x0dSELECT 1\0").await.unwrap();
     let mut rest = Vec::new();
     let read = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut rest));
     let _ = read.await.expect("the proxy closes the connection");

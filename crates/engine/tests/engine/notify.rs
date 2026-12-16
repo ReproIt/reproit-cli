@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use crate::common::{capture, local_store, op, recorder_over, request};
+use crate::common::{SECRETS, capture, fail, local_store, op, recorder_over, request};
 
 /// A local HTTP server that sends (request line, head, JSON body or null) for each request. It answers
 /// 200, or never when `silent`.
@@ -173,14 +173,10 @@ fn dedup_keys_on_the_capture_reason_and_can_forget() {
 #[tokio::test]
 async fn notices_name_the_failed_assert() {
     let (base, mut seen) = mock(false).await;
-    let store = local_store("assert");
-    let recorder = recorder_over(&store);
+    let recorder = recorder_over(&local_store("assert"));
     let targets = vec![Target::Slack { webhook: format!("{base}/hook") }];
     let _notifier = Notifier::attach(&recorder, targets, DEFAULT_COOLDOWN).unwrap().unwrap();
-    recorder.start(op("a"), request(), TraceLink::default());
-    let mut outcome = Outcome::new(200, None);
-    outcome.capture_reason = Some("total mismatch".to_owned());
-    recorder.end(op("a"), outcome, Ticks::default());
+    fail(&recorder, "a", 200, Some("total mismatch"));
     recorder.flush().await;
     let got = tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.unwrap().unwrap();
     let text = got.2["text"].as_str().unwrap();
@@ -192,15 +188,6 @@ async fn notices_name_the_failed_assert() {
 /// error message or in the assert reason. Each canary has its own class.
 #[tokio::test]
 async fn notices_and_stored_captures_mask_each_free_text_secret_class() {
-    let secrets = [
-        "sk_test_CANARYAAAA1111",
-        "rk_live_CANARYBBBB2222",
-        "sk-CANARYCCCC3333",
-        "Cookie: session=CANARYDDDD4444",
-        "password=CANARYEEEE5555",
-        "REPROIT_KEY=CANARYFFFF6666",
-        "token=CANARYGGGG7777",
-    ];
     let (base, mut seen) = mock(false).await;
     let store = local_store("free-text");
     let recorder = recorder_over(&store);
@@ -208,9 +195,9 @@ async fn notices_and_stored_captures_mask_each_free_text_secret_class() {
     let _notifier = Notifier::attach(&recorder, vec![target], DEFAULT_COOLDOWN).unwrap().unwrap();
     recorder.start(op("a"), request(), TraceLink::default());
     let error =
-        ErrorIdentity { kind: "TypeError".to_owned(), message: secrets.join(" and "), frame: None };
+        ErrorIdentity { kind: "TypeError".to_owned(), message: SECRETS.join(" and "), frame: None };
     let mut outcome = Outcome::new(500, Some(error));
-    outcome.capture_reason = Some(secrets.join(" "));
+    outcome.capture_reason = Some(SECRETS.join(" "));
     recorder.end(op("a"), outcome, Ticks::default());
     recorder.flush().await;
     let got = tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.unwrap().unwrap();

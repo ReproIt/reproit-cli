@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
 use crate::config::{self, DIR, is_service_name};
@@ -100,9 +100,7 @@ fn validate(services: &[ServiceSpec]) -> Result<()> {
         if !is_service_name(&service.name) {
             bail!("service name {:?} must be 1 to 64 of A-Z a-z 0-9 _ . -", service.name);
         }
-        if !names.insert(&service.name) {
-            bail!("service {} is named twice", service.name);
-        }
+        ensure!(names.insert(&service.name), "service {} is named twice", service.name);
         if service.command.iter().any(String::is_empty) {
             bail!("service {} has an empty command argument", service.name);
         }

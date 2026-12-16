@@ -38,8 +38,7 @@ async fn exchange(conn: &mut BufReader<TcpStream>, line: &[u8]) -> Value {
 
 #[tokio::test]
 async fn ndjson_frames_get_replies_with_their_ids() {
-    let store = local_store("ctl");
-    let recorder: Arc<dyn Control> = recorder_over(&store);
+    let recorder: Arc<dyn Control> = recorder_over(&local_store("ctl"));
     let cap = capture(vec![], vec![], vec![]);
     let ticks = serde_json::to_value(&cap.ticks).unwrap();
     let replayer: Arc<dyn Control> = Replayer::new(cap, BTreeMap::new());

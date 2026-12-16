@@ -18,13 +18,7 @@ async fn order(State(pg): State<Db>, Path(id): Path<i32>) -> Json<Value> {
     let total: i32 = row.get(1);
     // assert never panics: production keeps its answer, and Repro It keeps the capture.
     reproit::assert(total >= 0, &format!("order {id} has a negative total"));
-    // Outbound calls carry the op header, so the downstream service replays in the same op.
-    let mut tax = reqwest::Client::new().get(format!("{}/rates", env("TAX_URL")));
-    if let Some((name, op)) = reproit::op_header() {
-        tax = tax.header(name, op);
-    }
-    let rate: Value = tax.send().await.expect("tax call").json().await.expect("tax JSON");
-    Json(json!({ "id": row.get::<_, i32>(0), "total_cents": total, "rate": rate["rate"] }))
+    Json(json!({ "id": row.get::<_, i32>(0), "total_cents": total }))
 }
 
 fn env(name: &str) -> String {

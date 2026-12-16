@@ -47,11 +47,10 @@ fn session() -> Vec<u8> {
 
 /// Parse, Bind, Describe portal, Execute, Sync, with `sql` (which may carry a tag).
 fn extended(sql: &str) -> Vec<u8> {
-    // Unnamed portal and statement, no formats, one text parameter "7", no result formats.
-    let bind = b"\0\0\0\0\0\x01\0\0\0\x017\0\0";
     [
         encode_msg(b'P', format!("\0{sql}\0\0\0").as_bytes()),
-        encode_msg(b'B', bind),
+        // Unnamed portal and statement, no formats, one text parameter "7", no result formats.
+        encode_msg(b'B', b"\0\0\0\0\0\x01\0\0\0\x017\0\0"),
         encode_msg(b'D', b"P\0"),
         encode_msg(b'E', b"\0\0\0\0\0"),
         encode_msg(b'S', b""),
@@ -102,8 +101,7 @@ async fn replay_client(addr: std::net::SocketAddr) -> TcpStream {
 async fn connect_and_start(addr: std::net::SocketAddr, after_startup: &[u8]) -> TcpStream {
     let mut client = TcpStream::connect(addr).await.unwrap();
     assert_eq!(exchange(&mut client, &ssl_request(), b"N").await, b"N");
-    let got = exchange(&mut client, &startup_message(), after_startup).await;
-    assert_eq!(got, after_startup);
+    assert_eq!(exchange(&mut client, &startup_message(), after_startup).await, after_startup);
     client
 }
 
@@ -225,8 +223,7 @@ async fn replay_encodes_typed_answers_in_text_and_binary() {
     let answer = Answer::parse(reproit_record::Protocol::Postgres, &json).unwrap();
     let step = |execute| PgStep { sql: "select typed".into(), params: vec![], execute };
     hub.answer(&Call::Postgres { steps: vec![step(true)] }, Replayed::Answer(answer.clone()));
-    let extended_call = Call::Postgres { steps: vec![step(false), step(true)] };
-    hub.answer(&extended_call, Replayed::Answer(answer));
+    hub.answer(&Call::Postgres { steps: vec![step(false), step(true)] }, Replayed::Answer(answer));
     let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
     let mut client = replay_client(addr).await;
 
@@ -348,9 +345,8 @@ async fn flushed_prepare_records_and_replays_before_sync() {
     server.await.unwrap();
     let effects = hub.effects();
     assert_eq!(effects.len(), 3, "startup, prepare, execute");
-    let (_, prepare, support) = &effects[1];
-    assert!(*support);
-    assert_eq!(prepare.reply, Reply::Postgres { wire: Body::from_bytes(&prepare_reply()) });
+    assert!(effects[1].2);
+    assert_eq!(effects[1].1.reply, Reply::Postgres { wire: Body::from_bytes(&prepare_reply()) });
     let (attribution, execute, support) = &effects[2];
     assert_eq!(attribution, &Attribution::Op("op1".to_owned().try_into().unwrap()));
     assert!(!support);
@@ -411,8 +407,7 @@ async fn answered_prepare_keeps_declared_parameter_types() {
     assert_eq!(exchange(&mut client, &prepare.concat(), &want).await, want);
     assert_eq!(stats.snapshot().guessed_unbound, 1);
     let bind = encode_msg(b'B', b"\0s1\0\0\0\0\x03\0\0\0\x01a\0\0\0\x011\0\0\0\x01b\0\0");
-    let diverged = error_response("XX000", DIVERGED);
-    let want = [diverged, Backend::ready(b'I')].concat();
+    let want = [error_response("XX000", DIVERGED), Backend::ready(b'I')].concat();
     assert_eq!(exchange(&mut client, &[bind, encode_msg(b'S', b"")].concat(), &want).await, want);
     assert_eq!(stats.snapshot().guessed_unbound, 0, "the app bound the statement");
 }

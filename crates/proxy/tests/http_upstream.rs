@@ -6,17 +6,13 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{FakeHub, TestCa, get, start};
+use common::{FakeHub, TestCa, get, http_proxy, start};
 use reproit_proxy::{HttpMode, HttpProxy, HttpUpstreamTls, WireProxy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Barrier;
 
 const REPLY: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
-
-fn record_proxy(upstream_tls: Option<Arc<HttpUpstreamTls>>) -> HttpProxy {
-    HttpProxy { mode: HttpMode::Record, ca: None, routes: Arc::new([]), upstream_tls }
-}
 
 /// A private CA (PEM) and an HTTPS server on `localhost` with a leaf that the CA signed.
 async fn private_ca_server() -> (String, u16) {
@@ -46,13 +42,14 @@ async fn a_private_ca_https_upstream_works_with_upstream_ca() {
     let url = format!("https://localhost:{port}/x");
     let tls = Arc::new(HttpUpstreamTls::new(ca_pem.as_bytes()).unwrap());
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) = start(record_proxy(Some(tls)), &hub).await;
+    let proxy = HttpProxy { upstream_tls: Some(tls), ..http_proxy(HttpMode::Record, None) };
+    let (addr, stats) = start(proxy, &hub).await;
     assert!(get(addr, &url).await.starts_with("HTTP/1.1 200"));
     assert_eq!(hub.effects().len(), 1, "the call is recorded");
     assert_eq!(stats.snapshot().calls, 1);
 
     // Without the CA the proxy still refuses an upstream that the public roots do not vouch for.
-    let (addr, _) = start(record_proxy(None), &Arc::new(FakeHub::default())).await;
+    let (addr, _) = start(http_proxy(HttpMode::Record, None), &Arc::new(FakeHub::default())).await;
     assert!(get(addr, &url).await.starts_with("HTTP/1.1 502"));
 }
 
@@ -90,7 +87,7 @@ async fn connections_over_the_cap_are_relayed_unrecorded_not_dropped() {
         }
     });
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) = start(record_proxy(None), &hub).await;
+    let (addr, stats) = start(http_proxy(HttpMode::Record, None), &hub).await;
     let url = format!("http://{upstream}/x");
     let tasks: Vec<_> = (0..calls)
         .map(|_| {

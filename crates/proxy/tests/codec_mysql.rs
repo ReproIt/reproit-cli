@@ -124,8 +124,7 @@ fn reply_ends() {
     for (prepare, deprecate_eof, packets) in cases {
         let mut cut = ReplyCut::new(prepare, deprecate_eof);
         let ends: Vec<bool> = packets.iter().map(|p| cut.feed(p).unwrap()).collect();
-        let mut want = vec![false; packets.len()];
-        *want.last_mut().unwrap() = true;
+        let want: Vec<bool> = (1..=packets.len()).map(|n| n == packets.len()).collect();
         assert_eq!(ends, want, "{packets:?}");
     }
     let mut cut = ReplyCut::new(false, false);

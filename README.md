@@ -24,6 +24,8 @@ cargo add reproit
 dotnet add package Reproit
 ```
 
+No release is published yet. Until then, build the CLI and install the SDKs from a checkout: see [Build from source](docs/development.md#build-from-source).
+
 ## Quickstart
 
 ```sh
@@ -34,6 +36,8 @@ reproit <id>
 reproit keep <id> --name "checkout-bug"
 reproit check
 ```
+
+Use your normal start command, for example `uvicorn app:app --port 8000`. Replay gives the app a free port: it sets `PORT` and changes the port in `--port`, `-p`, `--bind`, `-b`, and `--urls`.
 
 ## What it does
 

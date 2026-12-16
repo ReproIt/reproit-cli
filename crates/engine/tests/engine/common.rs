@@ -8,6 +8,17 @@ use reproit_record::{
     Outcome, PgStep, Reply, Ticks, TraceLink,
 };
 
+/// Free-text secrets of each class. The canaries carry no real key shape.
+pub const SECRETS: [&str; 7] = [
+    "sk_test_CANARYAAAA1111",
+    "rk_live_CANARYBBBB2222",
+    "sk-CANARYCCCC3333",
+    "Cookie: session=CANARYDDDD4444",
+    "password=CANARYEEEE5555",
+    "REPROIT_KEY=CANARYFFFF6666",
+    "token=CANARYGGGG7777",
+];
+
 pub fn op(id: &str) -> OpId {
     OpId::try_from(id.to_owned()).unwrap()
 }

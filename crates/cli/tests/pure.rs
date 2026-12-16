@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use reproit_cli::appenv::replay_argv;
 use reproit_cli::cli::{Command, Invocation, parse};
 use reproit_cli::config::{CLOUD_URL, Config, find_root};
 use reproit_cli::key::key_hex;
@@ -12,6 +13,38 @@ use reproit_cli::urls::DepUrl;
 use reproit_record::{Body, HttpRequest, OpId};
 
 const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+#[test]
+fn replay_argv_sets_the_replay_port() {
+    let table: &[(&[&str], &[&str])] = &[
+        (&["uvicorn", "app:app", "--port", "8000"], &["uvicorn", "app:app", "--port", "9123"]),
+        (&["x", "--port=8000", "-p", "80"], &["x", "--port=9123", "-p", "9123"]),
+        (&["gunicorn", "-b", "0.0.0.0:8000"], &["gunicorn", "-b", "0.0.0.0:9123"]),
+        (
+            &["x", "--bind=[::1]:8000", "--bind", "unix:/s"],
+            &["x", "--bind=[::1]:9123", "--bind", "unix:/s"],
+        ),
+        (
+            &["dotnet", "run", "--urls", "http://h:5000/"],
+            &["dotnet", "run", "--urls", "http://h:9123/"],
+        ),
+        (&["x", "--urls=http://h:5000"], &["x", "--urls=http://h:9123"]),
+        (&["x", "--urls", "http://a:1;http://b:2"], &["x", "--urls", "http://a:1;http://b:2"]),
+        (
+            &["--port=$PORT", "${PORT}/x", "$PORTS", "$PORT_2"],
+            &["--port=9123", "9123/x", "$PORTS", "$PORT_2"],
+        ),
+        (
+            &["cargo", "run", "-p", "web", "--release", "8000"],
+            &["cargo", "run", "-p", "web", "--release", "8000"],
+        ),
+        (&["node", "s.js", "--port"], &["node", "s.js", "--port"]),
+    ];
+    for (argv, want) in table {
+        let argv: Vec<String> = argv.iter().map(|a| (*a).to_owned()).collect();
+        assert_eq!(replay_argv(&argv, "PORT", 9123), *want, "{argv:?}");
+    }
+}
 
 #[test]
 fn url_rewrite_table() {

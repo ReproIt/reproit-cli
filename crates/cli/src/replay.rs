@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::app::{App, Output};
-use crate::appenv::{EnvMode, app_env, trace_env};
+use crate::appenv::{EnvMode, app_env, replay_argv, trace_env};
 use crate::behavior::{self, Behavior};
 use crate::project::Project;
 use crate::request;
@@ -204,7 +204,8 @@ impl Service {
         let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle.as_deref())?;
         env.extend(trace_env(&cfg.trace, capture.is_job().then_some(&capture)));
         let out = if cfg.app.debug { Output::Terminal } else { Output::Stderr };
-        let app = App::spawn(&cfg.app.command, &project.root, &env, out)?;
+        let argv = replay_argv(&cfg.app.command, &cfg.app.port_env, port);
+        let app = App::spawn(&argv, &project.root, &env, out)?;
         let ready_timeout = Duration::from_millis(cfg.app.ready_timeout_ms);
         let request_timeout = Duration::from_millis(cfg.app.request_timeout_ms);
         let redactor = project.redactor();

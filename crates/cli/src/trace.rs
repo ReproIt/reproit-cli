@@ -169,13 +169,12 @@ pub async fn replay(
     let ops: HashMap<_, _> = members.iter().map(|m| (&m.capture.op_id, m.name.as_str())).collect();
     let caller = |m: &Member| m.capture.parent_op_id.as_ref().and_then(|p| ops.get(p).copied());
     let ports = members.iter().map(|_| free_port()).collect::<Result<Vec<_>>>()?;
-    let mut routes = Vec::new();
-    for (member, port) in members.iter().zip(&ports) {
-        if caller(member).is_some_and(|c| c != member.name) {
-            routes.push(route_of(member, *port)?);
-        }
-    }
-    let routes: Arc<[Route]> = routes.into();
+    let routes: Arc<[Route]> = members
+        .iter()
+        .zip(&ports)
+        .filter(|(member, _)| caller(member).is_some_and(|c| c != member.name))
+        .map(|(member, port)| route_of(member, *port))
+        .collect::<Result<_>>()?;
     let mut started = Vec::new();
     for (member, port) in members.iter().zip(&ports) {
         let (project, capture) = (&member.project, member.capture.clone());

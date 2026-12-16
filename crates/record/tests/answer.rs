@@ -121,10 +121,7 @@ fn redis_answer_error_lists_the_keys() {
             assert!(err.contains(part), "{err}");
         }
     }
-    assert_eq!(
-        Answer::parse(Protocol::Redis, &json!(3)).unwrap(),
-        Answer::Redis(RedisValue::Int(3))
-    );
+    assert_eq!(Answer::parse(Protocol::Redis, &json!(3)), Ok(Answer::Redis(RedisValue::Int(3))));
 }
 
 #[test]
@@ -155,8 +152,7 @@ fn fault_answers_parse_for_every_protocol_and_reject_bad_shapes() {
 
 #[test]
 fn error_message_answers_become_protocol_errors() {
-    let msg = json!({"error": "disk on fire"});
-    let parse = |protocol| Answer::parse(protocol, &msg).unwrap();
+    let parse = |protocol| Answer::parse(protocol, &json!({"error": "disk on fire"})).unwrap();
     let message = "disk on fire".to_owned();
     let pg = Answer::PgError { code: "XX000".to_owned(), message: message.clone() };
     assert_eq!(parse(Protocol::Postgres), pg);
@@ -164,6 +160,5 @@ fn error_message_answers_become_protocol_errors() {
     assert_eq!(parse(Protocol::Mysql), mysql);
     assert_eq!(parse(Protocol::Redis), Answer::Redis(RedisValue::Error(message)));
     let Answer::Mongo(doc) = parse(Protocol::Mongo) else { panic!("not a mongo answer") };
-    let want = json!({"ok": 0, "errmsg": "disk on fire", "code": 1});
-    assert_eq!(serde_json::Value::Object(doc), want);
+    assert_eq!(json!(doc), json!({"ok": 0, "errmsg": "disk on fire", "code": 1}));
 }

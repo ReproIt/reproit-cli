@@ -5,7 +5,7 @@ use reproit_engine::{Cipher, Control, Recorder, Sink, Store};
 use reproit_proxy::Hub;
 use reproit_record::{Body, EngineMsg, HttpResponse, Kind, Protocol, Ticks, TraceId, TraceLink};
 
-use crate::common::{local_store, op, outcome, recorder_over, redis, request, temp_dir};
+use crate::common::{fail, local_store, op, outcome, recorder_over, redis, request, temp_dir};
 
 fn trace(id: &str) -> TraceId {
     TraceId::try_from(id.to_owned()).unwrap()
@@ -147,8 +147,7 @@ async fn failure_in_a_local_sink_leaves_a_flush_marker_that_expires() {
 #[tokio::test]
 async fn success_capture_and_untraced_failure_leave_no_marker() {
     let (store, recorder) = setup(Duration::from_secs(60), 1 << 20);
-    recorder.start(op("f"), request(), TraceLink::default());
-    recorder.end(op("f"), outcome(500), Ticks::default());
+    fail(&recorder, "f", 500, None);
     ok_op(&recorder, "s", "t1", 1, 200);
     recorder.flush_trace(&trace("t1"));
     recorder.flush().await;

@@ -44,14 +44,13 @@ Each SDK golden test records a failure against real Postgres, Redis, and HTTP, s
 | Redis (`GET`) | 46 | 52 | +6 | +39 |
 | HTTP (`GET`, 13-byte body) | 143 | 273 | +130 | +202 |
 
-HTTP opens a new upstream connection per request, so most of its overhead is TCP connect. MySQL and MongoDB are not measured. A busy M1 Ultra Mac (load about 9) gave p50 overheads of +31 (Postgres), +26 (Redis), and +174 (HTTP).
+HTTP opens a new upstream connection per request, so most of its overhead is TCP connect.
 
 ## Limits
 
 - **Upstream TLS:** system roots, or `[proxy] upstream_ca = "path/to/ca.pem"`. No client certificates.
 - **Connections:** HTTP records up to 512 concurrent connections, then relays up to 4,096 more unrecorded. Idle connections close after `[proxy] idle_timeout_secs` (default 300).
-- **Postgres:** pipelined `Parse`/`Flush` (asyncpg) works. `Flush` after `Bind`/`Execute` (`pg-cursor`) is not replayed. Lazy pool setup queries belong to the first request.
+- **Postgres:** pipelined `Parse`/`Flush` (asyncpg) works. `Flush` after `Bind`/`Execute` (`pg-cursor`) is not replayed.
 - **MySQL:** `COM_QUERY` and prepared statements only. `LOAD DATA LOCAL`, cursors, `COM_CHANGE_USER`, and long data relay unrecorded. TLS with `caching_sha2_password` needs server-cached fast auth.
 - **MongoDB:** one host per URL (no `mongodb+srv://`). No compression, exhaust cursors, or X.509/AWS auth in replay.
 - **Jobs:** replay waits up to `[app] request_timeout_ms` for `runOp`. A Rust job panic records only if the process exits.
-- **Not built, by design:** seeded DB replay, crash journals, SQL-AST redaction, card-number detection, source rewriting, native bindings.

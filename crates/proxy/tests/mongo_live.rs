@@ -59,8 +59,7 @@ async fn insert_and_find(app: &Client) -> Vec<Document> {
     let items = app.database("shop").collection::<Document>("items");
     let pen = doc! {"name": "pen", "n": 1};
     items.insert_one(pen).comment(Bson::from("reproit:op1")).await.unwrap();
-    let tag = Bson::from("/*reproit:op1*/ ");
-    let mut cursor = items.find(doc! {"name": "pen"}).comment(tag).await.unwrap();
+    let mut cursor = items.find(doc! {"name": "pen"}).comment("/*reproit:op1*/ ").await.unwrap();
     let mut found = Vec::new();
     while cursor.advance().await.unwrap() {
         found.push(cursor.deserialize_current().unwrap());

@@ -28,7 +28,8 @@ const MAX_CONNECTIONS: usize = 16;
 /// A project whose app is `leak_app`, with a failed capture of `GET /x` in the sink.
 async fn project(dir: &Path) -> (Project, Capture) {
     let exe = std::env::current_exe().unwrap().display().to_string();
-    let init = reproit(dir, &[], &["init", "--", &exe, "--exact", "leak_app", "--nocapture"]);
+    let args = ["init", "--", &exe, "--exact", "leak_app", "--nocapture", "--", "--port", "8000"];
+    let init = reproit(dir, &[], &args);
     assert!(init.status.success(), "{init:?}");
     let capture = common::failed_capture(1_797_166_490_000, Some("t-leak"));
     let project = Project::at(dir.to_path_buf()).unwrap();
@@ -233,7 +234,18 @@ async fn debug_runs_the_command_after_the_dashes_instead_of_the_config_one() {
     let exe = std::env::current_exe().unwrap().display().to_string();
     let env = [(LEAK_ENV, "")];
     assert_eq!(replay_json(tmp.path(), &env, &[&id])[1], "error");
-    let app = [&id, "--debug", "--", &exe, "--exact", "leak_app", "--nocapture"];
+    let app = [
+        &id,
+        "--debug",
+        "--",
+        &exe,
+        "--exact",
+        "leak_app",
+        "--nocapture",
+        "--",
+        "--port",
+        "${PORT}",
+    ];
     assert_eq!(replay_json(tmp.path(), &env, &app), json!([0, "fixed", 0, null]));
 }
 

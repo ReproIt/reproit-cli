@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use reproit_record::{MAX_VALUE_NAME_BYTES, Ticks};
 use serde_json::Value;
 
@@ -49,9 +49,7 @@ pub fn collect(pairs: impl IntoIterator<Item = (String, Value)>) -> Result<Overr
     let mut overrides = Overrides::new();
     for (name, value) in pairs {
         check_name(&name).map_err(anyhow::Error::msg)?;
-        if overrides.insert(name.clone(), value).is_some() {
-            bail!("--value {name} is given twice");
-        }
+        ensure!(overrides.insert(name.clone(), value).is_none(), "--value {name} is given twice");
     }
     Ok(overrides)
 }

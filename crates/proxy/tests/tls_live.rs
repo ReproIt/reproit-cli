@@ -35,8 +35,7 @@ async fn terminator(backend: String, ca: &TestCa, front: Front) -> String {
                     let mut request = [0u8; 8];
                     tcp.read_exact(&mut request).await.unwrap();
                     assert_eq!(request, [0, 0, 0, 8, 4, 210, 22, 47], "an SSLRequest");
-                    let answer = if front == Front::PgSsl { b"S" } else { b"N" };
-                    tcp.write_all(answer).await.unwrap();
+                    tcp.write_all(if front == Front::PgSsl { b"S" } else { b"N" }).await.unwrap();
                     if front == Front::PgRefuse {
                         return;
                     }

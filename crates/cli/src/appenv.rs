@@ -81,6 +81,49 @@ pub fn app_env(
     Ok(env)
 }
 
+/// The app command for a replay on `port`, so that the recorded command runs as written. `$name`
+/// and `${name}` become `port` as in a shell (`$PORTS` is another variable). The number in
+/// `--port N`, `-p N`, `--bind host:N`, `-b host:N`, and `--urls scheme://host:N` (also with
+/// `=`) becomes `port`.
+#[must_use]
+pub fn replay_argv(argv: &[String], name: &str, port: u16) -> Vec<String> {
+    let (port, bare) = (port.to_string(), format!("${name}"));
+    let expand = |arg: &String| {
+        let arg = arg.replace(&format!("${{{name}}}"), &port);
+        let mut parts = arg.split(bare.as_str());
+        let first = parts.next().unwrap_or_default().to_owned();
+        parts.fold(first, |out, part| {
+            let other = part.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            out + if other { &bare } else { &port } + part
+        })
+    };
+    let mut out: Vec<String> = argv.iter().map(expand).collect();
+    for i in 0..out.len() {
+        let joined = out[i].split_once('=').filter(|(flag, _)| flag.starts_with("--"));
+        if let Some((flag, new)) = joined.and_then(|(f, v)| Some((f, with_port(f, v, &port)?))) {
+            out[i] = format!("{flag}={new}");
+        } else if let Some(new) = out.get(i + 1).and_then(|v| with_port(&out[i], v, &port)) {
+            out[i + 1] = new;
+        }
+    }
+    out
+}
+
+/// `value` of `flag` with its port number set to `port`, or `None` when it has none to set.
+fn with_port(flag: &str, value: &str, port: &str) -> Option<String> {
+    let digits = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    match flag {
+        "--port" | "-p" => (!value.is_empty() && digits(value) == value.len()).then(|| port.into()),
+        // One address only: `--urls "http://a:1;http://b:2"` cannot share one port.
+        "--bind" | "-b" | "--urls" if !value.contains(';') => {
+            let (head, tail) = value.rsplit_once(':')?;
+            let end = digits(tail);
+            (end > 0).then(|| format!("{head}:{port}{}", &tail[end..]))
+        }
+        _ => None,
+    }
+}
+
 /// The trace and job variables of docs/protocol.md, "Traces, jobs, and forced captures".
 /// `job` is the capture of a job replay.
 #[must_use]

@@ -64,11 +64,7 @@ pub fn encode_answer(
         }
         _ => return None,
     }
-    let mut out = Vec::new();
-    for (seq, payload) in (1u8..).zip(&packets) {
-        out.extend(encode_packet(seq, payload));
-    }
-    Some(out)
+    Some((1u8..).zip(&packets).flat_map(|(seq, payload)| encode_packet(seq, payload)).collect())
 }
 
 fn ok_tail() -> [u8; 4] {

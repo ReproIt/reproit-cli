@@ -107,10 +107,7 @@ async fn quota_evicts_oldest_first_and_spares_checks() {
         Store::new(Sink::Local { dir: dir.clone() }, Cipher::generate()).with_max_bytes(size + 150);
     store.save(&cap).await.unwrap();
     let left = |name: &str| dir.join(name).exists();
-    assert_eq!(
-        [left("o1.cap"), left("o2.cap"), left("o3.cap"), left("o4.cap")],
-        [false, false, false, true]
-    );
+    assert_eq!(["o1.cap", "o2.cap", "o3.cap", "o4.cap"].map(left), [false, false, false, true]);
     assert_eq!(store.evicted(), 3);
 
     // A sink folder that holds the checks folder still keeps its cap, and no check is evicted.

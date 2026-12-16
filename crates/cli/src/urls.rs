@@ -5,7 +5,7 @@
 
 use std::net::SocketAddr;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 /// A URL split around its host and port.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,9 +35,7 @@ impl DepUrl {
             bail!("{url:?}: give one host and port (no +srv, no host list)");
         }
         let (host, port) = split_host_port(hostport).with_context(|| format!("in {url:?}"))?;
-        if host.is_empty() {
-            bail!("{url:?} has no host (Unix sockets are not supported)");
-        }
+        ensure!(!host.is_empty(), "{url:?} has no host (Unix sockets are not supported)");
         let port = match port {
             Some(port) => port,
             None => default_port(scheme)

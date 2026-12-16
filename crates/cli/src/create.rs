@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use reproit_engine::{now_ms, os_random};
 use reproit_record::{
     Answer, Body, CallKey, Capture, CaptureId, CaptureStatus, FORMAT, HttpRequest, Kind, Limits,
@@ -157,9 +157,7 @@ pub async fn create(
         return Ok(diverged(&report));
     }
     let sockets = report.upstream_sockets;
-    if sockets > 0 {
-        bail!("replay opened {sockets} upstream sockets, so the spec is not offline");
-    }
+    ensure!(sockets == 0, "replay opened {sockets} upstream sockets, so the spec is not offline");
     match report.result {
         Verdict::StillFails | Verdict::Pass => {}
         Verdict::Regression => bail!("success capsule did not pass: the app gave {got}"),

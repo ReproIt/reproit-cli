@@ -2,7 +2,7 @@ use regex::Regex;
 use reproit_engine::{Redactor, masked_inbound};
 use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, Reply};
 
-use crate::common::{capture, http, http_call, pg, redis};
+use crate::common::{SECRETS, capture, http, http_call, pg, redis};
 
 const PEM: &str = "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJB\n-----END RSA PRIVATE KEY-----"; // private-scan: allow (fake test fixture)
 const MASK: &str = "[REDACTED]";
@@ -222,26 +222,17 @@ fn mask_call_hides_secrets_of_a_shown_call_and_keeps_the_rest() {
 /// canaries carry no real key shape, so the leak check reads only the CANARY marker.
 #[test]
 fn free_text_secret_classes_are_masked_in_text_shown_calls_and_cloud_metadata() {
-    let secrets = [
-        "sk_test_CANARYAAAA1111",
-        "rk_live_CANARYBBBB2222",
-        "sk-CANARYCCCC3333",
-        "Cookie: session=CANARYDDDD4444",
-        "password=CANARYEEEE5555",
-        "REPROIT_KEY=CANARYFFFF6666",
-        "token=CANARYGGGG7777",
-    ];
     let redactor = Redactor::new(&[], &[]);
-    let mut text = secrets.join(" and ");
+    let mut text = SECRETS.join(" and ");
     redactor.text(&mut text);
     assert!(!text.contains("CANARY"), "{text}");
-    let mut call = http_call("http://api/x?password=CANARYHHHH8888", &[], &secrets.join("&"));
+    let mut call = http_call("http://api/x?password=CANARYHHHH8888", &[], &SECRETS.join("&"));
     redactor.mask_call(&mut call);
     let shown = format!("{call:?}");
     assert!(!shown.contains("CANARY"), "{shown}");
     let mut cap = capture(Vec::new(), Vec::new(), Vec::new());
-    cap.name = Some(secrets.join(" "));
-    let error = ErrorIdentity { kind: "E".into(), message: secrets.join(" "), frame: None };
+    cap.name = Some(SECRETS.join(" "));
+    let error = ErrorIdentity { kind: "E".into(), message: SECRETS.join(" "), frame: None };
     cap.outcome.error = Some(error);
     let meta = reproit_engine::metadata(&redactor, &cap).to_string();
     assert!(!meta.contains("CANARY"), "{meta}");

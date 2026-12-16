@@ -2,7 +2,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use reproit_cli::project::Project;
 use reproit_engine::RecordStats;
@@ -13,6 +13,10 @@ mod common;
 
 fn reproit(dir: &Path, args: &[&str]) -> Output {
     common::reproit(dir, &[], args)
+}
+
+fn json_of(dir: &Path, args: &[&str]) -> Value {
+    serde_json::from_slice(&reproit(dir, args).stdout).unwrap()
 }
 
 fn stdout(out: &Output) -> String {
@@ -60,16 +64,12 @@ fn init_then_empty_list_and_check() {
     let out = reproit(&sub, &["list"]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(stdout(&out).trim(), "no captures");
-    let out = reproit(&sub, &["list", "--json"]);
-    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(json, empty_list());
+    assert_eq!(json_of(&sub, &["list", "--json"]), empty_list());
 
     let out = reproit(&sub, &["check"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(stdout(&out).trim(), "PASS (0 checks)");
-    let out = reproit(&sub, &["check", "--json"]);
-    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(json, json!({"result": "pass", "checks": []}));
+    assert_eq!(json_of(&sub, &["check", "--json"]), json!({"result": "pass", "checks": []}));
 
     // --cloud points [sink] at Cloud, keeps the other sections, and gives the next step.
     let out = reproit(dir, &["init", "--cloud", "http://127.0.0.1:9"]);
@@ -77,19 +77,15 @@ fn init_then_empty_list_and_check() {
     let config = std::fs::read_to_string(base.join("config.toml")).unwrap();
     let config = reproit_cli::config::Config::parse(&config).unwrap();
     assert_eq!(config.sink.kind, reproit_cli::config::SinkKind::Cloud);
-    assert_eq!(
-        (config.sink.cloud_url.as_str(), config.app.port_env.as_str()),
-        ("http://127.0.0.1:9", "PORT")
-    );
+    assert_eq!(config.sink.cloud_url, "http://127.0.0.1:9");
+    assert_eq!(config.app.port_env, "PORT");
     assert_eq!(reproit(dir, &["init", "--cloud", "http://example.com"]).status.code(), Some(2));
 
     // A kept check goes, but Cloud cannot be reached: the capture stays there, so remove says so.
     let id = "f-1797166492921-18bb0d50";
     std::fs::create_dir_all(base.join("checks")).unwrap();
     std::fs::write(base.join(format!("checks/{id}.cap")), "x").unwrap();
-    let mut remove = Command::new(env!("CARGO_BIN_EXE_reproit"));
-    let out = remove.args(["remove", id]).current_dir(dir).env("REPROIT_API_KEY", "k").output();
-    let out = out.unwrap();
+    let out = common::reproit(dir, &[("REPROIT_API_KEY", "k")], &["remove", id]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(stdout(&out).contains(&format!("cannot remove {id} from the sink")), "{out:?}");
     assert!(!base.join(format!("checks/{id}.cap")).exists());
@@ -157,12 +153,8 @@ fn mcp_initialize_list_and_call() {
     assert_eq!(replies.len(), 10, "{replies:#?}");
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "reproit");
-    let names: Vec<&str> = replies[1]["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
+    let tools = replies[1]["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["list", "replay", "keep", "check", "trace", "create"]);
     let text = |reply: &Value| -> Value {
         serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
@@ -212,9 +204,8 @@ async fn list_scopes_alias_and_ambiguity_warning() {
         project.store.save_stats(host, &stats).await.unwrap();
     }
     let rows = |args: &[&str]| -> Vec<(String, bool)> {
-        let json: Value = serde_json::from_slice(&reproit(dir, args).stdout).unwrap();
         let row = |r: &Value| (r["id"].as_str().unwrap().to_owned(), r["kept"].as_bool().unwrap());
-        json["bugs"].as_array().unwrap().iter().map(row).collect()
+        json_of(dir, args)["bugs"].as_array().unwrap().iter().map(row).collect()
     };
     let [o, n, c] = [&old, &new, &check].map(|c| c.id.to_string());
     assert_eq!(rows(&["list", "--json"]), [(n.clone(), true), (o.clone(), false)]);
@@ -222,7 +213,7 @@ async fn list_scopes_alias_and_ambiguity_warning() {
     assert_eq!(rows(&["bugs", "--all", "--json"]), [(n, true), (o, false), (c, true)]);
     let warning = "WARNING: 3 failed requests were dropped: untagged concurrent postgres and redis \
         traffic made them ambiguous. Tag calls with the op ID (see docs/sdks.md#attribution).";
-    let json: Value = serde_json::from_slice(&reproit(dir, &["list", "--json"]).stdout).unwrap();
+    let json = json_of(dir, &["list", "--json"]);
     assert_eq!(json["warnings"], json!([warning]));
     let sdks = include_str!("../../../docs/sdks.md");
     assert!(sdks.contains("\n## Attribution\n"), "the warning names a docs/sdks.md section");
@@ -244,8 +235,8 @@ async fn rename_names_a_kept_check_by_id_only() {
     project.write_check(&kept).unwrap();
     project.store.save(&loose).await.unwrap();
     let id = kept.id.to_string();
-    let out = reproit(dir, &["rename", &id, "  no coupon  "]);
-    assert_eq!(stdout(&out).trim(), format!("renamed no coupon ({id})"));
+    let out = stdout(&reproit(dir, &["rename", &id, "  no coupon  "]));
+    assert_eq!(out.trim(), format!("renamed no coupon ({id})"));
     let list = stdout(&reproit(dir, &["list", "--kept"]));
     assert!(list.starts_with(&format!("[bug] no coupon ({id})  kept")), "{list}");
     assert_eq!(project.load_check(&kept.id).unwrap().name.as_deref(), Some("no coupon"));

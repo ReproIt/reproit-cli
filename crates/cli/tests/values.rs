@@ -17,8 +17,7 @@ fn parses_name_and_json() {
     for bad in ["opt_enabled", "=1", "flag=on", "a\u{7}b=1", &format!("{}=1", "n".repeat(257))] {
         assert!(values::parse(bad).is_err(), "{bad:?}");
     }
-    let twice = [("a".to_owned(), json!(1)), ("a".to_owned(), json!(2))];
-    assert!(values::collect(twice).is_err());
+    assert!(values::collect([("a".into(), json!(1)), ("a".into(), json!(2))]).is_err());
     assert!(values::collect([(String::new(), json!(1))]).is_err());
 }
 
@@ -38,13 +37,12 @@ fn replay_check_and_trace_take_values() {
     }
     assert!(parse(&args(&[id, "--", "node", "s.js"])).is_err());
     for sub in [&["check"][..], &["trace", "t1"]] {
-        let got = match parse(&args(&[sub, &flags].concat())).unwrap() {
-            Invocation::Command(Command::Check { values, .. } | Command::Trace { values, .. }) => {
-                values
-            }
-            other => panic!("{other:?}"),
+        let Invocation::Command(Command::Check { values, .. } | Command::Trace { values, .. }) =
+            parse(&args(&[sub, &flags].concat())).unwrap()
+        else {
+            panic!("{sub:?}")
         };
-        assert_eq!(got, want, "{sub:?}");
+        assert_eq!(values, want, "{sub:?}");
     }
     assert!(parse(&args(&["check", "--value", "opt_enabled"])).is_err());
 }

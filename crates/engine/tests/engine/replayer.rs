@@ -190,8 +190,7 @@ async fn ticks_go_to_the_capture_op_and_wait_end_sees_the_outcome() {
     let ticks = cap.ticks.clone();
     let replayer = Replayer::new(cap, BTreeMap::new());
     assert_eq!(replayer.wait_end(Duration::from_millis(20)).await, None);
-    let cases = [("health", Ticks::default()), ("op1", ticks)];
-    for (id, want) in cases {
+    for (id, want) in [("health", Ticks::default()), ("op1", ticks)] {
         assert_eq!(
             replayer.start(op(id), request(), TraceLink::default()),
             EngineMsg::Ticks { ticks: want, payload: None },

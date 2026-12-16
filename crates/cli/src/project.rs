@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use reproit_engine::{Cipher, Cloud, CloudSink, Redactor, S3Config, S3Sink, Sink, Store};
 use reproit_proxy::Ca;
 use reproit_record::{Capture, CaptureId};
@@ -163,9 +163,7 @@ impl Project {
             Ok(id) => {
                 let id = id.trim();
                 let valid = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
-                if !valid {
-                    return Err(anyhow!("{} does not hold a record ID", path.display()));
-                }
+                ensure!(valid, "{} does not hold a record ID", path.display());
                 Ok(id.to_owned())
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
