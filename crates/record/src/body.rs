@@ -7,7 +7,7 @@ use crate::RecordError;
 /// Bytes in a capture. Valid UTF-8 is kept as text so that redaction and people can read it.
 /// JSON: `{"text": "..."}` or `{"b64": "..."}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 pub enum Body {
     Text(String),
     B64(String),

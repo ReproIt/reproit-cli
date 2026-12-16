@@ -157,6 +157,6 @@ impl Control for Replayer {
                 first
             });
         }
-        EngineMsg::Ok
+        EngineMsg::OK
     }
 }

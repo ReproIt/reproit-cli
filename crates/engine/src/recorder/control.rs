@@ -24,7 +24,7 @@ impl Control for Recorder {
                 state.ignored.insert(op);
             }
             self.count(|s| s.ignored_requests += 1);
-            return EngineMsg::Ok;
+            return EngineMsg::OK;
         }
         {
             let mut state = self.state();
@@ -52,14 +52,14 @@ impl Control for Recorder {
             }
         }
         self.count(|s| s.ops_started += 1);
-        EngineMsg::Ok
+        EngineMsg::OK
     }
 
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg {
         if let Some(capture) = self.assemble(op, outcome, ticks, CaptureStatus::Failed) {
             self.spawn_save(capture);
         }
-        EngineMsg::Ok
+        EngineMsg::OK
     }
 
     /// Each op still in flight becomes a capture from the calls the proxies gave it, after a

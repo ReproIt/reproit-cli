@@ -25,7 +25,6 @@ impl Limits {
 
 /// The inbound request. `target` is the path and query, as on the request line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HttpRequest {
     pub method: String,
     pub target: String,
@@ -35,22 +34,31 @@ pub struct HttpRequest {
 
 /// What identifies a failure: the exception type, its message, and the first app frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ErrorIdentity {
     pub kind: String,
     pub message: String,
     pub frame: Option<String>,
 }
 
+/// The response that the app sent. Recorded for sampled successes and compared on replay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Body,
+}
+
 /// How the inbound request ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Outcome {
     pub status: u16,
     pub error: Option<ErrorIdentity>,
     /// Set by `captureNow`: the app found a silent error, so the op is a failure at any status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_reason: Option<String>,
+    /// The response the app sent, when the shim kept it. See [`HttpResponse`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<HttpResponse>,
 }
 
 /// The longest `capture_reason`. Shims cut at 1,000 characters, which is at most 4,000 bytes.
@@ -59,7 +67,7 @@ const MAX_REASON_BYTES: usize = 4_000;
 impl Outcome {
     #[must_use]
     pub fn new(status: u16, error: Option<ErrorIdentity>) -> Self {
-        Self { status, error, capture_reason: None }
+        Self { status, error, capture_reason: None, response: None }
     }
 
     /// A 5xx status, an unhandled exception, or a reason from `captureNow`.
@@ -148,7 +156,7 @@ impl Kind {
 /// that each auth verification returned at record time (`null` when it failed), never a token.
 /// `values` holds the in-memory state that each `record_value(name, f)` call read, by name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(default)]
 pub struct Ticks {
     pub clock: Vec<f64>,
     pub rand: Vec<f64>,
@@ -222,7 +230,6 @@ fn is_uuid(value: &str) -> bool {
 /// `boot` are the calls the app made at startup, before its first operation. `support` are
 /// calls that any connection may repeat, such as Postgres prepares and Redis `HELLO`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Capture {
     pub format: u32,
     pub id: CaptureId,
@@ -359,6 +366,9 @@ impl Capture {
         let count = self.effects.len() + self.boot.len() + self.support.len();
         RecordError::check_size("effects", count, limits.max_effects)?;
         check_body("request.body", &req.body, limits)?;
+        if let Some(response) = &self.outcome.response {
+            check_body("outcome.response.body", &response.body, limits)?;
+        }
         RecordError::check_size("answers", self.answers.len(), limits.max_effects)?;
         for (key, value) in &self.answers {
             Answer::parse(key.protocol(), value)?;

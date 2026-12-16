@@ -54,8 +54,12 @@ pub struct EngineFrame {
 pub enum EngineMsg {
     /// The reply to `hello`.
     Hello { mode: Mode },
-    /// The reply to `start` and `end` in record mode, and to `end` in replay mode.
-    Ok,
+    /// The reply to `start` and `end` in record mode, and to `end` in replay mode. On `start`,
+    /// `capture_response` asks the shim to send the response status, headers, and body in `end`.
+    Ok {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        capture_response: bool,
+    },
     /// The reply to `start` in replay mode: the values the operation read in production.
     Ticks {
         ticks: Ticks,
@@ -65,6 +69,11 @@ pub enum EngineMsg {
     },
     /// The engine refused the frame. A shim in record mode goes on without Repro It.
     Error { message: String },
+}
+
+impl EngineMsg {
+    /// The plain `ok` reply.
+    pub const OK: Self = Self::Ok { capture_response: false };
 }
 
 /// Where an op sits in a trace: the trace ID and the op of the calling service.

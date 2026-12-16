@@ -200,7 +200,7 @@ async fn ticks_go_to_the_capture_op_and_wait_end_sees_the_outcome() {
     }
     let waiter = std::sync::Arc::clone(&replayer);
     let wait = tokio::spawn(async move { waiter.wait_end(Duration::from_secs(5)).await });
-    assert_eq!(replayer.end(op("op1"), outcome(502), Ticks::default()), EngineMsg::Ok);
+    assert_eq!(replayer.end(op("op1"), outcome(502), Ticks::default()), EngineMsg::OK);
     assert_eq!(wait.await.unwrap(), Some(outcome(502)));
 }
 

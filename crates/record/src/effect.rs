@@ -49,7 +49,6 @@ impl Protocol {
 /// One Postgres statement in a round trip. `params` are in the wire format the driver chose:
 /// `null` is SQL NULL. `execute` is false for a Parse or Describe without an Execute.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PgStep {
     pub sql: String,
     pub params: Vec<Option<Body>>,
@@ -64,7 +63,7 @@ pub struct PgStep {
 /// one `OP_MSG` command: `db` is its `$db`, `command` its first key, and `doc` the command
 /// document as BSON without the fields that change per process (session and cluster time).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 pub enum Call {
     Http { method: String, url: String, headers: Vec<(String, String)>, body: Body },
     Postgres { steps: Vec<PgStep> },
@@ -76,7 +75,7 @@ pub enum Call {
 /// What the dependency sent back. Database and cache replies are the exact backend bytes, so
 /// that replay gives each driver the bytes it got in production.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 pub enum Reply {
     Http { status: u16, headers: Vec<(String, String)>, body: Body },
     Postgres { wire: Body },
@@ -99,7 +98,6 @@ impl Reply {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Effect {
     pub key: CallKey,
     pub call: Call,
