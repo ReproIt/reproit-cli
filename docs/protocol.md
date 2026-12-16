@@ -183,7 +183,7 @@ Notices: Slack gets `{"text": ...}`, Linear an `issueCreate` mutation, Jira `POS
 | Sink | Signal |
 |---|---|
 | local | A traced failure writes `.flush-<trace_id>` in the sink folder. Proxies poll every 250 ms, ignore markers older than 60 s, and prune old ones |
-| cloud | `GET /v1/traces/flushes?since_ms=<u64>` every 1 s, `Authorization: Bearer <org API key>`. Reply `{"now_ms": <u64>, "trace_ids": [...]}`. First call uses now minus `tail_capture_secs`. Max 1,000 IDs, invalid IDs dropped, missing `now_ms` is an error |
+| cloud | `GET /v1/traces/flushes?since_ms=<u64>&wait_ms=25000`, a long-poll: Cloud answers the moment a failure arrives, else empty after 25 s. At most one poll starts per second, `Authorization: Bearer <org API key>`. Reply `{"now_ms": <u64>, "trace_ids": [...]}`. First call uses now minus `tail_capture_secs`. Max 1,000 IDs, invalid IDs dropped, missing `now_ms` is an error |
 | s3 | None |
 
 Each trace is flushed once per 120 s. Signal errors print a throttled warning and never affect the app.

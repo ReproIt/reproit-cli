@@ -19,6 +19,8 @@ const MAX_TEXT: usize = 500;
 const MAX_REPORT: usize = 1_000;
 /// The largest JSON reply the client reads from the Cloud API.
 const MAX_API_BYTES: usize = 8 * 1024 * 1024;
+/// A flush poll gets this long past its wait for the reply to arrive.
+const FLUSH_REPLY_SLACK: Duration = Duration::from_secs(10);
 
 /// One check result for `POST /v1/checks/report`.
 pub struct CheckReport {
@@ -67,7 +69,21 @@ impl Cloud {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, EngineError> {
+        self.api_within(method, path, body, None).await
+    }
+
+    /// `api` with a request timeout in place of the client one.
+    async fn api_within(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Option<Duration>,
+    ) -> Result<Value, EngineError> {
         let mut request = self.client()?.request(method, format!("{}{path}", self.url));
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
         request = request.bearer_auth(&self.api_key);
         if let Some(body) = body {
             request = request.header("content-type", "application/json").body(body.to_string());
@@ -114,10 +130,9 @@ impl Cloud {
 
     /// Uploads the sealed blob, then posts the redacted metadata.
     async fn upload(&self, meta: &Value, sealed: Vec<u8>) -> Result<(), EngineError> {
-        let id = &meta["id"];
-        let reply = self
-            .api(reqwest::Method::POST, "/v1/captures/upload-url", Some(&json!({"id": id})))
-            .await?;
+        // Cloud signs the size into the URL, so the bucket takes no other body.
+        let body = json!({"id": meta["id"], "size": sealed.len()});
+        let reply = self.api(reqwest::Method::POST, "/v1/captures/upload-url", Some(&body)).await?;
         self.transfer(Some(sealed), &Self::presigned(&reply)?).await?;
         self.api(reqwest::Method::POST, "/v1/captures", Some(meta)).await.map(drop)
     }
@@ -141,13 +156,19 @@ impl Cloud {
     }
 
     /// The traces whose services must flush their tail buffers since `since_ms`, and the Cloud
-    /// clock to pass next time. An ID that is not a trace ID is dropped.
+    /// clock to pass next time. An ID that is not a trace ID is dropped. With none yet, Cloud
+    /// holds the request up to `wait` and answers the moment a failure arrives.
     ///
     /// # Errors
     /// The request fails, the Cloud API refuses it, or the reply has no `now_ms`.
-    pub async fn trace_flushes(&self, since_ms: u64) -> Result<(u64, Vec<TraceId>), EngineError> {
-        let path = format!("/v1/traces/flushes?since_ms={since_ms}");
-        let reply = self.api(reqwest::Method::GET, &path, None).await?;
+    pub async fn trace_flushes(
+        &self,
+        since_ms: u64,
+        wait: Duration,
+    ) -> Result<(u64, Vec<TraceId>), EngineError> {
+        let path = format!("/v1/traces/flushes?since_ms={since_ms}&wait_ms={}", wait.as_millis());
+        let timeout = Some(wait + FLUSH_REPLY_SLACK);
+        let reply = self.api_within(reqwest::Method::GET, &path, None, timeout).await?;
         let bad = || EngineError::Transport("the Cloud API flush reply is malformed".to_owned());
         let now = reply["now_ms"].as_u64().ok_or_else(bad)?;
         let ids = reply["trace_ids"].as_array().ok_or_else(bad)?;

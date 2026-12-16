@@ -76,14 +76,19 @@ impl Store {
 
     /// The traces that another service asked this service to flush, and the sink clock to pass
     /// as `since_ms` next time. A local folder answers with its live markers, so every caller
-    /// remembers the IDs it flushed. S3 has no signal and answers with none.
+    /// remembers the IDs it flushed. S3 has no signal and answers with none. Only Cloud waits:
+    /// with no new IDs it holds the request up to `wait`.
     ///
     /// # Errors
     /// The folder or Cloud cannot be read.
-    pub async fn trace_flushes(&self, since_ms: u64) -> Result<(u64, Vec<TraceId>), EngineError> {
+    pub async fn trace_flushes(
+        &self,
+        since_ms: u64,
+        wait: std::time::Duration,
+    ) -> Result<(u64, Vec<TraceId>), EngineError> {
         match &self.sink {
             Sink::Local { dir } => Ok((crate::now_ms(), flush_signals(dir).await?)),
-            Sink::Cloud(cloud) => cloud.cloud().trace_flushes(since_ms).await,
+            Sink::Cloud(cloud) => cloud.cloud().trace_flushes(since_ms, wait).await,
             Sink::S3(_) => Ok((crate::now_ms(), Vec::new())),
         }
     }

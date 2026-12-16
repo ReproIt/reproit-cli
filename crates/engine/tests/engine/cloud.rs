@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use reproit_engine::{CheckReport, Cipher, Cloud, CloudSink, Redactor, Sink, Store, metadata};
 use reproit_record::ErrorIdentity;
 
@@ -93,8 +95,11 @@ async fn reports_go_in_batches_and_traces_by_id() {
     assert_eq!(seen.recv().await.unwrap().0, "GET /v1/captures?trace_id=t-1 HTTP/1.1");
 }
 
-/// Serves one canned JSON reply and returns the request head that it saw.
-async fn serve_once(reply: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+/// Serves one canned JSON reply after `delay` and returns the request head that it saw.
+async fn serve_once(
+    reply: &'static str,
+    delay: Duration,
+) -> (String, tokio::task::JoinHandle<String>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -102,6 +107,7 @@ async fn serve_once(reply: &'static str) -> (String, tokio::task::JoinHandle<Str
         let (mut conn, _) = listener.accept().await.unwrap();
         let mut buf = vec![0u8; 4096];
         let n = conn.read(&mut buf).await.unwrap();
+        tokio::time::sleep(delay).await;
         let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{reply}", reply.len());
         conn.write_all(head.as_bytes()).await.unwrap();
         String::from_utf8_lossy(&buf[..n]).into_owned()
@@ -112,20 +118,35 @@ async fn serve_once(reply: &'static str) -> (String, tokio::task::JoinHandle<Str
 #[tokio::test]
 async fn trace_flushes_sends_the_key_and_keeps_only_valid_ids() {
     let reply = r#"{"now_ms":1700000000123,"trace_ids":["t-1","bad id","x/y","t_2",7,""]}"#;
-    let (url, seen) = serve_once(reply).await;
+    let (url, seen) = serve_once(reply, Duration::ZERO).await;
     let cloud = Cloud::new(&url, "reproit_live_test".to_owned());
-    let (now, ids) = cloud.trace_flushes(1_699_999_999_000).await.unwrap();
+    let (now, ids) = cloud.trace_flushes(1_699_999_999_000, Duration::from_secs(25)).await.unwrap();
     assert_eq!(now, 1_700_000_000_123);
     let ids: Vec<_> = ids.iter().map(ToString::to_string).collect();
     assert_eq!(ids, ["t-1", "t_2"]);
     let head = seen.await.unwrap();
-    assert!(head.starts_with("GET /v1/traces/flushes?since_ms=1699999999000 "), "{head}");
+    let want = "GET /v1/traces/flushes?since_ms=1699999999000&wait_ms=25000 ";
+    assert!(head.starts_with(want), "{head}");
     assert!(head.to_lowercase().contains("authorization: bearer reproit_live_test"), "{head}");
 }
 
 #[tokio::test]
 async fn trace_flushes_rejects_a_reply_without_now_ms() {
-    let (url, _seen) = serve_once(r#"{"trace_ids":["t1"]}"#).await;
+    let (url, _seen) = serve_once(r#"{"trace_ids":["t1"]}"#, Duration::ZERO).await;
     let cloud = Cloud::new(&url, "reproit_live_test".to_owned());
-    assert!(cloud.trace_flushes(0).await.is_err());
+    assert!(cloud.trace_flushes(0, Duration::ZERO).await.is_err());
+}
+
+/// Cloud holds a flush poll for its wait, so the request may outlast the wait. An empty reply at
+/// the end of the wait is no error, and a held reply comes back the moment Cloud sends it.
+#[tokio::test]
+async fn a_flush_poll_outlasts_its_wait_and_takes_an_empty_reply() {
+    let (url, seen) =
+        serve_once(r#"{"now_ms":7,"trace_ids":[]}"#, Duration::from_millis(600)).await;
+    let cloud = Cloud::new(&url, "reproit_live_test".to_owned());
+    let start = std::time::Instant::now();
+    let (now, ids) = cloud.trace_flushes(0, Duration::from_millis(100)).await.unwrap();
+    assert_eq!((now, ids.len()), (7, 0));
+    assert!(start.elapsed() < Duration::from_secs(2), "the reply ends the poll");
+    assert!(seen.await.unwrap().contains("wait_ms=100 "));
 }

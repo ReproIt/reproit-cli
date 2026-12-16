@@ -128,7 +128,7 @@ async fn failure_in_a_local_sink_leaves_a_flush_marker_that_expires() {
     recorder.start(op("f"), request(), link("t9"));
     recorder.end(op("f"), outcome(500), Ticks::default());
     recorder.flush().await;
-    let (now, flushes) = store.trace_flushes(0).await.unwrap();
+    let (now, flushes) = store.trace_flushes(0, Duration::ZERO).await.unwrap();
     assert_eq!(flushes, vec![trace("t9")]);
     assert!(now > 0);
     assert_eq!(store.list().await.unwrap().len(), 1, "the marker is no capture");
@@ -136,12 +136,16 @@ async fn failure_in_a_local_sink_leaves_a_flush_marker_that_expires() {
     let marker = dir.join(".flush-t9");
     let old = std::time::SystemTime::now() - Duration::from_secs(120);
     std::fs::File::options().write(true).open(&marker).unwrap().set_modified(old).unwrap();
-    assert_eq!(store.trace_flushes(0).await.unwrap().1.len(), 0, "a stale marker is ignored");
+    assert_eq!(
+        store.trace_flushes(0, Duration::ZERO).await.unwrap().1.len(),
+        0,
+        "a stale marker is ignored"
+    );
     recorder.start(op("g"), request(), link("t10"));
     recorder.end(op("g"), outcome(500), Ticks::default());
     recorder.flush().await;
     assert!(!marker.exists(), "the next marker write prunes the stale one");
-    assert_eq!(store.trace_flushes(0).await.unwrap().1, vec![trace("t10")]);
+    assert_eq!(store.trace_flushes(0, Duration::ZERO).await.unwrap().1, vec![trace("t10")]);
 }
 
 #[tokio::test]
@@ -151,5 +155,5 @@ async fn success_capture_and_untraced_failure_leave_no_marker() {
     ok_op(&recorder, "s", "t1", 1, 200);
     recorder.flush_trace(&trace("t1"));
     recorder.flush().await;
-    assert_eq!(store.trace_flushes(0).await.unwrap().1.len(), 0);
+    assert_eq!(store.trace_flushes(0, Duration::ZERO).await.unwrap().1.len(), 0);
 }

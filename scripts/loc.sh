@@ -38,15 +38,15 @@ row "sdk/dotnet" "$dotnet_prod" "$(count sdk/dotnet/Reproit.Tests -name '*.cs')"
 row "scripts" "$(count scripts -name '*.py' -o -name '*.rs' -o -name '*.ts')" 0
 echo "| **Total** | **$prod_total** | **$test_total** | **$((prod_total + test_total))** |"
 
-# --check: fail on the size limits. Production at most 18,113, tests at most 10,648, total at most
-# 28,761, and no counted source file over 500 lines. The limits rose from 16,000, 8,500, and 24,500
+# --check: fail on the size limits. Production at most 18,149, tests at most 10,659, total at most
+# 28,808, and no counted source file over 500 lines. The limits rose from 16,000, 8,500, and 24,500
 # for the v0.1.0 fixes, the record hook in the four SDKs, the AI verification layer (response
 # capture, sampled success, behavioral diff), tail-triggered trace capture, `--value` overrides,
-# and fault answers. The pre-v0.1.0 cleanup brought them down to the totals it reached. Each line
-# added needs its code.
+# fault answers, and the Cloud flush long-poll. The pre-v0.1.0 cleanup brought them down to the
+# totals it reached. Each line added needs its code.
 [ "${1:-}" = --check ] || exit 0
 status=0
-if ((prod_total > 18113 || test_total > 10648 || prod_total + test_total > 28761)); then
+if ((prod_total > 18149 || test_total > 10659 || prod_total + test_total > 28808)); then
   echo "over the LOC limits: production $prod_total, tests $test_total" >&2
   status=1
 fi

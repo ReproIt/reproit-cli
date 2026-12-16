@@ -52,6 +52,9 @@ fn built() -> &'static Built {
         let dir = root().join(target).join("debug/examples");
         let app = |fixed: bool, name: &str| {
             build(&["-p", "reproit", "--example", "e2e_app"], fixed);
+            // A copy over an old build rewrites its inode, and macOS then kills the binary at
+            // exec (its cached code signature no longer matches). A new file gets a new inode.
+            let _ = fs::remove_file(dir.join(name));
             fs::copy(dir.join("e2e_app"), dir.join(name)).unwrap();
             dir.join(name)
         };
