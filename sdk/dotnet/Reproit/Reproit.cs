@@ -41,6 +41,36 @@ public static class Reproit
         return claims;
     }
 
+    /// <summary>Reads in-memory state (a cache, a flag map) through <paramref name="fn"/>. Record calls it and keeps the
+    /// result as JSON under <paramref name="name"/>. Replay returns the next recorded value without calling it, and calls
+    /// it when the list is spent, the name is unknown, or the value does not fit <typeparamref name="T"/>. Outside an
+    /// operation it only calls <paramref name="fn"/>.</summary>
+    public static T RecordValue<T>(string name, Func<T> fn)
+    {
+        if (OpContext.Current is not { } op || !ValidValueName(name)) return fn();
+        if (op.Replaying)
+            return op.TryTakeValue(name, out var node) && Fits<T>(node, out var served) ? served : fn();
+        var result = fn();
+        JsonNode? json;
+        try { json = JsonSerializer.SerializeToNode(result); }
+        catch (Exception e) when (e is JsonException or NotSupportedException or InvalidOperationException) { json = null; }
+        op.AddValue(name, json);
+        return result;
+    }
+
+    // The engine rejects a capture whose name is empty, over 256 bytes, or holds a control character.
+    private static bool ValidValueName(string name) =>
+        name.Length > 0 && Encoding.UTF8.GetByteCount(name) <= 256 && !name.Any(char.IsControl);
+
+    private static bool Fits<T>(JsonNode? node, out T value)
+    {
+        value = default!;
+        try { value = node.Deserialize<T>()!; }
+        catch (Exception e) when (e is JsonException or NotSupportedException or InvalidOperationException) { return false; }
+        // A recorded null stands for a value that did not serialize. It fits only a type that allows null.
+        return value is not null || default(T) is null;
+    }
+
     /// <summary>Marks the current operation to be captured with <paramref name="reason"/>, also on success.
     /// The first reason wins. Outside an operation it does nothing.</summary>
     public static void CaptureNow(string reason) => OpContext.Current?.MarkReason(reason);

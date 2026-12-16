@@ -31,6 +31,9 @@ internal sealed class OpContext
     private readonly Lane<JsonNode?> _auth;
     private readonly SortedDictionary<string, string?> _env = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?>? _inEnv;
+    private readonly Dictionary<string, List<JsonNode?>> _values = new(StringComparer.Ordinal);
+    private readonly JsonObject? _inValues;
+    private int _valueCount;
     private Random? _prng;
     private double _lastClock = double.NaN;
     private string? _reason;
@@ -42,6 +45,7 @@ internal sealed class OpContext
         _rand = new(Read(ticks, "rand", n => (double)n!));
         _uuid = new(Read(ticks, "uuid", n => (string)n!));
         _auth = new(Read(ticks, "auth", n => n));
+        _inValues = ticks?["values"] as JsonObject;
         _inEnv = ticks is null ? null : (ticks["env"] as JsonObject)?.ToDictionary(p => p.Key, p => (string?)p.Value) ?? [];
     }
 
@@ -94,6 +98,31 @@ internal sealed class OpContext
         lock (_lock) return _auth.Next(real, () => null);
     }
 
+    // Replay shifts the next recorded value of a name. False means the list is spent or the name is unknown.
+    public bool TryTakeValue(string name, out JsonNode? value)
+    {
+        lock (_lock)
+        {
+            value = null;
+            if (_inValues?[name] is not JsonArray { Count: > 0 } list) return false;
+            value = list[0];
+            list.RemoveAt(0);
+            return true;
+        }
+    }
+
+    // Same cap as a Lane: one entry over the engine limit is kept so the engine sees the overflow.
+    public void AddValue(string name, JsonNode? value)
+    {
+        lock (_lock)
+        {
+            if (_valueCount >= 100_001) return;
+            _valueCount++;
+            if (!_values.TryGetValue(name, out var list)) _values[name] = list = [];
+            list.Add(value);
+        }
+    }
+
     public string? Env(string name)
     {
         lock (_lock)
@@ -119,6 +148,8 @@ internal sealed class OpContext
                 ["env"] = new JsonObject(_env.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)p.Value))),
             };
             if (_auth.Recorded.Count > 0) ticks["auth"] = new JsonArray([.. _auth.Recorded]);
+            if (_values.Count > 0)
+                ticks["values"] = new JsonObject(_values.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)new JsonArray([.. p.Value]))));
             return ticks;
         }
     }
