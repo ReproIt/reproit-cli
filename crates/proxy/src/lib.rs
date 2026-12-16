@@ -28,8 +28,8 @@ mod session;
 mod tls;
 
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -38,8 +38,8 @@ use tokio::net::{TcpListener, TcpStream};
 pub use http::{HttpMode, HttpProxy};
 pub use http_codec::{
     BodyKind, RequestHead, ResponseHead, clean_headers, decode_chunked, encode_request,
-    encode_response, header, header_has, is_bodiless, parse_request_head, parse_response_head,
-    request_body_kind, response_body_kind,
+    encode_response, header, parse_request_head, parse_response_head, request_body_kind,
+    response_body_kind,
 };
 pub use http_hop::Route;
 pub use hub::{Attribution, Hub, Replayed};
@@ -51,11 +51,10 @@ pub use mysql_codec::{
 };
 pub use pg::PostgresProxy;
 pub use pg_codec::{
-    Backend, FrontendMsg, PgFrame, Startup, encode_msg, error_response, last_ready_status,
-    parse_frontend, pg_frame, startup_frame, strip_sql_tag,
+    Backend, FrontendMsg, PgFrame, Startup, encode_msg, error_response, parse_frontend, pg_frame,
+    startup_frame, strip_sql_tag,
 };
-pub use pg_replay::{AnswerRows, encode_answer_rows};
-pub use pg_trip::{Trip, TripCall, placeholder_count};
+pub use pg_trip::{Trip, TripCall};
 pub use pump::{set_idle_timeout_ms, set_upstream_timeout_ms};
 pub use redis::RedisProxy;
 pub use resp::{ReplyFrame, encode_command, encode_value, parse_command, reply_frame};
@@ -73,7 +72,7 @@ pub struct Stats {
     fail_open: AtomicU64,
     calls: AtomicU64,
     divergent_replies: AtomicU64,
-    last_overflow_warning: std::sync::Mutex<Option<Instant>>,
+    last_overflow_warning: Mutex<Option<Instant>>,
     guessed_unbound: AtomicU64,
 }
 
@@ -112,8 +111,7 @@ impl Stats {
     /// Prints one stderr line, at most once per `OVERFLOW_WARN_INTERVAL`, when a connection
     /// arrives over the cap. `fail_open` counts the connections that were relayed.
     pub(crate) fn warn_overflow(&self, cap: usize) {
-        let mut last =
-            self.last_overflow_warning.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut last = lock(&self.last_overflow_warning);
         let now = Instant::now();
         if last.is_some_and(|at| now.saturating_duration_since(at) < OVERFLOW_WARN_INTERVAL) {
             return;
@@ -148,6 +146,12 @@ impl Stats {
     }
 }
 
+/// Locks `mutex`. A panic in another task leaves plain counters and queues, which stay usable,
+/// so a poisoned lock is not an error.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Opens a TCP connection to `addr` and counts it. Every upstream socket goes through here, so
 /// `upstream_connects` is exact.
 pub(crate) async fn connect_upstream(addr: &str, stats: &Stats) -> std::io::Result<TcpStream> {
@@ -155,6 +159,20 @@ pub(crate) async fn connect_upstream(addr: &str, stats: &Stats) -> std::io::Resu
     let stream = TcpStream::connect(addr).await?;
     stream.set_nodelay(true)?;
     Ok(stream)
+}
+
+/// Opens the upstream socket of a proxy whose TLS starts at the first byte (`rediss://`,
+/// `tls=true`). A failed handshake ends the connection, as the real server would.
+pub(crate) async fn connect_server(
+    upstream: &str,
+    tls: Option<&UpstreamTls>,
+    stats: &Stats,
+) -> std::io::Result<Box<dyn Io>> {
+    let tcp = connect_upstream(upstream, stats).await?;
+    match tls {
+        Some(tls) => Ok(Box::new(tls.connect(tcp).await.map_err(std::io::Error::other)?)),
+        None => Ok(Box::new(tcp)),
+    }
 }
 
 /// A byte stream to the app or to a real server: plain TCP or TLS.

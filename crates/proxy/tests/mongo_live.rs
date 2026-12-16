@@ -7,10 +7,9 @@ mod common;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use common::{FakeHub, start};
+use common::{FakeHub, TestCa, start};
 use mongodb::Client;
 use mongodb::bson::{Bson, Document, doc, rawdoc};
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use reproit_proxy::mongo_wire::{OP_QUERY, OP_REPLY, mongo_message, reply_doc};
 use reproit_proxy::{Attribution, Mode, MongoProxy, UpstreamTls};
 use reproit_record::Call;
@@ -126,25 +125,18 @@ async fn record_then_replay_with_real_mongo() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn record_through_upstream_tls() {
-    let ca_key = KeyPair::generate().unwrap();
-    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca_pem = params.self_signed(&ca_key).unwrap().pem();
-    let issuer = Issuer::new(params, ca_key);
-    let key = KeyPair::generate().unwrap();
-    let leaf = CertificateParams::new(vec!["localhost".into()]).unwrap();
-    let leaf = leaf.signed_by(&key, &issuer).unwrap();
+    let ca = TestCa::new("localhost");
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("mongo-tls");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("server.pem"), leaf.pem() + &key.serialize_pem()).unwrap();
-    std::fs::write(dir.join("ca.pem"), &ca_pem).unwrap();
+    std::fs::write(dir.join("server.pem"), ca.leaf.pem() + &ca.key.serialize_pem()).unwrap();
+    std::fs::write(dir.join("ca.pem"), &ca.pem).unwrap();
     let volume = format!("{}:/certs:ro", dir.display());
     let tls = "--tlsMode requireTLS --tlsCertificateKeyFile /certs/server.pem --tlsCAFile \
         /certs/ca.pem --tlsAllowConnectionsWithoutCertificates";
     let mongo = Mongo::start(
         &[&["-v", &volume, IMAGE][..], &tls.split_whitespace().collect::<Vec<_>>()].concat(),
     );
-    let tls = UpstreamTls::new("localhost", Some(ca_pem.as_bytes())).unwrap();
+    let tls = UpstreamTls::new("localhost", Some(ca.pem.as_bytes())).unwrap();
     let mode = Mode::Record { upstream: mongo.addr.clone(), tls: Some(std::sync::Arc::new(tls)) };
     let hub = std::sync::Arc::new(FakeHub::default());
     let (addr, stats) = start(MongoProxy { mode }, &hub).await;

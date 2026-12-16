@@ -1,13 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reproit_engine::{Cipher, Control, Recorder, Redactor, Sink, Store};
+use reproit_engine::{Cipher, Control, Recorder, Sink, Store};
 use reproit_proxy::Hub;
-use reproit_record::{
-    Body, EngineMsg, HttpResponse, Kind, Limits, Protocol, Ticks, TraceId, TraceLink,
-};
+use reproit_record::{Body, EngineMsg, HttpResponse, Kind, Protocol, Ticks, TraceId, TraceLink};
 
-use crate::common::{op, outcome, redis, request, temp_dir};
+use crate::common::{local_store, op, outcome, recorder_over, redis, request, temp_dir};
 
 fn trace(id: &str) -> TraceId {
     TraceId::try_from(id.to_owned()).unwrap()
@@ -18,9 +16,8 @@ fn link(id: &str) -> TraceLink {
 }
 
 fn setup(window: Duration, max_bytes: usize) -> (Arc<Store>, Arc<Recorder>) {
-    let dir = temp_dir("tail");
-    let store = Arc::new(Store::new(Sink::Local { dir }, Cipher::generate()));
-    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    let store = local_store("tail");
+    let recorder = recorder_over(&store);
     recorder.set_tail_capture(window, max_bytes);
     (store, recorder)
 }
@@ -78,7 +75,7 @@ async fn only_traced_2xx_ops_are_buffered_and_tail_off_buffers_nothing() {
     recorder.flush().await;
     assert_eq!(store.list().await.unwrap().len(), 0);
 
-    let off = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    let off = recorder_over(&store);
     off.set_tail_capture(Duration::ZERO, 1 << 20);
     assert!(!ok_op(&off, "o", "t1", 1, 200), "tail off asks for no response");
     off.flush_trace(&trace("t1"));
@@ -127,7 +124,7 @@ async fn entries_expire_after_the_window() {
 async fn failure_in_a_local_sink_leaves_a_flush_marker_that_expires() {
     let dir = temp_dir("marker");
     let store = Arc::new(Store::new(Sink::Local { dir: dir.clone() }, Cipher::generate()));
-    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    let recorder = recorder_over(&store);
     recorder.start(op("f"), request(), link("t9"));
     recorder.end(op("f"), outcome(500), Ticks::default());
     recorder.flush().await;

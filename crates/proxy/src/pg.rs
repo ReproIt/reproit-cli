@@ -5,7 +5,7 @@
 //! ends with the reply to its last message.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use reproit_record::{Body, Call, Protocol, Reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -17,7 +17,7 @@ use crate::pg_trip::Trip;
 use crate::pump::{Direction, Recorder, Step, pump_both, read_frame, relay_pair};
 use crate::{
     Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size,
-    connect_upstream, pg_replay,
+    connect_upstream, lock, pg_replay,
 };
 
 /// The `SSLRequest` packet: length 8, then the code 80877103.
@@ -213,7 +213,7 @@ impl Direction for ClientSide {
             let call = (!trip.is_empty()).then_some(trip.call);
             self.rec.push(call, trip.tag.as_ref(), trip.support)?;
             let end = if flushed { ReplyEnd::Flushed(self.replies) } else { ReplyEnd::Ready };
-            self.ends.lock().unwrap_or_else(PoisonError::into_inner).push_back(end);
+            lock(&self.ends).push_back(end);
             self.replies = 0;
         }
         match msg.encode_sql_msg().filter(|_| changed) {
@@ -246,7 +246,7 @@ impl Direction for ServerSide {
         check_size(self.reply.len() + used)?;
         let bytes = &buf[..used];
         self.reply.extend_from_slice(bytes);
-        let mut ends = self.ends.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ends = lock(&self.ends);
         let complete = match ends.front() {
             Some(ReplyEnd::Flushed(count)) => {
                 // 't' (ParameterDescription) comes before the 'T' or 'n' of a Describe.

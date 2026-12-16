@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::config::SinkKind;
 use crate::output::{self, BugRow};
-use crate::project::Project;
+use crate::project::{Project, dir_entries};
 use crate::replay::{self, Report, Verdict};
 use crate::tally::Tally;
 use crate::values::{self, Overrides};
@@ -274,14 +274,9 @@ pub async fn check(
 
 /// The kept traces: `trace-<trace_id>` folders in the checks folder, sorted.
 fn kept_traces(project: &Project) -> Result<Vec<(TraceId, PathBuf)>> {
-    let entries = match std::fs::read_dir(project.checks_dir()) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err.into()),
-    };
     let mut traces = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
+    for entry in dir_entries(&project.checks_dir())? {
+        let path = entry.path();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if let Some(id) = name.strip_prefix("trace-").filter(|_| path.is_dir()) {
             let id =

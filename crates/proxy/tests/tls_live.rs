@@ -7,36 +7,11 @@ mod common;
 use std::process::Command;
 use std::sync::Arc;
 
-use common::{FakeHub, exchange, start};
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+use common::{FakeHub, TestCa, exchange, start};
 use reproit_proxy::{Mode, PostgresProxy, RedisProxy, UpstreamTls, encode_command};
 use reproit_record::{Body, Call, PgStep, Reply};
-use rustls::ServerConfig;
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
-use tokio_rustls::TlsAcceptor;
-
-/// A throwaway CA in PEM and a TLS acceptor whose leaf for 127.0.0.1 it signed.
-fn test_ca() -> (String, TlsAcceptor) {
-    let ca_key = KeyPair::generate().unwrap();
-    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca_pem = params.self_signed(&ca_key).unwrap().pem();
-    let issuer = Issuer::new(params, ca_key);
-    let key = KeyPair::generate().unwrap();
-    let leaf = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap().signed_by(&key, &issuer);
-    let leaf = leaf.unwrap();
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![leaf.der().clone()], key)
-        .unwrap();
-    (ca_pem, TlsAcceptor::from(Arc::new(config)))
-}
 
 /// TLS from the first byte (`rediss://`), or a Postgres `SSLRequest` answered `S` or `N`.
 #[derive(Clone, Copy, PartialEq)]
@@ -47,7 +22,8 @@ enum Front {
 }
 
 /// A TLS terminator in front of `backend`. Returns its address.
-async fn terminator(backend: String, acceptor: TlsAcceptor, front: Front) -> String {
+async fn terminator(backend: String, ca: &TestCa, front: Front) -> String {
+    let acceptor = ca.acceptor();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
@@ -112,20 +88,20 @@ async fn psql(addr: std::net::SocketAddr, sql: &str) -> std::process::Output {
     tokio::process::Command::new("psql").args(args).output().await.unwrap()
 }
 
-fn mode(upstream: String, ca_pem: &str) -> Mode {
-    let tls = UpstreamTls::new("127.0.0.1", Some(ca_pem.as_bytes())).unwrap();
+fn mode(upstream: String, ca: &TestCa) -> Mode {
+    let tls = UpstreamTls::new("127.0.0.1", Some(ca.pem.as_bytes())).unwrap();
     Mode::Record { upstream, tls: Some(Arc::new(tls)) }
 }
 
 #[tokio::test]
 async fn record_over_upstream_tls_then_replay_offline() {
     let services = Services::start();
-    let (ca_pem, acceptor) = test_ca();
+    let ca = TestCa::new("127.0.0.1");
 
     // Postgres: SCRAM and a query through TLS, while psql talks plaintext to the proxy.
-    let upstream = terminator(services.pg.clone(), acceptor.clone(), Front::PgSsl).await;
+    let upstream = terminator(services.pg.clone(), &ca, Front::PgSsl).await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) = start(PostgresProxy { mode: mode(upstream, &ca_pem) }, &hub).await;
+    let (addr, stats) = start(PostgresProxy { mode: mode(upstream, &ca) }, &hub).await;
     let out = psql(addr, "select 41 + 1").await;
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42", "{out:?}");
     let effects = hub.effects();
@@ -142,9 +118,9 @@ async fn record_over_upstream_tls_then_replay_offline() {
     assert_eq!((stats.snapshot().upstream_connects, stats.snapshot().divergent_replies), (0, 0));
 
     // Redis: `rediss://` upstream, RESP in plaintext from the app.
-    let upstream = terminator(services.redis.clone(), acceptor, Front::Direct).await;
+    let upstream = terminator(services.redis.clone(), &ca, Front::Direct).await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) = start(RedisProxy { mode: mode(upstream, &ca_pem) }, &hub).await;
+    let (addr, stats) = start(RedisProxy { mode: mode(upstream, &ca) }, &hub).await;
     let set = encode_command(&[&b"SET"[..], b"k", b"v"]);
     let get = encode_command(&[&b"GET"[..], b"k"]);
     let mut client = TcpStream::connect(addr).await.unwrap();
@@ -164,10 +140,10 @@ async fn record_over_upstream_tls_then_replay_offline() {
 
 #[tokio::test]
 async fn postgres_server_without_tls_fails_like_sslmode_require() {
-    let (ca_pem, acceptor) = test_ca();
-    let upstream = terminator("127.0.0.1:1".to_owned(), acceptor, Front::PgRefuse).await;
+    let ca = TestCa::new("127.0.0.1");
+    let upstream = terminator("127.0.0.1:1".to_owned(), &ca, Front::PgRefuse).await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, _) = start(PostgresProxy { mode: mode(upstream, &ca_pem) }, &hub).await;
+    let (addr, _) = start(PostgresProxy { mode: mode(upstream, &ca) }, &hub).await;
     let out = psql(addr, "select 1").await;
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);

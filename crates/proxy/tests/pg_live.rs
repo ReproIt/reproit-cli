@@ -14,6 +14,14 @@ use reproit_record::{Answer, Body, Call, PgStep, PgType, Reply};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
+const DIVERGED: &str = "reproit: replay diverged, see the reproit output";
+
+/// A `RowDescription` of text columns in text format.
+fn text_columns(names: &[&str]) -> Vec<u8> {
+    let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    Backend::typed_row_description(&names, &[], &[])
+}
+
 fn ssl_request() -> Vec<u8> {
     [8u32.to_be_bytes(), 80_877_103u32.to_be_bytes()].concat()
 }
@@ -55,7 +63,7 @@ fn select_reply() -> Vec<u8> {
     [
         encode_msg(b'1', b""),
         encode_msg(b'2', b""),
-        Backend::row_description(&["n".to_owned()]),
+        text_columns(&["n"]),
         Backend::data_row(&[Some("7".to_owned())]),
         Backend::command_complete("SELECT 1"),
         Backend::ready(b'I'),
@@ -81,6 +89,14 @@ fn synthesized_session() -> Vec<u8> {
     out.extend(Backend::backend_key(1, 1));
     out.extend(Backend::ready(b'I'));
     out
+}
+
+/// A client of a replay proxy with no recorded startup: it gets the synthesized session.
+async fn replay_client(addr: std::net::SocketAddr) -> TcpStream {
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let session = synthesized_session();
+    assert_eq!(exchange(&mut client, &startup_message(), &session).await, session);
+    client
 }
 
 async fn connect_and_start(addr: std::net::SocketAddr, after_startup: &[u8]) -> TcpStream {
@@ -159,11 +175,9 @@ async fn replay_encodes_answer_rows() {
     hub.answer(&extended_call, Replayed::Answer(rows.clone()));
     hub.answer(&simple_call, Replayed::Answer(rows));
     let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
-    let mut client = TcpStream::connect(addr).await.unwrap();
-    let session = synthesized_session();
-    assert_eq!(exchange(&mut client, &startup_message(), &session).await, session);
+    let mut client = replay_client(addr).await;
 
-    let columns = Backend::row_description(&["id".to_owned(), "price".to_owned()]);
+    let columns = text_columns(&["id", "price"]);
     let row = Backend::data_row(&[Some("1".to_owned()), None]);
     let done = Backend::command_complete("SELECT 1");
     let messages = [
@@ -214,9 +228,7 @@ async fn replay_encodes_typed_answers_in_text_and_binary() {
     let extended_call = Call::Postgres { steps: vec![step(false), step(true)] };
     hub.answer(&extended_call, Replayed::Answer(answer));
     let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
-    let mut client = TcpStream::connect(addr).await.unwrap();
-    let session = synthesized_session();
-    assert_eq!(exchange(&mut client, &startup_message(), &session).await, session);
+    let mut client = replay_client(addr).await;
 
     let types = [("n", 23, 4), ("big", 20, 8), ("f", 701, 8), ("ok", 16, 1), ("j", 3802, -1)];
     let description = |format: u16| {
@@ -270,13 +282,8 @@ async fn replay_divergence_is_an_error_response() {
     };
     hub.answer(&insert, Replayed::Answer(error));
     let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
-    let mut client = TcpStream::connect(addr).await.unwrap();
-    exchange(&mut client, &startup_message(), &synthesized_session()).await;
-    let want = [
-        error_response("XX000", "reproit: replay diverged, see the reproit output"),
-        Backend::ready(b'I'),
-    ]
-    .concat();
+    let mut client = replay_client(addr).await;
+    let want = [error_response("XX000", DIVERGED), Backend::ready(b'I')].concat();
     let query = encode_msg(b'Q', b"/*reproit:op1*/ select 1\0");
     assert_eq!(exchange(&mut client, &query, &want).await, want);
     let want = [error_response("23505", "duplicate key"), Backend::ready(b'I')].concat();
@@ -297,12 +304,7 @@ fn asyncpg_prepare(sql: &str) -> Vec<u8> {
 }
 
 fn prepare_reply() -> Vec<u8> {
-    [
-        encode_msg(b'1', b""),
-        Backend::parameter_description(&[25]),
-        Backend::row_description(&["n".to_owned()]),
-    ]
-    .concat()
+    [encode_msg(b'1', b""), Backend::parameter_description(&[25]), text_columns(&["n"])].concat()
 }
 
 /// Bind the prepared statement with the text parameter "7", Execute, Sync.
@@ -376,9 +378,8 @@ async fn flushed_prepare_error_waits_for_sync() {
     // A diverged flushed prepare gets its error at once, and ReadyForQuery only after Sync.
     let hub = Arc::new(FakeHub::default());
     let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
-    let mut client = TcpStream::connect(addr).await.unwrap();
-    exchange(&mut client, &startup_message(), &synthesized_session()).await;
-    let error = error_response("XX000", "reproit: replay diverged, see the reproit output");
+    let mut client = replay_client(addr).await;
+    let error = error_response("XX000", DIVERGED);
     let prepare = asyncpg_prepare("select $1::int");
     let got = tokio::time::timeout(Duration::from_secs(5), exchange(&mut client, &prepare, &error));
     assert_eq!(got.await.expect("replay answers before Sync"), error);
@@ -399,8 +400,7 @@ async fn answered_prepare_keeps_declared_parameter_types() {
     let hub = Arc::new(FakeHub::default());
     hub.answer(&Call::Postgres { steps: vec![step] }, Replayed::Answer(none));
     let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
-    let mut client = TcpStream::connect(addr).await.unwrap();
-    exchange(&mut client, &startup_message(), &synthesized_session()).await;
+    let mut client = replay_client(addr).await;
     // Parse declares uuid (2950) and int8 (20), and leaves $3 to the server (0).
     let mut parse = format!("s1\0{sql}\0").into_bytes();
     parse.extend([0, 3]);
@@ -411,7 +411,7 @@ async fn answered_prepare_keeps_declared_parameter_types() {
     assert_eq!(exchange(&mut client, &prepare.concat(), &want).await, want);
     assert_eq!(stats.snapshot().guessed_unbound, 1);
     let bind = encode_msg(b'B', b"\0s1\0\0\0\0\x03\0\0\0\x01a\0\0\0\x011\0\0\0\x01b\0\0");
-    let diverged = error_response("XX000", "reproit: replay diverged, see the reproit output");
+    let diverged = error_response("XX000", DIVERGED);
     let want = [diverged, Backend::ready(b'I')].concat();
     assert_eq!(exchange(&mut client, &[bind, encode_msg(b'S', b"")].concat(), &want).await, want);
     assert_eq!(stats.snapshot().guessed_unbound, 0, "the app bound the statement");

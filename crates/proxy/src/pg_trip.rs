@@ -175,8 +175,7 @@ fn declared_types(rest: &[u8]) -> Vec<u32> {
 
 /// The highest `$n` placeholder in `sql`, which is the parameter count of a statement that
 /// did not declare its parameter types.
-#[must_use]
-pub fn placeholder_count(sql: &str) -> usize {
+pub(crate) fn placeholder_count(sql: &str) -> usize {
     sql.split('$')
         .skip(1)
         .filter_map(|part| {

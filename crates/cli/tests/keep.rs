@@ -5,11 +5,14 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use reproit_cli::project::Project;
-use reproit_record::{Body, Call, Capture, CaptureId, Effect, FORMAT, Reply, Ticks};
+use reproit_record::{Body, Call, CaptureId, Effect, Reply};
 use serde_json::{Value, json};
+
+mod common;
+use common::text;
 
 /// The token that the app sends on every outbound call. No output may hold it.
 const SECRET: &str = "sk_test_secret123";
@@ -19,17 +22,7 @@ const CALLS_ENV: &str = "REPROIT_TEST_FAKE_CALLS";
 const MAX_CONNECTIONS: usize = 32;
 
 fn reproit(dir: &Path, calls: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_reproit"))
-        .args(args)
-        .current_dir(dir)
-        .env_remove("REPROIT_KEY")
-        .env(CALLS_ENV, calls)
-        .output()
-        .unwrap()
-}
-
-fn text(out: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    common::reproit(dir, &[(CALLS_ENV, calls)], args)
 }
 
 /// A project whose app is `fake_app`, with a failed capture of `GET /x` in the sink. The
@@ -38,13 +31,7 @@ async fn project(dir: &Path, recorded: &[&str]) -> (Project, CaptureId) {
     let exe = std::env::current_exe().unwrap().display().to_string();
     let init = reproit(dir, "", &["init", "--", &exe, "--exact", "fake_app", "--nocapture"]);
     assert!(init.status.success(), "{init:?}");
-    let ms = 1_797_166_490_000;
-    let request = json!({"headers": [], "body": Body::default(), "method": "GET", "target": "/x"});
-    let mut capture: Capture = serde_json::from_value(json!({"format": FORMAT,
-        "id": CaptureId::new(ms, 1), "recorded_at_ms": ms, "op_id": "op", "request": request,
-        "outcome": {"status": 500, "error": null}, "effects": [], "boot": [], "support": [],
-        "ticks": Ticks::default(), "trace_id": "t-cascade"}))
-    .unwrap();
+    let mut capture = common::failed_capture(1_797_166_490_000, Some("t-cascade"));
     for path in recorded {
         let call = Call::Http {
             method: "GET".into(),

@@ -1,8 +1,7 @@
 use reproit_record::{
-    Answer, Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineFrame, EngineMsg,
-    ErrorIdentity, FORMAT, Fault, HttpRequest, JOB_METHOD, Limits, MAX_VALUE_NAME_BYTES, OpId,
-    Outcome, PgStep, PgType, Protocol, RecordError, RedisValue, Reply, ShimFrame, ShimMsg, Ticks,
-    TraceId,
+    Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineFrame, EngineMsg,
+    ErrorIdentity, FORMAT, HttpRequest, JOB_METHOD, Kind, Limits, MAX_VALUE_NAME_BYTES, OpId,
+    Origin, Outcome, PgStep, RecordError, Reply, ShimFrame, ShimMsg, Ticks, TraceId,
 };
 use serde_json::json;
 
@@ -119,8 +118,8 @@ fn capture() -> Capture {
         trace_id: Some(TraceId::try_from("4bf92f3577b34da6a3ce929d0e0e4736".to_owned()).unwrap()),
         parent_op_id: Some(OpId::try_from("fedcba9876543210".to_owned()).unwrap()),
         service: Some("billing".to_owned()),
-        origin: reproit_record::Origin::Recorded,
-        kind: reproit_record::Kind::Failure,
+        origin: Origin::Recorded,
+        kind: Kind::Failure,
         answers: std::collections::BTreeMap::new(),
         name: None,
     }
@@ -132,7 +131,6 @@ fn captures_round_trip_floats_exactly() {
     let back = Capture::from_json(&original.to_json().unwrap()).unwrap();
     assert_eq!(back, original);
     assert_eq!(back.ticks.clock[1].to_bits(), (0.1_f64 + 0.2).to_bits());
-    // A capture from before the status field reads as an ordinary failure.
     // A capture from before the status and trace fields reads as an ordinary failure.
     let mut old: serde_json::Value = serde_json::from_slice(&original.to_json().unwrap()).unwrap();
     let fields = old.as_object_mut().unwrap();
@@ -168,7 +166,7 @@ fn invalid_captures_are_refused() {
     for (name, mutate) in cases {
         let mut bad = capture();
         mutate(&mut bad);
-        assert!(bad.validate(reproit_record::Limits::DEFAULT).is_err(), "{name}");
+        assert!(bad.validate(Limits::DEFAULT).is_err(), "{name}");
     }
     let mut json: serde_json::Value =
         serde_json::from_slice(&capture().to_json().unwrap()).unwrap();
@@ -224,132 +222,6 @@ fn names_are_trimmed_bounded_single_line_and_labelled() {
     let back = Capture::from_json(&named.to_json().unwrap()).unwrap();
     assert_eq!(label(back.name.as_deref(), &back.id), format!("no coupon ({})", back.id));
     assert_eq!(label(None, &back.id), back.id.to_string());
-}
-
-#[test]
-fn answers_parse_per_protocol() {
-    let cases = [
-        (
-            Protocol::Http,
-            json!({"status": 201, "headers": {"a": "b"}, "body": {"ok": true}}),
-            Answer::Http {
-                status: 201,
-                headers: vec![("a".to_owned(), "b".to_owned())],
-                body: Body::Text("{\"ok\":true}".to_owned()),
-            },
-        ),
-        (
-            Protocol::Postgres,
-            json!({"columns": ["id", "p"], "rows": [[1, null], [true, "x"]], "types": ["text", null]}),
-            Answer::Rows {
-                columns: vec!["id".to_owned(), "p".to_owned()],
-                types: vec![PgType::Text, PgType::Text],
-                rows: vec![
-                    vec![Some("1".to_owned()), None],
-                    vec![Some("t".to_owned()), Some("x".to_owned())],
-                ],
-                command: "SELECT 2".to_owned(),
-            },
-        ),
-        (
-            Protocol::Postgres,
-            json!({"error": {"code": "23505", "message": "dup"}}),
-            Answer::PgError { code: "23505".to_owned(), message: "dup".to_owned() },
-        ),
-        (
-            Protocol::Redis,
-            json!(["a", 2, null, {"status": "OK"}, {"error": "ERR x"}]),
-            Answer::Redis(RedisValue::Array(vec![
-                RedisValue::Bulk(b"a".to_vec()),
-                RedisValue::Int(2),
-                RedisValue::Null,
-                RedisValue::Simple("OK".to_owned()),
-                RedisValue::Error("ERR x".to_owned()),
-            ])),
-        ),
-    ];
-    for (protocol, value, expected) in cases {
-        assert_eq!(Answer::parse(protocol, &value).unwrap(), expected);
-    }
-    let bad = [
-        (Protocol::Http, json!({"status": 700})),
-        (Protocol::Postgres, json!({"columns": ["a"], "rows": [[1, 2]]})),
-        (Protocol::Redis, json!({"other": 1})),
-    ];
-    for (protocol, value) in bad {
-        assert!(Answer::parse(protocol, &value).is_err(), "{value}");
-    }
-}
-
-/// Postgres column types come from the values, widen integers, and fall back to text for a
-/// column of only nulls. `"types"` sets a column, and bad names and mixes are refused.
-#[test]
-fn pg_answer_types_are_inferred_or_set() {
-    use PgType::{Bool, Float8, Int4, Int8, Jsonb, Text};
-    let columns = ["i", "big", "f", "mix", "b", "s", "j", "none", "set"];
-    let rows = json!([
-        [2900, 5_000_000_000_i64, 0.25, 1, true, "a", {"k": [1]}, null, null],
-        [null, 1, null, 1.5, false, null, [2], null, 7],
-    ]);
-    let value = json!({"columns": columns, "rows": rows,
-        "types": [null, null, null, null, null, null, null, null, "int8"]});
-    let Answer::Rows { types, rows, .. } = Answer::parse(Protocol::Postgres, &value).unwrap()
-    else {
-        panic!("not rows")
-    };
-    assert_eq!(types, [Int4, Int8, Float8, Float8, Bool, Text, Jsonb, Text, Int8]);
-    let text = |row: &[Option<String>]| -> Vec<String> {
-        row.iter().map(|c| c.clone().unwrap_or_else(|| "NULL".into())).collect()
-    };
-    let want = ["2900", "5000000000", "0.25", "1", "t", "a", r#"{"k":[1]}"#, "NULL", "NULL"];
-    assert_eq!(text(&rows[0]), want);
-    let want = ["NULL", "1", "NULL", "1.5", "f", "NULL", "[2]", "NULL", "7"];
-    assert_eq!(text(&rows[1]), want);
-    let one = |types: serde_json::Value, row: serde_json::Value| {
-        let value = json!({"columns": ["a"], "rows": [row], "types": types});
-        Answer::parse(Protocol::Postgres, &value).map_err(|e| e.to_string())
-    };
-    let Ok(Answer::Rows { types, .. }) = one(json!(["jsonb"]), json!([null])) else { panic!() };
-    assert_eq!(types, [Jsonb]);
-    let names = "use one of int4, int8, float8, bool, text, jsonb, or null";
-    for (types, row, want) in [
-        (json!(["integer"]), json!([1]), names),
-        (json!([1]), json!([1]), names),
-        (json!([]), json!([1]), "one entry per column (1)"),
-        (json!(["int4"]), json!([5_000_000_000_i64]), "does not fit int4"),
-        (json!(["bool"]), json!([1]), "does not fit bool"),
-        (json!([null]), json!([u64::MAX]), "does not fit int8"),
-    ] {
-        let err = one(types, row).unwrap_err();
-        assert!(err.contains(want), "{err}");
-    }
-    let mixed = json!({"columns": ["a"], "rows": [[1], ["x"]]});
-    let err = Answer::parse(Protocol::Postgres, &mixed).unwrap_err().to_string();
-    assert!(err.contains(r#"column "a" mixes int4 and text, set it in "types""#), "{err}");
-    let typo = json!({"columns": ["a"], "rows": [], "type": ["int4"]});
-    let err = Answer::parse(Protocol::Postgres, &typo).unwrap_err().to_string();
-    assert!(err.contains(r#""type" is not a key, use columns, rows, command, types, error"#));
-}
-
-/// A Redis object answer that is not `{"status"}` or `{"error"}` names both keys and the plain
-/// JSON shapes, so an integer reply is easy to find.
-#[test]
-fn redis_answer_error_lists_the_keys() {
-    for value in [
-        json!({"integer": 1}),
-        json!({"status": 1}),
-        json!({"status": "OK", "error": "x"}),
-        json!({"status": "OK", "note": "x"}),
-    ] {
-        let err = Answer::parse(Protocol::Redis, &value).unwrap_err().to_string();
-        for part in [r#""status""#, r#""error""#, "an integer such as 1 for INCR"] {
-            assert!(err.contains(part), "{err}");
-        }
-    }
-    assert_eq!(
-        Answer::parse(Protocol::Redis, &json!(3)).unwrap(),
-        Answer::Redis(RedisValue::Int(3))
-    );
 }
 
 #[test]
@@ -417,54 +289,4 @@ fn writes_are_classified_by_protocol() {
     ];
     assert!(writes.iter().all(Call::is_write));
     assert!(!reads.iter().any(Call::is_write));
-}
-
-#[test]
-fn fault_answers_parse_for_every_protocol_and_reject_bad_shapes() {
-    let protocols =
-        [Protocol::Http, Protocol::Postgres, Protocol::Redis, Protocol::Mysql, Protocol::Mongo];
-    for protocol in protocols {
-        let parse = |v: serde_json::Value| Answer::parse(protocol, &v);
-        let refused = parse(serde_json::json!({"error": "connection_refused"})).unwrap();
-        assert_eq!(refused, Answer::Fault { protocol, fault: Fault::ConnectionRefused });
-        let timeout = parse(serde_json::json!({"error": "timeout"})).unwrap();
-        assert_eq!(timeout, Answer::Fault { protocol, fault: Fault::Timeout { after_ms: 0 } });
-        let slow = parse(serde_json::json!({"error": "timeout", "after_ms": 60_000})).unwrap();
-        assert_eq!(slow.protocol(), protocol);
-        for bad in [
-            serde_json::json!({"error": "timeout", "after_ms": 60_001}),
-            serde_json::json!({"error": "timeout", "after_ms": 1.5}),
-            serde_json::json!({"error": "timeout", "after_ms": "5"}),
-            serde_json::json!({"error": "timeout", "after_ms": -1}),
-            serde_json::json!({"error": "timeout", "status": 200}),
-            serde_json::json!({"error": "connection_refused", "after_ms": 5}),
-        ] {
-            assert!(parse(bad.clone()).is_err(), "{protocol:?} {bad}");
-        }
-    }
-    assert!(Answer::parse(Protocol::Http, &serde_json::json!({"error": "boom"})).is_err());
-}
-
-#[test]
-fn error_message_answers_become_protocol_errors() {
-    let msg = serde_json::json!({"error": "disk on fire"});
-    assert_eq!(
-        Answer::parse(Protocol::Postgres, &msg).unwrap(),
-        Answer::PgError { code: "XX000".to_owned(), message: "disk on fire".to_owned() }
-    );
-    assert_eq!(
-        Answer::parse(Protocol::Mysql, &msg).unwrap(),
-        Answer::MysqlError { code: 1105, message: "disk on fire".to_owned() }
-    );
-    assert_eq!(
-        Answer::parse(Protocol::Redis, &msg).unwrap(),
-        Answer::Redis(RedisValue::Error("disk on fire".to_owned()))
-    );
-    let Answer::Mongo(doc) = Answer::parse(Protocol::Mongo, &msg).unwrap() else { panic!() };
-    assert_eq!(
-        serde_json::Value::Object(doc),
-        serde_json::json!(
-            {"ok": 0, "errmsg": "disk on fire", "code": 1}
-        )
-    );
 }

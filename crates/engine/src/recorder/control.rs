@@ -57,9 +57,7 @@ impl Control for Recorder {
     }
 
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg {
-        if let Some(capture) = self.assemble(op, outcome, ticks, CaptureStatus::Failed) {
-            self.spawn_save(capture);
-        }
+        self.spawn_save(self.assemble(op, outcome, ticks, CaptureStatus::Failed));
         EngineMsg::OK
     }
 
@@ -82,9 +80,7 @@ impl Control for Recorder {
                 self.count(|s| s.crashed += 1);
                 let outcome = Outcome::process_crashed();
                 let status = CaptureStatus::ProcessCrashed;
-                if let Some(capture) = self.assemble(op, outcome, Ticks::default(), status) {
-                    self.spawn_save(capture);
-                }
+                self.spawn_save(self.assemble(op, outcome, Ticks::default(), status));
             }
             self.shared.write_done();
         })

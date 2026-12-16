@@ -6,12 +6,17 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use reproit_proxy::{Attribution, Hub, Replayed, Stats, WireProxy, serve};
+use rcgen::{BasicConstraints, Certificate, CertificateParams, IsCa, Issuer, KeyPair};
+use reproit_proxy::{Attribution, Ca, HttpMode, HttpProxy, Hub, Replayed, Stats, WireProxy, serve};
 use reproit_record::{Call, CallKey, Effect, OpId, Protocol};
+use rustls::ServerConfig;
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
 
 #[derive(Default)]
 pub struct FakeHub {
@@ -65,13 +70,18 @@ impl FakeHub {
 }
 
 /// Starts `proxy` on an ephemeral port.
-pub async fn start<P: WireProxy>(proxy: P, hub: &Arc<FakeHub>) -> (SocketAddr, Arc<Stats>) {
+pub async fn start<P: WireProxy, H: Hub>(proxy: P, hub: &Arc<H>) -> (SocketAddr, Arc<Stats>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let stats = Arc::new(Stats::default());
     let hub: Arc<dyn Hub> = Arc::clone(hub) as Arc<dyn Hub>;
     tokio::spawn(serve(listener, Arc::new(proxy), hub, Arc::clone(&stats)));
     (addr, stats)
+}
+
+/// An HTTP proxy with no routes and no upstream TLS, intercepting `CONNECT` when it has a `ca`.
+pub fn http_proxy(mode: HttpMode, ca: Option<Ca>) -> HttpProxy {
+    HttpProxy { mode, ca: ca.map(Arc::new), routes: Arc::new([]), upstream_tls: None }
 }
 
 /// An upstream for one connection. For each step it reads exactly as many bytes as expected,
@@ -121,4 +131,50 @@ pub async fn read_http<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Strin
     stream.read_exact(&mut body).await.unwrap();
     buf.extend(body);
     String::from_utf8(buf).unwrap()
+}
+
+/// Sends `GET <url>` (absolute form, for the HTTP proxy) and returns the whole reply, which is
+/// empty when the proxy closes the connection without one.
+pub async fn get(proxy: impl tokio::net::ToSocketAddrs, url: &str) -> String {
+    let mut client = TcpStream::connect(proxy).await.unwrap();
+    let request = format!("GET {url} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut reply = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut reply));
+    // A reset after the close is a failed call too.
+    let _ = read.await.expect("the proxy closes the connection");
+    String::from_utf8_lossy(&reply).into_owned()
+}
+
+/// A throwaway CA, and a leaf certificate for one host that it signed.
+pub struct TestCa {
+    pub pem: String,
+    pub leaf: Certificate,
+    pub key: KeyPair,
+}
+
+impl TestCa {
+    pub fn new(host: &str) -> Self {
+        let ca_key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let pem = params.self_signed(&ca_key).unwrap().pem();
+        let issuer = Issuer::new(params, ca_key);
+        let key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(vec![host.to_owned()]).unwrap();
+        Self { pem, leaf: leaf.signed_by(&key, &issuer).unwrap(), key }
+    }
+
+    /// A TLS server that presents the leaf.
+    pub fn acceptor(&self) -> TlsAcceptor {
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key.serialize_der()));
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![self.leaf.der().clone()], key)
+            .unwrap();
+        TlsAcceptor::from(Arc::new(config))
+    }
 }

@@ -2,16 +2,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reproit_engine::{
-    Cipher, Control, RecordStats, Recorder, Redactor, Replayer, Sink, Store, serve_control,
-};
+use reproit_engine::{Control, RecordStats, Replayer, serve_control};
 use reproit_proxy::Hub;
-use reproit_record::{CaptureStatus, Kind, Limits, Outcome, Protocol};
+use reproit_record::{CaptureStatus, Kind, Outcome, Protocol};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::common::{capture, op, pg, temp_dir};
+use crate::common::{capture, local_store, op, pg, recorder_over};
 
 const START: &str = r#"{"id":2,"t":"start","op":"op1","req":{"method":"GET","target":"/x?a=1","headers":[["host","a"]],"body":{"text":""}}}"#;
 const END: &str = r#"{"id":3,"t":"end","op":"op1","outcome":{"status":500,"error":{"kind":"TypeError","message":"m","frame":"server.js:22"}},"ticks":{}}"#;
@@ -40,8 +38,8 @@ async fn exchange(conn: &mut BufReader<TcpStream>, line: &[u8]) -> Value {
 
 #[tokio::test]
 async fn ndjson_frames_get_replies_with_their_ids() {
-    let store = Arc::new(Store::new(Sink::Local { dir: temp_dir("ctl") }, Cipher::generate()));
-    let recorder: Arc<dyn Control> = Recorder::new(store, Redactor::new(&[], &[]), Limits::DEFAULT);
+    let store = local_store("ctl");
+    let recorder: Arc<dyn Control> = recorder_over(&store);
     let cap = capture(vec![], vec![], vec![]);
     let ticks = serde_json::to_value(&cap.ticks).unwrap();
     let replayer: Arc<dyn Control> = Replayer::new(cap, BTreeMap::new());
@@ -92,8 +90,8 @@ fn frame(t: &str, op: &str) -> Vec<u8> {
 
 #[tokio::test]
 async fn a_closed_connection_turns_its_open_ops_into_crash_captures() {
-    let store = Arc::new(Store::new(Sink::Local { dir: temp_dir("crash") }, Cipher::generate()));
-    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    let store = local_store("crash");
+    let recorder = recorder_over(&store);
     // "open" keeps one tagged call and is open at EOF. "done" ended, so it is no crash.
     let mut conn = serve(recorder.clone()).await;
     for line in [frame("start", "open"), frame("start", "done"), frame("end", "done")] {
@@ -130,8 +128,8 @@ async fn a_closed_connection_turns_its_open_ops_into_crash_captures() {
 /// waits for it, so the request's last call is in the capture.
 #[tokio::test]
 async fn a_crash_capture_waits_for_a_reply_still_on_the_wire() {
-    let store = Arc::new(Store::new(Sink::Local { dir: temp_dir("late") }, Cipher::generate()));
-    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    let store = local_store("late");
+    let recorder = recorder_over(&store);
     let mut conn = serve(recorder.clone()).await;
     exchange(&mut conn, &frame("start", "late")).await;
     let to = recorder.attribute(Protocol::Postgres, Some(&op("late")));
@@ -158,8 +156,8 @@ fn ok_frames(op: &str, route: &str) -> [Vec<u8>; 2] {
 #[tokio::test]
 async fn sampled_success_over_the_socket_writes_one_capture_per_route() {
     for (secs, want) in [(0, 0), (60, 2)] {
-        let store = Arc::new(Store::new(Sink::Local { dir: temp_dir("ok") }, Cipher::generate()));
-        let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+        let store = local_store("ok");
+        let recorder = recorder_over(&store);
         recorder.set_sample_success(Duration::from_secs(secs));
         let mut conn = serve(recorder.clone()).await;
         let asked = json!({"id":1,"t":"ok","capture_response":true});

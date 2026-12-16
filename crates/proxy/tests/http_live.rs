@@ -6,8 +6,8 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{FakeHub, read_http, scripted, start};
-use reproit_proxy::{Attribution, Ca, HttpMode, HttpProxy, Replayed};
+use common::{FakeHub, http_proxy, read_http, scripted, start};
+use reproit_proxy::{Attribution, Ca, HttpMode, Replayed};
 use reproit_record::{Answer, Body, Call, Reply};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -43,11 +43,7 @@ async fn record_then_replay() {
             .await;
     assert_eq!(upstream.len(), placeholder.len(), "ephemeral ports have five digits");
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) = start(
-        HttpProxy { mode: HttpMode::Record, ca: None, routes: Arc::new([]), upstream_tls: None },
-        &hub,
-    )
-    .await;
+    let (addr, stats) = start(http_proxy(HttpMode::Record, None), &hub).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(request(&upstream).as_bytes()).await.unwrap();
     assert_eq!(read_http(&mut client).await, RESPONSE);
@@ -80,11 +76,7 @@ async fn record_then_replay() {
     assert_eq!((snap.upstream_connects, snap.calls, snap.fail_open), (1, 1, 0));
 
     let replay_hub = FakeHub::replaying(&hub);
-    let (addr, stats) = start(
-        HttpProxy { mode: HttpMode::Replay, ca: None, routes: Arc::new([]), upstream_tls: None },
-        &replay_hub,
-    )
-    .await;
+    let (addr, stats) = start(http_proxy(HttpMode::Replay, None), &replay_hub).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(request(&upstream).as_bytes()).await.unwrap();
     assert_eq!(read_http(&mut client).await, RESPONSE);
@@ -116,12 +108,7 @@ async fn connect_interception_in_replay() {
     };
     let answer = Answer::Http { status: 200, headers: vec![], body: Body::Text("hi".into()) };
     hub.answer(&call, Replayed::Answer(answer));
-    let proxy = HttpProxy {
-        mode: HttpMode::Replay,
-        ca: Some(Arc::new(ca)),
-        routes: Arc::new([]),
-        upstream_tls: None,
-    };
+    let proxy = http_proxy(HttpMode::Replay, Some(ca));
     let (addr, stats) = start(proxy, &hub).await;
 
     let mut tcp = TcpStream::connect(addr).await.unwrap();
@@ -162,12 +149,7 @@ async fn plain_http_inside_an_intercepted_connect_is_served() {
     };
     let answer = Answer::Http { status: 200, headers: vec![], body: Body::Text("hi".into()) };
     hub.answer(&call, Replayed::Answer(answer));
-    let proxy = HttpProxy {
-        mode: HttpMode::Replay,
-        ca: Some(Arc::new(ca)),
-        routes: Arc::new([]),
-        upstream_tls: None,
-    };
+    let proxy = http_proxy(HttpMode::Replay, Some(ca));
     let (addr, stats) = start(proxy, &hub).await;
     let mut tcp = TcpStream::connect(addr).await.unwrap();
     tcp.write_all(b"CONNECT example.test:8080 HTTP/1.1\r\nHost: example.test:8080\r\n\r\n")
@@ -195,11 +177,7 @@ async fn a_hung_upstream_ends_when_the_client_gives_up_or_at_the_upstream_timeou
         }
     });
     let hub = Arc::new(FakeHub::default());
-    let (addr, _) = start(
-        HttpProxy { mode: HttpMode::Record, ca: None, routes: Arc::new([]), upstream_tls: None },
-        &hub,
-    )
-    .await;
+    let (addr, _) = start(http_proxy(HttpMode::Record, None), &hub).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(request(&upstream).as_bytes()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;

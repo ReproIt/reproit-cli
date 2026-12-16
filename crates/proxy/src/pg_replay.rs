@@ -13,7 +13,7 @@ use crate::pg_codec::{
     parse_frontend, pg_frame, startup_frame,
 };
 use crate::pg_trip::Trip;
-use crate::pump::{Direction, Step, pump};
+use crate::pump::{Direction, Step, pump_replay};
 use crate::{Hub, ProxyError, Replayed, Stats};
 
 const DIVERGED: &str = "reproit: replay diverged, see the reproit output";
@@ -27,7 +27,6 @@ pub(crate) async fn replay(
     hub: Arc<dyn Hub>,
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
-    let (reader, writer) = client.into_split();
     let mut replayer = Replayer {
         hub,
         stats,
@@ -37,7 +36,7 @@ pub(crate) async fn replay(
         tx_status: b'I',
         guessed: HashSet::new(),
     };
-    pump(reader, writer, Vec::new(), &mut replayer, None, None).await
+    pump_replay(client, &mut replayer).await
 }
 
 struct Replayer {
@@ -179,7 +178,7 @@ impl Replayer {
 }
 
 /// The rows of a Postgres `--answer`, with the transaction status for `ReadyForQuery`.
-pub struct AnswerRows<'a> {
+pub(crate) struct AnswerRows<'a> {
     pub columns: &'a [String],
     pub types: &'a [PgType],
     pub rows: &'a [Vec<Option<String>>],
@@ -191,8 +190,7 @@ pub struct AnswerRows<'a> {
 /// gets one backend message for each message it sent. Columns go in the formats that the Bind
 /// of the round trip asks for. `None` when a cell does not encode, which replay treats as a
 /// divergence.
-#[must_use]
-pub fn encode_answer_rows(
+pub(crate) fn encode_answer_rows(
     msgs: &[FrontendMsg],
     trip: &Trip,
     answer: &AnswerRows<'_>,

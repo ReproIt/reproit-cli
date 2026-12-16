@@ -1,15 +1,12 @@
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reproit_engine::{
-    Cipher, Control, DEFAULT_COOLDOWN, Dedup, Notifier, Recorder, Redactor, Sink, Store, Target,
-};
-use reproit_record::{Body, ErrorIdentity, Limits, Outcome, Ticks, TraceLink};
+use reproit_engine::{Control, DEFAULT_COOLDOWN, Dedup, Notifier, Target};
+use reproit_record::{Body, ErrorIdentity, Outcome, Ticks, TraceLink};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use crate::common::{capture, op, request, temp_dir};
+use crate::common::{capture, local_store, op, recorder_over, request};
 
 /// A local HTTP server that sends (request line, head, JSON body or null) for each request. It answers
 /// 200, or never when `silent`.
@@ -60,8 +57,8 @@ async fn notices_are_exact_redacted_and_never_block_recording() {
     let (url, team_id) = (format!("{base}/graphql"), "t1".to_owned());
     let (jira, project, email, token) =
         (format!("{base}/jira/"), "OPS".into(), "me@x.io".into(), "tok".into());
-    let store = Arc::new(Store::new(Sink::Local { dir: temp_dir("notify") }, Cipher::generate()));
-    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    let store = local_store("notify");
+    let recorder = recorder_over(&store);
     let targets = vec![
         Target::Slack { webhook: format!("{base}/slack/hook") },
         Target::Linear { url, api_key: "lin".into(), team_id },
@@ -176,8 +173,8 @@ fn dedup_keys_on_the_capture_reason_and_can_forget() {
 #[tokio::test]
 async fn notices_name_the_failed_assert() {
     let (base, mut seen) = mock(false).await;
-    let store = Arc::new(Store::new(Sink::Local { dir: temp_dir("assert") }, Cipher::generate()));
-    let recorder = Recorder::new(store, Redactor::new(&[], &[]), Limits::DEFAULT);
+    let store = local_store("assert");
+    let recorder = recorder_over(&store);
     let targets = vec![Target::Slack { webhook: format!("{base}/hook") }];
     let _notifier = Notifier::attach(&recorder, targets, DEFAULT_COOLDOWN).unwrap().unwrap();
     recorder.start(op("a"), request(), TraceLink::default());
@@ -205,9 +202,8 @@ async fn notices_and_stored_captures_mask_each_free_text_secret_class() {
         "token=CANARYGGGG7777",
     ];
     let (base, mut seen) = mock(false).await;
-    let store =
-        Arc::new(Store::new(Sink::Local { dir: temp_dir("free-text") }, Cipher::generate()));
-    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    let store = local_store("free-text");
+    let recorder = recorder_over(&store);
     let target = Target::Slack { webhook: format!("{base}/hook") };
     let _notifier = Notifier::attach(&recorder, vec![target], DEFAULT_COOLDOWN).unwrap().unwrap();
     recorder.start(op("a"), request(), TraceLink::default());

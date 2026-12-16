@@ -2,7 +2,7 @@
 //! upstream connection with `connection: close`, so a response that ends at close is framed
 //! correctly and no request is ever sent twice on a stale keep-alive connection.
 
-use reproit_record::{Body, Call, OpId, Protocol, Reply};
+use reproit_record::{Body, Call, Effect, OpId, Protocol, Reply};
 use tokio::io::AsyncWriteExt;
 
 use crate::http::{Conn, Ctx, Target};
@@ -14,6 +14,9 @@ use crate::pump::{Activity, relay_pair, within};
 use crate::tls::connect_tls;
 use crate::{Io, MAX_FRAME_BYTES};
 use crate::{ProxyError, connect_upstream};
+
+/// The reply to `CONNECT` that starts a tunnel, in record mode and for an intercepted one.
+pub(crate) const CONNECT_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
 async fn open(ctx: &Ctx, target: &Target) -> Result<Box<dyn Io>, ProxyError> {
     let tcp = connect_upstream(&target.addr(), &ctx.stats).await?;
@@ -72,7 +75,7 @@ pub(crate) async fn exchange(
     let bytes = encode_response(status, &reply_headers, &reply_body, is_bodiless(method, status));
     let reply = Reply::Http { status, headers: reply_headers, body: Body::from_bytes(&reply_body) };
     ctx.stats.add_call();
-    ctx.hub.record(attribution, reproit_record::Effect::new(call, reply), false);
+    ctx.hub.record(attribution, Effect::new(call, reply), false);
     conn.io.write_all(&bytes).await?;
     Ok(true)
 }
@@ -157,7 +160,7 @@ pub(crate) async fn blind_tunnel(
 ) -> Result<(), ProxyError> {
     ctx.stats.add_fail_open();
     let mut up = connect_upstream(&origin.addr(), &ctx.stats).await?;
-    conn.io.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
+    conn.io.write_all(CONNECT_ESTABLISHED).await?;
     up.write_all(&conn.buf).await?;
     relay_pair(&mut conn.io, &mut up).await?;
     Ok(())

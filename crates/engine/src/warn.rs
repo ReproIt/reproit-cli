@@ -69,25 +69,16 @@ mod tests {
                    X-Amz-Signature=deadbeef01&Expires=99";
         let err = EngineError::Transport(format!(
             "PUT {url} failed, key reproit_live_abcdef123456, Authorization: Bearer tok.en-1, \
-             https://user:hunter2@host/x, sk-abcdefgh12345"
+             https://user:hunter2@host/x, sk-abcdefgh12345, password=CANARYBBBB2 \
+             REPROIT_KEY=CANARYCCCC3 sk_test_CANARYDDDD4 rk_live_CANARYEEEE5 Cookie: s=CANARYAAAA1"
         ));
         let text = line(&Redactor::new(&[], &[]), "c1", "S3 bucket", &err, 3);
         for secret in ["deadbeef01", "AKIDEXAMPLE", "Expires=99", "abcdef123456", "tok.en-1"] {
             assert!(!text.contains(secret), "{secret} leaked: {text}");
         }
         assert!(!text.contains("hunter2") && !text.contains("abcdefgh12345"), "{text}");
+        assert!(!text.contains("CANARY"), "{text}");
         assert!(text.starts_with("reproit: could not save capture c1 to S3 bucket: "), "{text}");
         assert!(text.ends_with("(3 more failures since the last warning)"), "{text}");
-    }
-
-    #[test]
-    fn masks_each_free_text_secret_class_on_stderr() {
-        let err = EngineError::Transport(
-            "Cookie: session=CANARYAAAA1 password=CANARYBBBB2 REPROIT_KEY=CANARYCCCC3 \
-             sk_test_CANARYDDDD4 rk_live_CANARYEEEE5 sk-CANARYFFFF6"
-                .to_owned(),
-        );
-        let text = line(&Redactor::new(&[], &[]), "c1", "S3 bucket", &err, 0);
-        assert!(!text.contains("CANARY"), "{text}");
     }
 }

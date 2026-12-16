@@ -5,15 +5,16 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
 
 use reproit_cli::output;
 use reproit_cli::project::Project;
 use reproit_engine::RecordStats;
-use reproit_record::{
-    Body, Call, Capture, CaptureId, Effect, FORMAT, HttpResponse, Kind, PgStep, Reply, Ticks,
-};
+use reproit_record::{Body, Call, Capture, Effect, HttpResponse, Kind, PgStep, Reply};
 use serde_json::{Value, json};
+
+mod common;
+use common::{reproit, text};
 
 /// The exception text of the app. Unset, `leak_app` does nothing. Empty: the app answers 200.
 const LEAK_ENV: &str = "REPROIT_TEST_LEAK";
@@ -23,32 +24,12 @@ const BODY_ENV: &str = "REPROIT_TEST_BODY";
 const STDERR_ENV: &str = "REPROIT_TEST_STDERR_LEAK";
 const MAX_CONNECTIONS: usize = 16;
 
-fn reproit(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_reproit"))
-        .args(args)
-        .current_dir(dir)
-        .env_remove("REPROIT_KEY")
-        .envs(env.iter().copied())
-        .output()
-        .unwrap()
-}
-
-fn text(out: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
-}
-
 /// A project whose app is `leak_app`, with a failed capture of `GET /x` in the sink.
 async fn project(dir: &Path) -> (Project, Capture) {
     let exe = std::env::current_exe().unwrap().display().to_string();
     let init = reproit(dir, &[], &["init", "--", &exe, "--exact", "leak_app", "--nocapture"]);
     assert!(init.status.success(), "{init:?}");
-    let ms = 1_797_166_490_000;
-    let request = json!({"headers": [], "body": Body::default(), "method": "GET", "target": "/x"});
-    let capture: Capture = serde_json::from_value(json!({"format": FORMAT,
-        "id": CaptureId::new(ms, 1), "recorded_at_ms": ms, "op_id": "op", "request": request,
-        "outcome": {"status": 500, "error": null}, "effects": [], "boot": [], "support": [],
-        "ticks": Ticks::default(), "trace_id": "t-leak"}))
-    .unwrap();
+    let capture = common::failed_capture(1_797_166_490_000, Some("t-leak"));
     let project = Project::at(dir.to_path_buf()).unwrap();
     project.store.save(&capture).await.unwrap();
     (project, capture)
@@ -56,27 +37,15 @@ async fn project(dir: &Path) -> (Project, Capture) {
 
 /// Sends the tool calls to `reproit mcp` and returns everything it wrote to stdout.
 fn mcp(dir: &Path, env: &[(&str, &str)], calls: &[(&str, Value)]) -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_reproit"))
-        .arg("mcp")
-        .current_dir(dir)
-        .env_remove("REPROIT_KEY")
-        .envs(env.iter().copied())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    for (n, (name, arguments)) in calls.iter().enumerate() {
-        let params = json!({"name": name, "arguments": arguments});
-        let request =
-            json!({"jsonrpc": "2.0", "id": n + 1, "method": "tools/call", "params": params});
-        writeln!(stdin, "{request}").unwrap();
-    }
-    drop(stdin);
-    let mut out = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
-    assert!(child.wait().unwrap().success());
-    out
+    let requests: Vec<Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(n, (name, arguments))| {
+            let params = json!({"name": name, "arguments": arguments});
+            json!({"jsonrpc": "2.0", "id": n + 1, "method": "tools/call", "params": params})
+        })
+        .collect();
+    common::mcp(dir, env, &requests)
 }
 
 /// Runs every command that shows the app's exception and checks that none shows `canary`.

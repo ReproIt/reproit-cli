@@ -82,7 +82,7 @@ impl Project {
 
     #[must_use]
     pub fn check_path(&self, id: &CaptureId) -> PathBuf {
-        self.dir().join(CHECKS).join(format!("{id}.cap"))
+        self.checks_dir().join(format!("{id}.cap"))
     }
 
     /// The IDs of kept checks, sorted.
@@ -90,15 +90,9 @@ impl Project {
     /// # Errors
     /// The folder cannot be read or holds a `.cap` file with a bad name.
     pub fn check_ids(&self) -> Result<Vec<CaptureId>> {
-        let dir = self.dir().join(CHECKS);
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => return Err(err).with_context(|| format!("cannot read {}", dir.display())),
-        };
         let mut ids = Vec::new();
-        for entry in entries {
-            let name = entry?.file_name().to_string_lossy().into_owned();
+        for entry in dir_entries(&self.checks_dir())? {
+            let name = entry.file_name().to_string_lossy().into_owned();
             if let Some(stem) = name.strip_suffix(".cap") {
                 ids.push(parse_id(stem)?);
             }
@@ -194,6 +188,18 @@ impl Project {
             }
             err => anyhow!("cannot load capture {id}: {err}"),
         })
+    }
+}
+
+/// The entries of `dir`, or none when it does not exist.
+///
+/// # Errors
+/// The folder cannot be read.
+pub fn dir_entries(dir: &Path) -> Result<Vec<std::fs::DirEntry>> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => Ok(entries.collect::<std::io::Result<_>>()?),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err).with_context(|| format!("cannot read {}", dir.display())),
     }
 }
 

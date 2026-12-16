@@ -30,6 +30,13 @@ pub enum Sink {
     Cloud(CloudSink),
 }
 
+/// Eight random bytes in hex, to make a private file name.
+fn random_tag() -> String {
+    let mut tag = [0u8; 8];
+    crate::os_random(&mut tag);
+    hex::encode(tag)
+}
+
 /// Writes `dir/name` atomically: readers see the old object or the new one.
 pub(crate) async fn write_atomic(
     dir: &PathBuf,
@@ -38,9 +45,7 @@ pub(crate) async fn write_atomic(
 ) -> Result<(), EngineError> {
     check_name(name)?;
     tokio::fs::create_dir_all(dir).await?;
-    let mut tag = [0u8; 8];
-    crate::os_random(&mut tag);
-    let temp = dir.join(format!(".{name}.{}.tmp", hex::encode(tag)));
+    let temp = dir.join(format!(".{name}.{}.tmp", random_tag()));
     tokio::fs::write(&temp, bytes).await?;
     if let Err(err) = tokio::fs::rename(&temp, dir.join(name)).await {
         let _ = tokio::fs::remove_file(&temp).await;
@@ -103,7 +108,7 @@ impl Sink {
 }
 
 /// A local file result, with a missing file as [`EngineError::NotFound`].
-fn local<T>(name: &str, result: std::io::Result<T>) -> Result<T, EngineError> {
+pub(crate) fn local<T>(name: &str, result: std::io::Result<T>) -> Result<T, EngineError> {
     result.map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => EngineError::NotFound(name.to_owned()),
         _ => err.into(),
@@ -160,12 +165,8 @@ pub(crate) async fn prune(
         if total <= max_bytes {
             break;
         }
-        match claim_and_remove(dir, &name).await {
-            Ok(true) => {
-                evicted.fetch_add(1, Ordering::Relaxed);
-            }
-            Ok(false) => {}
-            Err(err) => return Err(err.into()),
+        if claim_and_remove(dir, &name).await? {
+            evicted.fetch_add(1, Ordering::Relaxed);
         }
         total -= len;
     }
@@ -176,9 +177,7 @@ pub(crate) async fn prune(
 /// `unlink` calls on one path can all report success on some file systems, so the file is first
 /// renamed to a private name. A rename has exactly one winner. A dot name is never listed.
 async fn claim_and_remove(dir: &Path, name: &str) -> std::io::Result<bool> {
-    let mut tag = [0u8; 8];
-    crate::os_random(&mut tag);
-    let claimed = dir.join(format!(".{name}.{}.evict", hex::encode(tag)));
+    let claimed = dir.join(format!(".{name}.{}.evict", random_tag()));
     match tokio::fs::rename(dir.join(name), &claimed).await {
         Ok(()) => tokio::fs::remove_file(&claimed).await.map(|()| true),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),

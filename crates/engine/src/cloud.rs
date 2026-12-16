@@ -9,7 +9,7 @@ use reproit_record::{Capture, CaptureId, TraceId};
 use serde_json::{Value, json};
 
 use crate::s3::read_bounded;
-use crate::sink::{check_name, list_dir};
+use crate::sink::{check_name, list_dir, local};
 use crate::{EngineError, Redactor};
 
 /// The Cloud API limits for metadata text, in characters.
@@ -236,10 +236,9 @@ impl CloudSink {
     }
 
     pub(crate) async fn get(&self, name: &str) -> Result<Vec<u8>, EngineError> {
-        match tokio::fs::read(self.cache().join(name)).await {
-            Ok(bytes) => return Ok(bytes),
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
-            Err(_) => {}
+        match local(name, tokio::fs::read(self.cache().join(name)).await) {
+            Err(EngineError::NotFound(_)) => {}
+            cached => return cached,
         }
         let Some(id) = name.strip_suffix(".cap") else {
             return Err(EngineError::NotFound(name.to_owned()));
@@ -292,7 +291,7 @@ pub fn metadata(redactor: &Redactor, capture: &Capture) -> Value {
         text.chars().take(max).collect::<String>()
     };
     let (request, outcome) = (&capture.request, &capture.outcome);
-    let path = request.target.split('?').next().unwrap_or_default();
+    let path = crate::dedup::path_of(&request.target);
     let route = clean(format!("{} {path}", request.method), MAX_TEXT);
     let error = outcome.error.as_ref();
     // A failed assert with no exception is an `assertion` error. Its reason is the message.

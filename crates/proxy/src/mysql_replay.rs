@@ -14,15 +14,14 @@ use crate::mysql_codec::{
     CLIENT_DEPRECATE_EOF, Command, MAX_STATEMENTS, Statement, client_caps, command_call,
     err_packet, mysql_command, mysql_packet, ok_packet, prepare_ok, replay_greeting,
 };
-use crate::pump::{Direction, Step, pump};
+use crate::pump::{Direction, Step, pump_replay};
 use crate::{Hub, ProxyError, Replayed, Stats};
 
 pub(crate) async fn replay(
-    client: TcpStream,
+    mut client: TcpStream,
     hub: Arc<dyn Hub>,
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
-    let (reader, mut writer) = client.into_split();
     let mut replayer = Replayer {
         hub,
         stats,
@@ -35,8 +34,8 @@ pub(crate) async fn replay(
     // The server speaks first.
     let greeting = replayer.hub.replay_setup(&greeting_call());
     let greeting = replayer.reply(greeting, false).unwrap_or_else(replay_greeting);
-    writer.write_all(&greeting).await?;
-    pump(reader, writer, Vec::new(), &mut replayer, None, None).await
+    client.write_all(&greeting).await?;
+    pump_replay(client, &mut replayer).await
 }
 
 struct Replayer {

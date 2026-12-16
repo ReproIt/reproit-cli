@@ -128,10 +128,8 @@ impl Hub for Replayer {
     fn replay_setup(&self, call: &Call) -> Option<Replayed> {
         let mut state = self.state();
         let phase = state.phase;
-        match state.matcher.lookup(phase, call) {
-            Lookup::Hit(replayed) => Some(replayed),
-            Lookup::Miss { .. } => None,
-        }
+        let Lookup::Hit(replayed) = state.matcher.lookup(phase, call) else { return None };
+        Some(replayed)
     }
 }
 

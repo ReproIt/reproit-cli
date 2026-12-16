@@ -214,12 +214,6 @@ impl Backend {
         encode_msg(b'Z', &[status])
     }
 
-    /// `RowDescription` with every column as `text` (OID 25) in text format.
-    #[must_use]
-    pub fn row_description(columns: &[String]) -> Vec<u8> {
-        Self::typed_row_description(columns, &[], &[])
-    }
-
     /// `RowDescription` with a type per column (`text` when there is none) and the result
     /// formats of a Bind (see [`is_binary`]).
     #[must_use]

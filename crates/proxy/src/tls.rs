@@ -3,7 +3,7 @@
 //! upstream TLS that database and cache proxies use when their URL asks for it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -16,7 +16,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-use crate::ProxyError;
+use crate::{ProxyError, lock};
 
 /// Leaf configurations kept per CA. A process that sees more hosts starts the cache again.
 const MAX_LEAVES: usize = 1024;
@@ -66,7 +66,7 @@ impl Ca {
 
     /// A TLS acceptor that presents a leaf for `host`, signed by this CA.
     pub(crate) fn acceptor(&self, host: &str) -> Result<TlsAcceptor, ProxyError> {
-        let mut leaves = self.leaves.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut leaves = lock(&self.leaves);
         if let Some(config) = leaves.get(host) {
             return Ok(TlsAcceptor::from(Arc::clone(config)));
         }
@@ -161,13 +161,18 @@ fn client_config(extra_ca_pem: Option<&[u8]>) -> Result<ClientConfig, ProxyError
     if let Some(pem) = extra_ca_pem {
         add_pem_roots(&mut roots, pem)?;
     }
-    let mut config = ClientConfig::builder_with_provider(provider())
+    let mut config = trusting(roots)?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+/// A client configuration that trusts `roots` and sends no client certificate.
+fn trusting(roots: RootCertStore) -> Result<ClientConfig, ProxyError> {
+    Ok(ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .map_err(tls_err)?
         .with_root_certificates(roots)
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(config)
+        .with_no_client_auth())
 }
 
 /// TLS from a proxy to a real database or cache server, checked against the system roots and an
@@ -199,11 +204,7 @@ impl UpstreamTls {
         if roots.is_empty() {
             return Err(ProxyError::Tls("no trusted root certificate".into()));
         }
-        let config = ClientConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
-            .map_err(tls_err)?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let config = trusting(roots)?;
         let host = host.trim_start_matches('[').trim_end_matches(']');
         let name = ServerName::try_from(host.to_owned()).map_err(tls_err)?;
         Ok(Self { config: Arc::new(config), name })

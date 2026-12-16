@@ -6,14 +6,14 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reproit_record::{Call, Effect, OpId, Protocol, Reply};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::{Attribution, Hub, Io, MAX_FRAME_BYTES, Parsed, ProxyError, Stats};
+use crate::{Attribution, Hub, Io, MAX_FRAME_BYTES, Parsed, ProxyError, Stats, lock};
 
 /// Pending calls on one connection. A client that pipelines more than this without reading
 /// replies is relayed without recording.
@@ -169,6 +169,15 @@ where
     }
 }
 
+/// Serves a replay connection: the proxy is the server, so there is no upstream and no gate.
+pub(crate) async fn pump_replay(
+    client: TcpStream,
+    dir: &mut impl Direction,
+) -> std::io::Result<()> {
+    let (reader, writer) = client.into_split();
+    pump(reader, writer, Vec::new(), dir, None, None).await
+}
+
 /// Runs both pumps of a recorded connection. They share the fail-open gate of `rec`.
 pub(crate) async fn pump_both(
     client: TcpStream,
@@ -304,7 +313,7 @@ impl Recorder {
     }
 
     fn enqueue(&self, pending: Pending) -> Result<(), ProxyError> {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queue = lock(&self.queue);
         if queue.len() >= MAX_PENDING {
             return Err(ProxyError::Unsupported("too many pipelined calls"));
         }
@@ -314,7 +323,7 @@ impl Recorder {
 
     /// Appends the local replies at the front of the queue to `out`.
     pub(crate) fn take_local(&self, out: &mut Vec<u8>) {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queue = lock(&self.queue);
         while let Some(Pending::Local(_)) = queue.front() {
             if let Some(Pending::Local(reply)) = queue.pop_front() {
                 out.extend_from_slice(&reply);
@@ -323,7 +332,7 @@ impl Recorder {
     }
 
     pub(crate) fn has_local(&self) -> bool {
-        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let queue = lock(&self.queue);
         queue.iter().any(|pending| matches!(pending, Pending::Local(_)))
     }
 
@@ -334,7 +343,7 @@ impl Recorder {
 
     /// The reply to the oldest pending call is complete.
     pub(crate) fn finish(&self, reply: Reply) -> Result<(), ProxyError> {
-        let pending = self.queue.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+        let pending = lock(&self.queue).pop_front();
         let Some(Pending::Call { call, support }) = pending else {
             return Err(ProxyError::Unsupported("a reply with no pending call"));
         };

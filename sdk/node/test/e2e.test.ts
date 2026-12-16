@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -134,6 +134,17 @@ test('golden flow: record, replay offline, fix, keep, check', async (t) => {
 });
 
 type Capture = { effects: { call: { postgres?: { steps: { sql: string; execute: boolean }[] } } }[] };
+type Run = (args: string[]) => SpawnSyncReturns<string>;
+// Runs `reproit init` and lets each proxy pick a free port. Without `dedup`, failures on routes
+// that differ only by ID (/o/1, /o/2) are all captured instead of folded into one.
+function initProject(run: Run, project: string, dedup = true) {
+  assert.equal(run(['init', '--', 'node', 'app.mjs']).status, 0);
+  const cfg = path.join(project, '.reproit/config.toml');
+  const addr = /^(control|http|postgres|redis) = "127\.0\.0\.1:\d+"$/gm;
+  const toml = fs.readFileSync(cfg, 'utf8').replace(addr, '$1 = "127.0.0.1:0"');
+  fs.writeFileSync(cfg, dedup ? toml : `${toml}\n[record]\ncooldown_secs = 0\n`);
+}
+
 // A sealed capture is `RPIT1`, a 24-byte nonce, then XChaCha20-Poly1305 data. The dev key is hex.
 function openCapture(project: string, id: string): Capture {
   const dir = path.join(project, '.reproit');
@@ -177,10 +188,7 @@ test('concurrent requests: the pg tagger keeps every capture, without it they dr
     const up = spawnSync(services, ['start', path.join(tmp, 'svc')], { encoding: 'utf8' });
     assert.equal(up.status, 0, up.stderr);
     url = Object.fromEntries(up.stdout.trim().split('\n').map((l) => l.split(/=(.*)/s)));
-    assert.equal(run(['init', '--', 'node', 'app.mjs']).status, 0);
-    const cfg = path.join(project, '.reproit/config.toml');
-    const addr = /^(control|http|postgres|redis) = "127\.0\.0\.1:\d+"$/gm;
-    fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace(addr, '$1 = "127.0.0.1:0"'));
+    initProject(run, project, false);
 
     assert.equal(await record({ NO_TAG: '1' }), 2, 'without the tagger both requests drop');
     fs.rmSync(path.join(project, '.reproit/captures'), { recursive: true, force: true });
@@ -249,10 +257,7 @@ test('checkouts under health traffic: Redis and Postgres tags keep all 10 captur
     const up = spawnSync(services, ['start', path.join(tmp, 'svc')], { encoding: 'utf8' });
     assert.equal(up.status, 0, up.stderr);
     url = Object.fromEntries(up.stdout.trim().split('\n').map((l) => l.split(/=(.*)/s)));
-    assert.equal(run(['init', '--', 'node', 'app.mjs']).status, 0);
-    const cfg = path.join(project, '.reproit/config.toml');
-    const addr = /^(control|http|postgres|redis) = "127\.0\.0\.1:\d+"$/gm;
-    fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace(addr, '$1 = "127.0.0.1:0"'));
+    initProject(run, project, false);
 
     const untagged = await record({ NO_REDIS_TAG: '1' });
     t.diagnostic(`without the Redis tagger: ${JSON.stringify(untagged)}`);
@@ -329,10 +334,7 @@ test('typed answers: node-postgres gets numbers, booleans, null, and jsonb', asy
     types: [null, null, null, null, null, 'int4', null],
   };
   try {
-    assert.equal(run(['init', '--', 'node', 'app.mjs']).status, 0);
-    const cfg = path.join(project, '.reproit/config.toml');
-    const addr = /^(control|http|postgres|redis) = "127\.0\.0\.1:\d+"$/gm;
-    fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace(addr, '$1 = "127.0.0.1:0"'));
+    initProject(run, project);
     const spec = { request: { method: 'GET', path: '/invoices/7' }, calls: {} as Record<string, unknown> };
     for (let i = 0; i < 10; i++) {
       fs.writeFileSync(path.join(project, 'spec.json'), JSON.stringify(spec));

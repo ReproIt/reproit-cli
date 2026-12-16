@@ -46,8 +46,7 @@ impl Recorder {
         }
         // A sink that is behind would drop the capture anyway, so do not copy boot and support.
         if self.shared.pending.load(Ordering::Acquire) >= MAX_PENDING_WRITES {
-            let shape = self.shared.shape(&capture);
-            self.drop_unsaved(shape, &capture.id, QUEUE_FULL);
+            self.drop_unsaved(&capture, QUEUE_FULL);
             return None;
         }
         {
@@ -60,8 +59,7 @@ impl Recorder {
             Err(RecordError::TooLarge { .. }) => self.count(|s| s.dropped_too_large += 1),
             // The shim sent a request or ticks that no capture may hold.
             Err(_) => {
-                let shape = self.shared.shape(&capture);
-                self.drop_unsaved(shape, &capture.id, "the shim sent a value no capture may hold");
+                self.drop_unsaved(&capture, "the shim sent a value no capture may hold");
                 return None;
             }
         }

@@ -4,91 +4,14 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use reproit_cli::cli::{Command, Invocation, parse};
-use reproit_cli::config::{CLOUD_URL, Config, SinkKind, find_root};
-use reproit_cli::init::config_text;
+use reproit_cli::config::{CLOUD_URL, Config, find_root};
 use reproit_cli::key::key_hex;
 use reproit_cli::request::encode;
 use reproit_cli::system::{ServiceSpec, load, parse_flag};
 use reproit_cli::urls::DepUrl;
 use reproit_record::{Body, HttpRequest, OpId};
 
-const NOTIFY: &str = "[notify]\nslack_webhook_env = \"SLACK\"\n\
-    [notify.linear]\napi_key_env = \"K\"\nteam_id = \"t\"\n\
-    [notify.jira]\nurl = \"https://x.io\"\nproject = \"P\"\nemail = \"e\"\ntoken_env = \"T\"";
 const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
-
-#[test]
-fn config_table() {
-    let ok: &[&str] = &[
-        "",
-        "[app]\ncommand = [\"node\", \"server.js\"]\nport_env = \"APP_PORT\"",
-        "[proxy]\ncontrol = \"127.0.0.1:0\"\nhttp = \"[::1]:7411\"",
-        "[sink]\nkind = \"s3\"\nbucket = \"b\"\nendpoint = \"http://minio:9000\"\nprefix = \"p/\"",
-        "[redact]\nheaders = [\"x-secret\"]\nfields = [\"ssn\"]",
-        "[record]\nupstream_timeout_secs = 3600",
-        NOTIFY,
-    ];
-    for text in ok {
-        Config::parse(text).unwrap_or_else(|err| panic!("{text:?}: {err:#}"));
-    }
-    let bad: &[(&str, &str)] = &[
-        ("[app]\nunknown = 1", "unknown field"),
-        ("[nope]", "unknown field"),
-        ("[app]\ncommand = [\"\"]", "empty argument"),
-        ("[app]\nport_env = \"1PORT\"", "environment variable name"),
-        ("[env]\ndatabase = \"DB URL\"", "environment variable name"),
-        ("[app]\nready_timeout_ms = 0", "must be 1 to"),
-        ("[app]\nrequest_timeout_ms = 600001", "must be 1 to"),
-        ("[proxy]\nidle_timeout_secs = 0", "must be 1 to"),
-        ("[proxy]\nidle_timeout_secs = 604801", "must be 1 to"),
-        ("[record]\nupstream_timeout_secs = 3601", "must be 1 to 3600"),
-        ("[proxy]\nhttp = \"localhost:7411\"", "not an ip:port"),
-        ("[sink]\nkind = \"s3\"", "needs a bucket"),
-        ("[sink]\nkind = \"s3\"\nbucket = \"b\"\nendpoint = \"minio\"", "http://"),
-        ("[sink]\nkind = \"ftp\"", "unknown variant"),
-        ("[sink]\nbucket = \"b\"", "need kind = \"s3\""),
-        ("[sink]\npath = \"\"", "path is empty"),
-        ("[app]\ncommand = \"node\"", "invalid type"),
-        ("[notify]\nslack_webhook = \"https://hooks\"", "unknown field"),
-        ("[notify]\nslack_webhook_env = \"A B\"", "environment variable name"),
-        (
-            "[notify.linear]\napi_key_env = \"K\"\nteam_id = \"t\"\nurl = \"http://x.io\"",
-            "https://",
-        ),
-    ];
-    for (text, want) in bad {
-        let err = format!("{:#}", Config::parse(text).expect_err(text));
-        assert!(err.contains(want), "{text:?}: {err}");
-    }
-}
-
-#[test]
-fn defaults_and_template_agree() {
-    let defaults = Config::parse("").unwrap();
-    assert_eq!(defaults.app.port_env, "PORT");
-    assert_eq!(defaults.app.ready_timeout_ms, 30_000);
-    assert_eq!(defaults.env.database, "DATABASE_URL");
-    assert_eq!(defaults.proxy.control, "127.0.0.1:7410");
-    assert_eq!(defaults.proxy.idle_timeout_secs, 300);
-    let set = Config::parse("[proxy]\nidle_timeout_secs = 9").unwrap();
-    assert_eq!(set.proxy.idle_timeout_secs, 9);
-    assert_eq!(defaults.sink.kind, SinkKind::Local);
-    assert_eq!(defaults.sink.path, ".reproit/captures");
-    // The template that init writes parses to the defaults plus its command.
-    let argv = vec!["node".to_owned(), "a \"b\".js".to_owned()];
-    let written = Config::parse(&config_text(&argv).unwrap()).unwrap();
-    assert_eq!(written.app.command, argv);
-    // Init writes six distinct ports that were free, so two projects do not collide.
-    let mut written = Config::parse(&config_text(&[]).unwrap()).unwrap();
-    let p = &written.proxy;
-    let ports = [&p.control, &p.http, &p.postgres, &p.redis, &p.mysql, &p.mongodb];
-    let ports: std::collections::BTreeSet<u16> =
-        ports.iter().map(|a| a.parse::<SocketAddr>().unwrap().port()).collect();
-    assert!(ports.len() == 6 && !ports.contains(&0), "{ports:?}");
-    assert!(ports.iter().all(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok()));
-    written.proxy = Config::parse("").unwrap().proxy;
-    assert_eq!(written, defaults);
-}
 
 #[test]
 fn url_rewrite_table() {
@@ -176,19 +99,6 @@ fn upstream_tls_and_plaintext_app_url() {
     for bad in ["mongodb+srv://u@cluster.example.net/s", "mongodb://a:1,b:2/s"] {
         assert!(DepUrl::parse(bad).is_err(), "{bad}");
     }
-}
-
-#[test]
-fn upstream_ca_must_exist() {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(tmp.path().join(".reproit")).unwrap();
-    std::fs::write(tmp.path().join(".reproit/config.toml"), "[proxy]\nupstream_ca = \"ca.pem\"")
-        .unwrap();
-    let err = format!("{:#}", Config::load(tmp.path()).unwrap_err());
-    assert!(err.contains("upstream_ca"), "{err}");
-    std::fs::write(tmp.path().join("ca.pem"), "").unwrap();
-    let config = Config::load(tmp.path()).unwrap();
-    assert_eq!(config.proxy.upstream_ca.as_deref(), Some("ca.pem"));
 }
 
 fn args(list: &[&str]) -> Vec<String> {
@@ -333,20 +243,6 @@ fn key_resolution() {
 }
 
 #[test]
-fn notify_targets_read_secrets_from_env_and_never_echo_them() {
-    let notify = Config::parse(NOTIFY).unwrap().notify;
-    let env = |slack: &'static str| {
-        let vars = [("SLACK", slack), ("K", "k"), ("T", "t")];
-        move |n: &str| vars.iter().find(|v| v.0 == n && !v.1.is_empty()).map(|v| v.1.to_owned())
-    };
-    assert_eq!(notify.targets(env("https://hooks.slack.com/s")).unwrap().len(), 3);
-    let err = format!("{:#}", notify.targets(env("")).err().unwrap());
-    assert!(err.contains("$SLACK"), "{err}");
-    let err = format!("{:#}", notify.targets(env("http://hooks.slack.com/secret")).err().unwrap());
-    assert!(err.contains("https://") && !err.contains("secret"), "{err}");
-}
-
-#[test]
 fn services_come_from_flags_or_system_toml_and_are_checked() {
     let base = std::path::Path::new("/w");
     let spec = parse_flag(base, "billing=../billing:uv run app.py").unwrap();
@@ -395,25 +291,6 @@ fn services_come_from_flags_or_system_toml_and_are_checked() {
     }
     let ok = Config::parse("[trace]\nservice = \"gw\"\ninternal_hosts = [\"billing:8102\"]");
     assert_eq!(ok.unwrap().trace.internal_hosts, ["billing:8102"]);
-}
-
-#[test]
-fn cloud_sink_config() {
-    let cloud = Config::parse("[sink]\nkind = \"cloud\"").unwrap();
-    assert_eq!(cloud.sink.kind, SinkKind::Cloud);
-    assert_eq!(cloud.sink.cloud_url, "https://cloud.reproit.com");
-    assert_eq!(cloud.sink.api_key_env, "REPROIT_API_KEY");
-    let local =
-        "[sink]\nkind = \"cloud\"\ncloud_url = \"http://127.0.0.1:8080\"\napi_key_env = \"K\"";
-    assert_eq!(Config::parse(local).unwrap().sink.cloud_url, "http://127.0.0.1:8080");
-    for (text, want) in [
-        ("[sink]\nkind = \"cloud\"\nbucket = \"b\"", "need kind = \"s3\""),
-        ("[sink]\ncloud_url = \"http://cloud.example\"", "cloud_url must start with https://"),
-        ("[sink]\napi_key_env = \"A-B\"", "not an environment variable name"),
-    ] {
-        let err = format!("{:#}", Config::parse(text).unwrap_err());
-        assert!(err.contains(want), "{text:?}: {err}");
-    }
 }
 
 #[test]

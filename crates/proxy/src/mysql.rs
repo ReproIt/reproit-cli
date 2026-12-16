@@ -2,7 +2,7 @@
 //! (without tags) and replies. Replay is in `mysql_replay`.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use reproit_record::{Body, Call, Protocol, Reply};
 use tokio::io::AsyncWriteExt;
@@ -16,7 +16,7 @@ use crate::mysql_codec::{
 use crate::pg::relay_both;
 use crate::pump::{Direction, Recorder, Step, pump_both, read_frame};
 use crate::{Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size};
-use crate::{connect_upstream, is_session_sql, mysql_replay};
+use crate::{connect_upstream, is_session_sql, lock, mysql_replay};
 
 pub struct MysqlProxy {
     pub mode: Mode,
@@ -161,10 +161,6 @@ async fn relay_auth(
 struct Shared {
     expect: Mutex<VecDeque<Option<Statement>>>,
     stmts: Mutex<HashMap<u32, Statement>>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Client to server: forwards each command without its tag and queues its call.

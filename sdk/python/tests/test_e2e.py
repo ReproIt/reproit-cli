@@ -118,8 +118,11 @@ def record(project: Path, env: dict[str, str]) -> None:
             os.killpg(proxy.pid, signal.SIGKILL)
 
 
-def init_project(tmp_path: Path, urls: dict[str, str], source: str) -> tuple[Path, dict[str, str]]:
-    """A project that runs `source` as app.py, with `reproit init` done and a free app port."""
+def init_project(
+    tmp_path: Path, urls: dict[str, str], source: str, dedup: bool = True
+) -> tuple[Path, dict[str, str]]:
+    """A project that runs `source` as app.py, with `reproit init` done and a free app port.
+    Without `dedup`, failures on routes that differ only by ID (/o/1, /o/2) are all captured."""
     project = tmp_path / "project"
     project.mkdir()
     (project / "app.py").write_text(source)
@@ -127,7 +130,8 @@ def init_project(tmp_path: Path, urls: dict[str, str], source: str) -> tuple[Pat
     assert reproit(project, "init", "--", *APP_ARGV, env=base).returncode == 0
     config = project / ".reproit/config.toml"
     pattern = r'(control|http|postgres|redis) = "127\.0\.0\.1:\d+"'
-    config.write_text(re.sub(pattern, r'\1 = "127.0.0.1:0"', config.read_text()))
+    toml = re.sub(pattern, r'\1 = "127.0.0.1:0"', config.read_text())
+    config.write_text(toml if dedup else toml + "\n[record]\ncooldown_secs = 0\n")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -208,7 +212,7 @@ def test_concurrent_requests_need_the_tagger(
     tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
 ) -> None:
     project, env = init_project(
-        tmp_path, stack[0], (SDK / "tests/fixtures/overlap_app.py").read_text()
+        tmp_path, stack[0], (SDK / "tests/fixtures/overlap_app.py").read_text(), dedup=False
     )
     assert run_overlap(project, {**env, "NO_TAG": "1"}) == 2  # The negative control.
     shutil.rmtree(project / ".reproit/captures", ignore_errors=True)
@@ -266,7 +270,7 @@ def test_checkouts_under_health_traffic_keep_every_capture(
     tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
 ) -> None:
     project, env = init_project(
-        tmp_path, stack[0], (SDK / "tests/fixtures/checkout_app.py").read_text()
+        tmp_path, stack[0], (SDK / "tests/fixtures/checkout_app.py").read_text(), dedup=False
     )
     untagged = run_checkouts(project, {**env, "NO_REDIS_TAG": "1"})  # The negative control.
     assert untagged["dropped_ambiguous"] > 0 and list(untagged["ambiguous_by_protocol"]) == [

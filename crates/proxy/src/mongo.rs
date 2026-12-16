@@ -5,7 +5,7 @@
 //! server: recorded replies get a new header, and a command with none gets an error.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use reproit_record::{Answer, Body, Call, Protocol, Reply};
 use tokio::net::TcpStream;
@@ -16,9 +16,10 @@ use crate::mongo_wire::{
     TOPOLOGY, encode_op_msg, encode_reply, mongo_message, neutral_hello, parse_op_msg,
     parse_op_query, read_command, reply_doc, status_reply,
 };
-use crate::pump::{Direction, Recorder, Step, pump, pump_both};
-
-use crate::{Attribution, Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_upstream};
+use crate::pump::{Direction, Recorder, Step, pump_both, pump_replay};
+use crate::{
+    Attribution, Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_server, lock,
+};
 
 /// Requests on one connection that wait for a reply. Drivers send one at a time.
 const MAX_PENDING: usize = 1024;
@@ -40,20 +41,10 @@ impl WireProxy for MongoProxy {
     ) -> std::io::Result<()> {
         match &self.mode {
             Mode::Record { upstream, tls } => {
-                let tcp = connect_upstream(upstream, &stats).await?;
-                let server: Box<dyn Io> = match tls {
-                    // TLS from the first byte, as `tls=true` asks. A failed handshake ends the
-                    // connection, as the real server would.
-                    Some(tls) => Box::new(tls.connect(tcp).await.map_err(std::io::Error::other)?),
-                    None => Box::new(tcp),
-                };
+                let server = connect_server(upstream, tls.as_deref(), &stats).await?;
                 record(client, server, hub, stats).await
             }
-            Mode::Replay => {
-                let (reader, writer) = client.into_split();
-                let mut replayer = Replayer { hub, stats, next_id: 0 };
-                pump(reader, writer, Vec::new(), &mut replayer, None, None).await
-            }
+            Mode::Replay => pump_replay(client, &mut Replayer { hub, stats, next_id: 0 }).await,
         }
     }
 }
@@ -116,7 +107,7 @@ impl Direction for Requests {
         }
         // A `moreToCome` request (an unacknowledged write) gets no reply, so it is not recorded.
         if flags & MORE_TO_COME == 0 {
-            let mut pending = self.0.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut pending = lock(&self.0.pending);
             if pending.len() >= MAX_PENDING || pending.contains_key(&head.request_id) {
                 return Err(ProxyError::Unsupported("mongo requests without replies"));
             }
@@ -137,8 +128,7 @@ impl Direction for Replies {
         let Some((head, len)) = mongo_message(buf)? else { return Ok(Step::More) };
         let msg = &buf[..len];
         let doc = reply_doc(msg, head.op_code)?;
-        let pending =
-            self.0.pending.lock().unwrap_or_else(PoisonError::into_inner).remove(&head.response_to);
+        let pending = lock(&self.0.pending).remove(&head.response_to);
         let pending = pending.ok_or(ProxyError::Unsupported("mongo reply with no request"))?;
         let encode =
             |doc: &[u8]| encode_reply(head.op_code, head.request_id, head.response_to, doc);

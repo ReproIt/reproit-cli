@@ -159,10 +159,9 @@ impl Call {
                 steps.iter().any(|step| step.execute && sql_writes(&step.sql))
             }
             Self::Mysql { sql, execute, .. } => *execute && sql_writes(sql),
-            Self::Redis { args } => args
-                .first()
-                .and_then(Body::as_text)
-                .is_some_and(|cmd| REDIS_WRITES.iter().any(|w| cmd.eq_ignore_ascii_case(w))),
+            Self::Redis { args } => args.first().and_then(Body::as_text).is_some_and(|cmd| {
+                REDIS_WRITES.split_whitespace().any(|w| cmd.eq_ignore_ascii_case(w))
+            }),
             Self::Mongo { command, .. } => {
                 MONGO_WRITES.iter().any(|w| command.eq_ignore_ascii_case(w))
             }
@@ -217,62 +216,12 @@ impl Call {
 
 const MONGO_WRITES: &[&str] = &["insert", "update", "delete", "findAndModify", "bulkWrite"];
 
-const REDIS_WRITES: &[&str] = &[
-    "SET",
-    "SETEX",
-    "PSETEX",
-    "SETNX",
-    "MSET",
-    "MSETNX",
-    "GETSET",
-    "GETDEL",
-    "APPEND",
-    "DEL",
-    "UNLINK",
-    "INCR",
-    "INCRBY",
-    "INCRBYFLOAT",
-    "DECR",
-    "DECRBY",
-    "HSET",
-    "HSETNX",
-    "HMSET",
-    "HDEL",
-    "HINCRBY",
-    "HINCRBYFLOAT",
-    "LPUSH",
-    "RPUSH",
-    "LPUSHX",
-    "RPUSHX",
-    "LPOP",
-    "RPOP",
-    "LSET",
-    "LREM",
-    "LTRIM",
-    "LINSERT",
-    "SADD",
-    "SREM",
-    "SPOP",
-    "SMOVE",
-    "ZADD",
-    "ZREM",
-    "ZINCRBY",
-    "ZPOPMIN",
-    "ZPOPMAX",
-    "ZREMRANGEBYSCORE",
-    "ZREMRANGEBYRANK",
-    "EXPIRE",
-    "PEXPIRE",
-    "EXPIREAT",
-    "PERSIST",
-    "RENAME",
-    "XADD",
-    "XDEL",
-    "XTRIM",
-    "PUBLISH",
-    "FLUSHDB",
-    "FLUSHALL",
-];
+/// Redis commands that change state, which `Call::is_write` matches without regard to case.
+const REDIS_WRITES: &str = "SET SETEX PSETEX SETNX MSET MSETNX GETSET GETDEL APPEND DEL UNLINK INCR \
+    INCRBY INCRBYFLOAT DECR DECRBY HSET HSETNX HMSET HDEL HINCRBY HINCRBYFLOAT LPUSH RPUSH LPUSHX \
+    RPUSHX LPOP RPOP LSET LREM LTRIM LINSERT SADD SREM SPOP SMOVE ZADD ZREM ZINCRBY ZPOPMIN ZPOPMAX \
+    ZREMRANGEBYSCORE ZREMRANGEBYRANK EXPIRE PEXPIRE EXPIREAT PERSIST RENAME XADD XDEL XTRIM PUBLISH \
+    FLUSHDB FLUSHALL";
 
 /// True for a statement that starts with a write verb, or a `WITH` statement that holds one
 /// (a data-modifying CTE).

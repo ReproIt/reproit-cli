@@ -1,6 +1,6 @@
 [package]
 name = "reproit-proxy"
-description = "Repro It wire proxies: Postgres v3, Redis RESP2/3, HTTP/1.1 and CONNECT."
+description = "Repro It wire proxies: Postgres v3, MySQL, MongoDB, Redis RESP2/3, HTTP/1.1 and CONNECT."
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

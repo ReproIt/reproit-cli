@@ -146,23 +146,17 @@ async fn call_tool(params: &Value) -> Value {
 
 async fn run_tool(name: &str, args: &Value) -> Result<Done> {
     let id = || args["id"].as_str().context("argument id is required").and_then(parse_id);
+    let flag = |name: &str| args[name].as_bool().unwrap_or(false);
     match name {
         "list" => {
-            let flag = |name: &str| args[name].as_bool().unwrap_or(false);
             let scope = Scope::from_flags(flag("kept"), flag("all"));
             commands::list(&Project::open()?, scope, flag("success")).await
         }
         "check" => {
-            let opts = commands::CheckOpts {
-                diff: args["diff"].as_bool().unwrap_or(false),
-                ..Default::default()
-            };
+            let opts = commands::CheckOpts { diff: flag("diff"), ..Default::default() };
             commands::check(&Project::open()?, &[], &value_args(&args["values"])?, opts).await
         }
-        "create" => {
-            let success = args["success"].as_bool().unwrap_or(false);
-            create::create(&Project::open()?, &args["spec"], None, success).await
-        }
+        "create" => create::create(&Project::open()?, &args["spec"], None, flag("success")).await,
         "trace" => {
             let trace = args["trace_id"].as_str().context("argument trace_id is required")?;
             let trace = TraceId::try_from(trace.to_owned()).map_err(|e| anyhow!("{e}"))?;
@@ -175,17 +169,15 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
         }
         "keep" => {
             let (id, answers) = (id()?, answer_args(&args["answers"])?);
-            let update = args["update"].as_bool().unwrap_or(false);
-            let mode = if update { KeepMode::Update } else { KeepMode::New };
+            let mode = if flag("update") { KeepMode::Update } else { KeepMode::New };
             let name = args["name"].as_str();
             commands::keep(&Project::open()?, &id, name, &answers, mode).await
         }
         "replay" => {
             let id = id()?;
             let answers = answer_args(&args["answers"])?;
-            let (values, diff) = (value_args(&args["values"])?, args["diff"].as_bool());
-            let diff = diff.unwrap_or(false);
-            commands::replay_id(&Project::open()?, &id, &answers, &values, diff).await
+            let values = value_args(&args["values"])?;
+            commands::replay_id(&Project::open()?, &id, &answers, &values, flag("diff")).await
         }
         _ => Err(anyhow!("unknown tool {name:?}")),
     }

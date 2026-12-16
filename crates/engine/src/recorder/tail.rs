@@ -140,9 +140,7 @@ impl Recorder {
     pub fn flush_trace(&self, trace: &TraceId) {
         let Some(tail) = self.tail.get() else { return };
         for held in tail.take(trace) {
-            if let Some(capture) = self.seal(held, CaptureStatus::Failed) {
-                self.spawn_save(capture);
-            }
+            self.spawn_save(self.seal(held, CaptureStatus::Failed));
         }
     }
 }

@@ -10,15 +10,16 @@ mod effect;
 mod error;
 mod id;
 mod pg_answer;
+mod ticks;
 
 pub use answer::{Answer, Fault, MAX_FAULT_MS, RedisValue};
 pub use body::Body;
 pub use capture::{
     Capture, CaptureId, CaptureStatus, ErrorIdentity, FORMAT, HttpRequest, HttpResponse,
-    JOB_METHOD, Kind, Limits, MAX_NAME_CHARS, MAX_VALUE_NAME_BYTES, OpId, Origin, Outcome, Ticks,
-    TraceId, clean_name, label,
+    JOB_METHOD, Kind, Limits, MAX_NAME_CHARS, OpId, Origin, Outcome, TraceId, clean_name, label,
 };
 pub use control::{EngineFrame, EngineMsg, Mode, ShimFrame, ShimMsg, TraceLink};
 pub use effect::{Call, CallKey, Effect, PgStep, Protocol, Reply, collapse_sql};
 pub use error::RecordError;
 pub use pg_answer::PgType;
+pub use ticks::{MAX_VALUE_NAME_BYTES, Ticks};

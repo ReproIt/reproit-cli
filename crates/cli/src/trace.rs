@@ -104,11 +104,12 @@ pub async fn find(services: &[ServiceSpec], trace: &TraceId) -> Result<Vec<Membe
                 found.push(capture);
             }
         }
-        members.extend(one_per_service(&spec.name, found)?.map(|capture| Member {
-            name: spec.name.clone(),
-            project,
-            capture,
-        }));
+        if found.len() > 1 {
+            let (name, n) = (&spec.name, found.len());
+            bail!("service {name} has {n} captures in this trace: trace replay takes one");
+        }
+        let name = spec.name.clone();
+        members.extend(found.pop().map(|capture| Member { name, project, capture }));
     }
     if members.is_empty() {
         let names: Vec<_> = services.iter().map(|s| s.name.as_str()).collect();
@@ -138,13 +139,6 @@ pub fn load_kept(dir: &Path, services: &[ServiceSpec]) -> Result<Vec<Member>> {
     }
     members.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(members)
-}
-
-fn one_per_service(name: &str, mut found: Vec<Capture>) -> Result<Option<Capture>> {
-    if found.len() > 1 {
-        bail!("service {name} has {} captures in this trace: trace replay takes one", found.len());
-    }
-    Ok(found.pop())
 }
 
 /// Where the caller sent a hop in production: the recorded `host` header.

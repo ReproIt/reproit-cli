@@ -20,7 +20,7 @@ mod warn;
 pub use cipher::Cipher;
 pub use cloud::{CheckReport, Cloud, CloudSink, metadata};
 pub use control::{Closing, Control, serve_control};
-pub use dedup::Dedup;
+pub use dedup::{Dedup, route_shape};
 pub use error::EngineError;
 pub use matcher::{KeyedCall, Lookup, Matcher, Phase};
 pub use notify::{DEFAULT_COOLDOWN, Notifier, Target};

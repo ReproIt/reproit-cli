@@ -89,13 +89,12 @@ impl Notifier {
     ) -> Result<Option<Arc<Self>>, EngineError> {
         let client = Client::builder().connect_timeout(TIMEOUT).timeout(TIMEOUT).build();
         let client = client.map_err(|e| EngineError::Transport(e.to_string()))?;
-        let slots = Arc::new(Semaphore::new(MAX_POSTS));
         if targets.is_empty() {
             return Ok(None);
         }
-        let redactor = Arc::clone(&to.redactor);
-        let (errors, dedup, suppressed) =
-            (AtomicU64::new(0), Dedup::new(cooldown), AtomicU64::new(0));
+        let (slots, redactor) = (Arc::new(Semaphore::new(MAX_POSTS)), Arc::clone(&to.redactor));
+        let (errors, suppressed) = (AtomicU64::default(), AtomicU64::default());
+        let dedup = Dedup::new(cooldown);
         let this = Arc::new(Self { targets, redactor, client, slots, errors, dedup, suppressed });
         to.set_notifier(Arc::clone(&this));
         Ok(Some(this))
@@ -155,7 +154,7 @@ impl Notifier {
 /// the replay command. It holds no body and no header, and the redactor masks secret patterns.
 fn message(redactor: &Redactor, capture: &Capture) -> (String, String) {
     let (request, outcome) = (&capture.request, &capture.outcome);
-    let path = request.target.split('?').next().unwrap_or_default();
+    let path = crate::dedup::path_of(&request.target);
     let mut title = format!("{} {path} failed with status {}", request.method, outcome.status);
     let mut error = match (&outcome.error, &outcome.capture_reason) {
         (Some(e), _) => {

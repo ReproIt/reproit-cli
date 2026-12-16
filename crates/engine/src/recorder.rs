@@ -23,7 +23,7 @@ mod sample;
 mod seal;
 mod tail;
 
-use sample::{Sampler, path_of};
+use sample::Sampler;
 use tail::{Held, Tail};
 
 const MAX_IN_FLIGHT: usize = 10_000;
@@ -197,7 +197,7 @@ impl Recorder {
     }
 
     fn ignores(&self, target: &str) -> bool {
-        let path = path_of(target);
+        let path = crate::dedup::path_of(target);
         self.ignore_paths.get().is_some_and(|paths| paths.iter().any(|p| p == path))
     }
 
@@ -256,40 +256,37 @@ impl Recorder {
 
     /// A capture that never reached the sink. It counts as a sink error and prints through the
     /// same throttled warning as a failed write, so a drop is never silent.
-    fn drop_unsaved(&self, shape: Option<u64>, id: &CaptureId, why: &'static str) {
-        self.shared.unwritten(shape);
+    fn drop_unsaved(&self, capture: &Capture, why: &'static str) {
+        self.shared.unwritten(self.shared.shape(capture));
         self.count(|s| s.sink_errors += 1);
         let err = EngineError::Dropped(why);
-        self.shared.warn(&self.redactor, id, self.store.sink_label(), &err);
+        self.shared.warn(&self.redactor, &capture.id, self.store.sink_label(), &err);
     }
 
     fn count(&self, add: impl FnOnce(&mut RecordStats)) {
         add(&mut self.shared.stats());
     }
 
+    /// Polls until `busy` is false for the state, or until `limit` has passed.
+    async fn wait_while(&self, limit: Duration, busy: impl Fn(&State) -> bool) {
+        let deadline = tokio::time::Instant::now() + limit;
+        while busy(&self.state()) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(SETTLE_POLL).await;
+        }
+    }
+
     /// Waits at most `limit` until no op is in flight. When the app exits, its shim connection
     /// is closed, but the control server can need a moment to turn its open ops into captures.
     pub async fn settle(&self, limit: Duration) {
-        let deadline = tokio::time::Instant::now() + limit;
-        while !self.state().in_flight.is_empty() && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(SETTLE_POLL).await;
-        }
+        self.wait_while(limit, |state| !state.in_flight.is_empty()).await;
     }
 
     /// Waits at most `limit` until no op in `ops` has a call without its reply. A call whose
     /// reply never comes (the server hangs, or the proxy failed open) only costs the wait.
     async fn await_replies(&self, ops: &[OpId], limit: Duration) {
-        let deadline = tokio::time::Instant::now() + limit;
-        while tokio::time::Instant::now() < deadline {
-            let waiting = {
-                let state = self.state();
-                ops.iter().any(|op| state.in_flight.get(op).is_some_and(|f| f.open_calls > 0))
-            };
-            if !waiting {
-                return;
-            }
-            tokio::time::sleep(SETTLE_POLL).await;
-        }
+        let open =
+            |op: &OpId, state: &State| state.in_flight.get(op).is_some_and(|f| f.open_calls > 0);
+        self.wait_while(limit, |state| ops.iter().any(|op| open(op, state))).await;
     }
 
     /// Builds the capture of an ended operation, or `None` when it is not kept.
@@ -335,20 +332,21 @@ impl Recorder {
     }
 
     /// Redacts, seals, and writes the capture in the background.
-    fn spawn_save(&self, mut capture: Capture) {
-        // The shape before redaction, which can change the reason.
-        let shape = self.shared.shape(&capture);
+    fn spawn_save(&self, capture: Option<Capture>) {
+        let Some(mut capture) = capture else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            self.drop_unsaved(shape, &capture.id, "no async runtime to write it");
+            self.drop_unsaved(&capture, "no async runtime to write it");
             return;
         };
         let shared = Arc::clone(&self.shared);
         let pending = shared.pending.fetch_add(1, Ordering::AcqRel);
         if pending >= MAX_PENDING_WRITES {
             shared.write_done();
-            self.drop_unsaved(shape, &capture.id, QUEUE_FULL);
+            self.drop_unsaved(&capture, QUEUE_FULL);
             return;
         }
+        // The shape before redaction, which can change the reason.
+        let shape = self.shared.shape(&capture);
         let (store, redactor) = (Arc::clone(&self.store), Arc::clone(&self.redactor));
         let notifier = self.notifier.get().cloned();
         runtime.spawn(async move {

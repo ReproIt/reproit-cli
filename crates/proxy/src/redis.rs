@@ -10,9 +10,9 @@ use std::sync::Arc;
 use reproit_record::{Answer, Body, Call, OpId, Protocol, Reply};
 use tokio::net::TcpStream;
 
-use crate::pump::{Direction, Recorder, Step, pump, pump_both};
+use crate::pump::{Direction, Recorder, Step, pump_both, pump_replay};
 use crate::resp::{ReplyFrame, encode_value, parse_command, reply_frame};
-use crate::{Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_upstream};
+use crate::{Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_server};
 
 const SETUP: &[&str] = &["HELLO", "AUTH", "SELECT", "CLIENT", "PING", "READONLY"];
 const NO_REPLY_PAIRING: &[&str] = &["SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "MONITOR"];
@@ -32,16 +32,10 @@ impl WireProxy for RedisProxy {
     ) -> std::io::Result<()> {
         match &self.mode {
             Mode::Record { upstream, tls } => {
-                let tcp = connect_upstream(upstream, &stats).await?;
-                let server: Box<dyn Io> = match tls {
-                    // rediss://: TLS from the first byte. A failed handshake ends the
-                    // connection, as the real server would.
-                    Some(tls) => Box::new(tls.connect(tcp).await.map_err(std::io::Error::other)?),
-                    None => Box::new(tcp),
-                };
+                let server = connect_server(upstream, tls.as_deref(), &stats).await?;
                 record(client, server, hub, stats).await
             }
-            Mode::Replay => replay(client, hub, stats).await,
+            Mode::Replay => pump_replay(client, &mut Replayer { hub, stats, resp3: false }).await,
         }
     }
 }
@@ -131,12 +125,6 @@ impl Direction for Replies {
     fn settled(&self) -> bool {
         !self.rec.has_local()
     }
-}
-
-async fn replay(client: TcpStream, hub: Arc<dyn Hub>, stats: Arc<Stats>) -> std::io::Result<()> {
-    let (reader, writer) = client.into_split();
-    let mut replayer = Replayer { hub, stats, resp3: false };
-    pump(reader, writer, Vec::new(), &mut replayer, None, None).await
 }
 
 struct Replayer {

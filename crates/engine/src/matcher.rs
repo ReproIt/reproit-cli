@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use reproit_proxy::Replayed;
-use reproit_record::{Answer, Call, CallKey, Capture};
+use reproit_record::{Answer, Call, CallKey, Capture, Effect};
 use serde::Serialize;
 
 /// Where replay is relative to the replayed request.
@@ -27,6 +27,12 @@ pub struct KeyedCall {
 }
 
 /// The result of one lookup.
+impl From<&Effect> for KeyedCall {
+    fn from(effect: &Effect) -> Self {
+        Self { key: effect.key.clone(), call: effect.call.clone() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lookup {
     Hit(Replayed),
@@ -88,9 +94,7 @@ impl Matcher {
             .iter()
             .zip(used.iter())
             .find(|(effect, used)| !**used && effect.call.protocol() == protocol)
-            .map(|(effect, _)| {
-                Box::new(KeyedCall { key: effect.key.clone(), call: effect.call.clone() })
-            });
+            .map(|(effect, _)| Box::new(KeyedCall::from(effect)));
         Lookup::Miss { expected }
     }
 
@@ -98,10 +102,7 @@ impl Matcher {
     #[must_use]
     pub fn unused_effects(&self) -> Vec<KeyedCall> {
         let pairs = self.capture.effects.iter().zip(&self.effects_used);
-        pairs
-            .filter(|(_, used)| !**used)
-            .map(|(e, _)| KeyedCall { key: e.key.clone(), call: e.call.clone() })
-            .collect()
+        pairs.filter(|(_, used)| !**used).map(|(e, _)| KeyedCall::from(e)).collect()
     }
 
     /// The `reproit` command that gives replay a reply for `key`.

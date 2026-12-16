@@ -47,8 +47,7 @@ validated_id!(
     /// the `x-reproit-op` header and in `/*reproit:<op>*/` SQL comments.
     OpId,
     "op id",
-    |v| (1..=64).contains(&v.len())
-        && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    is_token
 );
 
 validated_id!(
@@ -56,8 +55,7 @@ validated_id!(
     /// every service that a request reaches writes it into its capture.
     TraceId,
     "trace id",
-    |v| (1..=64).contains(&v.len())
-        && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    is_token
 );
 
 validated_id!(
@@ -78,6 +76,12 @@ validated_id!(
             && verb.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
             && hash.len() == 12 && is_hex(hash))
 );
+
+/// 1 to 64 characters of `[A-Za-z0-9_-]`: the shape of an op ID and a trace ID.
+fn is_token(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
 
 fn is_hex(value: &str) -> bool {
     value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

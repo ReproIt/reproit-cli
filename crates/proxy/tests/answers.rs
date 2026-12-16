@@ -2,6 +2,8 @@
 //! drivers against the replay proxies, whose hub only has answers. Setup calls fall back to the
 //! neutral replies, so the drivers connect.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,8 +12,8 @@ use mongodb::bson::{Document, doc};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts};
 use reproit_proxy::{
-    Attribution, HttpMode, HttpProxy, Hub, Mode, MongoProxy, MysqlProxy, PostgresProxy, RedisProxy,
-    Replayed, Stats, encode_command, serve,
+    Attribution, HttpMode, Hub, Mode, MongoProxy, MysqlProxy, PostgresProxy, RedisProxy, Replayed,
+    encode_command,
 };
 use reproit_record::{Answer, Call, Effect, OpId, Protocol};
 use serde_json::json;
@@ -47,11 +49,8 @@ async fn start<P: reproit_proxy::WireProxy>(
     answer: fn(&Call) -> Option<serde_json::Value>,
 ) -> (String, Arc<AnswerHub>) {
     let hub = Arc::new(AnswerHub { answer, missed: Mutex::default() });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let dyn_hub: Arc<dyn Hub> = Arc::clone(&hub) as Arc<dyn Hub>;
-    tokio::spawn(serve(listener, Arc::new(proxy), dyn_hub, Arc::new(Stats::default())));
-    (addr, hub)
+    let (addr, _) = common::start(proxy, &hub).await;
+    (addr.to_string(), hub)
 }
 
 fn mysql_answer(call: &Call) -> Option<serde_json::Value> {
@@ -167,30 +166,18 @@ fn within_a_second(started: Instant) {
     assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
 }
 
-async fn http_get(addr: &str, path: &str) -> Vec<u8> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let request = format!(
-        "GET http://svc.test/{path} HTTP/1.1\r\nHost: svc.test\r\nConnection: close\r\n\r\n"
-    );
-    client.write_all(request.as_bytes()).await.unwrap();
-    let mut reply = Vec::new();
-    let read = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut reply));
-    // A reset after the close is a failed call too.
-    let _ = read.await.expect("the proxy closes the connection");
-    reply
+async fn http_get(addr: &str, path: &str) -> String {
+    common::get(addr, &format!("http://svc.test/{path}")).await
 }
 
 #[tokio::test]
 async fn http_faults_fail_fast_and_the_fallback_call_works() {
-    let proxy =
-        HttpProxy { mode: HttpMode::Replay, ca: None, routes: Arc::new([]), upstream_tls: None };
-    let (addr, hub) = start(proxy, fault_answer).await;
+    let (addr, hub) = start(common::http_proxy(HttpMode::Replay, None), fault_answer).await;
     let started = Instant::now();
     for path in ["refused", "slow"] {
         assert!(http_get(&addr, path).await.is_empty(), "{path}");
     }
-    let fallback = String::from_utf8(http_get(&addr, "ok").await).unwrap();
+    let fallback = http_get(&addr, "ok").await;
     assert!(fallback.starts_with("HTTP/1.1 200") && fallback.ends_with("fallback"), "{fallback}");
     within_a_second(started);
     assert!(hub.missed.lock().unwrap().is_empty(), "{:?}", hub.missed.lock().unwrap());

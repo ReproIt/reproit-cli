@@ -19,14 +19,17 @@
 
 use std::collections::BTreeSet;
 
-use hmac::{Hmac, Mac};
 use regex::{Captures, Regex};
 use reproit_record::{Body, Call, Capture, Effect, Reply};
 use serde_json::Value;
-use sha2::Sha256;
+
+mod placeholder;
+
+pub use placeholder::masked_inbound;
+use placeholder::placeholder;
+pub(crate) use placeholder::stable_hash;
 
 const MASK: &str = "[REDACTED]";
-const PLACEHOLDER: &str = "tok_";
 /// A shorter secret is replaced only where it was found, never inside other text, where a short
 /// value such as the cookie `lang=en` would hit unrelated bytes.
 const MIN_SPREAD: usize = 8;
@@ -83,24 +86,6 @@ pub struct Redactor {
     inbound: bool,
 }
 
-/// True when redaction changed a value of the inbound request, so replay sent the app a request
-/// that differs from the one that failed.
-#[must_use]
-pub fn masked_inbound(capture: &Capture) -> bool {
-    let req = &capture.request;
-    let changed = |text: &str| text.contains(MASK) || has_placeholder(text);
-    req.headers.iter().any(|(_, v)| changed(v))
-        || changed(&req.target)
-        || req.body.as_text().is_some_and(changed)
-}
-
-fn has_placeholder(text: &str) -> bool {
-    text.match_indices(PLACEHOLDER).any(|(at, _)| {
-        let hex = text.get(at + PLACEHOLDER.len()..at + PLACEHOLDER.len() + 16);
-        hex.is_some_and(|h| h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-    })
-}
-
 fn field_form(name: &str) -> String {
     name.chars().filter(|c| !matches!(c, '-' | '_' | '.')).flat_map(char::to_lowercase).collect()
 }
@@ -112,9 +97,10 @@ fn replace_patterns(patterns: &[Regex], text: &mut String, mut with: impl FnMut(
             continue;
         }
         let swap = |caps: &Captures| {
-            let (whole, secret) = (&caps[0], caps.get(1).unwrap_or_else(|| caps.get(0).unwrap()));
-            let start = secret.start() - caps.get(0).map_or(0, |m| m.start());
-            let end = start + secret.len();
+            let whole = caps.get(0).unwrap();
+            let secret = caps.get(1).unwrap_or(whole);
+            let (start, end) = (secret.start() - whole.start(), secret.end() - whole.start());
+            let whole = whole.as_str();
             format!("{}{}{}", &whole[..start], with(secret.as_str()), &whole[end..])
         };
         *text = re.replace_all(text, swap).into_owned();
@@ -153,20 +139,17 @@ impl Redactor {
         // A kept inbound request is still searched, so that its secrets leave the outcome.
         let mut kept_req = (!self.inbound).then(|| capture.request.clone());
         let req = kept_req.as_mut().unwrap_or(&mut capture.request);
-        pass.headers(&mut req.headers);
-        pass.body(&mut req.body);
+        pass.http(&mut req.headers, &mut req.body);
         pass.free(&mut req.target);
         if let Some(response) = &mut capture.outcome.response {
-            pass.headers(&mut response.headers);
-            pass.body(&mut response.body);
+            pass.http(&mut response.headers, &mut response.body);
         }
         // Secrets of a kept request stay exact in effects, since replay sends them again.
         let kept = kept_req.map(|r| (inbound_text(&r), pass.found.clone()));
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
         for effect in effects.chain(&mut capture.support) {
             if let Reply::Http { headers, body, .. } = &mut effect.reply {
-                pass.headers(headers);
-                pass.body(body);
+                pass.http(headers, body);
             }
         }
         // Replay gives recorded values to the app as it gives replies, so they are searched
@@ -177,13 +160,11 @@ impl Redactor {
         pass.spread = pass.longest_first(|s| !kept_out(s));
         if self.inbound {
             let req = &mut capture.request;
-            pass.spread_headers(&mut req.headers);
-            pass.spread_body(&mut req.body);
+            pass.spread_http(&mut req.headers, &mut req.body);
             pass.spread(&mut req.target);
         }
         if let Some(response) = &mut capture.outcome.response {
-            pass.spread_headers(&mut response.headers);
-            pass.spread_body(&mut response.body);
+            pass.spread_http(&mut response.headers, &mut response.body);
         }
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
         for effect in effects.chain(&mut capture.support) {
@@ -211,35 +192,21 @@ impl Redactor {
     /// redacted at record time, so this is the last step before a person or a log sees one.
     /// The key stays as it is, so the output still names the call.
     pub fn mask_call(&self, call: &mut Call) {
-        match call {
-            Call::Http { url, headers, body, .. } => {
-                for (name, value) in headers.iter_mut() {
-                    let name = name.to_ascii_lowercase();
-                    if self.headers.contains(&name) {
-                        *value = blocked_header(&name, value, &mut |_| MASK.to_owned());
-                    } else {
-                        self.text(value);
-                    }
-                }
-                if let Some((path, query)) = url.split_once('?') {
-                    *url = format!("{path}?{}", self.mask_pairs(query));
-                }
-                self.text(url);
-                self.mask_body(body);
-            }
-            Call::Postgres { steps } => {
-                for step in steps {
-                    self.text(&mut step.sql);
-                    step.params.iter_mut().flatten().for_each(|p| self.mask_body(p));
+        if let Call::Http { url, headers, .. } = call {
+            for (name, value) in headers.iter_mut() {
+                let name = name.to_ascii_lowercase();
+                if self.headers.contains(&name) {
+                    *value = blocked_header(&name, value, &mut |_| MASK.to_owned());
+                } else {
+                    self.text(value);
                 }
             }
-            Call::Redis { args } => args.iter_mut().for_each(|a| self.mask_body(a)),
-            Call::Mysql { sql, params, .. } => {
-                self.text(sql);
-                params.iter_mut().flatten().for_each(|p| self.mask_body(p));
+            if let Some((path, query)) = url.split_once('?') {
+                *url = format!("{path}?{}", self.mask_pairs(query));
             }
-            Call::Mongo { doc, .. } => self.mask_body(doc),
+            self.text(url);
         }
+        each_part(call, &mut |text| self.text(text), &mut |body| self.mask_body(body));
     }
 
     fn mask_body(&self, body: &mut Body) {
@@ -328,6 +295,29 @@ fn blocked_fields(
     }
 }
 
+/// Calls `text` on the SQL and `body` on the bodies, params, and args of a call. HTTP headers
+/// and URLs are not parts: each caller treats them itself.
+fn each_part(
+    call: &mut Call,
+    text: &mut impl FnMut(&mut String),
+    body: &mut impl FnMut(&mut Body),
+) {
+    match call {
+        Call::Http { body: b, .. } | Call::Mongo { doc: b, .. } => body(b),
+        Call::Postgres { steps } => {
+            for step in steps {
+                text(&mut step.sql);
+                step.params.iter_mut().flatten().for_each(&mut *body);
+            }
+        }
+        Call::Redis { args } => args.iter_mut().for_each(body),
+        Call::Mysql { sql, params, .. } => {
+            text(sql);
+            params.iter_mut().flatten().for_each(body);
+        }
+    }
+}
+
 /// Calls `f` on every string in `value`, but not on object keys.
 fn strings_mut(value: &mut Value, f: &mut impl FnMut(&mut String)) {
     match value {
@@ -411,10 +401,11 @@ impl Pass<'_> {
         }
     }
 
-    fn spread_headers(&self, headers: &mut [(String, String)]) {
+    fn spread_http(&self, headers: &mut [(String, String)], body: &mut Body) {
         for (_, value) in headers {
             self.spread(value);
         }
+        self.spread_body(body);
     }
 
     fn spread_body(&self, body: &mut Body) {
@@ -423,47 +414,28 @@ impl Pass<'_> {
         }
     }
 
+    fn http(&mut self, headers: &mut [(String, String)], body: &mut Body) {
+        self.headers(headers);
+        self.body(body);
+    }
+
     /// Spreads into every text field of the effect, places blocked outbound HTTP headers, and
     /// computes the key again, since a keyed field may now hold a placeholder.
     fn effect(&mut self, effect: &mut Effect) {
-        match &mut effect.call {
-            Call::Http { url, headers, body, .. } => {
-                self.headers(headers);
-                self.spread_headers(headers);
-                self.spread(url);
-                self.spread_body(body);
+        if let Call::Http { url, headers, .. } = &mut effect.call {
+            self.headers(headers);
+            for (_, value) in headers {
+                self.spread(value);
             }
-            Call::Postgres { steps } => {
-                for step in steps {
-                    self.spread(&mut step.sql);
-                    step.params.iter_mut().flatten().for_each(|p| self.spread_body(p));
-                }
-            }
-            Call::Redis { args } => args.iter_mut().for_each(|a| self.spread_body(a)),
-            Call::Mysql { sql, params, .. } => {
-                self.spread(sql);
-                params.iter_mut().flatten().for_each(|p| self.spread_body(p));
-            }
-            Call::Mongo { .. } => {}
+            self.spread(url);
+        }
+        // Mongo wire bytes stay exact: encryption covers them.
+        if !matches!(effect.call, Call::Mongo { .. }) {
+            each_part(&mut effect.call, &mut |t| self.spread(t), &mut |b| self.spread_body(b));
         }
         if let Reply::Http { headers, body, .. } = &mut effect.reply {
-            self.spread_headers(headers);
-            self.spread_body(body);
+            self.spread_http(headers, body);
         }
         effect.key = effect.call.key();
     }
-}
-
-/// `tok_` and the first 8 bytes of HMAC-SHA256(key, secret), in hex.
-fn placeholder(key: &[u8; 32], secret: &str) -> String {
-    let mut mac = <Hmac<Sha256>>::new_from_slice(key).unwrap_or_else(|_| unreachable!());
-    mac.update(secret.as_bytes());
-    format!("{PLACEHOLDER}{}", hex::encode(&mac.finalize().into_bytes()[..8]))
-}
-
-/// A hash of redacted text that is the same under every per-capture key of the placeholders.
-pub(crate) fn stable_hash(text: &str) -> String {
-    let placeholders = Regex::new(r"tok_[0-9a-f]{16}").expect("fixed pattern");
-    let text = placeholders.replace_all(text, PLACEHOLDER);
-    hex::encode(&<Sha256 as sha2::Digest>::digest(text.as_bytes())[..6])
 }

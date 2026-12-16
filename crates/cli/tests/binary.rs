@@ -1,22 +1,18 @@
 //! The real binary in a temp project: `init`, `list`, `check`, errors, and the MCP server.
 
-use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 use reproit_cli::project::Project;
 use reproit_engine::RecordStats;
-use reproit_record::{Body, Capture, CaptureId, FORMAT, Protocol, Ticks};
+use reproit_record::{Capture, Protocol};
 use serde_json::{Value, json};
 
+mod common;
+
 fn reproit(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_reproit"))
-        .args(args)
-        .current_dir(dir)
-        .env_remove("REPROIT_KEY")
-        .output()
-        .unwrap()
+    common::reproit(dir, &[], args)
 }
 
 fn stdout(out: &Output) -> String {
@@ -133,14 +129,6 @@ fn mcp_initialize_list_and_call() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     assert!(reproit(dir, &["init"]).status.success());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_reproit"))
-        .arg("mcp")
-        .current_dir(dir)
-        .env_remove("REPROIT_KEY")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
     let requests = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                "params": {"protocolVersion": "2025-03-26", "capabilities": {}}}),
@@ -160,17 +148,11 @@ fn mcp_initialize_list_and_call() {
                                       "calls": {"pg:select:nothex": {"rows": []}}}}}}),
         json!({"jsonrpc": "2.0", "id": 7, "method": "nope"}),
     ];
-    let mut stdin = child.stdin.take().unwrap();
-    for request in &requests {
-        writeln!(stdin, "{request}").unwrap();
-    }
-    writeln!(stdin, "not json").unwrap();
-    drop(stdin);
-    let replies: Vec<Value> = BufReader::new(child.stdout.take().unwrap())
-        .lines()
-        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
-        .collect();
-    assert!(child.wait().unwrap().success());
+    // The last line is not JSON at all and gets a parse error.
+    let lines: Vec<String> =
+        requests.iter().map(Value::to_string).chain(["not json".into()]).collect();
+    let out = common::mcp(dir, &[], &lines);
+    let replies: Vec<Value> = out.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     // One reply per request with an id, plus the parse error. The notification gets none.
     assert_eq!(replies.len(), 10, "{replies:#?}");
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-03-26");
@@ -210,14 +192,7 @@ fn empty_list() -> Value {
 }
 
 fn capture(second: u64) -> Capture {
-    let ms = 1_797_166_490_000 + second * 1000;
-    let request = json!({"headers": [], "body": Body::default(), "method": "GET", "target": "/x"});
-    serde_json::from_value(
-        json!({"format": FORMAT, "id": CaptureId::new(ms, 1), "recorded_at_ms": ms,
-        "op_id": "op", "request": request, "outcome": {"status": 500, "error": null}, "effects": [],
-        "boot": [], "support": [], "ticks": Ticks::default()}),
-    )
-    .unwrap()
+    common::failed_capture(1_797_166_490_000 + second * 1000, None)
 }
 
 #[tokio::test]

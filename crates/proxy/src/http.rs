@@ -359,7 +359,7 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
         // A client sends nothing before the 200, so leftover bytes mean a protocol error.
         (Some(ca), _) if conn.buf.is_empty() => {
             let acceptor = ca.acceptor(&origin.host)?;
-            conn.io.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
+            conn.io.write_all(http_record::CONNECT_ESTABLISHED).await?;
             let mut first = Vec::with_capacity(1);
             if Activity::default().read(&mut (&mut conn.io).take(1), &mut first).await? == 0 {
                 return Ok(());

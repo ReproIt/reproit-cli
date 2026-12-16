@@ -6,15 +6,11 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{FakeHub, start};
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use common::{FakeHub, TestCa, get, start};
 use reproit_proxy::{HttpMode, HttpProxy, HttpUpstreamTls, WireProxy};
-use rustls::ServerConfig;
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::Barrier;
-use tokio_rustls::TlsAcceptor;
 
 const REPLY: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
 
@@ -24,27 +20,8 @@ fn record_proxy(upstream_tls: Option<Arc<HttpUpstreamTls>>) -> HttpProxy {
 
 /// A private CA (PEM) and an HTTPS server on `localhost` with a leaf that the CA signed.
 async fn private_ca_server() -> (String, u16) {
-    let ca_key = KeyPair::generate().unwrap();
-    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
-    ca_params.distinguished_name.push(DnType::CommonName, "Test private CA");
-    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-    let issuer = Issuer::new(ca_params, ca_key);
-    let leaf_key = KeyPair::generate().unwrap();
-    let leaf = CertificateParams::new(vec!["localhost".to_owned()])
-        .unwrap()
-        .signed_by(&leaf_key, &issuer)
-        .unwrap();
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![leaf.der().clone()], key)
-        .unwrap();
-    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let ca = TestCa::new("localhost");
+    let acceptor = ca.acceptor();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -60,17 +37,7 @@ async fn private_ca_server() -> (String, u16) {
             });
         }
     });
-    (ca_cert.pem(), port)
-}
-
-/// Sends `GET <url>` to the proxy and returns the whole reply.
-async fn get(proxy: std::net::SocketAddr, url: &str) -> String {
-    let mut client = TcpStream::connect(proxy).await.unwrap();
-    let request = format!("GET {url} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
-    client.write_all(request.as_bytes()).await.unwrap();
-    let mut reply = Vec::new();
-    let _ = client.read_to_end(&mut reply).await;
-    String::from_utf8_lossy(&reply).into_owned()
+    (ca.pem, port)
 }
 
 #[tokio::test]

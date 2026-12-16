@@ -1,9 +1,11 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use reproit_engine::{Cipher, Control, Recorder, Redactor, Sink, Store};
 use reproit_record::{
-    Body, Call, Capture, CaptureId, CaptureStatus, Effect, FORMAT, HttpRequest, OpId, Outcome,
-    PgStep, Reply, Ticks,
+    Body, Call, Capture, CaptureId, CaptureStatus, Effect, FORMAT, HttpRequest, Limits, OpId,
+    Outcome, PgStep, Reply, Ticks, TraceLink,
 };
 
 pub fn op(id: &str) -> OpId {
@@ -52,6 +54,34 @@ pub fn request() -> HttpRequest {
         headers: vec![("host".to_owned(), "app".to_owned())],
         body: Body::default(),
     }
+}
+
+/// A request like [`request`], to `target`.
+pub fn request_to(target: &str) -> HttpRequest {
+    HttpRequest { target: target.to_owned(), ..request() }
+}
+
+/// Ends op `id` with `status` and an optional `captureNow` reason.
+pub fn fail(recorder: &Recorder, id: &str, status: u16, reason: Option<&str>) {
+    recorder.start(op(id), request(), TraceLink::default());
+    let mut end = outcome(status);
+    end.capture_reason = reason.map(str::to_owned);
+    recorder.end(op(id), end, Ticks::default());
+}
+
+/// A store over a fresh local folder, with a new key.
+pub fn local_store(tag: &str) -> Arc<Store> {
+    Arc::new(Store::new(Sink::Local { dir: temp_dir(tag) }, Cipher::generate()))
+}
+
+/// A recorder over `store` with default limits and redaction.
+pub fn recorder_over(store: &Arc<Store>) -> Arc<Recorder> {
+    Recorder::new(Arc::clone(store), Redactor::new(&[], &[]), Limits::DEFAULT)
+}
+
+/// A recorder over a fresh local store.
+pub fn recorder() -> Arc<Recorder> {
+    recorder_over(&local_store("rec"))
 }
 
 pub fn outcome(status: u16) -> Outcome {
