@@ -625,6 +625,10 @@ measure the MySQL and MongoDB proxies.
 
 ## Limits
 
+- Scope: Repro It captures request and I/O boundaries, plus any values that an app passes to a
+  record hook (`recordValue`, `record_value`, `RecordValue`), and it replays them in a fresh
+  process. It does not reproduce uncaptured in-process state, such as multi-request heap
+  corruption or thread data races.
 - Attribution: when requests overlap, an untagged call makes them ambiguous and they write no
   capture. Redis pipelines, `MULTI`, and pub/sub are never tagged. See
   [Attribution](#attribution) for the taggers.

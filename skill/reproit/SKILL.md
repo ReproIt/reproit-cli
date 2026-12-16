@@ -20,7 +20,7 @@ Rules:
 
 1. `list` with `{}`. Pick a failed id (`f-...`). Lines show `[bug]` or `[success]` before the name.
 2. `replay` with `{"id": "f-..."}`. Expect `still_fails`. If it says `fixed`, the bug is
-   already gone. Stop and say so.
+   already gone or depended on uncaptured in-process state. Stop and say so.
 3. Read the error, the frames, and the status. Find the cause in the code and fix it.
 4. `replay` again. On `diverged`, call `replay` with `answers: [{"key": "<call key>",
    "file": "answer.json"}]`, using the answer the output names. Repeat until `fixed`.
