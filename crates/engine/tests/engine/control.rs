@@ -6,7 +6,7 @@ use reproit_engine::{
     Cipher, Control, RecordStats, Recorder, Redactor, Replayer, Sink, Store, serve_control,
 };
 use reproit_proxy::Hub;
-use reproit_record::{CaptureStatus, Limits, Outcome, Protocol};
+use reproit_record::{CaptureStatus, Kind, Limits, Outcome, Protocol};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -142,4 +142,46 @@ async fn a_crash_capture_waits_for_a_reply_still_on_the_wire() {
     recorder.flush().await;
     let saved = store.load(&store.list().await.unwrap()[0]).await.unwrap();
     assert_eq!((saved.status, saved.effects.len()), (CaptureStatus::ProcessCrashed, 1));
+}
+
+/// A 200 on `route` with a JSON response, as a shim sends it when it was asked to capture.
+fn ok_frames(op: &str, route: &str) -> [Vec<u8>; 2] {
+    let req =
+        format!(r#""req":{{"method":"GET","target":"{route}","headers":[],"body":{{"text":""}}}}"#);
+    let response = r#"{"status":200,"headers":[["content-type","application/json"]],"body":{"text":"{\"n\":1}"}}"#;
+    [
+        format!(r#"{{"id":1,"t":"start","op":"{op}",{req}}}"#).into_bytes(),
+        format!(r#"{{"id":2,"t":"end","op":"{op}","outcome":{{"status":200,"error":null,"response":{response}}},"ticks":{{}}}}"#).into_bytes(),
+    ]
+}
+
+#[tokio::test]
+async fn sampled_success_over_the_socket_writes_one_capture_per_route() {
+    for (secs, want) in [(0, 0), (60, 2)] {
+        let store = Arc::new(Store::new(Sink::Local { dir: temp_dir("ok") }, Cipher::generate()));
+        let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+        recorder.set_sample_success(Duration::from_secs(secs));
+        let mut conn = serve(recorder.clone()).await;
+        let asked = json!({"id":1,"t":"ok","capture_response":true});
+        for i in 0..50 {
+            let [start, end] = ok_frames(&format!("a{i}"), "/orders");
+            let reply = exchange(&mut conn, &start).await;
+            assert_eq!(reply == asked, secs > 0 && i == 0, "{secs} {i} {reply}");
+            assert_eq!(exchange(&mut conn, &end).await["t"], "ok");
+        }
+        let [start, end] = ok_frames("b", "/carts");
+        assert_eq!(exchange(&mut conn, &start).await == asked, secs > 0);
+        exchange(&mut conn, &end).await;
+        if secs == 0 {
+            assert_eq!(exchange(&mut conn, &start).await, json!({"id":1,"t":"ok"}));
+        }
+        recorder.flush().await;
+        let ids = store.list().await.unwrap();
+        assert_eq!(ids.len(), want, "cooldown {secs}");
+        for id in ids {
+            let saved = store.load(&id).await.unwrap();
+            let body = saved.outcome.response.unwrap().body;
+            assert_eq!((saved.kind, body.as_text()), (Kind::Success, Some(r#"{"n":1}"#)));
+        }
+    }
 }
