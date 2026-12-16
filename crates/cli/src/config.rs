@@ -41,6 +41,9 @@ pub struct Record {
     /// Request paths (exact, without the query) that open no op and write no capture, so that
     /// health probes never make concurrent calls ambiguous. An empty list turns this off.
     pub ignore_paths: Vec<String>,
+    /// Seconds in which a route (method and path) writes at most one sampled success capture,
+    /// with the response the app sent, for behavior checks. 0 turns sampling off.
+    pub sample_success_cooldown_secs: u64,
     /// Seconds the HTTP proxy waits for an upstream to connect, take, and start to answer a
     /// request. Then the app gets a 504, so a hung upstream never stalls app traffic.
     pub upstream_timeout_secs: u64,
@@ -50,7 +53,12 @@ impl Default for Record {
     fn default() -> Self {
         let paths = ["/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics"];
         let ignore_paths = paths.map(str::to_owned).to_vec();
-        Self { cooldown_secs: 60, ignore_paths, upstream_timeout_secs: 30 }
+        Self {
+            cooldown_secs: 60,
+            ignore_paths,
+            sample_success_cooldown_secs: 0,
+            upstream_timeout_secs: 30,
+        }
     }
 }
 
@@ -382,6 +390,9 @@ impl Config {
         }
         if self.record.cooldown_secs > MAX_COOLDOWN_SECS {
             bail!("[record] cooldown_secs must be at most {MAX_COOLDOWN_SECS}");
+        }
+        if self.record.sample_success_cooldown_secs > MAX_COOLDOWN_SECS {
+            bail!("[record] sample_success_cooldown_secs must be at most {MAX_COOLDOWN_SECS}");
         }
         self.validate_ignore_paths()?;
         self.notify.targets(|_| Some("https://stand-in".to_owned())).map(drop)

@@ -26,6 +26,7 @@ impl Control for Recorder {
             self.count(|s| s.ignored_requests += 1);
             return EngineMsg::OK;
         }
+        let capture_response = self.wants_response(&req);
         {
             let mut state = self.state();
             state.started = true;
@@ -52,7 +53,7 @@ impl Control for Recorder {
             }
         }
         self.count(|s| s.ops_started += 1);
-        EngineMsg::OK
+        EngineMsg::Ok { capture_response }
     }
 
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg {

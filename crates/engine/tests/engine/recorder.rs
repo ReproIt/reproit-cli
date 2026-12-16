@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use reproit_engine::{Cipher, Control, RecordStats, Recorder, Redactor, Sink, Store};
 use reproit_proxy::{Attribution, Hub};
-use reproit_record::{Limits, Protocol, Ticks, TraceLink};
+use reproit_record::{Body, HttpResponse, Kind, Limits, Protocol, Ticks, TraceLink};
 
 use crate::common::{capture, http, op, outcome, redis, request, temp_dir};
 use Step::{Call, End, Start};
@@ -114,6 +114,7 @@ async fn attribution_follows_the_protocol_rules() {
             crashed: 0,
             suppressed_duplicates: 0,
             ignored_requests: 0,
+            sampled_success: 0,
             ambiguous_by_protocol: by.into_iter().collect(),
         };
         assert_eq!(got, want, "{name}");
@@ -429,4 +430,55 @@ async fn ignored_probe_in_flight_does_not_make_a_call_ambiguous() {
     recorder.flush().await;
     let stats = recorder.stats();
     assert_eq!((stats.captures, stats.dropped_ambiguous, stats.ignored_requests), (1, 0, 1));
+}
+
+/// One 2xx request to `target`, with the response when the engine asked for it.
+fn ok_request(recorder: &Recorder, id: &str, target: &str, body: &str) -> bool {
+    let reply = recorder.start(op(id), on_path(target), TraceLink::default());
+    let asked = reply == reproit_record::EngineMsg::Ok { capture_response: true };
+    let mut end = outcome(200);
+    let headers = vec![("x-api-key".to_owned(), "key-1234567890".to_owned())];
+    end.response =
+        asked.then(|| HttpResponse { status: 200, headers, body: Body::Text(body.into()) });
+    recorder.end(op(id), end, Ticks::default());
+    asked
+}
+
+#[tokio::test]
+async fn sampling_off_asks_for_no_response_and_writes_no_success() {
+    let recorder = Recorder::new(store(), Redactor::new(&[], &[]), Limits::DEFAULT);
+    recorder.set_sample_success(Duration::ZERO);
+    assert!(!ok_request(&recorder, "a", "/orders", "{}"));
+    recorder.flush().await;
+    assert_eq!(recorder.stats().captures, 0);
+}
+
+#[tokio::test]
+async fn sampling_writes_one_redacted_success_per_route() {
+    let store = store();
+    let recorder = Recorder::new(Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
+    recorder.set_sample_success(Duration::from_secs(60));
+    recorder.set_ignore_paths(vec!["/health".to_owned()]);
+    let body = r#"{"total":5,"password":"hunter2hunter2","note":"Bearer abcdef1234567890"}"#;
+    for i in 0..50 {
+        let asked = ok_request(&recorder, &format!("a{i}"), "/orders?page=1", body);
+        assert_eq!(asked, i == 0, "only a route without a sample asks for the response");
+    }
+    assert!(ok_request(&recorder, "b", "/carts", "{}"));
+    assert!(!ok_request(&recorder, "h", "/health", "{}"));
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.sampled_success, stats.ops_started), (2, 2, 51));
+    let mut kept = Vec::new();
+    for id in store.list().await.unwrap() {
+        kept.push(store.load(&id).await.unwrap());
+    }
+    assert!(kept.iter().all(|c| c.kind == Kind::Success));
+    let orders = kept.iter().find(|c| c.request.target.starts_with("/orders")).unwrap();
+    let json = String::from_utf8(orders.to_json().unwrap()).unwrap();
+    let response = orders.outcome.response.as_ref().unwrap();
+    assert!(matches!(&response.body, Body::Text(t) if t.contains("\"total\":5")), "{json}");
+    for secret in ["hunter2hunter2", "abcdef1234567890", "key-1234567890"] {
+        assert!(!json.contains(secret), "{secret} leaked: {json}");
+    }
 }

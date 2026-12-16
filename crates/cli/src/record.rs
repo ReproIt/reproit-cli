@@ -44,6 +44,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let recorder = Recorder::new(project.store.clone(), project.redactor(), Limits::DEFAULT);
     recorder.set_cooldown(Duration::from_secs(config.record.cooldown_secs));
     recorder.set_ignore_paths(config.record.ignore_paths.clone());
+    recorder.set_sample_success(Duration::from_secs(config.record.sample_success_cooldown_secs));
     if let Some(service) = config.service_name(&project.root) {
         recorder.set_service(service);
     }

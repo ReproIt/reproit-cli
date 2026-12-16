@@ -156,6 +156,10 @@ impl Redactor {
         pass.headers(&mut req.headers);
         pass.body(&mut req.body);
         pass.free(&mut req.target);
+        if let Some(response) = &mut capture.outcome.response {
+            pass.headers(&mut response.headers);
+            pass.body(&mut response.body);
+        }
         // Secrets of a kept request stay exact in effects, since replay sends them again.
         let kept = kept_req.map(|r| (inbound_text(&r), pass.found.clone()));
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
@@ -176,6 +180,10 @@ impl Redactor {
             pass.spread_headers(&mut req.headers);
             pass.spread_body(&mut req.body);
             pass.spread(&mut req.target);
+        }
+        if let Some(response) = &mut capture.outcome.response {
+            pass.spread_headers(&mut response.headers);
+            pass.spread_body(&mut response.body);
         }
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
         for effect in effects.chain(&mut capture.support) {

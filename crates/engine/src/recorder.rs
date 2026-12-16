@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
-    Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, FORMAT, HttpRequest, Limits, OpId,
-    Outcome, Protocol, RecordError, Ticks, TraceLink,
+    Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, FORMAT, HttpRequest, Kind, Limits,
+    OpId, Outcome, Protocol, RecordError, Ticks, TraceLink,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -19,6 +19,9 @@ use crate::warn::{self, Throttle};
 use crate::{Dedup, EngineError, Notifier, Redactor, Store};
 
 mod control;
+mod sample;
+
+use sample::{Sampler, path_of};
 
 const MAX_IN_FLIGHT: usize = 10_000;
 /// Body bytes that all ops in flight may hold together, in largest bodies: 512 MiB with the
@@ -59,6 +62,9 @@ pub struct RecordStats {
     pub suppressed_duplicates: u64,
     /// Requests on a `[record] ignore_paths` path. They open no op and write no capture.
     pub ignored_requests: u64,
+    /// Successful requests written as `success` captures with their response, under
+    /// `[record] sample_success_cooldown_secs`.
+    pub sampled_success: u64,
     /// Untagged calls that made 2 or more operations ambiguous, so the warning can name them.
     pub ambiguous_by_protocol: BTreeMap<Protocol, u64>,
 }
@@ -113,7 +119,8 @@ impl Shared {
 
     /// The failure shape of `capture` when the dedup is on.
     fn shape(&self, capture: &Capture) -> Option<u64> {
-        self.dedup.get().map(|d| d.shape(capture))
+        let failure = capture.kind.is_failure();
+        self.dedup.get().filter(|_| failure).map(|d| d.shape(capture))
     }
 
     /// Ends the cooldown of a capture that was admitted but not written.
@@ -148,6 +155,7 @@ pub struct Recorder {
     notifier: OnceLock<Arc<Notifier>>,
     service: OnceLock<String>,
     ignore_paths: OnceLock<Vec<String>>,
+    sampler: OnceLock<Sampler>,
 }
 
 impl Recorder {
@@ -168,6 +176,7 @@ impl Recorder {
             notifier: OnceLock::new(),
             service: OnceLock::new(),
             ignore_paths: OnceLock::new(),
+            sampler: OnceLock::new(),
         })
     }
 
@@ -183,8 +192,16 @@ impl Recorder {
     }
 
     fn ignores(&self, target: &str) -> bool {
-        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        let path = path_of(target);
         self.ignore_paths.get().is_some_and(|paths| paths.iter().any(|p| p == path))
+    }
+
+    /// Keeps one successful request per route in each `cooldown`, with its response
+    /// (`[record] sample_success_cooldown_secs`). Zero turns it off. Only the first call counts.
+    pub fn set_sample_success(&self, cooldown: Duration) {
+        if !cooldown.is_zero() {
+            let _ = self.sampler.set(Sampler::new(cooldown));
+        }
     }
 
     /// Writes one capture per failure shape in each `cooldown`, so that an outage storm cannot
@@ -285,15 +302,19 @@ impl Recorder {
             state.bytes -= flight.bytes;
             flight
         };
-        if !outcome.is_failure() {
+        let failure = outcome.is_failure();
+        // A success is only a sample, so it never counts as a drop.
+        if flight.ambiguous || flight.too_large {
+            if failure {
+                let ambiguous = flight.ambiguous;
+                self.count(|s| {
+                    s.dropped_ambiguous += u64::from(ambiguous);
+                    s.dropped_too_large += u64::from(!ambiguous);
+                });
+            }
             return None;
         }
-        if flight.ambiguous {
-            self.count(|s| s.dropped_ambiguous += 1);
-            return None;
-        }
-        if flight.too_large {
-            self.count(|s| s.dropped_too_large += 1);
+        if !failure && !self.claim_sample(&flight.request, &outcome) {
             return None;
         }
         let now = crate::now_ms();
@@ -315,12 +336,12 @@ impl Recorder {
             parent_op_id: flight.link.parent,
             service: self.service.get().cloned(),
             origin: reproit_record::Origin::Recorded,
-            kind: reproit_record::Kind::Failure,
+            kind: if failure { Kind::Failure } else { Kind::Success },
             answers: BTreeMap::new(),
             name: None,
         };
         // The dedup looks before boot and support are copied, so a storm copies nothing.
-        if self.shared.dedup.get().is_some_and(|d| !d.admit(&capture, Instant::now())) {
+        if failure && self.shared.dedup.get().is_some_and(|d| !d.admit(&capture, Instant::now())) {
             self.count(|s| s.suppressed_duplicates += 1);
             return None;
         }
@@ -373,8 +394,12 @@ impl Recorder {
                 shared.warn(&redactor, &capture.id, store.sink_label(), err);
             }
             if saved.is_ok() {
-                shared.stats().captures += 1;
-                if let Some(notifier) = notifier {
+                let mut stats = shared.stats();
+                stats.captures += 1;
+                stats.sampled_success += u64::from(!capture.kind.is_failure());
+                drop(stats);
+                // A sampled success is no failure to tell anyone about.
+                if let Some(notifier) = notifier.filter(|_| capture.kind.is_failure()) {
                     notifier.notify(&capture);
                 }
             } else {
