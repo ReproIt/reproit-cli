@@ -3,12 +3,14 @@
 
 pub mod app;
 pub mod appenv;
+pub mod behavior;
 pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod create;
 pub mod init;
 pub mod key;
+pub mod markdown;
 pub mod mcp;
 pub mod output;
 pub mod project;
@@ -18,5 +20,6 @@ pub mod report;
 pub mod request;
 pub mod servers;
 pub mod system;
+pub mod tally;
 pub mod trace;
 pub mod urls;

@@ -388,3 +388,32 @@ fn a_failed_assert_is_shown_as_an_assertion_error() {
     outcome.error = Some(thrown.clone());
     assert_eq!(outcome.shown_error(), Some(thrown));
 }
+
+#[test]
+fn writes_are_classified_by_protocol() {
+    let mongo = |command: &str| Call::Mongo {
+        db: "app".to_owned(),
+        command: command.to_owned(),
+        doc: Body::default(),
+    };
+    let mysql = |sql: &str| Call::Mysql { sql: sql.to_owned(), params: vec![], execute: true };
+    let writes = [
+        pg("insert into t values (1)", &[]),
+        pg("WITH x AS (DELETE FROM t RETURNING 1) SELECT * FROM x", &[]),
+        mysql("UPDATE t SET a = 1"),
+        redis(&["set", "k", "v"]),
+        redis(&["HSET", "h", "f", "v"]),
+        http("POST", "http://a/b", ""),
+        http("delete", "http://a/b", ""),
+        mongo("insert"),
+    ];
+    let reads = [
+        pg("SELECT * FROM t FOR UPDATE", &[]),
+        mysql("SELECT 1"),
+        redis(&["GET", "k"]),
+        http("GET", "http://a/b", ""),
+        mongo("find"),
+    ];
+    assert!(writes.iter().all(Call::is_write));
+    assert!(!reads.iter().any(Call::is_write));
+}

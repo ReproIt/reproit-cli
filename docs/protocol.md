@@ -51,6 +51,12 @@ with a frame that has the same `id`. Lines are at most 8 MiB.
 | `{"id":3,"t":"end","op":"<op>","outcome":{"status":500,"error":{"kind":"TypeError","message":"...","frame":"server.js:22"}},"ticks":{...}}` | `{"id":3,"t":"ok"}` | `{"id":3,"t":"ok"}` |
 | anything invalid | `{"id":n,"t":"error","message":"..."}` | same |
 
+- `capture_response`: in record mode the `start` reply may be `{"id":2,"t":"ok","capture_response":true}`
+  (absent means false). Only then does the shim buffer the response body of that op. In replay
+  mode the shim always captures it. The `end` frame's `outcome` then also has
+  `"response":{"status":200,"headers":[["content-type","application/json"]],"body":{"text":"..."}}`
+  (`{"b64":"..."}` for bytes that are not UTF-8). The body is at most 4 MiB. A longer body sends no
+  `response` at all, never a cut one. Old engines never set the flag, and old shims ignore it.
 - `ticks` is `{"clock":[1765800000000.5],"rand":[0.25],"uuid":["..."],"env":{"NAME":"v"}}`.
   `clock` is Unix milliseconds as a float. `rand` values are in `[0, 1)`. An `env` value of
   `null` means the variable was not set. `auth` (left out when empty) is a list of JSON values:
@@ -262,6 +268,30 @@ call.
 | `regression` | success check: anything else | 1 |
 | `diverged` | a call had no recorded reply | 3 |
 | error | config, key, capture, or app start problem, or the app exited before it answered and the capture is not `process_crashed`. The message carries the exit status and the app's last stderr lines | 2 |
+
+A success check with a recorded `outcome.response` is also diffed against the replayed
+response and writes, and a difference gives `regression` (exit 1). `reproit <id> --diff` and
+`reproit check --diff` diff a bug capture too, and only report it. The JSON then has `behavior`
+(left out when nothing differs):
+
+```json
+{"behavior": {"status": {"recorded": 200, "replayed": 500},
+  "fields": [{"path": "$.total_cents", "recorded": 2900, "replayed": 290}],
+  "body": {"recorded": "...", "replayed": "..."},
+  "missing_writes": [{"key": "pg:insert:abc123def456", "call": "INSERT INTO orders ..."}]}}
+```
+
+`status` is `null` when the status is the same. `fields` is a structural diff of JSON bodies
+(`$.items[2].sku`, at most 50 entries). `body` is set instead for bodies that are not both JSON,
+and holds the exact text. `[check] ignore_response_fields = ["$.created_at"]` skips paths and
+everything below them. A recorded value that redaction replaced is not compared. A
+`missing_writes` entry is a recorded SQL INSERT, UPDATE, or DELETE, a mutating Redis command, an
+HTTP POST, PUT, PATCH, or DELETE, or a MongoDB insert, update, or delete that replay never made.
+All shown values are masked like a divergence. A new call that has no recorded reply is still a
+`diverged`.
+
+`reproit check --markdown` prints a GitHub step summary instead of lines (flows verified as
+`X bug checks, Y success flows`, `upstream_sockets`, counts, and the diff of each failure).
 
 `reproit check` replays every kept check in `.reproit/checks/`. It prints `PASS [bug] <id>` or
 `PASS [success] <id>` for each check (`name (id)` when named) and exits 0 when all are `fixed`

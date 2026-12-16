@@ -28,6 +28,7 @@ pub struct Config {
     pub notify: Notify,
     pub record: Record,
     pub trace: Trace,
+    pub check: crate::behavior::Check,
 }
 
 /// Record mode.
@@ -395,6 +396,7 @@ impl Config {
             bail!("[record] sample_success_cooldown_secs must be at most {MAX_COOLDOWN_SECS}");
         }
         self.validate_ignore_paths()?;
+        self.check.validate()?;
         self.notify.targets(|_| Some("https://stand-in".to_owned())).map(drop)
     }
 

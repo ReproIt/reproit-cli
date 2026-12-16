@@ -10,11 +10,15 @@ use std::process::{Command, Output, Stdio};
 use reproit_cli::output;
 use reproit_cli::project::Project;
 use reproit_engine::RecordStats;
-use reproit_record::{Body, Capture, CaptureId, FORMAT, Ticks};
+use reproit_record::{
+    Body, Call, Capture, CaptureId, Effect, FORMAT, HttpResponse, Kind, PgStep, Reply, Ticks,
+};
 use serde_json::{Value, json};
 
 /// The exception text of the app. Unset, `leak_app` does nothing. Empty: the app answers 200.
 const LEAK_ENV: &str = "REPROIT_TEST_LEAK";
+/// The body that `leak_app` sends (and reports to the shim as `outcome.response`) with 200.
+const BODY_ENV: &str = "REPROIT_TEST_BODY";
 /// Set: the app writes the text to stderr and exits before it listens.
 const STDERR_ENV: &str = "REPROIT_TEST_STDERR_LEAK";
 const MAX_CONNECTIONS: usize = 16;
@@ -230,10 +234,15 @@ fn leak_app() {
         let failed = !leak.is_empty();
         let status = if failed { 500 } else { 200 };
         let error = failed.then(|| json!({"kind": "Error", "message": leak}));
-        let outcome = json!({"status": status, "error": error});
+        let body = std::env::var(BODY_ENV).unwrap_or_default();
+        let response = (!body.is_empty())
+            .then(|| json!({"status": status, "headers": [], "body": {"text": body}}));
+        let outcome = json!({"status": status, "error": error, "response": response});
         control.frame(&json!({"id": 3, "t": "end", "op": op, "outcome": outcome, "ticks": {}}));
-        let reply =
-            format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        let reply = format!(
+            "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
         let _ = stream.write_all(reply.as_bytes());
     }
 }
@@ -261,4 +270,105 @@ fn read_head(stream: &mut TcpStream) -> String {
         head.push(byte[0]);
     }
     String::from_utf8_lossy(&head).to_ascii_lowercase()
+}
+
+const INSERT: &str = "INSERT INTO orders (total_cents) VALUES (2900)";
+
+/// A kept success check that recorded `body` and the Postgres `statements`.
+async fn success_check(dir: &Path, body: &str, statements: &[&str]) {
+    let (project, mut capture) = project(dir).await;
+    capture.kind = Kind::Success;
+    capture.outcome.status = 200;
+    let text = Body::Text(body.to_owned());
+    capture.outcome.response = Some(HttpResponse { status: 200, headers: vec![], body: text });
+    capture.effects = statements
+        .iter()
+        .map(|sql| {
+            let step = PgStep { sql: (*sql).to_owned(), params: vec![], execute: true };
+            Effect::new(
+                Call::Postgres { steps: vec![step] },
+                Reply::Postgres { wire: Body::default() },
+            )
+        })
+        .collect();
+    project.write_check(&capture).unwrap();
+}
+
+/// `reproit check` with the app answering `body`: text, JSON, and markdown output and exit code.
+fn check_all(dir: &Path, body: &str) -> [Output; 3] {
+    let env = [(LEAK_ENV, ""), (BODY_ENV, body)];
+    ["--json", "--markdown", ""].map(|flag| {
+        let args = ["check", flag].into_iter().filter(|a| !a.is_empty()).collect::<Vec<_>>();
+        reproit(dir, &env, &args)
+    })
+}
+
+#[tokio::test]
+async fn success_check_fails_on_a_changed_response_field() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    success_check(dir, r#"{"total_cents": 2900}"#, &[]).await;
+    let [json, markdown, plain] = check_all(dir, r#"{"total_cents": 290}"#);
+    assert_eq!(json.status.code(), Some(1), "{json:?}");
+    let json: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let want = json!([{"path": "$.total_cents", "recorded": 2900, "replayed": 290}]);
+    assert_eq!(json["checks"][0]["behavior"]["fields"], want, "{json}");
+    assert_eq!(json["checks"][0]["result"], "regression");
+    let (markdown, plain) = (text(&markdown), text(&plain));
+    for shown in [&markdown, &plain] {
+        assert!(shown.contains("$.total_cents: recorded 2900, replayed 290"), "{shown}");
+    }
+    assert!(markdown.contains("0 bug checks, 1 success flows. upstream_sockets: 0"), "{markdown}");
+    let mcp =
+        mcp(dir, &[(LEAK_ENV, ""), (BODY_ENV, r#"{"total_cents": 290}"#)], &[("check", json!({}))]);
+    assert!(mcp.contains("$.total_cents") && mcp.contains("2900"), "{mcp}");
+}
+
+#[tokio::test]
+async fn success_check_fails_on_a_missing_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    success_check(dir, r#"{"ok": true}"#, &[INSERT]).await;
+    let [json, markdown, plain] = check_all(dir, r#"{"ok": true}"#);
+    assert_eq!(json.status.code(), Some(1), "{json:?}");
+    let json: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let write = &json["checks"][0]["behavior"]["missing_writes"][0];
+    assert!(write["key"].as_str().unwrap().starts_with("pg:insert:"), "{json}");
+    assert_eq!(write["call"], INSERT);
+    for shown in [text(&markdown), text(&plain)] {
+        assert!(shown.contains("missing write: INSERT INTO orders"), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn success_check_passes_on_the_same_response_and_unused_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // A recorded read that the app skips is no write, so it is no regression.
+    success_check(dir, r#"{"ok": true, "n": [1, 2]}"#, &["SELECT 1"]).await;
+    let [json, markdown, plain] = check_all(dir, r#"{"n":[1,2],"ok":true}"#);
+    for out in [&json, &markdown, &plain] {
+        assert_eq!(out.status.code(), Some(0), "{}", text(out));
+    }
+    assert!(text(&plain).contains("PASS"), "{}", text(&plain));
+}
+
+#[tokio::test]
+async fn behavior_diff_masks_secrets_of_the_replayed_response() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for (recorded, live) in [
+        (
+            r#"{"total_cents": 2900}"#,
+            r#"{"total_cents": 2900, "api_token": "CANARY9001", "n": "password=CANARY9002"}"#,
+        ),
+        ("ok", "ok password=CANARY9003 token=CANARY9004"),
+    ] {
+        success_check(dir, recorded, &[]).await;
+        let env = [(LEAK_ENV, ""), (BODY_ENV, live)];
+        let mut shown = check_all(dir, live).map(|o| text(&o)).concat();
+        shown += &mcp(dir, &env, &[("check", json!({}))]);
+        assert!(!shown.contains("CANARY"), "{shown}");
+        assert!(shown.contains("[REDACTED]"), "{shown}");
+    }
 }

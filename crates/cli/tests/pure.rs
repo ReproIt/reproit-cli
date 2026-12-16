@@ -195,6 +195,10 @@ fn args(list: &[&str]) -> Vec<String> {
     std::iter::once("reproit").chain(list.iter().copied()).map(str::to_owned).collect()
 }
 
+fn check_json() -> Command {
+    Command::Check { json: true, report: false, diff: false, markdown: false, services: vec![] }
+}
+
 #[test]
 fn id_versus_subcommand_dispatch() {
     let id = "f-1797166492921-18bb0d50";
@@ -207,7 +211,7 @@ fn id_versus_subcommand_dispatch() {
     };
     let replay = parse(&args(&[id, "--answer", "pg:select:3fa2c4e1b0d9", "a.json", "--json"]));
     match replay.unwrap() {
-        Invocation::Replay { id: got, answers, json } => {
+        Invocation::Replay { id: got, answers, json, .. } => {
             assert_eq!(got.as_str(), id);
             let want = vec![("pg:select:3fa2c4e1b0d9".to_owned(), PathBuf::from("a.json"))];
             assert_eq!(answers, want);
@@ -225,7 +229,7 @@ fn id_versus_subcommand_dispatch() {
             &["list", "--all", "--json"],
             Command::List { kept: false, all: true, success: false, json: true },
         ),
-        (&["check", "--json"], Command::Check { json: true, report: false, services: vec![] }),
+        (&["check", "--json"], check_json()),
         (&["keep", id], keep(None, &[], false)),
         (&["keep", id, "--name", "no coupon"], keep(Some("no coupon"), &[], false)),
         (

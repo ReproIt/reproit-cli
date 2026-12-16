@@ -54,3 +54,9 @@ A success check is a passing request that must keep passing.
 4. `keep` the id at once (a passing success check is kept without a fix). Then `check`.
 5. `list` with `{"success": true}` shows only success checks. Replay says pass or regression.
    On regression, fix the code and never edit the success check.
+6. A success check kept from a sampled capture also compares the response and the writes. The
+   `behavior` field of `replay` and `check` lists the status, the JSON `fields` (`$.path`,
+   recorded, replayed), the `body`, and the `missing_writes`. Fix the code so it answers and
+   writes as recorded. If a field changes by design (a timestamp), put its path in
+   `[check] ignore_response_fields` in `.reproit/config.toml`. Pass `{"diff": true}` to see the
+   diff of a bug capture too.

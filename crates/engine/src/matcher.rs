@@ -94,6 +94,16 @@ impl Matcher {
         Lookup::Miss { expected }
     }
 
+    /// The recorded op-phase effects that replay never used, in recorded order.
+    #[must_use]
+    pub fn unused_effects(&self) -> Vec<KeyedCall> {
+        let pairs = self.capture.effects.iter().zip(&self.effects_used);
+        pairs
+            .filter(|(_, used)| !**used)
+            .map(|(e, _)| KeyedCall { key: e.key.clone(), call: e.call.clone() })
+            .collect()
+    }
+
     /// The `reproit` command that gives replay a reply for `key`.
     #[must_use]
     pub fn answer_command(&self, key: &CallKey) -> String {

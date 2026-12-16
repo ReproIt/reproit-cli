@@ -34,4 +34,4 @@ jobs:
         env:
           REPROIT_KEY: ${{ secrets.REPROIT_KEY }}
           REPROIT_API_KEY: ${{ secrets.REPROIT_API_KEY }}
-        run: reproit check --report
+        run: reproit check --report --markdown >> "$GITHUB_STEP_SUMMARY"

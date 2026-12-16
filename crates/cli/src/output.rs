@@ -8,6 +8,7 @@ use reproit_record::{
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::behavior::Behavior;
 use crate::replay::{Report, Verdict};
 
 /// The widest call description in a divergence line.
@@ -35,7 +36,9 @@ pub fn report_text(report: &Report) -> String {
                 CaptureStatus::ProcessCrashed => " (recorded as process_crashed)",
                 CaptureStatus::Failed => "",
             };
-            format!("{id} {name}: {summary}{crashed}")
+            let items = report.behavior.iter().flat_map(Behavior::items);
+            let items = items.fold(String::new(), |all, item| all + "\n  " + &item);
+            format!("{id} {name}: {summary}{crashed}{items}")
         }
     }
 }

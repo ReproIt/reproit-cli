@@ -94,6 +94,12 @@ pub enum Command {
         /// Send the results to Repro It Cloud (always on with `[sink] kind = "cloud"`).
         #[arg(long)]
         report: bool,
+        /// Also diff the response and writes of bug checks (success checks always are).
+        #[arg(long)]
+        diff: bool,
+        /// Print a GitHub step summary instead of lines.
+        #[arg(long)]
+        markdown: bool,
         #[arg(long = "service")]
         services: Vec<String>,
     },
@@ -145,12 +151,15 @@ struct ReplayArgs {
     answer: Vec<String>,
     #[arg(long)]
     json: bool,
+    /// Also diff the response and writes against the capture.
+    #[arg(long)]
+    diff: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Invocation {
     Command(Command),
-    Replay { id: CaptureId, answers: Vec<(String, PathBuf)>, json: bool },
+    Replay { id: CaptureId, answers: Vec<(String, PathBuf)>, json: bool, diff: bool },
 }
 
 /// Parses the full argv, program name first.
@@ -163,7 +172,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, clap::Error> {
         return Cli::try_parse_from(args).map(|cli| Invocation::Command(cli.command));
     };
     let parsed = ReplayArgs::try_parse_from(args)?;
-    Ok(Invocation::Replay { id, answers: answer_pairs(&parsed.answer), json: parsed.json })
+    let answers = answer_pairs(&parsed.answer);
+    Ok(Invocation::Replay { id, answers, json: parsed.json, diff: parsed.diff })
 }
 
 fn answer_pairs(flat: &[String]) -> Vec<(String, PathBuf)> {
@@ -217,9 +227,9 @@ enum Outcome {
 
 async fn dispatch(invocation: Invocation) -> Result<Outcome> {
     let command = match invocation {
-        Invocation::Replay { id, answers, .. } => {
+        Invocation::Replay { id, answers, diff, .. } => {
             let project = Project::open()?;
-            return Ok(Outcome::Done(commands::replay_id(&project, &id, &answers).await?));
+            return Ok(Outcome::Done(commands::replay_id(&project, &id, &answers, diff).await?));
         }
         Invocation::Command(command) => command,
     };
@@ -239,8 +249,9 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::List { kept, all, success, .. } => {
             commands::list(&Project::open()?, Scope::from_flags(kept, all), success).await?
         }
-        Command::Check { services, report, .. } => {
-            commands::check(&Project::open()?, &services, report).await?
+        Command::Check { services, report, diff, markdown, .. } => {
+            let opts = commands::CheckOpts { report, diff, markdown };
+            commands::check(&Project::open()?, &services, opts).await?
         }
         Command::Keep { id, name, services, answer, update } => {
             let mode = if update { KeepMode::Update } else { KeepMode::New };

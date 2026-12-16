@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::app::{App, Output};
 use crate::appenv::{EnvMode, app_env, trace_env};
+use crate::behavior::{self, Behavior};
 use crate::project::Project;
 use crate::request;
 use crate::servers::{self, Running, Spec};
@@ -85,6 +86,9 @@ pub struct Report {
     pub upstream_sockets: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diverged: Option<Value>,
+    /// What differs from the recorded response and writes. See `behavior.rs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<Behavior>,
     /// See `StatsSnapshot::guessed_unbound`. `create` refuses a failure that this may explain.
     #[serde(skip)]
     pub guessed_unbound: u64,
@@ -132,7 +136,21 @@ pub async fn replay(
     capture: Capture,
     answers: BTreeMap<CallKey, Answer>,
 ) -> Result<Report> {
+    replay_with(project, capture, answers, false).await
+}
+
+/// As [`replay`]. With `diff`, a bug capture gets its behavior diff too.
+///
+/// # Errors
+/// As for [`replay`].
+pub async fn replay_with(
+    project: &Project,
+    capture: Capture,
+    answers: BTreeMap<CallKey, Answer>,
+    diff: bool,
+) -> Result<Report> {
     let mut service = Service::start(project, capture, answers, Arc::new([]), free_port()?).await?;
+    service.diff = diff;
     let outcome = match service.ready().await {
         Ok(()) => service.drive().await,
         Err(err) => Err(err),
@@ -143,6 +161,9 @@ pub async fn replay(
 /// One app under replay: its proxies with no upstream, its replayer, and the app process.
 pub struct Service {
     pub capture: Capture,
+    /// Diff a bug capture too. A success capture with a recorded response is always diffed.
+    pub diff: bool,
+    ignore_fields: Vec<String>,
     replayer: Arc<Replayer>,
     redactor: Redactor,
     running: Running,
@@ -192,7 +213,19 @@ impl Service {
         let ready_timeout = Duration::from_millis(cfg.app.ready_timeout_ms);
         let request_timeout = Duration::from_millis(cfg.app.request_timeout_ms);
         let redactor = project.redactor();
-        Ok(Self { capture, replayer, redactor, running, app, port, ready_timeout, request_timeout })
+        let ignore_fields = cfg.check.ignore_response_fields.clone();
+        Ok(Self {
+            capture,
+            diff: false,
+            ignore_fields,
+            replayer,
+            redactor,
+            running,
+            app,
+            port,
+            ready_timeout,
+            request_timeout,
+        })
     }
 
     /// Waits until the app listens. A job has no port to wait for.
@@ -323,9 +356,18 @@ impl Service {
                 o.status
             );
         }
+        let diffed = self.diff || (success && self.capture.outcome.response.is_some());
+        let behavior = match (&diverged, &outcome) {
+            (None, Some(o)) if diffed => {
+                let unused = self.replayer.unused_effects();
+                behavior::diff(&self.capture, o, unused, &self.ignore_fields, &self.redactor)
+            }
+            _ => None,
+        };
         let result = match (&diverged, &outcome) {
             (Some(_), _) => Verdict::Diverged,
             (None, Some(o)) if fails(o) && success => Verdict::Regression,
+            (None, Some(_)) if success && behavior.is_some() => Verdict::Regression,
             (None, Some(o)) if fails(o) => Verdict::StillFails,
             (None, Some(_)) if success => Verdict::Pass,
             (None, Some(_)) => Verdict::Fixed,
@@ -342,6 +384,7 @@ impl Service {
             error: outcome.and_then(|o| o.shown_error()).map(|e| mask_error(&self.redactor, e)),
             upstream_sockets,
             diverged,
+            behavior,
             guessed_unbound,
         })
     }

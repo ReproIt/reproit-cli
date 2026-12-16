@@ -101,7 +101,7 @@ reproit keep <id> --answer <call_key> answer.json   # keep it with the answer st
 reproit keep --update <id> --answer <call_key> answer.json   # new answers for a kept check
 reproit trace <trace_id>            # replay one request across all services of the system
 reproit keep <trace_id>             # keep a fixed trace as a check
-reproit check [--report]            # in CI: PASS [bug] <id>, or REGRESSION [success] <id> ...
+reproit check [--report] [--diff] [--markdown]   # in CI: PASS [bug] <id>, or REGRESSION [success] <id> ...
                                     # or REGRESSION trace <id>
 reproit create <spec.json|-> [--name N] [--json]   # author a bug capture: sealed if it fails
 reproit create <spec.json> --success   # author a success check: sealed if it passes (2xx)
@@ -448,6 +448,20 @@ put `[bug]` or `[success]` before `name (id)`, for example
 `PASS [success] checkout-happy-path (f-...)`. `reproit list --success` shows only success
 checks. Cloud opens no ticket when a success check is created. It notifies Slack, Linear, and
 Jira only when a kept success check reports `regression`.
+
+#### Sampled success capture and behavioral diffing
+
+Set `[record] sample_success_cooldown_secs` (default 0, off, for example 3600) and the recorder
+keeps one successful response per method, path, and status in that time, as a `kind = "success"`
+capture with its redacted response and all its calls. Keep it with `reproit keep <id>`. After
+that, `reproit check` replays it and compares the replayed response with the recorded one: the
+status, the JSON fields (`$.total_cents: recorded 2900, replayed 290`) or the exact text, and
+the recorded writes (SQL INSERT, UPDATE, DELETE, mutating Redis commands, HTTP POST, PUT, PATCH,
+DELETE, MongoDB writes) that the app no longer makes. Any difference is a `regression`. Skip
+fields that change on each run with `[check] ignore_response_fields = ["$.created_at"]`.
+`reproit <id> --diff` and `reproit check --diff` show the same diff for a bug capture. All
+values shown are masked. In CI, add `reproit check --markdown >> "$GITHUB_STEP_SUMMARY"` for a
+pull request summary.
 
 Postgres answers send typed columns (`int4`, `int8`, `float8`, `bool`, `text`, `jsonb`) in
 the text or binary format that the driver asks for. See

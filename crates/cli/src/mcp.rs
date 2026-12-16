@@ -91,7 +91,7 @@ fn tools() -> Value {
             "file": {"type": "string", "description": "path to the answer JSON file"},
         }},
     });
-    let empty = json!({"type": "object", "properties": {}});
+    let diff = json!({"type": "boolean", "description": "also diff a bug capture"});
     json!([
         {"name": "list", "description":
             "List captures, newest first. kept: only kept checks. all: both (wins). success: only \
@@ -100,16 +100,18 @@ fn tools() -> Value {
              "all": {"type": "boolean"}, "success": {"type": "boolean"}}}},
         {"name": "replay", "description":
             "Replay a capture offline. result is fixed, still_fails, or diverged (pass or \
-            regression for a success check).",
-         "inputSchema": {"type": "object", "required": ["id"],
-                         "properties": {"id": id, "answers": answers}}},
+            regression for a success check). behavior lists the response and write differences.",
+         "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id,
+             "answers": answers, "diff": diff}}},
         {"name": "keep", "description":
             "Replay a capture and keep it as a check if fixed (or a passing success check). The \
             check stores the answers. update: add the answers to the existing kept check.",
          "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id,
              "answers": answers, "update": {"type": "boolean"},
              "name": {"type": "string", "description": "display name of the kept check"}}}},
-        {"name": "check", "description": "Replay every kept check.", "inputSchema": empty},
+        {"name": "check", "description": "Replay every kept check. A success check that answers \
+            or writes differently has result regression and a behavior diff.",
+         "inputSchema": {"type": "object", "properties": {"diff": diff}}},
         {"name": "trace", "description":
             "Replay every capture of one trace across services offline. result as for replay.",
          "inputSchema": {"type": "object", "required": ["trace_id"], "properties": {
@@ -147,7 +149,13 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
             let scope = Scope::from_flags(flag("kept"), flag("all"));
             commands::list(&Project::open()?, scope, flag("success")).await
         }
-        "check" => commands::check(&Project::open()?, &[], false).await,
+        "check" => {
+            let opts = commands::CheckOpts {
+                diff: args["diff"].as_bool().unwrap_or(false),
+                ..Default::default()
+            };
+            commands::check(&Project::open()?, &[], opts).await
+        }
         "create" => {
             let success = args["success"].as_bool().unwrap_or(false);
             create::create(&Project::open()?, &args["spec"], None, success).await
@@ -171,7 +179,8 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
         "replay" => {
             let id = id()?;
             let answers = answer_args(&args["answers"])?;
-            commands::replay_id(&Project::open()?, &id, &answers).await
+            let diff = args["diff"].as_bool().unwrap_or(false);
+            commands::replay_id(&Project::open()?, &id, &answers, diff).await
         }
         _ => Err(anyhow!("unknown tool {name:?}")),
     }

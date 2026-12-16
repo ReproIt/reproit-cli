@@ -13,7 +13,8 @@ use crate::config::SinkKind;
 use crate::output::{self, BugRow};
 use crate::project::Project;
 use crate::replay::{self, Report, Verdict};
-use crate::{report, system, trace};
+use crate::tally::Tally;
+use crate::{markdown, report, system, trace};
 
 pub struct Done {
     pub json: Value,
@@ -108,10 +109,11 @@ pub async fn replay_id(
     project: &Project,
     id: &CaptureId,
     answers: &[(String, PathBuf)],
+    diff: bool,
 ) -> Result<Done> {
     let answers = replay::load_answers(answers)?;
     let capture = project.load_capture(id).await?;
-    let report = replay::replay(project, capture, answers).await?;
+    let report = replay::replay_with(project, capture, answers, diff).await?;
     Ok(done(&report))
 }
 
@@ -181,13 +183,24 @@ pub async fn keep(
     Ok(done)
 }
 
+/// What `reproit check` does besides replay.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CheckOpts {
+    /// Send the results to Repro It Cloud.
+    pub report: bool,
+    /// Diff the response and writes of bug checks too.
+    pub diff: bool,
+    /// Print a GitHub summary instead of lines.
+    pub markdown: bool,
+}
+
 /// Replays every kept check, and every kept trace with the services of the system. With the
-/// cloud sink or `report`, it sends the results to Repro It Cloud. A failed report is printed
+/// cloud sink or `opts.report`, it sends the results to Repro It Cloud. A failed report is printed
 /// and does not change the result.
 ///
 /// # Errors
 /// The checks folder cannot be read, or kept traces exist and the system does not load.
-pub async fn check(project: &Project, services: &[String], report: bool) -> Result<Done> {
+pub async fn check(project: &Project, services: &[String], opts: CheckOpts) -> Result<Done> {
     let ids = project.check_ids()?;
     let traces = kept_traces(project)?;
     let (mut results, mut lines) = (Vec::new(), Vec::new());
@@ -195,7 +208,7 @@ pub async fn check(project: &Project, services: &[String], report: bool) -> Resu
     let mut reports = Vec::new();
     for id in &ids {
         let replayed = match project.load_check(id) {
-            Ok(capture) => replay::replay(project, capture, BTreeMap::new()).await,
+            Ok(capture) => replay::replay_with(project, capture, BTreeMap::new(), opts.diff).await,
             Err(err) => Err(err),
         };
         let shown =
@@ -231,68 +244,14 @@ pub async fn check(project: &Project, services: &[String], report: bool) -> Resu
     if code == 0 {
         lines.push(format!("PASS ({} checks)", ids.len() + traces.len()));
     }
+    let mut text = if opts.markdown { markdown::summary(&results) } else { lines.join("\n") };
     let mut json = json!({"result": result, "checks": results});
-    if report || project.config.sink.kind == SinkKind::Cloud {
+    if opts.report || project.config.sink.kind == SinkKind::Cloud {
         let sent = report::send(project, &reports).await;
         json["reported"] = json!(sent.is_ok());
-        lines.push(sent.unwrap_or_else(|err| format!("WARNING: {err:#}")));
+        text = format!("{text}\n{}", sent.unwrap_or_else(|err| format!("WARNING: {err:#}")));
     }
-    Ok(Done { json, text: lines.join("\n"), code })
-}
-
-#[derive(Default)]
-struct Tally {
-    fails: u32,
-    diverged: u32,
-    errors: u32,
-}
-
-impl Tally {
-    /// Notes one replayed check (verdict, JSON, outcome summary, full text). True if it passed.
-    fn add(
-        &mut self,
-        name: &str,
-        replayed: Result<(Verdict, Value, String, String)>,
-        lines: &mut Vec<String>,
-        results: &mut Vec<Value>,
-    ) -> bool {
-        let (verdict, json, summary, text) = match replayed {
-            Ok(replayed) => replayed,
-            Err(err) => {
-                self.errors += 1;
-                lines.push(format!("ERROR {name}: {err:#}"));
-                results.push(json!({"id": name, "result": "error", "message": format!("{err:#}")}));
-                return false;
-            }
-        };
-        results.push(json);
-        match verdict {
-            Verdict::Fixed | Verdict::NotCalled | Verdict::Pass => {
-                lines.push(format!("PASS {name}"));
-                return true;
-            }
-            Verdict::StillFails | Verdict::Regression => {
-                self.fails += 1;
-                let detail =
-                    if summary.is_empty() { String::new() } else { format!(": {summary}") };
-                lines.push(format!("REGRESSION {name}{detail}"));
-            }
-            Verdict::Diverged => {
-                self.diverged += 1;
-                lines.push(text);
-            }
-        }
-        false
-    }
-
-    fn result(&self) -> (&'static str, i32) {
-        match (self.fails, self.diverged, self.errors) {
-            (0, 0, 0) => ("pass", 0),
-            (1.., _, _) => ("regression", 1),
-            (0, 1.., _) => ("diverged", 3),
-            (0, 0, 1..) => ("error", 2),
-        }
-    }
+    Ok(Done { json, text, code })
 }
 
 /// The kept traces: `trace-<trace_id>` folders in the checks folder, sorted.

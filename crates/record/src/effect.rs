@@ -146,6 +146,29 @@ impl Call {
         }
     }
 
+    /// True when the call changes state in its dependency: SQL that inserts, updates, or deletes,
+    /// a mutating Redis command, an HTTP POST, PUT, PATCH, or DELETE, or a MongoDB write.
+    /// Behavioral diffing reports a recorded write that replay never made.
+    #[must_use]
+    pub fn is_write(&self) -> bool {
+        match self {
+            Self::Http { method, .. } => {
+                ["POST", "PUT", "PATCH", "DELETE"].iter().any(|m| method.eq_ignore_ascii_case(m))
+            }
+            Self::Postgres { steps } => {
+                steps.iter().any(|step| step.execute && sql_writes(&step.sql))
+            }
+            Self::Mysql { sql, execute, .. } => *execute && sql_writes(sql),
+            Self::Redis { args } => args
+                .first()
+                .and_then(Body::as_text)
+                .is_some_and(|cmd| REDIS_WRITES.iter().any(|w| cmd.eq_ignore_ascii_case(w))),
+            Self::Mongo { command, .. } => {
+                MONGO_WRITES.iter().any(|w| command.eq_ignore_ascii_case(w))
+            }
+        }
+    }
+
     /// The canonical key. Equal calls get equal keys on every host and in every process.
     pub fn key(&self) -> CallKey {
         let (verb, identity) = match self {
@@ -190,6 +213,77 @@ impl Call {
             &hash[..12]
         ))
     }
+}
+
+const MONGO_WRITES: &[&str] = &["insert", "update", "delete", "findAndModify", "bulkWrite"];
+
+const REDIS_WRITES: &[&str] = &[
+    "SET",
+    "SETEX",
+    "PSETEX",
+    "SETNX",
+    "MSET",
+    "MSETNX",
+    "GETSET",
+    "GETDEL",
+    "APPEND",
+    "DEL",
+    "UNLINK",
+    "INCR",
+    "INCRBY",
+    "INCRBYFLOAT",
+    "DECR",
+    "DECRBY",
+    "HSET",
+    "HSETNX",
+    "HMSET",
+    "HDEL",
+    "HINCRBY",
+    "HINCRBYFLOAT",
+    "LPUSH",
+    "RPUSH",
+    "LPUSHX",
+    "RPUSHX",
+    "LPOP",
+    "RPOP",
+    "LSET",
+    "LREM",
+    "LTRIM",
+    "LINSERT",
+    "SADD",
+    "SREM",
+    "SPOP",
+    "SMOVE",
+    "ZADD",
+    "ZREM",
+    "ZINCRBY",
+    "ZPOPMIN",
+    "ZPOPMAX",
+    "ZREMRANGEBYSCORE",
+    "ZREMRANGEBYRANK",
+    "EXPIRE",
+    "PEXPIRE",
+    "EXPIREAT",
+    "PERSIST",
+    "RENAME",
+    "XADD",
+    "XDEL",
+    "XTRIM",
+    "PUBLISH",
+    "FLUSHDB",
+    "FLUSHALL",
+];
+
+/// True for a statement that starts with a write verb, or a `WITH` statement that holds one
+/// (a data-modifying CTE).
+fn sql_writes(sql: &str) -> bool {
+    const VERBS: &[&str] = &["insert", "update", "delete", "replace", "merge", "truncate"];
+    let is_write = |word: &str| VERBS.iter().any(|v| word.eq_ignore_ascii_case(v));
+    let first = first_word(sql);
+    if first.eq_ignore_ascii_case("with") {
+        return sql.split(|c: char| !c.is_ascii_alphanumeric()).any(is_write);
+    }
+    is_write(first)
 }
 
 /// SQL with runs of whitespace collapsed to one space and the ends trimmed.
