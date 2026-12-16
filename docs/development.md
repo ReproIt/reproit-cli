@@ -7,7 +7,7 @@ cargo build --release -p reproit-cli
 # binary: target/release/reproit
 ```
 
-Install a shim from a local checkout (assuming it sits next to your app at `../reproit-cli`):
+Install a shim from a local checkout at `../reproit-cli`, next to your app:
 
 ```sh
 (cd ../reproit-cli/sdk/node && npm ci && npm run build)   # once: builds dist/
@@ -18,14 +18,14 @@ dotnet add reference ../reproit-cli/sdk/dotnet/Reproit/Reproit.csproj
 dotnet add reference ../reproit-cli/sdk/dotnet/Reproit.EfCore/Reproit.EfCore.csproj   # EF Core only
 ```
 
-On macOS/Linux after `dotnet-install`, `dotnet` installs to `~/.dotnet/dotnet` (add `~/.dotnet` to `PATH` if needed).
+On macOS and Linux, `dotnet-install` puts `dotnet` in `~/.dotnet/dotnet`. Add `~/.dotnet` to `PATH` if needed.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
 | `crates/record` | Capture schema, call keys, answers, control messages, validation |
-| `crates/proxy` | Postgres v3, Redis RESP2/3, MySQL, MongoDB `OP_MSG`, HTTP/1.1 & CONNECT proxies |
+| `crates/proxy` | Postgres v3, Redis RESP2/3, MySQL, MongoDB `OP_MSG`, HTTP/1.1 and CONNECT proxies |
 | `crates/engine` | Control server, capture assembly, tail ring buffer, matcher, redaction, sealing, local/S3/Cloud sinks |
 | `crates/cli` | The `reproit` binary and MCP server |
 | `sdk/{node,python,rust,dotnet}` | Pure-language MIT shims with unit tests and live E2E golden tests |
@@ -47,11 +47,14 @@ examples/multi-service/demo.sh
 scripts/loc.sh --check
 ```
 
-Each SDK golden test records a failing request against real Postgres, Redis, and HTTP servers, stops them all, and verifies `still_fails` (`upstream_sockets: 0`) -> `fixed` -> `keep` -> `check PASS` -> revert -> `REGRESSION`. Live MySQL 8.4, MongoDB 8.0.4, upstream TLS, and `SIGKILL` crash tests are included in the Rust workspace suite.
+Each SDK golden test records a failing request against real Postgres, Redis, and HTTP servers, then stops them all.
+It checks `still_fails` (`upstream_sockets: 0`) -> `fixed` -> `keep` -> `check PASS` -> revert -> `REGRESSION`.
+The Rust workspace suite adds live MySQL 8.4, MongoDB 8.0.4, upstream TLS, and `SIGKILL` crash tests.
 
 ## Size
 
-`scripts/loc.sh --check` counts physical lines of `.rs`, `.ts`, `.py`, and `.cs` (excluding examples, fixtures, build output, and dependencies) and enforces a 500-line per-file cap.
+`scripts/loc.sh --check` counts physical lines of `.rs`, `.ts`, `.py`, and `.cs`. It skips examples, fixtures, build output, and dependencies.
+It fails on the totals below or on any file over 500 lines.
 
 | Component | Production | Tests | Total |
 |---|---:|---:|---:|
@@ -68,7 +71,7 @@ Each SDK golden test records a failing request against real Postgres, Redis, and
 
 ## Record-mode overhead
 
-Measured with `uv run scripts/latency.py --calls 2000` (microseconds over loopback, 2,000 calls per protocol after 100 warmup calls, alternating direct vs. proxied).
+Measured with `uv run scripts/latency.py --calls 2000`: microseconds over loopback, 2,000 calls per protocol after 100 warmup calls, direct and proxied in turn.
 
 Quiet Linux host (AMD Ryzen AI Max+ 395, `postgres:17` container, Postgres 17.12, Redis 8.0.2, 16 CPUs):
 
@@ -86,17 +89,18 @@ Busy M1 Ultra Mac (host load ~9):
 | Redis (`GET`) | 149 | 174 | +26 | 300 | 351 | +50 |
 | HTTP (`GET`, 13-byte body) | 108 | 282 | +174 | 234 | 526 | +291 |
 
-The HTTP proxy opens a fresh upstream connection per request (most of the HTTP overhead is TCP connect). MySQL and MongoDB are not measured by this script.
+The HTTP proxy opens a new upstream connection per request, so most HTTP overhead is TCP connect.
+This script does not measure MySQL or MongoDB.
 
 ## Detailed limits
 
-- **In-process state:** Repro It captures request and I/O boundaries (plus explicit `recordValue` hooks) and replays in a fresh process. It does not reproduce uncaptured multi-request heap corruption or thread data races.
-- **Unsupported wire features (relayed without recording):** Postgres `COPY`, Redis pub/sub and push frames, HTTP/2, WebSocket, and messages/packets over 4 MiB.
-- **Upstream TLS:** Uses system roots for Postgres (`sslmode=require`), Redis (`rediss://`), MySQL (`ssl-mode=REQUIRED`), MongoDB (`tls=true`), and HTTPS. Set `[proxy] upstream_ca = "path/to/ca.pem"` for a private CA. Client certs are not supported.
-- **Connection & idle caps:** HTTP proxy records up to 512 concurrent connections, fails open (unbuffered relay) up to +4,096 connections with a throttled warning, and closes connections idle for `[proxy] idle_timeout_secs` (default 300 s).
-- **Postgres:** Pipelined `Parse`/`Flush` before `Sync` (`asyncpg`) is supported; `Flush` after `Bind`/`Execute` (`pg-cursor`) is not served in replay. Lazy first-request setup queries outside recognized connection-bootstrap statements belong to that first request.
-- **MySQL:** `COM_QUERY` and prepared statements are recorded; `LOAD DATA LOCAL`, cursors, `COM_CHANGE_USER`, and long data relay unrecorded. Upstream TLS with `caching_sha2_password` requires server-cached fast auth.
-- **MongoDB:** Single host per URL (`directConnection=true`, no `mongodb+srv://`), no compression/exhaust cursors, no X.509/AWS auth in replay.
-- **Redaction:** Binary wire payloads are kept intact (encrypted, never length-mutated). Secrets shorter than 8 characters are replaced only at their source field; lookups by a derived hash of a redacted token diverge on replay.
-- **Jobs & `captureNow`:** `runOp` replay waits up to `[app] request_timeout_ms` for the app to reach the matching op. A Rust job panic records only if the process exits (`process_crashed`). `captureNow` writes when the op ends.
-- **Excluded by design:** Seeded DB replay, on-disk crash journals, SQL-AST redaction, card-number detection, source rewriting, lockfile scanning, and native SDK bindings.
+These add to the [README limits](../README.md#limits).
+
+- **Upstream TLS:** system roots for Postgres (`sslmode=require`), Redis (`rediss://`), MySQL (`ssl-mode=REQUIRED`), MongoDB (`tls=true`), and HTTPS. For a private CA, set `[proxy] upstream_ca = "path/to/ca.pem"`. No client certs.
+- **Connection and idle caps:** the HTTP proxy records up to 512 concurrent connections. Past that, it fails open (unbuffered relay) for up to 4,096 more, with a throttled warning. It closes connections idle for `[proxy] idle_timeout_secs` (default 300 s).
+- **Postgres:** pipelined `Parse`/`Flush` before `Sync` (`asyncpg`) works. Replay does not serve `Flush` after `Bind`/`Execute` (`pg-cursor`). Lazy setup queries on the first request, outside known connection-bootstrap statements, belong to that first request.
+- **MySQL:** `COM_QUERY` and prepared statements are recorded. `LOAD DATA LOCAL`, cursors, `COM_CHANGE_USER`, and long data relay unrecorded. Upstream TLS with `caching_sha2_password` needs server-cached fast auth.
+- **MongoDB:** one host per URL (`directConnection=true`, no `mongodb+srv://`). No compression or exhaust cursors. No X.509 or AWS auth in replay.
+- **Redaction:** binary wire payloads stay intact (encrypted, never changed in length). Secrets shorter than 8 characters are replaced only at their source field. Lookups by a derived hash of a redacted token diverge on replay.
+- **Jobs and `captureNow`:** `runOp` replay waits up to `[app] request_timeout_ms` for the app to reach the matching op. A Rust job panic records only if the process exits (`process_crashed`). `captureNow` writes when the op ends.
+- **Excluded by design:** seeded DB replay, on-disk crash journals, SQL-AST redaction, card-number detection, source rewriting, lockfile scanning, and native SDK bindings.

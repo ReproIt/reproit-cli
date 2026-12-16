@@ -1,6 +1,8 @@
 # SDKs, Attribution, Auth, and Hooks
 
-Repro It uses thin, pure-language shims (MIT licensed) paired with the local `reproit` wire proxy. No native code goes into your app, and database drivers are not patched unless you turn on an opt-in SQL or Redis auto-tagger.
+The shims are thin, pure-language, and MIT licensed. They talk to the local `reproit` wire proxy.
+No native code goes into your app.
+Database drivers are not patched unless you turn on an opt-in SQL or Redis auto-tagger.
 
 | Language | Package | Inbound | Outbound header | Deterministic values | Starter |
 |---|---|---|---|---|---|
@@ -9,11 +11,14 @@ Repro It uses thin, pure-language shims (MIT licensed) paired with the local `re
 | Rust | `reproit` (`sdk/rust`) | Tower layer (Axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` | [examples/rust](../examples/rust) |
 | .NET 8 | `Reproit` (`sdk/dotnet`) | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` | [examples/dotnet](../examples/dotnet) |
 
-Each shim also provides a manual SQL tagger (`tagSql`, `tag_sql`, `TagSql`) that prefixes `/*reproit:<op>*/` so pooled connections are attributed exactly.
+Each shim has a manual SQL tagger (`tagSql`, `tag_sql`, `TagSql`).
+It prefixes `/*reproit:<op>*/` so pooled connections are attributed exactly.
 
 ## Setup in Rust
 
-`ReproitLayer::from_env()` reads `REPROIT_CONTROL` and `REPROIT_MODE` and does nothing when they are unset. `ReproitLayer::new(addr, mode)` accepts an explicit address and `reproit::Mode` (`Record` or `Replay`). `OutboundLayer` is a unit struct (`.layer(OutboundLayer)`).
+- `ReproitLayer::from_env()` reads `REPROIT_CONTROL` and `REPROIT_MODE`. It does nothing when they are unset.
+- `ReproitLayer::new(addr, mode)` takes an explicit address and a `reproit::Mode` (`Record` or `Replay`).
+- `OutboundLayer` is a unit struct (`.layer(OutboundLayer)`).
 
 ```rust
 use reproit::{Mode, OutboundLayer, ReproitLayer};
@@ -30,13 +35,15 @@ let claims: Claims = reproit::verify_auth(token, |t| decode::<Claims>(t))?;
 let now: std::time::SystemTime = reproit::time::now();
 ```
 
-Use `reproit::rand::f64()`, `reproit::uuid::new_v4()`, and `reproit::env(name)` for the other deterministic values.
+Other deterministic values: `reproit::rand::f64()`, `reproit::uuid::new_v4()`, `reproit::env(name)`.
 
-`reproit proxy` passes the dev CA via `SSL_CERT_FILE` (see [security.md](security.md)). `reqwest` with its default TLS backend ignores `SSL_CERT_FILE` on some platforms, causing HTTPS calls through the proxy to return 502; use a backend that reads system roots or pass `.reproit/ca.pem` via `reqwest::ClientBuilder::add_root_certificate`.
+`reproit proxy` passes the dev CA through `SSL_CERT_FILE` ([security.md](security.md)).
+On some platforms, `reqwest` with its default TLS backend ignores `SSL_CERT_FILE`, so HTTPS calls through the proxy return 502.
+Fix: use a backend that reads system roots, or pass `.reproit/ca.pem` to `reqwest::ClientBuilder::add_root_certificate`.
 
 ## Setup in .NET 8
 
-The namespace is `ReproitSdk`, and the static class is `Reproit`:
+The namespace is `ReproitSdk`. The static class is `Reproit`.
 
 ```csharp
 using ReproitSdk;
@@ -53,13 +60,18 @@ var total = await Reproit.RunOp("nightly-close", payload, async p => await Close
 options.UseNpgsql(connectionString).AddInterceptors(new ReproitCommandInterceptor());
 ```
 
-On macOS, .NET ignores `SSL_CERT_FILE`, so outbound HTTPS calls through `reproit proxy` fail with `PartialChain` unless `.reproit/ca.pem` is trusted in the macOS Keychain with `security add-trusted-cert` (see [security.md](security.md)). On Linux, .NET reads `SSL_CERT_FILE` automatically.
+On macOS, .NET ignores `SSL_CERT_FILE`. Outbound HTTPS through `reproit proxy` fails with `PartialChain` until you trust `.reproit/ca.pem` in the Keychain ([security.md](security.md#net-on-macos)).
+On Linux, .NET reads `SSL_CERT_FILE`.
 
 ## Attribution
 
-When two or more requests overlap, each database and cache call must carry its request's op ID. An untagged call goes to the only in-flight request; if multiple requests are in flight, all of them become ambiguous, write no capture, and increment `dropped_ambiguous` (`reproit proxy` and `reproit list` print a warning naming the untagged protocols).
+When requests overlap, each database and cache call must carry its request's op ID.
 
-Enable the opt-in auto-tagger once at startup (before the first query or command) so you need no manual `tagSql` calls:
+- An untagged call goes to the only in-flight request.
+- With several requests in flight, all of them become ambiguous. They write no capture and increment `dropped_ambiguous`.
+- `reproit proxy` and `reproit list` print a warning that names the untagged protocols.
+
+Turn on the opt-in auto-tagger once at startup, before the first query or command. Then you need no manual `tagSql` calls.
 
 | Language | Postgres | Redis |
 |---|---|---|
@@ -80,18 +92,27 @@ instrumentRedis(redis); // node-redis: clients and createClientPool
 ```
 
 - `instrumentPg` covers `pg` pools, clients, config objects, `pg.Query`, `pg-cursor`, `pg-query-stream`, Drizzle, and Prisma's `@prisma/adapter-pg`.
-- Redis taggers send `REPROIT.OP <op>` on the same connection right before each command. The proxy handles it locally and never forwards it upstream. Pipelines, `MULTI`, pub/sub, and pre-`ready` `ioredis` commands are not tagged.
-- MySQL uses the same `/*reproit:<op>*/` SQL comment tag. MongoDB uses the command `comment` option (`"reproit:<op>"` or `tagSql("")`), which the proxy strips before forwarding.
+- Redis taggers send `REPROIT.OP <op>` on the same connection right before each command. The proxy handles it locally and never forwards it.
+- Not tagged: Redis pipelines, `MULTI`, pub/sub, and `ioredis` commands sent before `ready`.
+- MySQL uses the same `/*reproit:<op>*/` SQL comment.
+- MongoDB uses the command `comment` option (`"reproit:<op>"` or `tagSql("")`). The proxy strips it before forwarding.
 
 ## Auth and redaction
 
-Key handling, rotation, and the local HTTPS CA are documented in [security.md](security.md).
+Key handling, rotation, and the local HTTPS CA are in [security.md](security.md).
 
-Redaction is on by default. Secrets (auth headers, cookies, fields like `password`/`token`, bearer tokens, JWTs, AWS/Stripe keys, private keys) are replaced by a per-capture HMAC placeholder `tok_<16 hex>`. The same secret gets the same placeholder across the inbound request and all outbound calls, and call keys are recomputed so session/API-key lookups replay cleanly with no live token stored.
+Redaction is on by default.
+
+- Secrets become a per-capture HMAC placeholder `tok_<16 hex>`: auth headers, cookies, fields like `password`/`token`, bearer tokens, JWTs, AWS/Stripe keys, private keys.
+- One secret gets the same placeholder in the inbound request and in all outbound calls.
+- Call keys are recomputed, so session and API-key lookups replay cleanly with no live token stored.
 
 ### `verifyAuth`: in-process JWT/token verification
 
-A placeholder fails cryptographic verification. Wrap token verification in `verifyAuth`: record mode runs your verifier and records only the returned claims (never the token); replay returns those claims without calling the verifier or needing the signing key.
+A placeholder fails cryptographic verification, so wrap token verification in `verifyAuth`.
+
+- Record mode runs your verifier and records only the returned claims, never the token.
+- Replay returns those claims. It does not call the verifier or need the signing key.
 
 | Language | Hook |
 |---|---|
@@ -100,11 +121,17 @@ A placeholder fails cryptographic verification. Wrap token verification in `veri
 | Rust | `reproit::verify_auth(token, \|t\| decode(t))` -> `Result<T, AuthError<E>>` |
 | .NET | `Reproit.VerifyAuth(token, t => Validate(t))` |
 
-A failed check records `null` and raises the shim's auth replay error on replay. Without `verifyAuth`, an app that answers 401/403 on a redacted request causes replay to refuse `fixed` and exit with an error; set `[redact] inbound = false` in `.reproit/config.toml` only if you need the raw inbound request kept (still encrypted, not redacted).
+- A failed check records `null`. On replay, it raises the shim's auth replay error.
+- Without `verifyAuth`, an app that answers 401/403 to a redacted request makes replay refuse `fixed` and exit with an error.
+- To keep the raw inbound request (still encrypted, not redacted), set `[redact] inbound = false` in `.reproit/config.toml`. Do this only if you need it.
 
-### `recordValue`: in-memory state & feature flags
+### `recordValue`: in-memory state and feature flags
 
-Wrap reads of in-memory state (caches, feature-flag maps, runtime config) in `recordValue`. Record mode stores the returned JSON values in order; replay returns them in order (falling back to live execution if unrecorded), and `--value <name>=<json>` overrides them during replay.
+Wrap reads of in-memory state (caches, feature-flag maps, runtime config) in `recordValue`.
+
+- Record mode stores the returned JSON values in order.
+- Replay returns them in order. An unrecorded read falls back to live execution.
+- `--value <name>=<json>` overrides them during replay ([verification.md](verification.md#feature-flag-flips---value)).
 
 | Language | Hook |
 |---|---|
@@ -115,9 +142,9 @@ Wrap reads of in-memory state (caches, feature-flag maps, runtime config) in `re
 
 ## Jobs, forced captures, and assertions
 
-- **Background jobs (`runOp`):** Wrap queue consumers, cron jobs, or webhook workers in `runOp(name, payload, fn)`. Replay runs `[app] command` and feeds the recorded payload to the first matching `runOp`.
-- **Forced captures (`captureNow`):** Capture a silent failure even on a `2xx` response. Replay returns `still_fails` while the replayed op calls `captureNow`, and `fixed` once it stops.
-- **Production-safe assertions (`assert` / `unreachable`):** `assert(balance >= 0, "negative balance")` calls `captureNow` when false and `unreachable(reason)` always does. Neither throws, so production keeps serving.
+- **Background jobs (`runOp`):** wrap queue consumers, cron jobs, or webhook workers in `runOp(name, payload, fn)`. Replay runs `[app] command` and feeds the recorded payload to the first matching `runOp`.
+- **Forced captures (`captureNow`):** capture a silent failure, even on a `2xx` response. Replay returns `still_fails` while the replayed op calls `captureNow`, and `fixed` once it stops.
+- **Production-safe assertions (`assert` / `unreachable`):** `assert(balance >= 0, "negative balance")` calls `captureNow` when false. `unreachable(reason)` always does. Neither throws, so production keeps serving.
 
 | Language | Jobs | Forced capture | Assertions |
 |---|---|---|---|
