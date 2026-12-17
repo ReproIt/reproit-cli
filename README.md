@@ -4,7 +4,7 @@ Repro It makes production failures runnable and diagnosable locally, without a d
 
 ## Supported
 
-| | |
+| Category | Support |
 |---|---|
 | Languages | Node.js 24+, Python 3.12+, Rust, .NET 8 |
 | Protocols | Postgres, MySQL, MongoDB, Redis, HTTP/HTTPS |
