@@ -1,7 +1,14 @@
 # Repro It
 
-Repro It turns a production failure into a local replay. After the fix, save the failure as a
-CI check so it stays fixed. Replays need no database, cache, or external API.
+Repro It makes production failures runnable and diagnosable locally, without a database, cache, or external APIs. Once fixed, save any failure as a regression check in CI so it stays fixed.
+
+## Supported
+
+| | |
+|---|---|
+| Languages | Node.js 24+, Python 3.12+, Rust, .NET 8 |
+| Protocols | Postgres, MySQL, MongoDB, Redis, HTTP/HTTPS |
+| Edge | Cloudflare Workers / Vercel Edge (in process, no proxy): [docs/sdks.md](docs/sdks.md#cloudflare-workers-and-vercel-edge) |
 
 ## Install
 
@@ -9,49 +16,57 @@ CI check so it stays fixed. Replays need no database, cache, or external API.
 curl -fsSL https://github.com/ReproIt/reproit-cli/releases/latest/download/install.sh | sh
 ```
 
-The script installs `reproit` for macOS arm64 and Linux x86_64 or arm64, and checks the SHA-256
-checksum. On other platforms, build from source with `cargo build --release -p reproit-cli`.
+Add the lightweight SDK (MIT) for your language:
+
+```sh
+npm install @reproit/node
+uv add reproit
+cargo add reproit
+dotnet add package Reproit
+```
+
+No release is published yet. Until then, build the CLI and install the SDKs from a checkout: see [Build from source](docs/development.md#build-from-source).
 
 ## Quickstart
 
-Start your app with `reproit proxy`, then replay a failure.
-
 ```sh
-reproit init -- uvicorn app:app --port 8000   # once per project
-reproit proxy -- uvicorn app:app --port 8000  # record traffic
-reproit list                                  # captured failures
-reproit <id>                                  # replay one locally
-reproit keep <id> --name "checkout-bug"       # keep it as a regression check
-reproit check                                 # run the kept checks, for CI
+reproit init -- <your app command>
+reproit proxy -- <your app command>
+reproit list
+reproit <id>
+reproit keep <id> --name "checkout-bug"
+reproit check
 ```
 
-Replay gives the app a free port. It sets `PORT` and rewrites `--port`, `-p`, `--bind`, `-b`,
-and `--urls`.
+Use your normal start command, for example `uvicorn app:app --port 8000`. Replay gives the app a free port: it sets `PORT` and changes the port in `--port`, `-p`, `--bind`, `-b`, and `--urls`.
 
-## Language SDKs
+## What it does
 
-The SDKs are thin shims that talk to the local proxy. They are not on npm, PyPI, crates.io, or
-NuGet yet, so add them from `sdk/` or see [docs/sdks.md](docs/sdks.md). Examples for each
-language are in [examples/](examples).
+- **Safe for production:** Redacts secrets, encrypts captures locally, and fails open so recording never breaks live traffic.
+- **Debugger ready:** Pause on breakpoints in your IDE or local debugger with no timeouts.
+- **Multi-service:** Replay failures that cross multiple services locally on one machine.
+- **Prevent silent regressions:** Sample passing traffic, catch changed responses or missing writes in CI, and test feature-flag flips before rollout.
+- **AI coding agents:** Connects to Claude Code and Codex over MCP so agents can reproduce and verify fixes offline.
+- **Team sharing:** Sync encrypted captures and tickets (Slack, Linear, Jira) through Repro It Cloud.
 
-| Language | Web framework |
-|---|---|
-| Node.js 24+ | Express, Fastify, Next.js, Hono |
-| Python 3.12+ | FastAPI, Starlette |
-| Rust | Axum |
-| .NET 8 | ASP.NET Core |
+## Examples
 
-The proxy records Postgres, MySQL, MongoDB, Redis, and HTTP/HTTPS traffic.
+[Node.js](examples/node) | [Python](examples/python) | [Rust](examples/rust) | [.NET](examples/dotnet) | [Multi-service](examples/multi-service)
 
 ## Docs
 
-- [SDK setup](docs/sdks.md)
-- [Debugging, CI, and MCP](docs/verification.md)
+- [SDK setup and concurrent traffic](docs/sdks.md)
+- [Debugging, behavioral checks, CI, and MCP](docs/verification.md)
 - [Multi-service traces](docs/traces.md)
+- [Repro It Cloud and notifications](docs/cloud-and-notifications.md)
+- [Custom replies and fault injection](docs/answers.md)
 - [Security and encryption](docs/security.md)
-- [Build from source and limits](docs/development.md)
+- [Protocol specification](docs/protocol.md)
+- [Build from source, benchmarks, and limits](docs/development.md)
+- [Real-world validation (FastAPI, Express)](docs/real-world-validation.md)
+- [Releasing](docs/releasing.md)
 
 ## License
 
 CLI, engine, and proxy (`crates/cli`, `crates/engine`, `crates/proxy`): [Elastic-2.0](LICENSE).
-Capture format and redaction (`crates/record`, `crates/capsule`) and the SDKs: MIT.
+Capture format and redaction (`crates/record`, `crates/capsule`) and the SDKs (`sdk/`): MIT.
