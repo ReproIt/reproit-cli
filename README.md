@@ -56,6 +56,7 @@ Use your normal start command, for example `uvicorn app:app --port 8000`. Replay
 ## Docs
 
 - [SDK setup and concurrent traffic](docs/sdks.md)
+- [Configuration reference](docs/config.md)
 - [Debugging, behavioral checks, CI, and MCP](docs/verification.md)
 - [Multi-service traces](docs/traces.md)
 - [Repro It Cloud and notifications](docs/cloud-and-notifications.md)

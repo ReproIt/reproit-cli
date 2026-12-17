@@ -43,12 +43,20 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      # Sigstore build provenance: `gh attestation verify <archive> --repo ReproIt/reproit-cli`.
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.tar.gz
       - name: Write SHA256SUMS and publish the release
         env:
           GH_TOKEN: ${{ github.token }}

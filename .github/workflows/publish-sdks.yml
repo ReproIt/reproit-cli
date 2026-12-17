@@ -60,9 +60,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - run: cargo test -p reproit --lib --test layer && cargo publish -p reproit --dry-run
+      # crates.io needs each dependency indexed before the next crate publishes:
+      # reproit-record, then reproit-capsule, then reproit. The dry run packages all three
+      # against a local registry, so it checks the order before anything is uploaded.
+      - run: cargo test -p reproit --lib --test layer
+      - run: cargo publish -p reproit-record -p reproit-capsule -p reproit --dry-run
       - if: env.CARGO_REGISTRY_TOKEN != ''
-        run: cargo publish -p reproit
+        run: |
+          cargo publish -p reproit-record
+          sleep 20
+          cargo publish -p reproit-capsule
+          sleep 20
+          cargo publish -p reproit
 
   dotnet:
     if: inputs.sdk == 'all' || inputs.sdk == 'dotnet'

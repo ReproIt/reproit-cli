@@ -8,7 +8,7 @@ Push a tag `v<version>`. `.github/workflows/release.yml` builds `reproit` for ma
 
 Nothing is on npm, PyPI, crates.io, or NuGet yet. Do this once:
 
-1. Reserve `@reproit/node` (npm org `reproit`), `reproit` (PyPI, crates.io), `Reproit` and `Reproit.EfCore` (NuGet).
+1. Reserve `@reproit/node` (npm org `reproit`), `reproit` (PyPI), `reproit`, `reproit-record`, and `reproit-capsule` (crates.io), `Reproit` and `Reproit.EfCore` (NuGet).
 2. Add the repository secrets `NPM_TOKEN`, `PYPI_TOKEN`, `CARGO_REGISTRY_TOKEN`, `NUGET_API_KEY`.
 
 Each release:
@@ -16,6 +16,10 @@ Each release:
 1. Set the same version in `sdk/node/package.json`, `sdk/python/pyproject.toml`, the workspace `Cargo.toml`, and `sdk/dotnet/Reproit/Reproit.csproj`.
 2. Run the `publish-sdks` workflow. Each job tests its SDK, then publishes. A job without its secret tests but does not publish.
 
-The Rust `edge` feature depends on `reproit-record` and `reproit-capsule`, which are `publish = false` and licensed Elastic-2.0, while `reproit` is MIT. The crates.io job of `reproit` cannot succeed until both crates are published (with a license that fits) or the feature is dropped from the published crate.
+The Rust job publishes three MIT crates in dependency order: `reproit-record`, then `reproit-capsule`, then `reproit` (its `edge` feature needs the other two). It waits 20 seconds between them so crates.io can index each one.
 
 Until the first publish, install from a checkout ([development.md](development.md#build-from-source)).
+
+## Versions
+
+Repro It follows SemVer. A patch release fixes bugs or security problems. A minor release adds features, SDKs, or protocols. 1.0.0 freezes the stable interface after production adoption.
