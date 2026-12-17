@@ -25,8 +25,6 @@ cargo add reproit
 dotnet add package Reproit
 ```
 
-No release is published yet. Until then, build the CLI and install the SDKs from a checkout: see [Build from source](docs/development.md#build-from-source).
-
 ## Quickstart
 
 ```sh
