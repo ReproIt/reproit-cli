@@ -7,6 +7,9 @@
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://reproit.com</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ReproIt/reproit-cli.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
     <Version>0.1.0</Version>
   </PropertyGroup>
 </Project>

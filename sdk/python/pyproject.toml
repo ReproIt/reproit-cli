@@ -7,6 +7,10 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = []
 
+[project.urls]
+Homepage = "https://reproit.com"
+Repository = "https://github.com/ReproIt/reproit-cli"
+
 [dependency-groups]
 dev = [
   "pytest>=8",

@@ -4,6 +4,12 @@
   "description": "Repro It shim for Node.js and the edge: records and replays failed requests through the reproit proxies, or in process on Cloudflare Workers and Vercel Edge.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://reproit.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ReproIt/reproit-cli.git",
+    "directory": "sdk/node"
+  },
   "engines": {
     "node": ">=24"
   },

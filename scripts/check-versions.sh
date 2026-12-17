@@ -25,6 +25,10 @@ for crate in crates/record/Cargo.toml crates/capsule/Cargo.toml sdk/rust/Cargo.t
   grep -q '^version\.workspace = true$' "$crate" || fail "$crate must use version.workspace = true"
 done
 
+for dep in reproit-record reproit-capsule; do
+  grep -q "^$dep = {.*version = \"$want\"" Cargo.toml || fail "Cargo.toml [workspace.dependencies] $dep must pin version = \"$want\""
+done
+
 if [ "${1:-}" = "--tag" ]; then
   tag="${2:-}"
   [ "$tag" = "v$want" ] || fail "tag $tag does not match Cargo.toml version v$want"

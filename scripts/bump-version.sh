@@ -21,6 +21,8 @@ replace_first() {
 }
 
 replace_first Cargo.toml "version = \"$old\"" "version = \"$new\""
+replace_first Cargo.toml "reproit-record = { path = \"crates/record\", version = \"$old\" }" "reproit-record = { path = \"crates/record\", version = \"$new\" }"
+replace_first Cargo.toml "reproit-capsule = { path = \"crates/capsule\", version = \"$old\" }" "reproit-capsule = { path = \"crates/capsule\", version = \"$new\" }"
 replace_first sdk/node/package.json "\"version\": \"$old\"" "\"version\": \"$new\""
 replace_first sdk/python/pyproject.toml "version = \"$old\"" "version = \"$new\""
 replace_first sdk/dotnet/Directory.Build.props "<Version>$old</Version>" "<Version>$new</Version>"
