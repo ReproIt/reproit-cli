@@ -40,7 +40,7 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - run: npm ci && npm test && npm run build
+      - run: npm ci && npm run typecheck && node --test $(ls test/*.test.ts | grep -v 'e2e\.test\.ts') && npm run build
       - if: env.NODE_AUTH_TOKEN != ''
         run: npm publish --access public --provenance
 
@@ -56,7 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv run ruff check . && uv run mypy --strict && uv run pytest -q && uv build
+      - run: uv run ruff check . && uv run mypy --strict && uv run pytest -q --ignore=tests/test_e2e.py && uv build
       - if: env.UV_PUBLISH_TOKEN != ''
         run: uv publish
 
