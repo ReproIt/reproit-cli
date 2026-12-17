@@ -2,8 +2,9 @@
 name = "reproit-capsule"
 description = "Repro It record-time redaction, RPIT1 sealing, and capture metadata, shared by the engine and the wasm32 edge recorder."
 edition.workspace = true
-license.workspace = true
-publish.workspace = true
+license = "MIT"
+publish = true
+repository = "https://github.com/ReproIt/reproit-cli"
 rust-version.workspace = true
 version.workspace = true
 

@@ -68,4 +68,5 @@ Use your normal start command, for example `uvicorn app:app --port 8000`. Replay
 
 ## License
 
-CLI and engine (`crates/`): [Elastic-2.0](LICENSE). SDKs (`sdk/`): MIT.
+CLI, engine, and proxy (`crates/cli`, `crates/engine`, `crates/proxy`): [Elastic-2.0](LICENSE).
+Capture format and redaction (`crates/record`, `crates/capsule`) and the SDKs (`sdk/`): MIT.

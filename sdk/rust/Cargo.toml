@@ -5,6 +5,7 @@ edition.workspace = true
 license = "MIT"
 # The MIT shim is the one crate of this workspace that goes to crates.io.
 publish = true
+repository = "https://github.com/ReproIt/reproit-cli"
 rust-version.workspace = true
 version.workspace = true
 
