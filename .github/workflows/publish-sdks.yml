@@ -16,7 +16,14 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/check-versions.sh
+
   node:
+    needs: verify
     if: inputs.sdk == 'all' || inputs.sdk == 'node'
     runs-on: ubuntu-24.04
     permissions:
@@ -38,6 +45,7 @@ jobs:
         run: npm publish --access public --provenance
 
   python:
+    needs: verify
     if: inputs.sdk == 'all' || inputs.sdk == 'python'
     runs-on: ubuntu-24.04
     env:
@@ -53,6 +61,7 @@ jobs:
         run: uv publish
 
   rust:
+    needs: verify
     if: inputs.sdk == 'all' || inputs.sdk == 'rust'
     runs-on: ubuntu-24.04
     env:
@@ -74,6 +83,7 @@ jobs:
           cargo publish -p reproit
 
   dotnet:
+    needs: verify
     if: inputs.sdk == 'all' || inputs.sdk == 'dotnet'
     runs-on: ubuntu-24.04
     env:

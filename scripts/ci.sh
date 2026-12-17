@@ -33,7 +33,8 @@ step ".NET: format, build with warnings as errors, tests"
 step "trace demo golden test"
 examples/multi-service/demo.sh
 
-step "size limits"
+step "size limits and version sync"
 scripts/loc.sh --check
+scripts/check-versions.sh
 
 step "all checks passed"
