@@ -181,6 +181,16 @@ fn fake_app() {
         eprintln!("KeyError: 'STRIPE_URL'");
         std::process::exit(1);
     }
+    if calls == "addr_once" {
+        let seen = Path::new(".reproit/addr_once.seen");
+        if !seen.exists() {
+            std::fs::write(seen, b"1").unwrap();
+            eprintln!("Address already in use (os error 48)");
+            std::process::exit(1);
+        }
+        common::serve(MAX_CONNECTIONS, |_| (200, Some(json!({"status": 200})), String::new()));
+        return;
+    }
     let var = |name: &str| std::env::var(name).unwrap();
     if calls == "late_crash" {
         // Listens, passes the readiness probe, then dies on the replayed request.
@@ -211,4 +221,16 @@ fn get(proxy: &str, path: &str) -> u16 {
     let mut reply = String::new();
     let _ = stream.read_to_string(&mut reply);
     reply.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0)
+}
+
+#[tokio::test]
+async fn replay_retries_when_chosen_port_is_taken_before_app_binds() {
+    let ports = reproit_cli::replay::free_ports(4).unwrap();
+    let unique: std::collections::BTreeSet<u16> = ports.iter().copied().collect();
+    assert_eq!(unique.len(), 4);
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, id) = project(tmp.path(), &[]).await;
+    let out = reproit(tmp.path(), "addr_once", &[&id.to_string()]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(text(&out).contains("fixed"), "{}", text(&out));
 }

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::config::SinkKind;
 use crate::output;
 use crate::project::Project;
-use crate::replay::{Report, Service, Verdict, free_port};
+use crate::replay::{Report, Service, Verdict, free_ports};
 use crate::system::ServiceSpec;
 
 /// The most captures that `trace` reads from one sink to find the trace.
@@ -168,7 +168,7 @@ pub async fn replay(
 ) -> Result<TraceRun> {
     let ops: HashMap<_, _> = members.iter().map(|m| (&m.capture.op_id, m.name.as_str())).collect();
     let caller = |m: &Member| m.capture.parent_op_id.as_ref().and_then(|p| ops.get(p).copied());
-    let ports = members.iter().map(|_| free_port()).collect::<Result<Vec<_>>>()?;
+    let ports = free_ports(members.len())?;
     let routes: Arc<[Route]> = members
         .iter()
         .zip(&ports)

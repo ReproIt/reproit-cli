@@ -143,13 +143,23 @@ pub async fn replay_with(
     answers: BTreeMap<CallKey, Answer>,
     diff: bool,
 ) -> Result<Report> {
-    let mut service = Service::start(project, capture, answers, Arc::new([]), free_port()?).await?;
-    service.diff = diff;
-    let outcome = match service.ready().await {
-        Ok(()) => service.drive().await,
-        Err(err) => Err(err),
-    };
-    service.finish(outcome).await
+    const PORT_ATTEMPTS: usize = 3;
+    for attempt in 1..=PORT_ATTEMPTS {
+        let mut service =
+            Service::start(project, capture.clone(), answers.clone(), Arc::new([]), free_port()?)
+                .await?;
+        service.diff = diff;
+        let outcome = match service.ready().await {
+            Ok(()) => service.drive().await,
+            Err(err) if attempt < PORT_ATTEMPTS && is_addr_in_use(&err) => {
+                let _ = service.finish(Err(err)).await;
+                continue;
+            }
+            Err(err) => Err(err),
+        };
+        return service.finish(outcome).await;
+    }
+    unreachable!()
 }
 
 /// One app under replay: its proxies with no upstream, its replayer, and the app process.
@@ -402,9 +412,28 @@ fn failed(kind: &str, message: String) -> Outcome {
     Outcome::new(500, Some(error))
 }
 
+/// True when the child failed to bind the chosen replay port because another process grabbed it.
+fn is_addr_in_use(err: &anyhow::Error) -> bool {
+    let text = format!("{err:#}").to_ascii_lowercase();
+    text.contains("address already in use")
+        || text.contains("eaddrinuse")
+        || text.contains("addrinuse")
+}
+
 /// # Errors
 /// No loopback port is free.
 pub fn free_port() -> Result<u16> {
     let listener = std::net::TcpListener::bind(LOOPBACK_ANY).context("no free port")?;
     Ok(listener.local_addr()?.port())
+}
+
+/// Picks `count` distinct free loopback ports by keeping all listeners bound until read.
+///
+/// # Errors
+/// Fewer than `count` loopback ports are free.
+pub fn free_ports(count: usize) -> Result<Vec<u16>> {
+    let held: Vec<_> = (0..count)
+        .map(|_| std::net::TcpListener::bind(LOOPBACK_ANY).context("no free port"))
+        .collect::<Result<_>>()?;
+    held.iter().map(|l| Ok(l.local_addr()?.port())).collect()
 }
