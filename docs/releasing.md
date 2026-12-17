@@ -6,19 +6,24 @@ Push a tag `v<version>`. `.github/workflows/release.yml` builds `reproit` for ma
 
 ## SDKs
 
-Nothing is on npm, PyPI, crates.io, or NuGet yet. Do this once:
+The `publish-sdks` workflow publishes `@reproit/node` (npm), `reproit` (PyPI), `reproit-record`, `reproit-capsule`, and `reproit` (crates.io), and `Reproit` and `Reproit.EfCore` (NuGet). Each job tests its SDK, then publishes it.
 
-1. Reserve `@reproit/node` (npm org `reproit`), `reproit` (PyPI), `reproit`, `reproit-record`, and `reproit-capsule` (crates.io), `Reproit` and `Reproit.EfCore` (NuGet).
-2. Add the repository secrets `NPM_TOKEN`, `PYPI_TOKEN`, `CARGO_REGISTRY_TOKEN`, `NUGET_API_KEY`.
+Every registry trusts the workflow through GitHub OIDC (Trusted Publishing). The repository holds no registry tokens. Each registry has a trusted publisher for owner `ReproIt`, repository `reproit-cli`, and workflow `publish-sdks.yml`:
+
+- npm: `@reproit/node`, Settings, Trusted Publisher, GitHub Actions, with `npm publish` allowed.
+- PyPI: `reproit`, Settings, Publishing, GitHub.
+- crates.io: Settings, Trusted Publishing, on each of the three crates.
+- NuGet: `https://www.nuget.org/account/trustedpublishing`, a policy for `Reproit` and `Reproit.EfCore`. The `dotnet` job signs in with `NuGet/login@v1` as the policy owner.
+
+If you rename the workflow file or move the repository, update every trusted publisher, or the publish fails. A fork runs the tests and publishes nothing.
 
 Each release:
 
-1. Set the same version in `sdk/node/package.json`, `sdk/python/pyproject.toml`, the workspace `Cargo.toml`, and `sdk/dotnet/Reproit/Reproit.csproj`.
-2. Run the `publish-sdks` workflow. Each job tests its SDK, then publishes. A job without its secret tests but does not publish.
+1. Run `scripts/bump-version.sh X.Y.Z`. It sets the version in the workspace `Cargo.toml`, `sdk/node/package.json`, `sdk/python/pyproject.toml`, and `sdk/dotnet/Directory.Build.props`, then runs `scripts/check-versions.sh`.
+2. Commit and push the version change.
+3. Run the `publish-sdks` workflow: `gh workflow run publish-sdks.yml -f sdk=all`. The `verify` job runs `scripts/check-versions.sh` and stops the release if the versions differ.
 
-The Rust job publishes three MIT crates in dependency order: `reproit-record`, then `reproit-capsule`, then `reproit` (its `edge` feature needs the other two). It waits 20 seconds between them so crates.io can index each one.
-
-Until the first publish, install from a checkout ([development.md](development.md#build-from-source)).
+The Rust job publishes three MIT crates in dependency order: `reproit-record`, then `reproit-capsule`, then `reproit` (its `edge` feature needs the other two). It waits 20 seconds between them so crates.io can index each one. The NuGet push uses `--skip-duplicate`, so a rerun after a partial failure is safe for NuGet. npm, PyPI, and crates.io refuse a version that is already published.
 
 ## Versions
 
