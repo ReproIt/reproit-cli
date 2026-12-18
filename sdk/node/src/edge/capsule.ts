@@ -9,6 +9,7 @@ export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const MAX_EFFECTS = 2_000;
 export const MAX_TICKS = 100_000;
 const MAX_REASON_BYTES = 4_000;
+const MAX_SERVICE_BYTES = 64;
 const MAX_TEXT = 500;
 const MAX_FINGERPRINT = 128;
 const MAGIC = new TextEncoder().encode('RPIT1');
@@ -116,6 +117,7 @@ export function validCapture(c: Capture): boolean {
   if (!/^[A-Z]+$/.test(r.method) || !r.target.startsWith('/')) return false;
   if (!(o.status >= 100 && o.status <= 599)) return false;
   if (byteLength(o.capture_reason ?? '') > MAX_REASON_BYTES) return false;
+  if (c.service !== undefined && (c.service === '' || byteLength(c.service) > MAX_SERVICE_BYTES)) return false;
   const effects = [...c.effects, ...c.boot, ...c.support];
   if (effects.length > MAX_EFFECTS || !validBody(r.body)) return false;
   for (const e of effects) {

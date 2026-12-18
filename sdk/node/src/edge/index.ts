@@ -16,7 +16,7 @@ const UPLOAD_WAIT_MS = 15_000;
 const MAX_SHAPES = 1_000;
 
 export interface EdgeOptions extends RedactOptions {
-  /** Names a service in a trace. At most 64 characters. */
+  /** Names a service in a trace. 1 to 64 UTF-8 bytes, else no capture is made. */
   service?: string;
   /** Base URL of Repro It Cloud. Default: `env.REPROIT_CLOUD_URL`, else cloud.reproit.com. */
   cloudUrl?: string;

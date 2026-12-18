@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { type Capture, validCapture } from '../src/edge/capsule.ts';
 import { assert as edgeAssert, captureNow, initStorage, recordValue, verifyAuth, withEdgeReproit } from '../src/edge/index.ts';
 
 type Json = Record<string, any>;
@@ -168,6 +169,19 @@ test('concurrent requests keep their own ticks, and overlap without isolation dr
   await slow(new Request('http://w.local/c?n=1'), env, ctx);
   await drain();
   assert.equal(blobs.size, 1, 'a request that does not overlap is captured');
+});
+
+test('a service that is empty or over 64 UTF-8 bytes is never sealed, as Capture::validate', async () => {
+  for (const [service, uploads] of [['a'.repeat(65), 0], ['\u00e9'.repeat(33), 0], ['a'.repeat(64), 1]] as const) {
+    reset();
+    const h = withEdgeReproit<typeof env>(async () => new Response('x', { status: 500 }), { service, cooldownSecs: 0 });
+    await h(new Request('http://w.local/s'), env, ctx);
+    await drain();
+    assert.equal(blobs.size, uploads, `service of ${service.length} characters`);
+  }
+  const cap = (await stored()) as Capture;
+  assert.ok(validCapture(cap));
+  assert.ok(!validCapture({ ...cap, service: '' }));
 });
 
 test('the edge entry imports no Node module and uses no Node global', () => {
