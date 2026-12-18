@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::{FakeHub, http_proxy, read_http, scripted, start};
 use reproit_proxy::{Attribution, Ca, HttpMode, Replayed, Stats};
-use reproit_record::{Answer, Body, Call, Reply};
+use reproit_record::{Answer, Body, Call, Effect, Reply};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -163,7 +163,8 @@ async fn a_hung_upstream_ends_when_the_client_gives_up_or_at_the_upstream_timeou
             while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
         }
     });
-    let (addr, _) = start(http_proxy(HttpMode::Record, None), &Arc::new(FakeHub::default())).await;
+    let hub = Arc::new(FakeHub::default());
+    let (addr, _) = start(http_proxy(HttpMode::Record, None), &hub).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(request(&upstream).as_bytes()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -176,4 +177,40 @@ async fn a_hung_upstream_ends_when_the_client_gives_up_or_at_the_upstream_timeou
     assert!(reply.expect("no reply from the proxy").starts_with("HTTP/1.1 504"));
     let closed = tokio::time::timeout(Duration::from_secs(5), server).await;
     assert!(closed.is_ok(), "the proxy kept a hung upstream socket open");
+    // The client close releases its call, and the 504 the app got is recorded as its reply.
+    assert_eq!(hub.settled_open_calls().await, 0, "an attributed call stayed open");
+    let statuses: Vec<_> = hub.effects().into_iter().map(|(_, e, _)| e.reply).collect();
+    assert!(matches!(statuses[..], [Reply::Http { status: 504, .. }]), "{statuses:?}");
+}
+
+/// Regression: a call that got no upstream response stayed open in the engine, so op end
+/// waited for it. A 502 is recorded as what the app got. A response the proxy cannot follow is
+/// relayed raw and only releases the call.
+#[tokio::test]
+async fn an_attributed_call_ends_when_the_upstream_fails() {
+    let closed_port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let refused = closed_port.local_addr().unwrap().to_string();
+    drop(closed_port);
+    let hub = Arc::new(FakeHub::default());
+    let (addr, stats) = start(http_proxy(HttpMode::Record, None), &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(request(&refused).as_bytes()).await.unwrap();
+    assert!(read_http(&mut client).await.starts_with("HTTP/1.1 502"));
+    assert_eq!(hub.settled_open_calls().await, 0, "the 502 call stayed open");
+    let effects = hub.effects();
+    assert!(matches!(
+        effects[..],
+        [(Attribution::Op(_), Effect { reply: Reply::Http { status: 502, .. }, .. }, false)]
+    ));
+    assert_eq!(stats.snapshot().calls, 1);
+
+    let unfollowable = b"HTTP/1.1 999 Odd\r\n\r\nraw".to_vec();
+    let (upstream, _server) = scripted(vec![(b"POST".to_vec(), unfollowable.clone())]).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(request(&upstream).as_bytes()).await.unwrap();
+    let mut got = vec![0; unfollowable.len()];
+    client.read_exact(&mut got).await.unwrap();
+    assert_eq!(got, unfollowable, "relayed raw");
+    assert_eq!(hub.settled_open_calls().await, 0, "the relayed call stayed open");
+    assert_eq!((hub.effects().len(), stats.snapshot().fail_open), (1, 1));
 }

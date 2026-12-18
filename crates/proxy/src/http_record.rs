@@ -12,18 +12,43 @@ use crate::http_codec::{
 };
 use crate::pump::{Activity, relay_pair, within};
 use crate::tls::connect_tls;
-use crate::{Io, MAX_FRAME_BYTES};
+use crate::{Attribution, Io, MAX_FRAME_BYTES};
 use crate::{ProxyError, connect_upstream};
 
 /// The reply to `CONNECT` that starts a tunnel, in record mode and for an intercepted one.
 pub(crate) const CONNECT_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
-async fn open(ctx: &Ctx, target: &Target) -> Result<Box<dyn Io>, ProxyError> {
+async fn open_upstream(ctx: &Ctx, target: &Target) -> Result<Box<dyn Io>, ProxyError> {
     let tcp = connect_upstream(&target.addr(), &ctx.stats).await?;
     if target.https {
-        Ok(Box::new(connect_tls(tcp, &target.host, ctx.upstream_tls.as_deref()).await?))
+        Ok(Box::new(connect_tls(tcp, &target.host, ctx.proxy.upstream_tls.as_deref()).await?))
     } else {
         Ok(Box::new(tcp))
+    }
+}
+
+/// A call that `attribute` opened in the engine, which waits for open calls at op end. Every
+/// path ends it exactly once: `record` with the reply the app got, or `release` on drop when the
+/// app got none (it closed first, an I/O error, or a raw relay).
+struct OpenCall<'a> {
+    ctx: &'a Ctx,
+    attribution: Option<Attribution>,
+}
+
+impl OpenCall<'_> {
+    fn record(mut self, call: Call, reply: Reply) {
+        if let Some(attribution) = self.attribution.take() {
+            self.ctx.stats.add_call();
+            self.ctx.hub.record(attribution, Effect::new(call, reply), false);
+        }
+    }
+}
+
+impl Drop for OpenCall<'_> {
+    fn drop(&mut self) {
+        if let Some(attribution) = self.attribution.take() {
+            self.ctx.hub.release(attribution);
+        }
     }
 }
 
@@ -33,16 +58,12 @@ pub(crate) async fn exchange(
     ctx: &Ctx,
     conn: &mut Conn,
     target: &Target,
-    call: Call,
-    body: Vec<u8>,
+    (method, headers, body): (&str, Vec<(String, String)>, Vec<u8>),
     tag: Option<&OpId>,
 ) -> Result<bool, ProxyError> {
-    let attribution = ctx.hub.attribute(Protocol::Http, tag);
-    let Call::Http { method, headers, .. } = &call else {
-        return Err(ProxyError::Unsupported("not an HTTP call"));
-    };
+    let open = OpenCall { ctx, attribution: Some(ctx.hub.attribute(Protocol::Http, tag)) };
     let upstream = async {
-        let Ok(io) = within(open(ctx, target)).await else { return None };
+        let Ok(io) = within(open_upstream(ctx, target)).await else { return None };
         let mut up = Conn::new(io);
         let mut sent = headers.clone();
         sent.push(("connection".to_owned(), "close".to_owned()));
@@ -55,27 +76,29 @@ pub(crate) async fn exchange(
     };
     // The app gave up on the request (its own timeout) and closed: end the upstream wait too.
     let Some(done) = until_client_closes(conn, upstream).await else { return Ok(false) };
-    let Some((mut up, response)) = done else {
-        conn.write_status(502).await?;
-        return Ok(true);
-    };
-    let (status, reply_headers, reply_body) = match response {
-        Ok(response) => response,
-        Err(ProxyError::Io(err)) => return Err(err.into()),
-        Err(ProxyError::Timeout) => return conn.write_status(504).await.map(|()| true),
-        Err(_) => {
+    let url = target.url.clone();
+    let call =
+        Call::Http { method: method.to_owned(), url, headers, body: Body::from_bytes(&body) };
+    let (status, reply_headers, reply_body) = match done {
+        Some((_, Ok(response))) => response,
+        Some((_, Err(ProxyError::Io(err)))) => return Err(err.into()),
+        // The proxy's own status is what the app got, so replay gives it too.
+        None => (502, Vec::new(), Vec::new()),
+        Some((_, Err(ProxyError::Timeout))) => (504, Vec::new(), Vec::new()),
+        Some((mut up, Err(_))) => {
             // Not followable: `up.buf` holds every byte of the response so far, so pass them
-            // on and relay the rest unchanged.
+            // on and relay the rest unchanged. The relay can last long, and the call ends now.
+            drop(open);
             ctx.stats.add_fail_open();
             conn.io.write_all(&up.buf).await?;
             relay_pair(&mut conn.io, &mut up.io).await?;
             return Ok(false);
         }
     };
-    let bytes = encode_response(status, &reply_headers, &reply_body, is_bodiless(method, status));
-    let reply = Reply::Http { status, headers: reply_headers, body: Body::from_bytes(&reply_body) };
-    ctx.stats.add_call();
-    ctx.hub.record(attribution, Effect::new(call, reply), false);
+    let bodiless = is_bodiless(method, status);
+    let bytes = encode_response(status, &reply_headers, &reply_body, bodiless);
+    let body = Body::from_bytes(&reply_body);
+    open.record(call, Reply::Http { status, headers: reply_headers, body });
     conn.io.write_all(&bytes).await?;
     Ok(true)
 }
@@ -136,31 +159,26 @@ pub(crate) async fn read_response(up: &mut Conn, method: &str) -> Result<Respons
     }
 }
 
-/// Relays a request the proxy cannot record (upgrade, oversize body, unknown framing) to its
-/// upstream unchanged, then relays both ways until either side closes.
+/// Relays what the proxy does not record to the upstream unchanged, then both ways until either
+/// side closes. With `raw_head` that is a request it cannot record (upgrade, oversize body,
+/// unknown framing, or a connection over the cap). Without it, it is a `CONNECT` with no CA: a
+/// raw byte tunnel that gets its 200 first and never uses TLS.
 pub(crate) async fn tunnel(
     ctx: &Ctx,
     conn: &mut Conn,
-    raw_head: &[u8],
     target: &Target,
+    raw_head: Option<&[u8]>,
 ) -> Result<(), ProxyError> {
     ctx.stats.add_fail_open();
-    let mut up = within(open(ctx, target)).await?;
-    up.write_all(raw_head).await?;
-    up.write_all(&conn.buf).await?;
-    relay_pair(&mut conn.io, &mut up).await?;
-    Ok(())
-}
-
-/// `CONNECT` without a CA in record mode: a raw byte tunnel, which records nothing.
-pub(crate) async fn blind_tunnel(
-    ctx: &Ctx,
-    mut conn: Conn,
-    origin: &Target,
-) -> Result<(), ProxyError> {
-    ctx.stats.add_fail_open();
-    let mut up = connect_upstream(&origin.addr(), &ctx.stats).await?;
-    conn.io.write_all(CONNECT_ESTABLISHED).await?;
+    let mut up = if let Some(head) = raw_head {
+        let mut up = within(open_upstream(ctx, target)).await?;
+        up.write_all(head).await?;
+        up
+    } else {
+        let up: Box<dyn Io> = Box::new(connect_upstream(&target.addr(), &ctx.stats).await?);
+        conn.io.write_all(CONNECT_ESTABLISHED).await?;
+        up
+    };
     up.write_all(&conn.buf).await?;
     relay_pair(&mut conn.io, &mut up).await?;
     Ok(())

@@ -36,6 +36,12 @@ pub trait Hub: Send + Sync + 'static {
     /// `Dropped` and the engine ignores it.
     fn record(&self, attribution: Attribution, effect: Effect, support: bool);
 
+    /// Record mode. A call from `attribute` ended with no reply that can be recorded: the app
+    /// closed first, or the proxy relayed the reply raw. Each call ends with exactly one `record`
+    /// or `release`. A hub that waits for open calls at op end must stop waiting for this one.
+    /// The default is for hubs that do not count open calls.
+    fn release(&self, _attribution: Attribution) {}
+
     /// Replay mode. The reply for a call, or `None` when there is none. On `None` the proxy
     /// sends a protocol error to the app. The engine has already noted any divergence.
     fn replay(&self, call: &Call) -> Option<Replayed>;

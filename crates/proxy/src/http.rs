@@ -54,7 +54,7 @@ impl WireProxy for HttpProxy {
         hub: Arc<dyn Hub>,
         stats: Arc<Stats>,
     ) -> std::io::Result<()> {
-        self.run(client, hub, stats, false).await
+        Ctx { proxy: self, hub, stats, relay_only: false }.run(client).await
     }
 
     async fn overflow(
@@ -67,44 +67,27 @@ impl WireProxy for HttpProxy {
         if self.mode == HttpMode::Replay {
             return Ok(());
         }
-        self.run(client, hub, stats, true).await
+        Ctx { proxy: self, hub, stats, relay_only: true }.run(client).await
     }
 }
 
-impl HttpProxy {
-    async fn run(
-        &self,
-        client: TcpStream,
-        hub: Arc<dyn Hub>,
-        stats: Arc<Stats>,
-        relay_only: bool,
-    ) -> std::io::Result<()> {
-        let ctx = Ctx {
-            mode: self.mode,
-            ca: self.ca.clone(),
-            hub,
-            stats,
-            routes: Arc::clone(&self.routes),
-            upstream_tls: self.upstream_tls.clone(),
-            relay_only,
-        };
-        match serve_conn(&ctx, Conn::new(Box::new(client)), None).await {
+/// One client connection.
+pub(crate) struct Ctx {
+    pub(crate) proxy: Arc<HttpProxy>,
+    pub(crate) hub: Arc<dyn Hub>,
+    pub(crate) stats: Arc<Stats>,
+    /// The connection is over the cap: relay its bytes and record nothing.
+    relay_only: bool,
+}
+
+impl Ctx {
+    async fn run(&self, client: TcpStream) -> std::io::Result<()> {
+        match serve_conn(self, Conn::new(Box::new(client)), None).await {
             Err(ProxyError::Io(err)) => Err(err),
             // A request the proxy cannot follow ends only its own connection.
             _ => Ok(()),
         }
     }
-}
-
-pub(crate) struct Ctx {
-    pub(crate) mode: HttpMode,
-    ca: Option<Arc<Ca>>,
-    pub(crate) hub: Arc<dyn Hub>,
-    pub(crate) stats: Arc<Stats>,
-    routes: Arc<[Route]>,
-    pub(crate) upstream_tls: Option<Arc<HttpUpstreamTls>>,
-    /// The connection is over the cap: relay its bytes and record nothing.
-    relay_only: bool,
 }
 
 /// A stream and the bytes read from it that no frame has used yet.
@@ -266,10 +249,7 @@ async fn request(
     target: &Target,
 ) -> Result<bool, ProxyError> {
     if ctx.relay_only || header(&head.headers, "upgrade").is_some() {
-        return match ctx.mode {
-            HttpMode::Record => http_record::tunnel(ctx, conn, &raw, target).await.map(|()| false),
-            HttpMode::Replay => conn.write_status(502).await.map(|()| false),
-        };
+        return unrecordable(ctx, conn, &raw, target, 502).await;
     }
     if header_has(&head.headers, "expect", "100-continue") {
         conn.io.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
@@ -281,38 +261,45 @@ async fn request(
     let body = match body {
         Ok(body) => body,
         Err(ProxyError::Io(err)) => return Err(err.into()),
-        Err(_) => {
-            return match ctx.mode {
-                HttpMode::Record => {
-                    http_record::tunnel(ctx, conn, &raw, target).await.map(|()| false)
-                }
-                HttpMode::Replay => conn.write_status(413).await.map(|()| false),
-            };
-        }
+        Err(_) => return unrecordable(ctx, conn, &raw, target, 413).await,
     };
     let close = header_has(&head.headers, "connection", "close")
         || header_has(&head.headers, "proxy-connection", "close")
         || (head.version == 0 && !header_has(&head.headers, "connection", "keep-alive"));
     let (tag, headers) = clean_headers(&head.headers);
-    let live = ctx.routes.iter().find(|r| r.host == target.host && r.port == target.port);
-    if let (HttpMode::Replay, Some(route)) = (ctx.mode, live) {
-        let request = (head.method.as_str(), target, headers, body);
-        hop(ctx, conn, route, request, tag.as_ref()).await?;
+    let live = ctx.proxy.routes.iter().find(|r| r.host == target.host && r.port == target.port);
+    let method = head.method.as_str();
+    if let (HttpMode::Replay, Some(route)) = (ctx.proxy.mode, live) {
+        hop(ctx, conn, route, (method, target, headers, body), tag.as_ref()).await?;
         return Ok(false);
     }
-    let call = Call::Http {
-        method: head.method.clone(),
-        url: target.url.clone(),
-        headers,
-        body: Body::from_bytes(&body),
-    };
-    let keep = match ctx.mode {
+    let keep = match ctx.proxy.mode {
         HttpMode::Record => {
-            http_record::exchange(ctx, conn, target, call, body, tag.as_ref()).await?
+            http_record::exchange(ctx, conn, target, (method, headers, body), tag.as_ref()).await?
         }
-        HttpMode::Replay => replay(ctx, conn, &head.method, &call).await?,
+        HttpMode::Replay => {
+            let (url, body) = (target.url.clone(), Body::from_bytes(&body));
+            let call = Call::Http { method: method.to_owned(), url, headers, body };
+            replay(ctx, conn, method, &call).await?
+        }
     };
     Ok(keep && !close)
+}
+
+/// A request the proxy cannot record. Record mode relays it raw (fail open). Replay never opens
+/// a socket, so it answers `status`.
+async fn unrecordable(
+    ctx: &Ctx,
+    conn: &mut Conn,
+    raw: &[u8],
+    target: &Target,
+    status: u16,
+) -> Result<bool, ProxyError> {
+    match ctx.proxy.mode {
+        HttpMode::Record => http_record::tunnel(ctx, conn, target, Some(raw)).await?,
+        HttpMode::Replay => conn.write_status(status).await?,
+    }
+    Ok(false)
 }
 
 /// Replies to one request. Returns false when an injected fault ended the connection.
@@ -350,9 +337,9 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
         return conn.write_status(400).await;
     };
     let origin = Target::new(true, host, port, "/");
-    match (&ctx.ca, ctx.mode) {
+    match (&ctx.proxy.ca, ctx.proxy.mode) {
         (_, HttpMode::Record) if ctx.relay_only => {
-            http_record::blind_tunnel(ctx, conn, &origin).await
+            http_record::tunnel(ctx, &mut conn, &origin, None).await
         }
         // A client sends nothing before the 200, so leftover bytes mean a protocol error.
         (Some(ca), _) if conn.buf.is_empty() => {
@@ -371,7 +358,7 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
             serve_conn(ctx, Conn::new(Box::new(tls)), Some(&origin)).await
         }
         (Some(_), _) => conn.write_status(400).await,
-        (None, HttpMode::Record) => http_record::blind_tunnel(ctx, conn, &origin).await,
+        (None, HttpMode::Record) => http_record::tunnel(ctx, &mut conn, &origin, None).await,
         (None, HttpMode::Replay) => conn.write_status(502).await,
     }
 }

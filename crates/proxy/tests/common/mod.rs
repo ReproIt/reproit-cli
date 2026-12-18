@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,15 +23,25 @@ use tokio_rustls::TlsAcceptor;
 pub struct FakeHub {
     pub recorded: Mutex<Vec<(Attribution, Effect, bool)>>,
     pub replies: Mutex<HashMap<CallKey, Replayed>>,
+    /// Calls attributed to an op that have not ended yet, as the engine counts them. Negative
+    /// means a call ended twice.
+    open_calls: AtomicI64,
 }
 
 impl Hub for FakeHub {
     fn attribute(&self, _protocol: Protocol, tag: Option<&OpId>) -> Attribution {
+        self.open_calls.fetch_add(i64::from(tag.is_some()), Ordering::SeqCst);
         tag.map_or(Attribution::Boot, |op| Attribution::Op(op.clone()))
     }
 
     fn record(&self, attribution: Attribution, effect: Effect, support: bool) {
+        self.release(attribution.clone());
         self.recorded.lock().unwrap().push((attribution, effect, support));
+    }
+
+    fn release(&self, attribution: Attribution) {
+        let op = matches!(attribution, Attribution::Op(_));
+        self.open_calls.fetch_sub(i64::from(op), Ordering::SeqCst);
     }
 
     fn replay(&self, call: &Call) -> Option<Replayed> {
@@ -66,6 +77,18 @@ impl FakeHub {
 
     pub fn effects(&self) -> Vec<(Attribution, Effect, bool)> {
         self.recorded.lock().unwrap().clone()
+    }
+
+    /// Waits up to 5 s for every attributed call to end, since a connection task ends its call
+    /// after the client has its reply. Returns the open count then.
+    pub async fn settled_open_calls(&self) -> i64 {
+        for _ in 0..100 {
+            if self.open_calls.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.open_calls.load(Ordering::SeqCst)
     }
 }
 
