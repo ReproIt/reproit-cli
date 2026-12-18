@@ -136,11 +136,11 @@ impl Notifier {
         }
     }
 
-    /// Waits until the notices in flight are sent or failed, at most one post timeout, so that
-    /// a proxy that exits right after a capture still sends its notice.
+    /// Waits for the notices in flight to be sent or fail, at most 1.1 post timeouts, so that a
+    /// proxy that exits still sends them and counts each post that times out (not cut off first).
     pub async fn drain(&self) {
         let all = u32::try_from(MAX_POSTS).unwrap_or(u32::MAX);
-        let _ = tokio::time::timeout(TIMEOUT, self.slots.acquire_many(all)).await;
+        let _ = tokio::time::timeout(TIMEOUT * 11 / 10, self.slots.acquire_many(all)).await;
     }
 
     fn failed(&self, why: &str) {
