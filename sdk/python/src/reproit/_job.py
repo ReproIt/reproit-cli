@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
 from . import _op
-from ._asgi import MAX_BODY_BYTES, RECORD_START_TIMEOUT_S, REPLAY_START_TIMEOUT_S, error_identity
+from ._asgi import RECORD_START_TIMEOUT_S, REPLAY_START_TIMEOUT_S, error_identity
 from ._client import Client
 
 _replay_claim = threading.Lock()  # Taken once and never given back: only the first call replays.
@@ -33,7 +33,7 @@ def _begin(name: str, payload: Any) -> tuple[contextlib.AbstractContextManager[N
     replay = mode == "replay"
     if replay and os.environ.get("REPROIT_REPLAY_JOB") == name and _replay_claim.acquire(False):
         op_id = _op.valid_id(os.environ.get("REPROIT_REPLAY_OP"))
-    elif mode == "record" and text is not None and len(text.encode()) <= MAX_BODY_BYTES:
+    elif mode == "record" and text is not None and len(text.encode()) <= _op.MAX_BODY_BYTES:
         op_id = secrets.token_hex(8)
     else:
         return contextlib.nullcontext(), payload

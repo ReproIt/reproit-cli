@@ -46,7 +46,7 @@ def test_hello_and_failed_request_frames(ctl: FakeControl) -> None:
     resp = call(make_app(boom), "POST", "/x?a=1", content=b"hi", headers={"x-k": "v"})
     assert resp.status_code == 500
     hello = ctl.wait_for("hello")[0]
-    assert (hello["sdk"], hello["version"]) == ("python", "0.1.0")
+    assert (hello["sdk"], hello["version"]) == ("python", "0.1.1")
     start = ctl.wait_for("start")[0]
     assert len(start["op"]) == 16 and start["op"] == start["op"].lower()
     assert start["req"]["method"] == "POST" and start["req"]["target"] == "/x?a=1"
@@ -160,9 +160,15 @@ class _Echo(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def test_outbound_header_and_sql_tag_inside_op_only(ctl: FakeControl) -> None:
+def echo_server() -> http.server.HTTPServer:
+    """Start an `_Echo` server on a free loopback port."""
     srv = http.server.HTTPServer(("127.0.0.1", 0), _Echo)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_outbound_header_and_sql_tag_inside_op_only(ctl: FakeControl) -> None:
+    srv = echo_server()
     url = f"http://127.0.0.1:{srv.server_port}/"
     _Echo.seen = []
 
@@ -302,8 +308,7 @@ def test_assert_invariant_and_unreachable(ctl: FakeControl) -> None:
 
 
 def test_trace_headers_in_and_out(ctl: FakeControl, monkeypatch: pytest.MonkeyPatch) -> None:
-    srv = http.server.HTTPServer(("127.0.0.1", 0), _Echo)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv = echo_server()
     port = srv.server_port
     # No port matches any port. The 127.0.0.1 entry has another port, so that host is external.
     monkeypatch.setenv("REPROIT_INTERNAL_HOSTS", f"other:{port}, LOCALHOST, 127.0.0.1:1, x.test:80")

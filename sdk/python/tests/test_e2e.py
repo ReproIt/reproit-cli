@@ -94,28 +94,53 @@ def stack() -> Iterator[tuple[dict[str, str], Callable[[], None]]]:
         stop()
 
 
+def run_proxy(project: Path, env: dict[str, str], drive: Callable[[int], None]) -> str:
+    """Run `reproit proxy` and `drive(port)` once the app answers, then stop it with SIGTERM.
+    Returns the proxy's stderr, which holds the record stats line."""
+    # A file, not a pipe: 100 app tracebacks fill a pipe that nobody reads until the end.
+    with tempfile.TemporaryFile("w+") as err:
+        proxy = subprocess.Popen(
+            [REPROIT, "proxy", "--", *APP_ARGV], cwd=project, env=env, text=True,
+            start_new_session=True, stdout=subprocess.DEVNULL, stderr=err,
+        )  # fmt: skip
+        try:
+            port = int(env["PORT"])
+            for _ in range(600):
+                assert proxy.poll() is None, "reproit proxy exited early"
+                try:
+                    fetch(port, "/")
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            drive(port)
+            proxy.send_signal(signal.SIGTERM)
+            proxy.wait(timeout=LIMIT_S)
+        finally:
+            if proxy.poll() is None:
+                os.killpg(proxy.pid, signal.SIGKILL)
+        err.seek(0)
+        return err.read()
+
+
+def record_stats(log: str) -> dict[str, Any]:
+    stats = next(ln for ln in log.splitlines() if ln.startswith("{") and '"record"' in ln)
+    record: dict[str, Any] = json.loads(stats)["record"]
+    return record
+
+
+def offline(env: dict[str, str]) -> dict[str, str]:
+    """`env` without the upstream URLs, so a replay that reaches for one fails to connect."""
+    return {k: v for k, v in env.items() if k not in ("DATABASE_URL", "REDIS_URL")}
+
+
 def record(project: Path, env: dict[str, str]) -> None:
-    """Run `reproit proxy`, hit the buggy and the good order, then stop it with SIGTERM."""
-    proxy = subprocess.Popen(
-        [REPROIT, "proxy", "--", *APP_ARGV], cwd=project, env=env, text=True,
-        start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )  # fmt: skip
-    try:
-        port = int(env["PORT"])
-        for _ in range(600):
-            assert proxy.poll() is None, "reproit proxy exited early"
-            try:
-                fetch(port, "/")
-                break
-            except OSError:
-                time.sleep(0.1)
+    """Hit the buggy and the good order through `reproit proxy`."""
+
+    def drive(port: int) -> None:
         assert fetch(port, "/orders/7") == 500
         assert fetch(port, "/orders/8") == 200
-        proxy.send_signal(signal.SIGTERM)
-        proxy.wait(timeout=LIMIT_S)
-    finally:
-        if proxy.poll() is None:
-            os.killpg(proxy.pid, signal.SIGKILL)
+
+    run_proxy(project, env, drive)
 
 
 def init_project(
@@ -146,10 +171,12 @@ def test_golden_flow(tmp_path: Path, stack: tuple[dict[str, str], Callable[[], N
     bugs = json.loads(reproit(project, "bugs", "--json", env=env).stdout)["bugs"]
     assert len(bugs) == 1
     cid = bugs[0]["id"]
-    offline = {k: v for k, v in env.items() if k not in ("DATABASE_URL", "REDIS_URL")}
+    no_upstreams = offline(env)
 
     def replay() -> dict[str, Any]:
-        report: dict[str, Any] = json.loads(reproit(project, cid, "--json", env=offline).stdout)
+        report: dict[str, Any] = json.loads(
+            reproit(project, cid, "--json", env=no_upstreams).stdout
+        )
         assert report["upstream_sockets"] == 0
         return report
 
@@ -158,38 +185,23 @@ def test_golden_flow(tmp_path: Path, stack: tuple[dict[str, str], Callable[[], N
     assert report["error"]["kind"] == "TypeError"
     (project / "app.py").write_text(FIXED)
     assert replay()["result"] == "fixed"
-    assert reproit(project, "keep", cid, env=offline).returncode == 0
-    check = reproit(project, "check", env=offline)
+    assert reproit(project, "keep", cid, env=no_upstreams).returncode == 0
+    check = reproit(project, "check", env=no_upstreams)
     assert check.returncode == 0 and "PASS" in check.stdout
     (project / "app.py").write_text(BUGGY)
-    check = reproit(project, "check", env=offline)
+    check = reproit(project, "check", env=no_upstreams)
     assert check.returncode == 1 and "REGRESSION" in check.stdout
 
 
 def run_overlap(project: Path, env: dict[str, str]) -> int:
     """Run the app, send two requests at once, stop the proxy. Returns `dropped_ambiguous`."""
-    proxy = subprocess.Popen(
-        [REPROIT, "proxy", "--", *APP_ARGV], cwd=project, env=env, text=True,
-        start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-    )  # fmt: skip
-    try:
-        for _ in range(600):
-            assert proxy.poll() is None, "reproit proxy exited early"
-            try:
-                fetch(int(env["PORT"]), "/")
-                break
-            except OSError:
-                time.sleep(0.1)
+
+    def drive(port: int) -> None:
         with ThreadPoolExecutor(2) as pool:
-            codes = list(pool.map(lambda n: fetch(int(env["PORT"]), f"/o/{n}"), [1, 2]))
+            codes = list(pool.map(lambda n: fetch(port, f"/o/{n}"), [1, 2]))
         assert codes == [500, 500]
-        proxy.send_signal(signal.SIGTERM)
-        _, log = proxy.communicate(timeout=LIMIT_S)
-    finally:
-        if proxy.poll() is None:
-            os.killpg(proxy.pid, signal.SIGKILL)
-    stats = next(ln for ln in log.splitlines() if ln.startswith("{") and '"record"' in ln)
-    dropped: int = json.loads(stats)["record"]["dropped_ambiguous"]
+
+    dropped: int = record_stats(run_proxy(project, env, drive))["dropped_ambiguous"]
     return dropped
 
 
@@ -228,19 +240,9 @@ def test_concurrent_requests_need_the_tagger(
 
 def run_checkouts(project: Path, env: dict[str, str]) -> dict[str, Any]:
     """Health checks every 15 ms and 10 checkouts in overlapping pairs. Returns the record stats."""
-    proxy = subprocess.Popen(
-        [REPROIT, "proxy", "--", *APP_ARGV], cwd=project, env=env, text=True,
-        start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-    )  # fmt: skip
-    port, stop, health = int(env["PORT"]), threading.Event(), []
-    try:
-        for _ in range(600):
-            assert proxy.poll() is None, "reproit proxy exited early"
-            try:
-                fetch(port, "/")
-                break
-            except OSError:
-                time.sleep(0.1)
+
+    def drive(port: int) -> None:
+        stop, health = threading.Event(), []
 
         def ping() -> None:
             while not stop.wait(0.015):
@@ -248,22 +250,17 @@ def run_checkouts(project: Path, env: dict[str, str]) -> dict[str, Any]:
 
         pinger = threading.Thread(target=ping)
         pinger.start()
-        with ThreadPoolExecutor(2) as pool:
-            paths = [f"/checkout/{n}" for n in range(1, 11)]
-            codes = list(pool.map(lambda p: fetch(port, p), paths))
-        stop.set()
-        pinger.join()
+        try:
+            with ThreadPoolExecutor(2) as pool:
+                paths = [f"/checkout/{n}" for n in range(1, 11)]
+                codes = list(pool.map(lambda p: fetch(port, p), paths))
+        finally:
+            stop.set()
+            pinger.join()
         assert codes == [500] * 10
         assert len(health) > 5 and set(health) == {200}, health
-        proxy.send_signal(signal.SIGTERM)
-        _, log = proxy.communicate(timeout=LIMIT_S)
-    finally:
-        stop.set()
-        if proxy.poll() is None:
-            os.killpg(proxy.pid, signal.SIGKILL)
-    stats = next(ln for ln in log.splitlines() if ln.startswith("{") and '"record"' in ln)
-    record: dict[str, Any] = json.loads(stats)["record"]
-    return record
+
+    return record_stats(run_proxy(project, env, drive))
 
 
 def test_checkouts_under_health_traffic_keep_every_capture(
@@ -295,33 +292,13 @@ def test_checkouts_under_health_traffic_keep_every_capture(
 
 def run_paths(project: Path, env: dict[str, str], paths: list[str], workers: int) -> dict[str, Any]:
     """Run the app, GET `paths` with `workers` at once, stop the proxy. Returns the record stats."""
-    # A file, not a pipe: 100 app tracebacks fill a pipe that nobody reads until the end.
-    with tempfile.TemporaryFile("w+") as err:
-        proxy = subprocess.Popen(
-            [REPROIT, "proxy", "--", *APP_ARGV], cwd=project, env=env, text=True,
-            start_new_session=True, stdout=subprocess.DEVNULL, stderr=err,
-        )  # fmt: skip
-        try:
-            for _ in range(600):
-                assert proxy.poll() is None, "reproit proxy exited early"
-                try:
-                    fetch(int(env["PORT"]), "/")
-                    break
-                except OSError:
-                    time.sleep(0.1)
-            with ThreadPoolExecutor(workers) as pool:
-                codes = list(pool.map(lambda p: fetch(int(env["PORT"]), p), paths))
-            assert codes == [500 if "fail" in p else 200 for p in paths], codes
-            proxy.send_signal(signal.SIGTERM)
-            proxy.wait(timeout=LIMIT_S)
-        finally:
-            if proxy.poll() is None:
-                os.killpg(proxy.pid, signal.SIGKILL)
-        err.seek(0)
-        log = err.read()
-    stats = next(ln for ln in log.splitlines() if ln.startswith("{") and '"record"' in ln)
-    record: dict[str, Any] = json.loads(stats)["record"]
-    return record
+
+    def drive(port: int) -> None:
+        with ThreadPoolExecutor(workers) as pool:
+            codes = list(pool.map(lambda p: fetch(port, p), paths))
+        assert codes == [500 if "fail" in p else 200 for p in paths], codes
+
+    return record_stats(run_proxy(project, env, drive))
 
 
 def test_int_array_pool_keeps_captures_and_replays_warm_offline(
@@ -341,8 +318,7 @@ def test_int_array_pool_keeps_captures_and_replays_warm_offline(
     assert warm["captures"] == 1, warm
     stop_upstreams()
     [bug] = json.loads(reproit(project, "bugs", "--json", env=env).stdout)["bugs"]
-    offline = {k: v for k, v in env.items() if k not in ("DATABASE_URL", "REDIS_URL")}
-    report = json.loads(reproit(project, bug["id"], "--json", env=offline).stdout)
+    report = json.loads(reproit(project, bug["id"], "--json", env=offline(env)).stdout)
     assert (report["result"], report["upstream_sockets"]) == ("still_fails", 0), report
     assert report["error"]["kind"] == "IndexError", report
 
@@ -366,8 +342,11 @@ def test_create_refuses_a_failure_from_guessed_parameter_types(
     urls, stop_upstreams = stack
     project, env = init_project(tmp_path, urls, (SDK / "tests/fixtures/pool_app.py").read_text())
     stop_upstreams()
-    env = {k: v for k, v in env.items() if k not in ("DATABASE_URL", "REDIS_URL")}
-    env = {**env, "DATABASE_URL": "postgres://app:secret@127.0.0.1:1/shop", "POOL_SIZE": "1"}
+    env = {
+        **offline(env),
+        "DATABASE_URL": "postgres://app:secret@127.0.0.1:1/shop",
+        "POOL_SIZE": "1",
+    }
     spec = {"request": {"method": "GET", "path": f"/orders/{uuid.uuid4()}"}, "calls": {}}
     refused = create_answering(project, env, spec)
     assert refused.returncode == 2 and "replay guessed text" in refused.stderr, refused
