@@ -1,7 +1,6 @@
 //! The results of one `reproit check` run: one [`Checked`] per check, and the text lines, JSON,
 //! and exit code that they give. `markdown.rs` reads the same values.
 
-use reproit_record::Kind;
 use serde_json::{Value, json};
 
 use crate::behavior::Behavior;
@@ -22,14 +21,6 @@ pub struct Checked {
     pub replayed: Replayed,
 }
 
-/// What a check verifies, for the markdown counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Subject {
-    Bug,
-    Success,
-    Trace,
-}
-
 impl Checked {
     /// `None` for a check that could not run.
     #[must_use]
@@ -44,16 +35,6 @@ impl Checked {
     #[must_use]
     pub fn passed(&self) -> bool {
         matches!(self.verdict(), Some(Verdict::Fixed | Verdict::NotCalled | Verdict::Pass))
-    }
-
-    /// A capture that did not load counts as a bug check.
-    #[must_use]
-    pub fn subject(&self) -> Subject {
-        match &self.replayed {
-            Replayed::Capture(Ok(report)) if report.kind == Kind::Success => Subject::Success,
-            Replayed::Capture(_) => Subject::Bug,
-            Replayed::Trace(_) => Subject::Trace,
-        }
     }
 
     #[must_use]

@@ -3,28 +3,29 @@
 
 use std::fmt::Write;
 
-use reproit_record::ErrorIdentity;
+use reproit_record::{ErrorIdentity, Kind};
 
 use crate::replay::Report;
-use crate::tally::{Checked, Replayed, Subject, Tally};
+use crate::tally::{Checked, Replayed, Tally};
 
 /// The summary of the checks of one run.
 #[must_use]
 pub fn summary(checked: &[Checked]) -> String {
-    let count = |subject| checked.iter().filter(|c| c.subject() == subject).count();
-    let sockets: u64 = checked.iter().map(Checked::upstream_sockets).sum();
-    let Tally { pass, fails, diverged, errors } = Tally::of(checked);
-    let traces = match count(Subject::Trace) {
+    let count = |f: fn(&Replayed) -> bool| checked.iter().filter(|c| f(&c.replayed)).count();
+    let success = count(|r| matches!(r, Replayed::Capture(Ok(r)) if r.kind == Kind::Success));
+    // A capture that did not load counts as a bug check.
+    let bugs = count(|r| matches!(r, Replayed::Capture(_))) - success;
+    let traces = match count(|r| matches!(r, Replayed::Trace(_))) {
         0 => String::new(),
         n => format!(", {n} traces"),
     };
+    let sockets: u64 = checked.iter().map(Checked::upstream_sockets).sum();
+    let Tally { pass, fails, diverged, errors } = Tally::of(checked);
+    let title = if pass == checked.len() { "all checks pass" } else { "checks failed" };
     let mut out = format!(
-        "## Repro It: {}\n\nVerified {} bug checks, {} success flows{traces}. upstream_sockets: \
-         {sockets}\n\n| pass | regression | diverged | error |\n|---:|---:|---:|---:|\n| {pass} | \
-         {fails} | {diverged} | {errors} |\n",
-        if pass == checked.len() { "all checks pass" } else { "checks failed" },
-        count(Subject::Bug),
-        count(Subject::Success),
+        "## Repro It: {title}\n\nVerified {bugs} bug checks, {success} success flows{traces}. \
+         upstream_sockets: {sockets}\n\n| pass | regression | diverged | error |\n\
+         |---:|---:|---:|---:|\n| {pass} | {fails} | {diverged} | {errors} |\n",
     );
     for check in checked.iter().filter(|c| !c.passed()) {
         let verdict = check.verdict().map_or("error", |v| v.name());
