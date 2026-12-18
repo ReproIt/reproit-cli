@@ -140,6 +140,7 @@ fn block_prune(dir: &std::path::Path) -> Option<impl Sized> {
 }
 
 #[cfg(windows)]
+#[expect(clippy::unnecessary_wraps, reason = "the same signature as the Unix one, which can skip")]
 fn block_prune(dir: &std::path::Path) -> Option<impl Sized> {
     use std::os::windows::fs::OpenOptionsExt;
     seed(dir, "old.cap", 100);
