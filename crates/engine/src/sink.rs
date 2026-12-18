@@ -24,6 +24,11 @@ pub(crate) fn check_name(name: &str) -> Result<(), EngineError> {
     if ok { Ok(()) } else { Err(EngineError::InvalidName(name.to_owned())) }
 }
 
+/// A valid object name with the extension `ext`. Dot-named temp files never match.
+fn has_ext(name: &str, ext: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| e == ext) && check_name(name).is_ok()
+}
+
 pub enum Sink {
     Local { dir: PathBuf },
     S3(S3Sink),
@@ -89,8 +94,7 @@ impl Sink {
             Self::S3(s3) => s3.list().await?,
             Self::Cloud(cloud) => cloud.list(ext).await?,
         };
-        names
-            .retain(|n| n.rsplit_once('.').is_some_and(|(_, e)| e == ext) && check_name(n).is_ok());
+        names.retain(|n| has_ext(n, ext));
         names.sort();
         Ok(names)
     }
@@ -147,10 +151,7 @@ pub(crate) async fn prune(
     // Only captures count, so other files in a custom sink path stay. Temp files of writes in
     // flight start with a dot, so `check_name` skips them. Another process can delete a file
     // at any time, so a missing file is skipped.
-    let caps = list_dir(dir)
-        .await?
-        .into_iter()
-        .filter(|n| n.rsplit_once('.').is_some_and(|(_, e)| e == "cap") && check_name(n).is_ok());
+    let caps = list_dir(dir).await?.into_iter().filter(|n| has_ext(n, "cap"));
     for name in caps {
         let Ok(meta) = tokio::fs::metadata(dir.join(&name)).await else { continue };
         if meta.is_file() {
