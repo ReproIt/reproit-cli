@@ -369,6 +369,57 @@ async fn flushed_prepare_records_and_replays_before_sync() {
     assert_eq!((snap.upstream_connects, snap.divergent_replies), (0, 0));
 }
 
+/// Regression: a cursor (node-postgres `rows`, pg-cursor) sends Execute with a row limit and
+/// Flush, waits for the rows, and sends Sync only at the end. Record relayed the server's
+/// answer, but replay waited for Sync, so the app hung until the idle timeout.
+#[tokio::test]
+async fn flushed_execute_with_a_row_limit_records_and_replays_before_sync() {
+    let execute_one = encode_msg(b'E', b"\0\0\0\0\x01");
+    let flush = encode_msg(b'H', b"");
+    let first = |sql: &str| {
+        let parse = encode_msg(b'P', format!("\0{sql}\0\0\0").as_bytes());
+        [parse, encode_msg(b'B', b"\0\0\0\0\0\0\0\0"), execute_one.clone(), flush.clone()].concat()
+    };
+    let suspended = encode_msg(b's', b"");
+    let row = |n: &str| Backend::data_row(&[Some(n.to_owned())]);
+    let first_reply = [encode_msg(b'1', b""), encode_msg(b'2', b""), row("1"), suspended].concat();
+    let second = [execute_one.clone(), flush.clone()].concat();
+    let second_reply = [row("2"), Backend::command_complete("SELECT 2")].concat();
+    let (sync, ready) = (encode_msg(b'S', b""), Backend::ready(b'I'));
+    let rounds = |sql: &str| {
+        [(first(sql), first_reply.clone()), (second.clone(), second_reply.clone())]
+            .into_iter()
+            .chain([(sync.clone(), ready.clone())])
+            .collect::<Vec<_>>()
+    };
+    let mut steps = vec![(startup_message(), [auth(0), session()].concat())];
+    steps.extend(rounds("select n from t"));
+    let (upstream, server) = scripted(steps).await;
+    let hub = Arc::new(FakeHub::default());
+    let (addr, _) = start(PostgresProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
+    let mut client = connect_and_start(addr, &[auth(0), session()].concat()).await;
+    let tagged = rounds("/*reproit:op1*/ select n from t");
+    for (send, want) in &tagged {
+        assert_eq!(&exchange(&mut client, send, want).await, want);
+    }
+    drop(client);
+    server.await.unwrap();
+    let op = Attribution::Op("op1".to_owned().try_into().unwrap());
+    let ops: Vec<_> =
+        hub.effects().into_iter().skip(1).map(|(a, _, support)| (a, support)).collect();
+    assert_eq!(ops, [(op.clone(), false), (op, false)], "each batch is a call of the op");
+
+    let replay_hub = FakeHub::replaying(&hub);
+    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &replay_hub).await;
+    let mut client = connect_and_start(addr, &[auth(0), session()].concat()).await;
+    for (send, want) in &tagged {
+        let got = tokio::time::timeout(Duration::from_secs(5), exchange(&mut client, send, want));
+        assert_eq!(&got.await.expect("replay answers each Flush"), want);
+    }
+    let snap = stats.snapshot();
+    assert_eq!((snap.upstream_connects, snap.divergent_replies), (0, 0));
+}
+
 #[tokio::test]
 async fn flushed_prepare_error_waits_for_sync() {
     // A diverged flushed prepare gets its error at once, and ReadyForQuery only after Sync.

@@ -81,12 +81,14 @@ impl Direction for Replayer {
             self.stats.guessed(false);
         }
         let ends_trip = matches!(msg, FrontendMsg::Sync | FrontendMsg::Query { .. });
-        // asyncpg sends Parse, Describe, Flush, and waits for the description before it sends
-        // Sync. Sync adds no step, so the call is already complete here.
-        let flushed_prepare = msg == FrontendMsg::Flush && self.trip.is_prepare_only();
+        // A Flush gets the answers to the messages before it, as from a server, and drivers wait
+        // for them before Sync: asyncpg after Parse and Describe, a cursor after an Execute with
+        // a row limit. Record cuts the round trip at the same Flush, and Sync adds no step.
+        let flushed =
+            msg == FrontendMsg::Flush && self.msgs.iter().any(FrontendMsg::answered_before_sync);
         self.msgs.push(msg);
-        if (ends_trip || flushed_prepare)
-            && let Some(after_ms) = self.answer(out, flushed_prepare)
+        if (ends_trip || flushed)
+            && let Some(after_ms) = self.answer(out, flushed)
         {
             return Ok(Step::Hangup { after_ms });
         }

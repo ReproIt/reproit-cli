@@ -101,6 +101,19 @@ pub enum FrontendMsg {
 }
 
 impl FrontendMsg {
+    /// The server answers this message before Sync, with one completion message (`1`, `2`,
+    /// `T` or `n`, `C` or `s` or `I`, `3`) or an error. A Flush sends those answers at once.
+    pub(crate) fn answered_before_sync(&self) -> bool {
+        matches!(
+            self,
+            Self::Parse { .. }
+                | Self::Bind { .. }
+                | Self::Describe { .. }
+                | Self::Execute { .. }
+                | Self::Close { .. }
+        )
+    }
+
     /// The SQL of a Query or Parse, which may hold a tag.
     pub fn sql_mut(&mut self) -> Option<&mut String> {
         match self {

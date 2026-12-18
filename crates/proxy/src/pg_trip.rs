@@ -31,6 +31,10 @@ impl TripCall {
     }
 }
 
+/// The SQL, parameters, and op tag of a portal. A second Execute of a portal (a cursor that
+/// fetches in batches) is a round trip of its own and takes that tag.
+type Portal = (String, Vec<Option<Body>>, Option<OpId>);
+
 /// The per-connection state: statement names, portal names, and the round trip in progress.
 #[derive(Debug, Default)]
 pub struct Trip {
@@ -38,12 +42,10 @@ pub struct Trip {
     /// declared. A Bind in a later round trip (asyncpg prepares, flushes, and binds after the
     /// reply) takes that tag.
     statements: HashMap<String, (String, Option<OpId>, Vec<u32>)>,
-    portals: HashMap<String, (String, Vec<Option<Body>>)>,
+    portals: HashMap<String, Portal>,
     steps: Vec<PgStep>,
     /// The step of the last Bind and its portal, which an Execute completes.
     open_bind: Option<(usize, String)>,
-    /// The round trip in progress has a Bind, so its steps are more than prepares.
-    bound: bool,
     tag: Option<OpId>,
 }
 
@@ -99,19 +101,11 @@ impl Trip {
     /// Ends the round trip (at Sync or after a Query) and returns its call.
     pub fn finish(&mut self) -> TripCall {
         self.open_bind = None;
-        self.bound = false;
         let steps = std::mem::take(&mut self.steps);
         let tag = self.tag.take();
         let session = steps.iter().all(|step| is_session_sql(&step.sql, tag.is_some()));
         let support = session || !steps.iter().any(|step| step.execute);
         TripCall { call: Call::Postgres { steps }, tag, support }
-    }
-
-    /// True when the round trip in progress only prepares statements (Parse, Describe). Its
-    /// call is then complete before Sync, which adds no step.
-    #[must_use]
-    pub fn is_prepare_only(&self) -> bool {
-        !self.steps.is_empty() && !self.bound && !self.steps.iter().any(|step| step.execute)
     }
 
     /// The parameter type OIDs of a statement this connection prepared, one for each parameter.
@@ -141,9 +135,9 @@ impl Trip {
         self.tag = self.tag.take().or(tag);
         let params: Vec<Option<Body>> =
             params.iter().map(|p| p.as_deref().map(Body::from_bytes)).collect();
-        self.portals.insert(portal.to_owned(), (sql.clone(), params.clone()));
+        let portal_tag = self.tag.clone();
+        self.portals.insert(portal.to_owned(), (sql.clone(), params.clone(), portal_tag));
         self.push_step(sql, params, false);
-        self.bound = true;
         self.open_bind = Some((self.steps.len() - 1, portal.to_owned()));
         Ok(())
     }
@@ -156,11 +150,12 @@ impl Trip {
             return Ok(());
         }
         // A second Execute of a portal (row limits): a new step with the portal's statement.
-        let (sql, params) = self
+        let (sql, params, tag) = self
             .portals
             .get(portal)
             .ok_or(ProxyError::Unsupported("execute of an unknown portal"))?
             .clone();
+        self.tag = self.tag.take().or(tag);
         self.push_step(sql, params, true);
         Ok(())
     }

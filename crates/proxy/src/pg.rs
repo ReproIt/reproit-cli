@@ -1,8 +1,8 @@
 //! The Postgres proxy and its record mode. Record relays startup and authentication unchanged
 //! (SCRAM works through a transparent relay), then runs two pumps: the client side cuts round
-//! trips and removes SQL tags, the server side cuts replies at `ReadyForQuery`. A prepare that
-//! the client flushes and waits on before Sync (asyncpg) is its own round trip, and its reply
-//! ends with the reply to its last message.
+//! trips and removes SQL tags, the server side cuts replies at `ReadyForQuery`. Messages that the
+//! client flushes and waits on before Sync (an asyncpg prepare, a cursor's Execute with a row
+//! limit) are a round trip of their own, and its reply ends with the reply to its last message.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -177,19 +177,19 @@ pub(crate) async fn relay_both(
 enum ReplyEnd {
     /// At `ReadyForQuery`: the round trip ended with Sync or Query.
     Ready,
-    /// After this many Parse, Describe, and Close replies, or at an error: a prepare that the
-    /// client flushed. The server sends no `ReadyForQuery` until the client sends Sync.
+    /// After this many completion messages, or at an error: a round trip that the client
+    /// flushed. The server sends no `ReadyForQuery` until the client sends Sync.
     Flushed(usize),
 }
 
 type Ends = Arc<Mutex<VecDeque<ReplyEnd>>>;
 
 /// Client to server: forwards each message at once, and queues the call at Sync, at Query, or
-/// at a Flush that ends a prepare-only round trip.
+/// at a Flush after messages that the server answers before Sync.
 struct ClientSide {
     rec: Arc<Recorder>,
     trip: Trip,
-    /// The Parse, Describe, and Close messages of the round trip in progress.
+    /// The messages of the round trip in progress that the server answers before Sync.
     replies: usize,
     ends: Ends,
 }
@@ -199,12 +199,8 @@ impl Direction for ClientSide {
         let Some((frame, used)) = pg_frame(buf)? else { return Ok(Step::More) };
         let mut msg = parse_frontend(&frame)?;
         let changed = self.trip.feed(&mut msg)?;
-        let replies_once = matches!(
-            msg,
-            FrontendMsg::Parse { .. } | FrontendMsg::Describe { .. } | FrontendMsg::Close { .. }
-        );
-        self.replies += usize::from(replies_once);
-        let flushed = msg == FrontendMsg::Flush && self.trip.is_prepare_only();
+        self.replies += usize::from(msg.answered_before_sync());
+        let flushed = msg == FrontendMsg::Flush && self.replies > 0;
         if flushed || matches!(msg, FrontendMsg::Sync | FrontendMsg::Query { .. }) {
             let trip = self.trip.finish();
             // Queued before the bytes go out, so the reply always finds its call.
@@ -230,7 +226,7 @@ struct ServerSide {
     rec: Arc<Recorder>,
     reply: Vec<u8>,
     ends: Ends,
-    /// The Parse, Describe, and Close replies so far of a flushed prepare.
+    /// The completion messages so far of a flushed round trip.
     done: usize,
 }
 
@@ -250,7 +246,9 @@ impl Direction for ServerSide {
         let complete = match ends.front() {
             Some(ReplyEnd::Flushed(count)) => {
                 // 't' (ParameterDescription) comes before the 'T' or 'n' of a Describe.
-                self.done += usize::from(matches!(frame.tag, b'1' | b'T' | b'n' | b'3'));
+                let completes =
+                    matches!(frame.tag, b'1' | b'2' | b'T' | b'n' | b'C' | b's' | b'I' | b'3');
+                self.done += usize::from(completes);
                 frame.tag == b'E' || self.done >= *count
             }
             Some(ReplyEnd::Ready) | None => frame.tag == b'Z',
