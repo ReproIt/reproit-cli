@@ -143,3 +143,14 @@ impl Running {
         self.stats.push((name, stats));
     }
 }
+
+/// Picks `count` distinct free loopback ports by keeping all listeners bound until read.
+///
+/// # Errors
+/// Fewer than `count` loopback ports are free.
+pub fn free_ports(count: usize) -> Result<Vec<u16>> {
+    let held: Vec<_> = (0..count)
+        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").context("no free loopback port"))
+        .collect::<Result<_>>()?;
+    held.iter().map(|l| Ok(l.local_addr()?.port())).collect()
+}

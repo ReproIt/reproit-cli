@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use crate::config::SinkKind;
 use crate::output;
 use crate::project::Project;
-use crate::replay::{Report, Service, Verdict, free_ports};
+use crate::replay::{Report, Service, Verdict};
+use crate::servers::free_ports;
 use crate::system::ServiceSpec;
 
 /// The most captures that `trace` reads from one sink to find the trace.

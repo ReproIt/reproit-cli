@@ -12,6 +12,7 @@ use reproit_proxy::Ca;
 
 use crate::config::{CLOUD_KEY_ENV, Config, DIR, FILE};
 use crate::key;
+use crate::servers::free_ports;
 
 pub const CA_CERT: &str = "ca.pem";
 pub const CA_KEY: &str = "ca.key";
@@ -66,13 +67,8 @@ fields = []
 pub fn config_text(argv: &[String]) -> Result<String> {
     let command = toml::Value::Array(argv.iter().cloned().map(toml::Value::String).collect());
     let mut text = TEMPLATE.replace("__COMMAND__", &command.to_string());
-    // All listeners stay bound until every port is read, so that the ports differ.
-    let held: Vec<_> = (0..TEMPLATE.matches("__PORT__").count())
-        .map(|_| std::net::TcpListener::bind("127.0.0.1:0"))
-        .collect::<std::io::Result<_>>()
-        .context("no free loopback port")?;
-    for listener in &held {
-        text = text.replacen("__PORT__", &listener.local_addr()?.port().to_string(), 1);
+    for port in free_ports(TEMPLATE.matches("__PORT__").count())? {
+        text = text.replacen("__PORT__", &port.to_string(), 1);
     }
     Ok(text)
 }

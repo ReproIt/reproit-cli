@@ -237,7 +237,7 @@ fn get(proxy: &str, path: &str) -> u16 {
 
 #[tokio::test]
 async fn replay_retries_when_chosen_port_is_taken_before_app_binds() {
-    let ports = reproit_cli::replay::free_ports(4).unwrap();
+    let ports = reproit_cli::servers::free_ports(4).unwrap();
     let unique: std::collections::BTreeSet<u16> = ports.iter().copied().collect();
     assert_eq!(unique.len(), 4);
     let tmp = tempfile::tempdir().unwrap();

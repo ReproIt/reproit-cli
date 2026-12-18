@@ -134,9 +134,9 @@ pub async fn replay(
 ) -> Result<Report> {
     const PORT_ATTEMPTS: usize = 3;
     for attempt in 1..=PORT_ATTEMPTS {
+        let port = servers::free_ports(1)?[0];
         let mut service =
-            Service::start(project, capture.clone(), answers.clone(), Arc::new([]), free_port()?)
-                .await?;
+            Service::start(project, capture.clone(), answers.clone(), Arc::new([]), port).await?;
         service.diff = diff;
         let outcome = match service.ready().await {
             Ok(()) => service.drive().await,
@@ -410,24 +410,6 @@ fn is_addr_in_use(err: &anyhow::Error) -> bool {
     ["address already in use", "addrinuse", "os error 10048", "only one usage of each socket"]
         .iter()
         .any(|needle| text.contains(needle))
-}
-
-/// # Errors
-/// No loopback port is free.
-pub fn free_port() -> Result<u16> {
-    let listener = std::net::TcpListener::bind(LOOPBACK_ANY).context("no free port")?;
-    Ok(listener.local_addr()?.port())
-}
-
-/// Picks `count` distinct free loopback ports by keeping all listeners bound until read.
-///
-/// # Errors
-/// Fewer than `count` loopback ports are free.
-pub fn free_ports(count: usize) -> Result<Vec<u16>> {
-    let held: Vec<_> = (0..count)
-        .map(|_| std::net::TcpListener::bind(LOOPBACK_ANY).context("no free port"))
-        .collect::<Result<_>>()?;
-    held.iter().map(|l| Ok(l.local_addr()?.port())).collect()
 }
 
 #[cfg(test)]
