@@ -39,11 +39,7 @@ internal sealed class Harness : IAsyncDisposable
         Engine.Dispose();
     }
 
-    public async Task<JsonObject> EndFrameAsync()
-    {
-        for (var i = 0; i < 100 && Engine.Of("end").Count == 0; i++) await Task.Delay(20);
-        return Engine.Of("end")[0];
-    }
+    public async Task<JsonObject> EndFrameAsync() => (await Engine.EndsAsync())[0];
 
     public async Task<string> SendAsync(string path, string? op = null, string? n = null, HttpContent? body = null)
     {

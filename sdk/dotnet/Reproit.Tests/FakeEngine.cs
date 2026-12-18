@@ -28,6 +28,13 @@ internal sealed class FakeEngine : IDisposable
 
     public List<JsonObject> Of(string type) => _frames.Where(f => (string?)f["t"] == type).ToList();
 
+    // The `end` frames once `count` have arrived. They come after the response, so wait for them.
+    public async Task<List<JsonObject>> EndsAsync(int count = 1)
+    {
+        for (var i = 0; i < 100 && Of("end").Count < count; i++) await Task.Delay(20);
+        return Of("end");
+    }
+
     // Closes every open connection, as an engine restart would.
     public void DropConnections() => _clients.ToList().ForEach(c => c.Dispose());
 

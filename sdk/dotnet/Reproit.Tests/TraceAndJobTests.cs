@@ -6,12 +6,6 @@ public sealed class TraceAndJobTests
     private sealed record Order(int Id, int Total);
     private static readonly string[] Urls = ["http://billing.internal:9000/", "http://other.invalid/", "http://[::1]:8001/"];
 
-    private static async Task<List<JsonObject>> Ends(FakeEngine engine, int count)
-    {
-        for (var i = 0; i < 100 && engine.Of("end").Count < count; i++) await Task.Delay(20);
-        return engine.Of("end");
-    }
-
     [Fact]
     public async Task RunOp_records_a_job_and_nested_jobs_share_the_trace()
     {
@@ -29,7 +23,7 @@ public sealed class TraceAndJobTests
         Assert.Equal(((string?)outer["trace"], (string?)outer["op"]), ((string?)child["trace"], (string?)child["parent"]));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             Reproit.RunOp("fail", 1, Task (int _) => throw new InvalidOperationException("bad job")));
-        var ends = await Ends(engine, 3);
+        var ends = await engine.EndsAsync(3);
         Assert.Equal([200, 200, 500], ends.Select(e => (int)e["outcome"]!["status"]!));
         Assert.Equal("bad job", (string?)ends[2]["outcome"]!["error"]!["message"]);
         Assert.Null(Reproit.CurrentOp);
@@ -49,7 +43,7 @@ public sealed class TraceAndJobTests
             Assert.Equal("8|op-9|0.5", await Reproit.RunOp("charge", new Order(7, 900), Fn));
             Assert.StartsWith("7||", await Reproit.RunOp("charge", new Order(7, 900), Fn), StringComparison.Ordinal);
             Assert.Equal("op-9", (string?)engine.Of("start").Single()["op"]);
-            Assert.Empty((JsonObject)(await Ends(engine, 1)).Single()["ticks"]!);
+            Assert.Empty((JsonObject)(await engine.EndsAsync(1)).Single()["ticks"]!);
         }
         finally
         {
@@ -73,7 +67,7 @@ public sealed class TraceAndJobTests
         await h.SendAsync("/charge");
         await h.SendAsync("/long");
         await h.SendAsync("/plain");
-        var outcomes = (await Ends(h.Engine, 3)).Select(e => e["outcome"]!.AsObject()).ToList();
+        var outcomes = (await h.Engine.EndsAsync(3)).Select(e => e["outcome"]!.AsObject()).ToList();
         Assert.Equal([200, 200, 200], outcomes.Select(o => (int)o["status"]!));
         Assert.Equal("charge 900 does not match total 1000", (string?)outcomes[0]["capture_reason"]);
         Assert.Equal(new string('x', 999), (string?)outcomes[1]["capture_reason"]);
@@ -92,7 +86,7 @@ public sealed class TraceAndJobTests
             a.MapGet("/never", () => Reproit.Unreachable("unknown state"));
         });
         foreach (var path in new[] { "/holds", "/fails", "/never" }) await h.SendAsync(path);
-        var outcomes = (await Ends(h.Engine, 3)).Select(e => e["outcome"]!.AsObject()).ToList();
+        var outcomes = (await h.Engine.EndsAsync(3)).Select(e => e["outcome"]!.AsObject()).ToList();
         Assert.Equal([200, 200, 200], outcomes.Select(o => (int)o["status"]!));
         Assert.Equal([null, "negative balance", "unknown state"], outcomes.Select(o => (string?)o["capture_reason"]));
     }
