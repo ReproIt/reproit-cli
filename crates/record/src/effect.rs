@@ -21,6 +21,8 @@ pub enum Protocol {
 }
 
 impl Protocol {
+    pub const ALL: [Self; 5] = [Self::Postgres, Self::Redis, Self::Http, Self::Mysql, Self::Mongo];
+
     /// The prefix of a call key.
     #[must_use]
     pub fn key_prefix(self) -> &'static str {
@@ -35,14 +37,7 @@ impl Protocol {
 
     #[must_use]
     pub fn from_key_prefix(prefix: &str) -> Option<Self> {
-        match prefix {
-            "pg" => Some(Self::Postgres),
-            "redis" => Some(Self::Redis),
-            "http" => Some(Self::Http),
-            "mysql" => Some(Self::Mysql),
-            "mongo" => Some(Self::Mongo),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|p| p.key_prefix() == prefix)
     }
 }
 

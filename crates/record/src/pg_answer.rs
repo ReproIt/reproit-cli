@@ -19,7 +19,7 @@ pub enum PgType {
 }
 
 impl PgType {
-    pub const ALL: [Self; 6] =
+    const ALL: [Self; 6] =
         [Self::Int4, Self::Int8, Self::Float8, Self::Bool, Self::Text, Self::Jsonb];
 
     #[must_use]

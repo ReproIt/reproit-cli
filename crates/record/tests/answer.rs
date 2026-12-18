@@ -126,16 +126,14 @@ fn redis_answer_error_lists_the_keys() {
 
 #[test]
 fn fault_answers_parse_for_every_protocol_and_reject_bad_shapes() {
-    let protocols =
-        [Protocol::Http, Protocol::Postgres, Protocol::Redis, Protocol::Mysql, Protocol::Mongo];
-    for protocol in protocols {
+    for protocol in Protocol::ALL {
         let parse = |v: serde_json::Value| Answer::parse(protocol, &v);
         let refused = parse(json!({"error": "connection_refused"})).unwrap();
         assert_eq!(refused, Answer::Fault { protocol, fault: Fault::ConnectionRefused });
         let timeout = parse(json!({"error": "timeout"})).unwrap();
         assert_eq!(timeout, Answer::Fault { protocol, fault: Fault::Timeout { after_ms: 0 } });
         let slow = parse(json!({"error": "timeout", "after_ms": 60_000})).unwrap();
-        assert_eq!(slow.protocol(), protocol);
+        assert_eq!(slow, Answer::Fault { protocol, fault: Fault::Timeout { after_ms: 60_000 } });
         for bad in [
             json!({"error": "timeout", "after_ms": 60_001}),
             json!({"error": "timeout", "after_ms": 1.5}),

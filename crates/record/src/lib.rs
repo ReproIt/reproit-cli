@@ -12,7 +12,7 @@ mod id;
 mod pg_answer;
 mod ticks;
 
-pub use answer::{Answer, Fault, MAX_FAULT_MS, RedisValue};
+pub use answer::{Answer, Fault, RedisValue};
 pub use body::Body;
 pub use capture::{
     Capture, CaptureId, CaptureStatus, ErrorIdentity, FORMAT, HttpRequest, HttpResponse,

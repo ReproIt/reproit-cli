@@ -39,7 +39,8 @@ impl Body {
         }
     }
 
-    /// The decoded length. A `b64` body that does not decode counts its encoded length.
+    /// The byte length, without a decode. A `b64` body counts 3 bytes per 4 characters, which
+    /// can be up to 2 more than its decoded length because of padding.
     #[must_use]
     pub fn len(&self) -> usize {
         match self {

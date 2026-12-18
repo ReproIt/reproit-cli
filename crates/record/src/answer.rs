@@ -38,7 +38,7 @@ const REDIS_OBJECT: &str = "a Redis answer object has exactly one key, \"status\
     EXPIRE, a string for a bulk string, null, or an array";
 
 /// The longest `after_ms` of a timeout fault.
-pub const MAX_FAULT_MS: u64 = 60_000;
+const MAX_FAULT_MS: u64 = 60_000;
 /// MongoDB `InternalError`, the code of an error-message answer.
 const MONGO_ERROR_CODE: i32 = 1;
 
@@ -137,21 +137,6 @@ impl Answer {
                 doc.entry("ok").or_insert(1.into());
                 Ok(Self::Mongo(doc))
             }
-        }
-    }
-
-    #[must_use]
-    pub fn protocol(&self) -> Protocol {
-        match self {
-            Self::Fault { protocol, .. } => *protocol,
-            Self::Http { .. } => Protocol::Http,
-            Self::Rows { .. } | Self::PgError { .. } => Protocol::Postgres,
-            Self::Redis(_) => Protocol::Redis,
-            Self::MysqlRows { .. }
-            | Self::MysqlOk { .. }
-            | Self::MysqlError { .. }
-            | Self::MysqlPrepared { .. } => Protocol::Mysql,
-            Self::Mongo(_) => Protocol::Mongo,
         }
     }
 }
