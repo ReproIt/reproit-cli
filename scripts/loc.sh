@@ -38,18 +38,19 @@ row "sdk/dotnet" "$dotnet_prod" "$(count sdk/dotnet/Reproit.Tests -name '*.cs')"
 row "scripts" "$(count scripts -name '*.py' -o -name '*.rs' -o -name '*.ts')" 0
 echo "| **Total** | **$prod_total** | **$test_total** | **$((prod_total + test_total))** |"
 
-# --check: fail on the size limits. Production at most 19,731, tests at most 11,277, total at most
-# 31,008, and no counted source file over 500 lines. The limits rose from 16,000, 8,500, and 24,500
+# --check: fail on the size limits. Production at most 19,733, tests at most 11,277, total at most
+# 31,010, and no counted source file over 500 lines. The limits rose from 16,000, 8,500, and 24,500
 # for the v0.1.0 fixes, the record hook in the four SDKs, the AI verification layer (response
 # capture, sampled success, behavioral diff), tail-triggered trace capture, `--value` overrides,
 # fault answers, and the Cloud flush long-poll. The pre-v0.1.0 cleanup brought them down to the
 # totals it reached. The edge adapter (Workers and Vercel Edge: Node, Rust, replay runner, D1) raised them to 19,996, 11,155, and 31,151. Moving the edge copies of the capture types, redaction,
 # and sealing into `reproit-capsule` lowered them to 19,566, 11,223, and 30,789, and retrying replay on port collision raised them to 19,595, 11,245, and 30,840. Windows support
 # (the `cfg` paths of the CLI, the MinIO test in its own file, portable kept paths, and Windows
-# drive paths in `--service`) raised them to 19,731, 11,277, and 31,008. Each line added needs its code.
+# drive paths in `--service`) raised them to 19,731, 11,277, and 31,008. Retrying replay on a port
+# collision that shows only after the readiness check raised them to 19,733, 11,277, and 31,010. Each line added needs its code.
 [ "${1:-}" = --check ] || exit 0
 status=0
-if ((prod_total > 19731 || test_total > 11277 || prod_total + test_total > 31008)); then
+if ((prod_total > 19733 || test_total > 11277 || prod_total + test_total > 31010)); then
   echo "over the LOC limits: production $prod_total, tests $test_total" >&2
   status=1
 fi

@@ -151,12 +151,14 @@ pub async fn replay_with(
         service.diff = diff;
         let outcome = match service.ready().await {
             Ok(()) => service.drive().await,
-            Err(err) if attempt < PORT_ATTEMPTS && is_addr_in_use(&err) => {
-                let _ = service.finish(Err(err)).await;
-                continue;
-            }
             Err(err) => Err(err),
         };
+        // Another process can take the free port before the app binds it. Readiness then sees
+        // that process listen, so the collision shows only when the app exits on its bind.
+        if attempt < PORT_ATTEMPTS && outcome.as_ref().is_err_and(is_addr_in_use) {
+            let _ = service.finish(outcome).await;
+            continue;
+        }
         return service.finish(outcome).await;
     }
     unreachable!()

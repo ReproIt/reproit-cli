@@ -1,0 +1,5 @@
+# One line ending in every checkout, also on Windows, where Git converts to CRLF by default.
+# Tests compare text and read files with include_str!, so a CRLF checkout breaks them.
+* text=auto eol=lf
+# Visual Studio writes solution files with CRLF.
+*.sln text eol=crlf
