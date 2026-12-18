@@ -2,6 +2,8 @@ import net from 'node:net';
 
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const RETRY_AFTER_MS = 5_000;
+// The package version. scripts/bump-version.sh and scripts/check-versions.sh edit and read it.
+const SDK_VERSION = '0.1.1';
 
 export type Mode = 'record' | 'replay';
 export type Frame = { t: string } & Record<string, unknown>;
@@ -101,7 +103,7 @@ export class Control {
       sock.on('close', drop);
       sock.once('connect', () => {
         this.#sock = sock;
-        void this.call({ t: 'hello', sdk: 'node', version: '0.1.0' }, timeoutMs).then((r) => {
+        void this.call({ t: 'hello', sdk: 'node', version: SDK_VERSION }, timeoutMs).then((r) => {
           const mode = r?.t === 'hello' ? r.mode : undefined;
           if (mode !== 'record' && mode !== 'replay') return sock.destroy();
           this.mode = mode;

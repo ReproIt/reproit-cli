@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, test } from 'node:test';
@@ -63,7 +64,8 @@ after(async () => { server.close(); await fast.close(); sink.close(); fake.close
 describe('record mode', () => {
   test('hello and outside-op behavior is untouched', async () => {
     const hello = await fake.frame('hello');
-    assert.deepEqual([hello.sdk, hello.version], ['node', '0.1.0']);
+    const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    assert.deepEqual([hello.sdk, hello.version], ['node', version]);
     assert.equal(shim.tagSql('SELECT 1'), 'SELECT 1');
     assert.equal(shim.env('REPROIT_TEST_ENV'), undefined);
     assert.equal(typeof Date(), 'string');
