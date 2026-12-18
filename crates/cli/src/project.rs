@@ -145,6 +145,18 @@ impl Project {
         std::fs::write(path, sealed).with_context(|| format!("cannot write {}", path.display()))
     }
 
+    /// `path` relative to the project root, with `/` between its parts on every OS. Kept checks
+    /// are committed, so their shown path is the same on every machine.
+    #[must_use]
+    pub fn shown(&self, path: &Path) -> String {
+        let Ok(relative) = path.strip_prefix(&self.root) else {
+            return path.display().to_string();
+        };
+        let parts: Vec<_> =
+            relative.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+        parts.join("/")
+    }
+
     /// The folder of kept checks. A kept trace is the subfolder `trace-<trace_id>`.
     #[must_use]
     pub fn checks_dir(&self) -> PathBuf {

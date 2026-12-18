@@ -55,7 +55,10 @@ impl ReproitLayer {
                 let site = info.location().map(|l| format!("{}:{}", l.file(), l.line()));
                 // Cargo gives workspace crates relative paths, registry crates and std absolute
                 // ones. Rust has no exception type name, so every panic is "panic".
-                let frame = site.filter(|s| !Path::new(s).is_absolute());
+                // A frame names the same site on every OS, so Windows separators become '/'.
+                let frame = site
+                    .filter(|s| !Path::new(s).is_absolute())
+                    .map(|s| s.replace(std::path::MAIN_SEPARATOR, "/"));
                 let message = info.payload_as_str().unwrap_or_default();
                 PANIC.set(Some(json!({"kind": "panic", "message": message, "frame": frame})));
                 prev(info);

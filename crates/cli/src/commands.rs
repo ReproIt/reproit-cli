@@ -172,10 +172,10 @@ pub async fn keep(
         return Ok(done);
     }
     let path = project.write_check(&capture)?;
-    let shown = path.strip_prefix(&project.root).unwrap_or(&path).display();
+    let shown = project.shown(&path);
     let verb = if mode == KeepMode::Update { "updated" } else { "kept" };
     done.text = format!("{}\n{verb} {shown} (commit it)", done.text);
-    done.json["kept"] = json!(shown.to_string());
+    done.json["kept"] = json!(shown);
     if let Some(name) = name.filter(|_| project.config.sink.kind == SinkKind::Cloud)
         && let Err(err) = cloud_rename(project, id, name.as_deref()).await
     {
@@ -332,7 +332,7 @@ pub async fn keep_trace(trace: &TraceId, services: &[String], name: Option<&str>
         member.project.write_sealed(&dir.join(format!("{}.cap", member.name)), &member.capture)?;
     }
     name.map(|name| trace::set_kept_name(&dir, name.as_deref())).transpose()?;
-    let shown = dir.strip_prefix(&project.root).unwrap_or(&dir).display().to_string();
+    let shown = project.shown(&dir);
     done.text = format!("{}\nkept {shown} (commit it with .reproit/system.toml)", done.text);
     done.json["kept"] = json!(shown);
     Ok(done)

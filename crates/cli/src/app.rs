@@ -2,7 +2,9 @@
 //! signal or kill the app together with any workers it starts. Windows has no such group: the app
 //! shares the console, so Ctrl+C reaches it directly.
 
-use std::io::{IsTerminal, Write};
+#[cfg(unix)]
+use std::io::IsTerminal;
+use std::io::Write;
 #[cfg(windows)]
 use std::os::windows::io::AsHandle;
 #[cfg(unix)]

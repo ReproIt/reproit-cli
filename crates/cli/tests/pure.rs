@@ -286,6 +286,16 @@ fn services_come_from_flags_or_system_toml_and_are_checked() {
     );
     assert_eq!(parse_flag(base, "gw=.").unwrap().command, Vec::<String>::new());
     assert!(parse_flag(base, "no-equals-sign").is_err());
+    // The colon of a Windows drive is part of the path, not the command separator.
+    #[cfg(windows)]
+    assert_eq!(
+        parse_flag(base, r"a=C:\w\a:node s.js").unwrap(),
+        ServiceSpec {
+            name: "a".into(),
+            path: base.join(r"C:\w\a"),
+            command: vec!["node".into(), "s.js".into()]
+        }
+    );
     for bad in [&["a=.", "a=b"][..], &["bad name=."], &[]] {
         let flags: Vec<String> = bad.iter().map(|f| (*f).to_owned()).collect();
         assert!(load(std::path::Path::new("/nonexistent-reproit-dir"), &flags).is_err(), "{bad:?}");

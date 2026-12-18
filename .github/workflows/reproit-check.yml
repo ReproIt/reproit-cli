@@ -1,6 +1,6 @@
 # Three jobs on each push and pull request.
-# `ci` runs ./scripts/ci.sh, every check of this repository. `windows` builds and tests the
-# workspace natively on Windows, and checks install.ps1 against a local mirror of a release.
+# `ci` runs ./scripts/ci.sh, every check of this repository. `windows` runs scripts/ci.ps1, which
+# builds and tests the workspace natively on Windows and checks install.ps1 against a local mirror.
 # `check` replays every kept check in .reproit/checks. It runs only in a repository that has
 # kept checks. Replay starts the app from [app] command, so add the steps that install the app's
 # runtime and dependencies before the replay step.
@@ -34,65 +34,13 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Install the Rust toolchain
         run: rustup toolchain install
-      - name: Build
-        run: cargo build --workspace --all-targets
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Unit and integration tests
-        run: cargo test --workspace
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Check install.ps1 against a local release
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $root = Join-Path $env:RUNNER_TEMP 'mirror'
-          $archive = 'reproit-v0.0.0-ci-x86_64-pc-windows-msvc'
-          $dir = Join-Path $root 'download\v0.0.0-ci'
-          New-Item -ItemType Directory -Force -Path (Join-Path $dir $archive) | Out-Null
-          Copy-Item target\debug\reproit.exe (Join-Path $dir $archive)
-          Compress-Archive -Path (Join-Path $dir $archive) -DestinationPath (Join-Path $dir "$archive.zip")
-          $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $dir "$archive.zip")).Hash.ToLower()
-          Set-Content -Path (Join-Path $dir "$archive.zip.sha256") -Value "$hash  $archive.zip"
-          # A second release whose checksum file names another digest must fail closed.
-          $bad = Join-Path $root 'download\v0.0.1-bad'
-          New-Item -ItemType Directory -Force -Path $bad | Out-Null
-          Copy-Item (Join-Path $dir "$archive.zip") (Join-Path $bad "reproit-v0.0.1-bad-x86_64-pc-windows-msvc.zip")
-          Set-Content -Path (Join-Path $bad "reproit-v0.0.1-bad-x86_64-pc-windows-msvc.zip.sha256") -Value ("0" * 64 + "  x.zip")
-          $server = Start-Process -FilePath python -PassThru -WindowStyle Hidden -ArgumentList @(
-            '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', $root)
-          try {
-            for ($i = 0; $i -lt 50; $i++) {
-              try { Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8765/' | Out-Null; break }
-              catch { Start-Sleep -Milliseconds 200 }
-            }
-            $install = Join-Path $env:RUNNER_TEMP 'reproit-bin'
-            $env:REPROIT_DOWNLOAD_BASE = 'http://127.0.0.1:8765/download'
-            $env:REPROIT_VERSION = 'v0.0.0-ci'
-            $env:REPROIT_INSTALL_DIR = $install
-            powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
-            if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed with $LASTEXITCODE" }
-            & (Join-Path $install 'reproit.exe') --help | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "installed reproit.exe failed" }
-
-            $env:REPROIT_VERSION = 'v0.0.1-bad'
-            $env:REPROIT_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'bad-bin'
-            powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
-            if ($LASTEXITCODE -eq 0) { throw "install.ps1 accepted a checksum mismatch" }
-            if (Test-Path (Join-Path $env:RUNNER_TEMP 'bad-bin\reproit.exe')) {
-              throw "install.ps1 installed a binary after a checksum mismatch"
-            }
-          } finally {
-            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
-          }
+      - uses: astral-sh/setup-uv@v6
+      - name: Run every Windows check
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ci.ps1
 
   check:
     runs-on: ubuntu-latest

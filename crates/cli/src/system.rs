@@ -63,9 +63,22 @@ pub fn parse_flag(base: &Path, text: &str) -> Result<ServiceSpec> {
     let (name, rest) = text
         .split_once('=')
         .with_context(|| format!("--service {text:?} is not name=path[:command]"))?;
-    let (path, command) = rest.split_once(':').unwrap_or((rest, ""));
+    // A Windows path can start with a drive such as `C:\`. Its colon is not the separator.
+    let skip = if cfg!(windows) && has_drive(rest) { 2 } else { 0 };
+    let (path, command) = match rest[skip..].find(':') {
+        Some(at) => (&rest[..skip + at], &rest[skip + at + 1..]),
+        None => (rest, ""),
+    };
     let command = command.split_whitespace().map(str::to_owned).collect();
     Ok(ServiceSpec { name: name.to_owned(), path: base.join(path), command })
+}
+
+fn has_drive(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
 }
 
 /// The services from the flags, else from `system.toml` of the project at or above `cwd`.

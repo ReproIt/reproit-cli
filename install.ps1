@@ -4,6 +4,7 @@
 # REPROIT_INSTALL_DIR picks the folder (default: $env:LOCALAPPDATA\reproit\bin).
 # REPROIT_REPO picks the GitHub repository (default: ReproIt/reproit-cli).
 # REPROIT_DOWNLOAD_BASE replaces the GitHub download URL, for a mirror.
+# REPROIT_NO_MODIFY_PATH=1 leaves the user PATH as it is.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -52,7 +53,7 @@ function Install-Reproit {
         $want = ((Get-Content -Raw -Path $sumFile).Trim() -split '\s+')[0].ToLowerInvariant()
         if ($want -notmatch '^[0-9a-f]{64}$') { Fail "$archive.sha256 has no SHA-256 digest" }
         $got = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
-        if ($got -ne $want) { Fail "checksum mismatch for $archive: got $got, expected $want" }
+        if ($got -ne $want) { Fail "checksum mismatch for ${archive}: got $got, expected $want" }
 
         Expand-Archive -Path $zip -DestinationPath $tmp -Force
         $exe = Join-Path $tmp "reproit-$version-x86_64-pc-windows-msvc\reproit.exe"
@@ -63,7 +64,7 @@ function Install-Reproit {
         Remove-Item -LiteralPath $tmp -Recurse -Force
     }
     Write-Output "installed reproit $version to $(Join-Path $dir 'reproit.exe') (SHA-256 verified)"
-    Add-ToUserPath $dir
+    if ($env:REPROIT_NO_MODIFY_PATH -ne '1') { Add-ToUserPath $dir }
 }
 
 # Adds $dir to the user PATH unless an entry already names it. A new terminal sees the change.

@@ -113,8 +113,12 @@ async fn notices_are_exact_redacted_and_never_block_recording() {
             assert!(!head.contains(secret) && !body.to_string().contains(secret), "{secret}");
         }
     }
-    // Only the closed port has failed. The silent server still holds its post.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Only the closed port has failed. The silent server still holds its post until the 10 s post
+    // timeout. Windows refuses a connect to a closed port only after about 2 s of SYN retries.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while notifier.errors() == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(notifier.errors(), 1);
     // A proxy that exits drains first: the silent post must end (here by its timeout) before
     // drain returns, so no notice in flight is cut off without a count.
