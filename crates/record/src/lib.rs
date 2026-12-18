@@ -22,4 +22,4 @@ pub use control::{EngineFrame, EngineMsg, Mode, ShimFrame, ShimMsg, TraceLink};
 pub use effect::{Call, CallKey, Effect, PgStep, Protocol, Reply, collapse_sql};
 pub use error::RecordError;
 pub use pg_answer::PgType;
-pub use ticks::{MAX_VALUE_NAME_BYTES, Ticks};
+pub use ticks::{MAX_VALUE_NAME_BYTES, Ticks, is_value_name};

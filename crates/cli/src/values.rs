@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, bail, ensure};
-use reproit_record::{MAX_VALUE_NAME_BYTES, Ticks};
+use reproit_record::{Ticks, is_value_name};
 use serde_json::Value;
 
 /// Override values by name.
@@ -33,7 +33,7 @@ pub fn parse(arg: &str) -> Result<(String, Value), String> {
 
 /// The same rule as the engine has for recorded names, so an override can name any read.
 fn check_name(name: &str) -> Result<(), String> {
-    if name.is_empty() || name.len() > MAX_VALUE_NAME_BYTES || name.chars().any(char::is_control) {
+    if !is_value_name(name) {
         return Err(format!(
             "{name:?} is not a value name (1 to 256 bytes, no control characters)"
         ));

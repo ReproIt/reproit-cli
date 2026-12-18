@@ -27,6 +27,12 @@ pub struct Ticks {
 /// The longest name of a recorded value, in bytes.
 pub const MAX_VALUE_NAME_BYTES: usize = 256;
 
+/// A name that a recorded value may have: 1 to 256 bytes, no control characters.
+#[must_use]
+pub fn is_value_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_VALUE_NAME_BYTES && !name.chars().any(char::is_control)
+}
+
 impl Ticks {
     #[must_use]
     pub fn len(&self) -> usize {
@@ -59,10 +65,7 @@ impl Ticks {
     /// An empty list is refused, so that `max_ticks` also bounds the number of names.
     fn validate_values(&self, limits: Limits) -> Result<(), RecordError> {
         for (name, list) in &self.values {
-            let bad_name = name.is_empty()
-                || name.len() > MAX_VALUE_NAME_BYTES
-                || name.chars().any(char::is_control);
-            if bad_name || list.is_empty() {
+            if !is_value_name(name) || list.is_empty() {
                 return Err(RecordError::invalid("ticks.values", name.clone()));
             }
             for value in list {
