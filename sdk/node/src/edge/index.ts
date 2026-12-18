@@ -3,6 +3,7 @@
 // the same three calls as the CLI. Every error here fails open: live traffic is never affected.
 import { type Capture, MAX_BODY_BYTES, bodyOf, fromHex, metadata, newCaptureId, randomHex, routeShape, sealCapsule, validCapture } from './capsule.ts';
 import { isD1, wrapD1 } from './d1.ts';
+import { settledValues } from '../hooks.ts';
 import { type Op, enter, errorIdentity, getHost, initStorage, leave, newOp, rawFetch, readBody } from './ops.ts';
 import { type RedactOptions, Redactor, maskText } from './redact.ts';
 
@@ -63,7 +64,8 @@ function build(op: Op, req: Request, body: Uint8Array, status: number, err: unkn
     format: 1, id: newCaptureId(now), recorded_at_ms: now, op_id: op.id, status: 'failed',
     request: { method: req.method.toUpperCase(), target: url.pathname + url.search, headers: [...req.headers], body: bodyOf(body) },
     outcome: { status, error: threw ? errorIdentity(err) : null },
-    effects: op.effects as Capture['effects'], boot: [], support: [], ticks: op.ticks, trace_id: op.trace,
+    effects: op.effects as Capture['effects'], boot: [], support: [],
+    ticks: { ...op.ticks, values: settledValues(op.ticks.values) }, trace_id: op.trace,
   };
   if (op.reason !== undefined) c.outcome.capture_reason = op.reason;
   if (op.parent !== undefined) c.parent_op_id = op.parent;

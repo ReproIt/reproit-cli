@@ -30,12 +30,16 @@ function jsonCopy(v: unknown): unknown {
   }
 }
 
+// A value slot that has not settled, or that failed. A value can be a real null, so null cannot
+// mark it.
+const PENDING = Symbol('pending');
+
 // Replay serves reads in call order, so a slot is taken at the call and filled when it settles.
-// It holds null until then, so a read that never settles replays as a failure.
-function slot(r: Recording, list: () => unknown[]): (x: unknown) => void {
+// Until then it holds `empty`: null for auth, which replays as a failed check, or PENDING.
+function slot(r: Recording, list: () => unknown[], empty: unknown): (x: unknown) => void {
   if (!r.room()) return () => {};
   const l = list();
-  const at = l.push(null) - 1;
+  const at = l.push(empty) - 1;
   return (x) => { l[at] = x; };
 }
 
@@ -45,7 +49,7 @@ function slot(r: Recording, list: () => unknown[]): (x: unknown) => void {
  * settles, and a sync `verify` stays sync.
  */
 export function recordAuth<T>(r: Recording, token: string, verify: (token: string) => T): T {
-  const fill = slot(r, () => r.auth);
+  const fill = slot(r, () => r.auth, null);
   const out = verify(token);
   if (!(out instanceof Promise)) { fill(out); return out; }
   return out.then((x: unknown) => { fill(x); return x; }) as T;
@@ -54,10 +58,25 @@ export function recordAuth<T>(r: Recording, token: string, verify: (token: strin
 /** Calls `fn` and records a JSON copy of its result, or of the value its promise resolves to. */
 export function recordRead<T>(r: Recording, name: string, fn: () => T): T {
   if (!validValueName(name)) return fn();
-  const fill = slot(r, () => (r.values[name] ??= []));
+  const fill = slot(r, () => (r.values[name] ??= []), PENDING);
   const v = fn();
   if (!(v instanceof Promise)) { fill(jsonCopy(v)); return v; }
   return v.then((x: unknown) => { fill(jsonCopy(x)); return x; }) as T;
+}
+
+/**
+ * A copy of the values to send, each list cut at its first PENDING slot. Replay then runs `fn`
+ * live from that read on, so a failed or unsettled read is never replayed as an invented value.
+ * A name with no value left is dropped, because the engine refuses an empty list.
+ */
+export function settledValues(values: Record<string, unknown[]>): Record<string, unknown[]> {
+  const out = Object.create(null) as Record<string, unknown[]>;
+  for (const [name, list] of Object.entries(values)) {
+    const end = list.indexOf(PENDING);
+    const kept = list.slice(0, end < 0 ? list.length : end);
+    if (kept.length) out[name] = kept;
+  }
+  return out;
 }
 
 /** The first 1,000 code points of a capture reason. */

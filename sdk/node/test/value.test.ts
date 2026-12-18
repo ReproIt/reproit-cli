@@ -69,15 +69,29 @@ test('an async fn records the resolved value, and replay serves it', async () =>
   assert.deepEqual(await als.run(replay, () => shim.recordValue('user', live)), { name: 'ada' });
 });
 
-test('concurrent async reads keep call order, and a rejected one keeps its slot', async () => {
-  const ctx = newCtx('op-c', 't-c');
-  let late: (v: unknown) => void = () => {};
-  const slow = als.run(ctx, () => shim.recordValue('k', () => new Promise((r) => { late = r; })));
-  const bad = als.run(ctx, () => shim.recordValue('k', async () => { throw new Error('down'); }));
-  const fast = als.run(ctx, () => shim.recordValue('k', async () => 'fast'));
-  await assert.rejects(bad);
-  assert.equal(await fast, 'fast');
-  late('slow');
-  await slow;
-  assert.deepEqual({ ...ctx.rec.values }, { k: ['slow', null, 'fast'] });
-});
+test('reads keep call order, and a failed or unsettled read and the ones after it are cut',
+  async () => {
+    const n = fake.of('end').length;
+    const boom = new Error('sync');
+    await shim.runOp('job', {}, async () => {
+      let late: (v: unknown) => void = () => {};
+      const slow = shim.recordValue('k', () => new Promise((r) => { late = r; }));
+      const bad = shim.recordValue('k', async () => { throw new Error('down'); });
+      const fast = shim.recordValue('k', async () => null);
+      await assert.rejects(bad);
+      assert.equal(await fast, null);
+      late('slow');
+      assert.equal(await slow, 'slow');
+      assert.throws(() => shim.recordValue('s', () => { throw boom; }), (e) => e === boom);
+      shim.recordValue('s', () => 2);
+      shim.recordValue('u', () => 1);
+      void shim.recordValue('u', () => new Promise(() => {}));
+      shim.recordValue('u', () => 3);
+    });
+    const sent = (await fake.frame('end', n + 1)).ticks.values as Record<string, unknown[]>;
+    assert.deepEqual(sent, { k: ['slow'], u: [1] });
+    const replay = newCtx('op-r', 't-r', { values: sent });
+    const got = als.run(replay, () => ['k', 'k', 'k', 's', 's', 'u', 'u']
+      .map((name) => shim.recordValue(name, () => `live ${name}`)));
+    assert.deepEqual(got, ['slow', 'live k', 'live k', 'live s', 'live s', 1, 'live u']);
+  });
