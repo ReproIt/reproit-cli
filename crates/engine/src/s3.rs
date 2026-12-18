@@ -147,11 +147,7 @@ impl S3Sink {
         for (name, value) in headers.iter().filter(|(n, _)| n != "host") {
             request = request.header(name, value);
         }
-        let response = request
-            .header("authorization", authorization)
-            .send()
-            .await
-            .map_err(|e| EngineError::Transport(e.to_string()))?;
+        let response = request.header("authorization", authorization).send().await?;
         let status = response.status().as_u16();
         let bytes = read_bounded(response, MAX_RESPONSE_BYTES).await?;
         let text: String = String::from_utf8_lossy(&bytes).chars().take(300).collect();
@@ -170,15 +166,13 @@ impl S3Sink {
     }
 }
 
-/// A read error leaves the URL out, since a presigned URL holds a signature.
+/// Reads the body, refusing one over `max_bytes`.
 pub(crate) async fn read_bounded(
     mut response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>, EngineError> {
     let mut out = Vec::new();
-    while let Some(chunk) =
-        response.chunk().await.map_err(|e| EngineError::Transport(e.without_url().to_string()))?
-    {
+    while let Some(chunk) = response.chunk().await? {
         if out.len() + chunk.len() > max_bytes {
             return Err(EngineError::Transport("the response is too large".to_owned()));
         }

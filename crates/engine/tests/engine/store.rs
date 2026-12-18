@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime};
 
-use reproit_engine::{Cipher, CipherError, EngineError, RecordStats, Sink, Store};
-
+use reproit_capsule::CipherError;
+use reproit_engine::{Cipher, EngineError, RecordStats, Sink, Store};
 use reproit_record::CaptureId;
 
 use crate::common::{capture, redis, temp_dir};
@@ -71,7 +71,7 @@ async fn local_sink_and_store_round_trip() {
     let raw = std::fs::read(dir.join(format!("{}.cap", cap.id))).unwrap();
     assert!(raw.starts_with(b"RPIT1") && !String::from_utf8_lossy(&raw).contains("GET"));
     let other = Store::new(Sink::Local { dir: dir.clone() }, Cipher::generate());
-    assert!(matches!(other.load(&cap.id).await, Err(EngineError::Sealed(_))));
+    assert!(matches!(other.load(&cap.id).await, Err(EngineError::Cipher(CipherError::Sealed(_)))));
     // Stats are sealed next to the captures, replaced per source, and never listed as captures.
     let stats = RecordStats { dropped_ambiguous: 2, ..RecordStats::default() };
     store.save_stats("host-a", &RecordStats::default()).await.unwrap();

@@ -87,8 +87,7 @@ impl Notifier {
         targets: Vec<Target>,
         cooldown: Duration,
     ) -> Result<Option<Arc<Self>>, EngineError> {
-        let client = Client::builder().connect_timeout(TIMEOUT).timeout(TIMEOUT).build();
-        let client = client.map_err(|e| EngineError::Transport(e.to_string()))?;
+        let client = Client::builder().connect_timeout(TIMEOUT).timeout(TIMEOUT).build()?;
         if targets.is_empty() {
             return Ok(None);
         }

@@ -86,7 +86,7 @@ impl Cloud {
         if let Some(body) = body {
             request = request.header("content-type", "application/json").body(body.to_string());
         }
-        let response = request.send().await.map_err(|e| EngineError::Transport(e.to_string()))?;
+        let response = request.send().await?;
         let status = response.status().as_u16();
         let bytes = read_bounded(response, MAX_API_BYTES).await?;
         match status {
@@ -114,9 +114,7 @@ impl Cloud {
             Some(bytes) => client.put(url).body(bytes),
             None => client.get(url),
         };
-        // The presigned URL holds a signature, so the error text leaves it out.
-        let response = request.send().await.map_err(reqwest::Error::without_url);
-        let response = response.map_err(|e| EngineError::Transport(e.to_string()))?;
+        let response = request.send().await?;
         let status = response.status().as_u16();
         let bytes = read_bounded(response, crate::s3::MAX_RESPONSE_BYTES).await?;
         if !(200..300).contains(&status) {

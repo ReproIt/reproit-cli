@@ -1,13 +1,12 @@
+use reproit_capsule::CipherError;
 use reproit_record::RecordError;
 use thiserror::Error;
 
 /// Why an engine operation failed.
 #[derive(Debug, Error)]
 pub enum EngineError {
-    #[error("invalid capture key: {0}")]
-    InvalidKey(String),
-    #[error("cannot open sealed data: {0}")]
-    Sealed(&'static str),
+    #[error(transparent)]
+    Cipher(#[from] CipherError),
     #[error("invalid object name: {0}")]
     InvalidName(String),
     #[error("capture {0} not found")]
@@ -27,11 +26,9 @@ pub enum EngineError {
     Transport(String),
 }
 
-impl From<reproit_capsule::CipherError> for EngineError {
-    fn from(err: reproit_capsule::CipherError) -> Self {
-        match err {
-            reproit_capsule::CipherError::InvalidKey(why) => Self::InvalidKey(why),
-            reproit_capsule::CipherError::Sealed(why) => Self::Sealed(why),
-        }
+/// A reqwest error never carries its URL, because a presigned URL holds a signature.
+impl From<reqwest::Error> for EngineError {
+    fn from(err: reqwest::Error) -> Self {
+        Self::Transport(err.without_url().to_string())
     }
 }
