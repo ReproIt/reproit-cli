@@ -38,6 +38,20 @@ pub fn key_hex(env_value: Option<String>, root: &Path) -> Result<String> {
 /// # Errors
 /// See [`key_hex`].
 pub fn cipher(root: &Path) -> Result<Cipher> {
-    let hex = key_hex(std::env::var(ENV).ok(), root)?;
-    Cipher::from_hex(&hex).map_err(|err| anyhow!("invalid capture key: {err}"))
+    from_hex(&key_hex(std::env::var(ENV).ok(), root)?)
+}
+
+fn from_hex(hex: &str) -> Result<Cipher> {
+    // The cipher error text already starts with "invalid capture key:".
+    Cipher::from_hex(hex).map_err(|err| anyhow!("{err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    /// The cipher error already starts with the prefix, so the message once showed it twice.
+    #[test]
+    fn a_bad_key_names_the_prefix_once() {
+        let err = format!("{:#}", super::from_hex("not hex").unwrap_err());
+        assert_eq!(err.matches("invalid capture key:").count(), 1, "{err}");
+    }
 }
