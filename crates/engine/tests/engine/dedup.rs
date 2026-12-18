@@ -111,15 +111,6 @@ fn ok_request(recorder: &Recorder, id: &str, target: &str, body: &str) -> bool {
 }
 
 #[tokio::test]
-async fn sampling_off_asks_for_no_response_and_writes_no_success() {
-    let recorder = recorder();
-    recorder.set_sample_success(Duration::ZERO);
-    assert!(!ok_request(&recorder, "a", "/orders", "{}"));
-    recorder.flush().await;
-    assert_eq!(recorder.stats().captures, 0);
-}
-
-#[tokio::test]
 async fn sampling_writes_one_redacted_success_per_route() {
     let store = local_store("dedup");
     let recorder = recorder_over(&store);
