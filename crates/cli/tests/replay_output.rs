@@ -160,6 +160,25 @@ async fn list_kept_shows_kept_traces() {
     assert_eq!(only.unwrap()["traces"], json!([]));
 }
 
+/// A failing kept trace names its trace ID and its real status in `check --markdown`, and is no
+/// bug check. Markdown once read capture fields from the trace JSON and showed `?` and "no status".
+#[tokio::test]
+async fn markdown_shows_a_failing_kept_trace_by_its_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (project, capture) = project(dir).await;
+    project.write_sealed(&dir.join(".reproit/checks/trace-t-leak/a.cap"), &capture).unwrap();
+    std::fs::write(dir.join(".reproit/system.toml"), "[[service]]\nname = \"a\"\npath = \".\"\n")
+        .unwrap();
+    let out = reproit(dir, &[(LEAK_ENV, "boom")], &["check", "--markdown"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let shown = text(&out);
+    assert!(shown.contains("### still_fails: `trace t-leak`"), "{shown}");
+    assert!(shown.contains("status 500: Error: boom"), "{shown}");
+    assert!(shown.contains("Verified 0 bug checks, 0 success flows, 1 traces."), "{shown}");
+    assert!(!shown.contains("`?`") && !shown.contains("no status"), "{shown}");
+}
+
 #[test]
 fn cooldown_warning_names_the_configured_cooldown() {
     let stats = RecordStats { suppressed_duplicates: 3, ..RecordStats::default() };

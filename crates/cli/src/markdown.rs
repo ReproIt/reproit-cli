@@ -1,58 +1,61 @@
-//! `reproit check --markdown`: a GitHub step summary of the check results. It reads the same
-//! JSON that `--json` prints, which holds only masked values.
+//! `reproit check --markdown`: a GitHub step summary of the check results. It shows the same
+//! reports that `--json` prints, which hold only masked values.
 
 use std::fmt::Write;
 
-use serde_json::Value;
+use reproit_record::ErrorIdentity;
 
-use crate::behavior::Behavior;
+use crate::replay::Report;
+use crate::tally::{Checked, Replayed, Subject, Tally};
 
-/// The summary. `results` are the JSON of each check, as in `reproit check --json`.
+/// The summary of the checks of one run.
 #[must_use]
-pub fn summary(results: &[Value]) -> String {
-    let count = |names: &[&str]| {
-        let is = |r: &&Value| names.contains(&r["result"].as_str().unwrap_or_default());
-        results.iter().filter(is).count()
+pub fn summary(checked: &[Checked]) -> String {
+    let count = |subject| checked.iter().filter(|c| c.subject() == subject).count();
+    let sockets: u64 = checked.iter().map(Checked::upstream_sockets).sum();
+    let Tally { pass, fails, diverged, errors } = Tally::of(checked);
+    let traces = match count(Subject::Trace) {
+        0 => String::new(),
+        n => format!(", {n} traces"),
     };
-    let flows_of =
-        |success: bool| results.iter().filter(|r| (r["kind"] == "success") == success).count();
-    let sockets: u64 = results.iter().filter_map(|r| r["upstream_sockets"].as_u64()).sum();
-    let (pass, fail) =
-        (count(&["pass", "fixed", "not_called"]), count(&["still_fails", "regression"]));
-    let (diverged, errors) = (count(&["diverged"]), count(&["error"]));
     let mut out = format!(
-        "## Repro It: {}\n\nVerified {} bug checks, {} success flows. upstream_sockets: {sockets}\n\n\
-         | pass | regression | diverged | error |\n|---:|---:|---:|---:|\n| {pass} | {fail} | \
-         {diverged} | {errors} |\n",
-        if pass == results.len() { "all checks pass" } else { "checks failed" },
-        flows_of(false),
-        flows_of(true),
+        "## Repro It: {}\n\nVerified {} bug checks, {} success flows{traces}. upstream_sockets: \
+         {sockets}\n\n| pass | regression | diverged | error |\n|---:|---:|---:|---:|\n| {pass} | \
+         {fails} | {diverged} | {errors} |\n",
+        if pass == checked.len() { "all checks pass" } else { "checks failed" },
+        count(Subject::Bug),
+        count(Subject::Success),
     );
-    for result in results.iter().filter(|r| r["result"] != "pass" && r["result"] != "fixed") {
-        if result["result"] == "not_called" {
-            continue;
-        }
-        let id = result["name"].as_str().or(result["id"].as_str()).unwrap_or("?");
-        let body = details(result).join("\n").replace("```", "'''");
-        let verdict = result["result"].as_str().unwrap_or("?");
+    for check in checked.iter().filter(|c| !c.passed()) {
+        let verdict = check.verdict().map_or("error", |v| v.name());
+        let (id, details) = match &check.replayed {
+            Replayed::Capture(Ok(report)) => {
+                (report.name.clone().unwrap_or_else(|| report.id.to_string()), details(report))
+            }
+            Replayed::Trace(Ok(run)) => {
+                (check.label.clone(), run.summary.lines().map(str::to_owned).collect())
+            }
+            Replayed::Capture(Err(message)) | Replayed::Trace(Err(message)) => {
+                (check.label.clone(), vec![message.clone()])
+            }
+        };
+        let body = details.join("\n").replace("```", "'''");
         let _ = write!(out, "\n### {verdict}: `{id}`\n\n```text\n{body}\n```\n");
     }
     out
 }
 
-fn details(result: &Value) -> Vec<String> {
-    let behavior = result.get("behavior").cloned();
-    if let Some(b) = behavior.and_then(|b| serde_json::from_value::<Behavior>(b).ok()) {
-        return b.items();
+fn details(report: &Report) -> Vec<String> {
+    if let Some(behavior) = &report.behavior {
+        return behavior.items();
     }
-    if let Some(div) = result.get("diverged").filter(|d| !d.is_null()) {
+    if let Some(div) = &report.diverged {
         let key = div["actual"]["key"].as_str().unwrap_or("?");
         return vec![format!("a call had no recorded reply: {key}")];
     }
-    let status =
-        result["status"].as_u64().map_or("no status".to_owned(), |s| format!("status {s}"));
-    match (result["error"]["kind"].as_str(), result["error"]["message"].as_str()) {
-        (Some(kind), Some(message)) => vec![format!("{status}: {kind}: {message}")],
-        _ => vec![result["message"].as_str().map_or(status, str::to_owned)],
+    let status = report.status.map_or("no status".to_owned(), |s| format!("status {s}"));
+    match &report.error {
+        Some(ErrorIdentity { kind, message, .. }) => vec![format!("{status}: {kind}: {message}")],
+        None => vec![status],
     }
 }

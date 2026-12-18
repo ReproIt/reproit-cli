@@ -41,14 +41,14 @@ impl Check {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StatusDiff {
     pub recorded: u16,
     pub replayed: u16,
 }
 
 /// A JSON path whose value differs. `null` is a side that has no such value.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FieldDiff {
     pub path: String,
     pub recorded: Option<Value>,
@@ -56,20 +56,20 @@ pub struct FieldDiff {
 }
 
 /// Bodies that are not both JSON, as text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BodyDiff {
     pub recorded: String,
     pub replayed: String,
 }
 
 /// A recorded write that replay never made.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MissingWrite {
     pub key: String,
     pub call: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Behavior {
     pub status: Option<StatusDiff>,
     pub fields: Vec<FieldDiff>,

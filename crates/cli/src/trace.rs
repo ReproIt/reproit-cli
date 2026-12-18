@@ -31,9 +31,19 @@ pub struct Member {
 }
 
 pub struct TraceRun {
+    pub trace: TraceId,
     pub verdict: Verdict,
     pub json: Value,
-    pub text: String,
+    /// The text after `trace <trace_id>: `: the verdict, then one line per service.
+    pub summary: String,
+    pub upstream_sockets: u64,
+}
+
+impl TraceRun {
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!("trace {}: {}", self.trace, self.summary)
+    }
 }
 
 /// The folder of a kept trace inside the checks folder.
@@ -240,7 +250,7 @@ fn summary<'a>(
         .unwrap_or(Verdict::Fixed);
     let sockets: u64 = reports.iter().map(|r| r.upstream_sockets).sum();
     let mut lines = vec![format!(
-        "trace {trace}: {} ({} services, upstream_sockets {sockets})",
+        "{} ({} services, upstream_sockets {sockets})",
         verdict.name(),
         members.len()
     )];
@@ -257,5 +267,6 @@ fn summary<'a>(
     }
     let json = json!({"result": verdict, "trace_id": trace, "upstream_sockets": sockets,
         "services": services});
-    TraceRun { verdict, json, text: lines.join("\n") }
+    let (trace, summary) = (trace.clone(), lines.join("\n"));
+    TraceRun { trace, verdict, json, summary, upstream_sockets: sockets }
 }

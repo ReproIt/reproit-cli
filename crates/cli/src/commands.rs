@@ -13,7 +13,7 @@ use crate::config::SinkKind;
 use crate::output::{self, BugRow};
 use crate::project::{Project, dir_entries};
 use crate::replay::{self, Report, Verdict};
-use crate::tally::Tally;
+use crate::tally::{self, Checked, Replayed, Tally};
 use crate::values::{self, Overrides};
 use crate::{markdown, report, system, trace};
 
@@ -209,8 +209,7 @@ pub async fn check(
 ) -> Result<Done> {
     let ids = project.check_ids()?;
     let traces = kept_traces(project)?;
-    let (mut results, mut lines, mut reports) = (Vec::new(), Vec::new(), Vec::new());
-    let mut tally = Tally::default();
+    let (mut checked, mut reports) = (Vec::new(), Vec::new());
     for id in &ids {
         let loaded = project.load_check(id).and_then(|mut capture| {
             values::apply(&mut capture.ticks, values)?;
@@ -220,41 +219,39 @@ pub async fn check(
             Ok(capture) => replay::replay_with(project, capture, BTreeMap::new(), opts.diff).await,
             Err(err) => Err(err),
         };
-        let shown =
+        let label =
             replayed.as_ref().map_or(id.to_string(), |r| tagged(r.kind, r.name.as_deref(), id));
-        let replayed = replayed.map(|report| {
-            let summary = output::outcome_summary(report.status, report.error.as_ref());
-            let json = serde_json::to_value(&report).unwrap_or(Value::Null);
-            (report.result, json, summary, output::report_text(&report))
-        });
-        let pass = tally.add(&shown, replayed, &mut lines, &mut results);
+        let replayed = Replayed::Capture(replayed.map(Box::new).map_err(|err| format!("{err:#}")));
+        let check = Checked { label, replayed };
+        let pass = check.passed();
         reports.push(CheckReport { id: id.to_string(), kind: "capture", pass });
+        checked.push(check);
     }
     if !traces.is_empty() {
         let system = system::load(&std::env::current_dir()?, services)?;
         for (trace, dir) in &traces {
             let name = trace::kept_name(dir);
-            let shown =
+            let label =
                 format!("trace {}", label(name.as_ref().ok().and_then(Option::as_deref), trace));
             let members = name.and_then(|_| trace::load_kept(dir, &system));
             let replayed = match members.and_then(|members| with_values(members, values)) {
                 Ok(members) => trace::replay(trace, &members, &BTreeMap::new()).await,
                 Err(err) => Err(err),
             };
-            // The summary is the trace text after `trace <id>: `: the verdict, then each service.
-            let replayed = replayed.map(|run| {
-                let summary = run.text.split_once(": ").map_or(&*run.text, |(_, rest)| rest);
-                (run.verdict, run.json, summary.to_owned(), run.text)
-            });
-            let pass = tally.add(&shown, replayed, &mut lines, &mut results);
+            let replayed = Replayed::Trace(replayed.map_err(|err| format!("{err:#}")));
+            let check = Checked { label, replayed };
+            let pass = check.passed();
             reports.push(CheckReport { id: trace.to_string(), kind: "trace", pass });
+            checked.push(check);
         }
     }
-    let (result, code) = tally.result();
+    let (result, code) = Tally::of(&checked).result();
+    let mut lines = tally::lines(&checked);
     if code == 0 {
         lines.push(format!("PASS ({} checks)", ids.len() + traces.len()));
     }
-    let mut text = if opts.markdown { markdown::summary(&results) } else { lines.join("\n") };
+    let results: Vec<Value> = checked.iter().map(Checked::json).collect();
+    let mut text = if opts.markdown { markdown::summary(&checked) } else { lines.join("\n") };
     let mut json = json!({"result": result, "checks": results});
     let report = opts.report || project.config.sink.kind == SinkKind::Cloud;
     // A `--value` run tests a change that is not in production, so its regressions must not
@@ -298,8 +295,13 @@ pub async fn trace(
     let answers = replay::load_answers(answers)?;
     let system = system::load(&std::env::current_dir()?, services)?;
     let members = with_values(trace::find(&system, trace).await?, values)?;
-    let run = trace::replay(trace, &members, &answers).await?;
-    Ok(Done { json: run.json, text: run.text, code: run.verdict.exit_code() })
+    Ok(trace::replay(trace, &members, &answers).await?.into())
+}
+
+impl From<trace::TraceRun> for Done {
+    fn from(run: trace::TraceRun) -> Self {
+        Self { text: run.text(), json: run.json, code: run.verdict.exit_code() }
+    }
 }
 
 fn with_values(mut members: Vec<trace::Member>, values: &Overrides) -> Result<Vec<trace::Member>> {
@@ -322,8 +324,9 @@ pub async fn keep_trace(trace: &TraceId, services: &[String], name: Option<&str>
     let system = system::load(&std::env::current_dir()?, services)?;
     let members = trace::find(&system, trace).await?;
     let run = trace::replay(trace, &members, &BTreeMap::new()).await?;
-    let mut done = Done { json: run.json, text: run.text, code: run.verdict.exit_code() };
-    if run.verdict != Verdict::Fixed {
+    let fixed = run.verdict == Verdict::Fixed;
+    let mut done = Done::from(run);
+    if !fixed {
         done.text.push_str("\nnot kept: only a fixed trace becomes a check");
         return Ok(done);
     }
