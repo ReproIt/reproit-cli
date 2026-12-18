@@ -3,9 +3,9 @@ import nodeCrypto from 'node:crypto';
 import type http from 'node:http';
 import dc from 'node:diagnostics_channel';
 import { syncBuiltinESMExports } from 'node:module';
+import { type Recording, cutReason, guards, recordAuth, recordRead } from './hooks.ts';
 
 const MAX_TICKS = 100_000;
-const MAX_REASON_CHARS = 1_000;
 const HEADER = 'x-reproit-op';
 // A host, or a bracketed IPv6 address, with an optional port.
 const HOST_ENTRY = /^(\[[0-9a-f:.]+\]|[^:[\]]+)(?::(\d{1,5}))?$/;
@@ -80,6 +80,8 @@ function uuidFrom(c: OpCtx): string {
 function room(c: OpCtx): boolean {
   return c.count++ < MAX_TICKS;
 }
+const recording = (c: OpCtx): Recording =>
+  ({ auth: c.rec.auth, values: c.rec.values, room: () => room(c) });
 
 function clockNow(): number {
   const c = als.getStore();
@@ -126,21 +128,13 @@ export class AuthReplayError extends Error {}
 
 /**
  * Verifies a token. Inside an operation the claims (never the token) are recorded or replayed,
- * and replay never calls `verify`, because the recorded token is long expired.
+ * and replay never calls `verify`, because the recorded token is long expired. An async `verify`
+ * is recorded when it settles. Replay gives the claims themselves, so `await` the result.
  */
 export function verifyAuth<T>(token: string, verify: (token: string) => T): T {
   const c = als.getStore();
   if (!c) return verify(token);
-  if (!c.src) {
-    try {
-      const claims = verify(token);
-      if (room(c)) c.rec.auth.push(claims);
-      return claims;
-    } catch (e) {
-      if (room(c)) c.rec.auth.push(null);
-      throw e;
-    }
-  }
+  if (!c.src) return recordAuth(recording(c), token, verify);
   const auth = c.src.auth ?? [];
   if (c.cursor.auth >= auth.length) throw new AuthReplayError('no recorded auth verification is left');
   const claims = auth[c.cursor.auth++];
@@ -148,28 +142,11 @@ export function verifyAuth<T>(token: string, verify: (token: string) => T): T {
   return claims as T;
 }
 
-const MAX_VALUE_NAME_BYTES = 256;
-
-// The engine refuses a capture with a bad name, so such a read is never recorded.
-function validValueName(name: string): boolean {
-  return name !== '' && Buffer.byteLength(name) <= MAX_VALUE_NAME_BYTES
-    && !/[\u0000-\u001f\u007f-\u009f]/.test(name);
-}
-
-// A copy through JSON, so that later changes to the result do not change the record.
-function jsonCopy(v: unknown): unknown {
-  try {
-    const text = JSON.stringify(v);
-    return text === undefined ? null : JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Reads in-memory state (a cache, a flag map) through `fn`. Inside an operation the result is
  * recorded under `name`, and replay returns the recorded values in order without calling `fn`.
  * When the recorded list is spent or has no such name, `fn` runs, so a fix that adds a read works.
+ * A promise is recorded when it resolves. Replay gives the value itself, so `await` the result.
  */
 export function recordValue<T>(name: string, fn: () => T): T {
   const c = als.getStore();
@@ -181,9 +158,7 @@ export function recordValue<T>(name: string, fn: () => T): T {
     c.valueCursor.set(name, at + 1);
     return list[at] as T;
   }
-  const v = fn();
-  if (validValueName(name) && room(c)) (c.rec.values[name] ??= []).push(jsonCopy(v));
-  return v;
+  return recordRead(recording(c), name, fn);
 }
 
 /** Tags SQL with the operation ID so the Postgres proxy can attribute the call. */
@@ -198,20 +173,10 @@ export function tagSql(sql: string): string {
  */
 export function captureNow(reason: string): void {
   const c = als.getStore();
-  if (!c || c.reason !== undefined) return;
-  const head = String(reason).slice(0, 2 * MAX_REASON_CHARS);
-  c.reason = Array.from(head).slice(0, MAX_REASON_CHARS).join('');
+  if (c) c.reason ??= cutReason(reason);
 }
 
-/** A production-safe assertion: a falsy `condition` calls `captureNow(reason)`. It never throws. */
-export function assert(condition: unknown, reason: string): void {
-  if (!condition) captureNow(reason);
-}
-
-/** Marks a code path that must not run: it calls `captureNow(reason)`. It never throws. */
-export function unreachable(reason: string): void {
-  captureNow(reason);
-}
+export const { assert, unreachable } = guards(captureNow);
 
 interface HostEntry { host: string; port: string | undefined }
 let internal: HostEntry[] = [];

@@ -172,7 +172,7 @@ test('concurrent requests keep their own ticks, and overlap without isolation dr
 
 test('the edge entry imports no Node module and uses no Node global', () => {
   const dir = path.join(import.meta.dirname, '../src/edge');
-  for (const file of fs.readdirSync(dir)) {
+  for (const file of [...fs.readdirSync(dir), '../hooks.ts']) {
     const code = fs.readFileSync(path.join(dir, file), 'utf8').split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
     assert.ok(!/from 'node:|require\(/.test(code), `${file} imports a Node module`);
     assert.ok(!/\bBuffer\b|\bprocess\./.test(code), `${file} uses a Node global`);

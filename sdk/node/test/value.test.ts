@@ -4,6 +4,7 @@ import { useFake } from './fake.ts';
 
 const fake = await useFake({ mode: 'record' });
 const shim = await import('../src/index.ts');
+const { als, newCtx } = await import('../src/context.ts');
 after(() => fake.close());
 
 test('recordValue outside an op only calls fn and sends nothing', () => {
@@ -55,4 +56,15 @@ test('a bad name is never recorded but fn still runs', async () => {
   });
   assert.deepEqual(seen, [1, 1, 1, 1]);
   assert.deepEqual((await fake.frame('end', n + 1)).ticks.values, { ['a'.repeat(256)]: [2] });
+});
+
+test('an async fn records the resolved value, and replay serves it', async () => {
+  const ctx = newCtx('op-a', 't-a');
+  const got = await als.run(ctx, () => shim.recordValue('user', async () => ({ name: 'ada' })));
+  assert.deepEqual(got, { name: 'ada' });
+  const sent = JSON.parse(JSON.stringify(ctx.rec.values)) as Record<string, unknown[]>;
+  assert.deepEqual(sent, { user: [{ name: 'ada' }] });
+  const replay = newCtx('op-b', 't-b', { values: sent });
+  const live = async (): Promise<unknown> => assert.fail('fn must not run on replay');
+  assert.deepEqual(await als.run(replay, () => shim.recordValue('user', live)), { name: 'ada' });
 });

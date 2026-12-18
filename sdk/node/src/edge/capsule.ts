@@ -3,12 +3,12 @@
 // standard APIs only: no Node import, so it bundles for Workers and Vercel Edge.
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import { validValueName } from '../hooks.ts';
 
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const MAX_EFFECTS = 2_000;
 export const MAX_TICKS = 100_000;
 const MAX_REASON_BYTES = 4_000;
-const MAX_VALUE_NAME_BYTES = 256;
 const MAX_TEXT = 500;
 const MAX_FINGERPRINT = 128;
 const MAGIC = new TextEncoder().encode('RPIT1');
@@ -126,8 +126,7 @@ export function validCapture(c: Capture): boolean {
     + t.auth.length + Object.values(t.values).reduce((n, l) => n + l.length, 0);
   if (count > MAX_TICKS) return false;
   for (const [name, list] of Object.entries(t.values)) {
-    // eslint-disable-next-line no-control-regex
-    if (!name || byteLength(name) > MAX_VALUE_NAME_BYTES || /[\u0000-\u001f\u007f-\u009f]/.test(name)) return false;
+    if (!validValueName(name)) return false;
     if (!list.length || list.some((v) => byteLength(JSON.stringify(v)) > MAX_BODY_BYTES)) return false;
   }
   return true;

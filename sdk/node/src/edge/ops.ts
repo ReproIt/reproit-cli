@@ -1,6 +1,7 @@
 // The state of one request on the edge: its ticks, outbound calls, and failure marks. The ops of
 // concurrent requests stay apart through AsyncLocalStorage when the runtime has it. Without it
 // the ops that overlap are marked ambiguous and never captured, like the proxy does.
+import { type Recording, cutReason, guards, recordAuth, recordRead } from '../hooks.ts';
 import { type Body, type Effect, type Identity, type Ticks, MAX_BODY_BYTES, MAX_TICKS, bodyOf, callUrl, httpKey } from './capsule.ts';
 
 export interface Op {
@@ -198,21 +199,14 @@ export function leave(op: Op): void {
   if (--depth <= 0) { depth = 0; restore(); }
 }
 
-const copyJson = (v: unknown): unknown => {
-  try { const t = JSON.stringify(v); return t === undefined ? null : JSON.parse(t); } catch { return null; }
-};
+const recording = (op: Op): Recording => ({ auth: op.ticks.auth, values: op.ticks.values, room: () => room(op) });
 
 /** Reads in-memory state through `fn` and records the result under `name`. A promise is
  *  recorded when it resolves, so `await` it. Replay returns the recorded values in order. */
 export function recordValue<T>(name: string, fn: () => T): T {
   if (host) return host.recordValue(name, fn);
   const op = current();
-  const v = fn();
-  if (!op) return v;
-  const push = (x: unknown): void => { if (room(op)) (op.ticks.values[name] ??= []).push(copyJson(x)); };
-  if (v instanceof Promise) return v.then((x) => { push(x); return x; }) as T;
-  push(v);
-  return v;
+  return op ? recordRead(recording(op), name, fn) : fn();
 }
 
 /** Verifies a token. The claims, never the token, are recorded and replayed. Use `await` when
@@ -220,23 +214,16 @@ export function recordValue<T>(name: string, fn: () => T): T {
 export function verifyAuth<T>(token: string, verify: (token: string) => T): T {
   if (host) return host.verifyAuth(token, verify);
   const op = current();
-  if (!op) return verify(token);
-  const push = (x: unknown): void => { if (room(op)) op.ticks.auth.push(x); };
-  let out: T;
-  try { out = verify(token); } catch (e) { push(null); throw e; }
-  if (out instanceof Promise) return out.then((x) => { push(x); return x; }, (e: unknown) => { push(null); throw e; }) as T;
-  push(out);
-  return out;
+  return op ? recordAuth(recording(op), token, verify) : verify(token);
 }
 
 /** Marks the request as failed so it is captured also with a 2xx status. First reason wins. */
 export function captureNow(reason: string): void {
   if (host) return host.captureNow(reason);
   const op = current();
-  if (op && op.reason === undefined) op.reason = Array.from(String(reason).slice(0, 2_000)).slice(0, 1_000).join('');
+  if (op) op.reason ??= cutReason(reason);
 }
-export const assert = (condition: unknown, reason: string): void => { if (!condition) captureNow(reason); };
-export const unreachable = (reason: string): void => captureNow(reason);
+export const { assert, unreachable } = guards(captureNow);
 
 export function errorIdentity(err: unknown): Identity {
   if (!(err instanceof Error)) return { kind: typeof err, message: String(err), frame: null };

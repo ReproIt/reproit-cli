@@ -31,4 +31,27 @@ test('replay serves claims in order and fails closed on null or exhaustion', () 
     assert.throws(() => shim.verifyAuth('x', never), shim.AuthReplayError);
   });
 });
+
+// The recorded ticks go to the engine as JSON, so replay sees them only after a round trip.
+const replayOf = (ctx: ReturnType<typeof newCtx>) =>
+  newCtx('replay', 't', JSON.parse(JSON.stringify({ auth: ctx.rec.auth })));
+
+test('an async verify records the resolved claims, and replay serves them', async () => {
+  const ctx = newCtx('op3', 't3');
+  const claims = await als.run(ctx, () => shim.verifyAuth('jwt', async () => ({ sub: 'u2' })));
+  assert.deepEqual(claims, { sub: 'u2' });
+  const replay = replayOf(ctx);
+  assert.deepEqual(await als.run(replay, async () => shim.verifyAuth('jwt', never)), { sub: 'u2' });
+});
+
+test('an async verify that rejects records null, and replay fails closed', async () => {
+  const ctx = newCtx('op4', 't4');
+  const bad = new Error('expired');
+  await assert.rejects(als.run(ctx, () => shim.verifyAuth('jwt', async () => { throw bad; })),
+    (e) => e === bad);
+  assert.deepEqual(ctx.rec.auth, [null]);
+  const replay = replayOf(ctx);
+  await assert.rejects(als.run(replay, async () => shim.verifyAuth('jwt', never)),
+    shim.AuthReplayError);
+});
 fake.close();
