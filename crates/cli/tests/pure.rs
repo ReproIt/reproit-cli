@@ -5,12 +5,15 @@ use std::path::PathBuf;
 
 use reproit_cli::appenv::{Addrs, EnvMode, app_env, replay_argv};
 use reproit_cli::cli::{Command, Invocation, parse};
-use reproit_cli::config::{CLOUD_URL, Config, EnvNames, find_root};
+use reproit_cli::config::{CLOUD_URL, EnvNames, find_root};
 use reproit_cli::key::key_hex;
 use reproit_cli::request::encode;
 use reproit_cli::system::{ServiceSpec, load, parse_flag};
 use reproit_cli::urls::DepUrl;
 use reproit_record::{Body, HttpRequest, OpId};
+
+mod common;
+use common::args;
 
 const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
@@ -157,10 +160,6 @@ fn upstream_tls_and_plaintext_app_url() {
     for bad in ["mongodb+srv://u@cluster.example.net/s", "mongodb://a:1,b:2/s"] {
         assert!(DepUrl::parse(bad).is_err(), "{bad}");
     }
-}
-
-fn args(list: &[&str]) -> Vec<String> {
-    std::iter::once("reproit").chain(list.iter().copied()).map(str::to_owned).collect()
 }
 
 fn check_json() -> Command {
@@ -325,40 +324,6 @@ fn services_come_from_flags_or_system_toml_and_are_checked() {
         let flags: Vec<String> = bad.iter().map(|f| (*f).to_owned()).collect();
         assert!(load(std::path::Path::new("/nonexistent-reproit-dir"), &flags).is_err(), "{bad:?}");
     }
-    for bad in [
-        "[trace]\nservice = \"has space\"",
-        "[trace]\ninternal_hosts = [\"a,b\"]",
-        "[notify]\ncooldown_secs = 604801",
-        "[record]\ncooldown_secs = 604801",
-        "[record]\ncooldown_secs = -1",
-        "[record]\nignore_paths = [\"health\"]",
-        "[record]\nignore_paths = [\"/a?b=1\"]",
-        "[record]\nignore_paths = [\"/a#b\"]",
-        "[record]\nignore_paths = [\"/a b\"]",
-        "[store]\nmax_bytes = 1048575",
-    ] {
-        assert!(Config::parse(bad).is_err(), "{bad}");
-    }
-    assert_eq!(Config::parse("").unwrap().store.max_bytes, 536_870_912);
-    assert_eq!(Config::parse("[store]\nmax_bytes = 1048576").unwrap().store.max_bytes, 1 << 20);
-    assert_eq!(Config::parse("").unwrap().record.cooldown_secs, 60);
-    assert_eq!(Config::parse("[record]\ncooldown_secs = 0").unwrap().record.cooldown_secs, 0);
-    let defaults = Config::parse("[record]\ncooldown_secs = 5").unwrap().record.ignore_paths;
-    assert_eq!(defaults, ["/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics"]);
-    let custom = Config::parse("[record]\nignore_paths = [\"/ping\"]").unwrap();
-    assert_eq!(custom.record.ignore_paths, ["/ping"]);
-    let none = Config::parse("[record]\nignore_paths = []").unwrap().record.ignore_paths;
-    assert_eq!(none, Vec::<String>::new());
-    let long = format!("[record]\nignore_paths = [\"/{}\"]", "a".repeat(256));
-    let many = format!("[record]\nignore_paths = {:?}", vec!["/a"; 65]);
-    let edge = format!("[record]\nignore_paths = {:?}", vec!["/a"; 64]);
-    assert!(Config::parse(&edge).is_ok());
-    for bad in [long, many, "[record]\nignore_paths = [\"a\"]".to_owned()] {
-        let err = Config::parse(&bad).unwrap_err().to_string();
-        assert!(err.contains("[record] ignore_paths"), "{err}");
-    }
-    let ok = Config::parse("[trace]\nservice = \"gw\"\ninternal_hosts = [\"billing:8102\"]");
-    assert_eq!(ok.unwrap().trace.internal_hosts, ["billing:8102"]);
 }
 
 #[test]

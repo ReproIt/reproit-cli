@@ -21,6 +21,11 @@ pub fn reproit(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// The argv of `reproit <list>`, program name first.
+pub fn args(list: &[&str]) -> Vec<String> {
+    std::iter::once("reproit").chain(list.iter().copied()).map(str::to_owned).collect()
+}
+
 /// Feeds `reproit mcp` one JSON-RPC request per line, then closes stdin. Returns its stdout.
 pub fn mcp(dir: &Path, env: &[(&str, &str)], requests: &[impl std::fmt::Display]) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_reproit"))

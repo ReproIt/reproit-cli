@@ -5,9 +5,8 @@ use reproit_cli::values::{self, Overrides};
 use reproit_record::Ticks;
 use serde_json::{Value, json};
 
-fn args(list: &[&str]) -> Vec<String> {
-    std::iter::once("reproit").chain(list.iter().copied()).map(str::to_owned).collect()
-}
+mod common;
+use common::args;
 
 #[test]
 fn parses_name_and_json() {

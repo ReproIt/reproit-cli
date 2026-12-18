@@ -47,6 +47,17 @@ fn config_table() {
             "[notify.linear]\napi_key_env = \"K\"\nteam_id = \"t\"\nurl = \"http://x.io\"",
             "https://",
         ),
+        ("[trace]\nservice = \"has space\"", "[trace] service"),
+        ("[trace]\ninternal_hosts = [\"a,b\"]", "[trace] internal_hosts"),
+        ("[notify]\ncooldown_secs = 604801", "[notify] cooldown_secs must be at most"),
+        ("[record]\ncooldown_secs = 604801", "[record] cooldown_secs must be at most"),
+        ("[record]\ncooldown_secs = -1", "invalid .reproit/config.toml"),
+        ("[record]\nignore_paths = [\"health\"]", "[record] ignore_paths"),
+        ("[record]\nignore_paths = [\"/a?b=1\"]", "[record] ignore_paths"),
+        ("[record]\nignore_paths = [\"/a#b\"]", "[record] ignore_paths"),
+        ("[record]\nignore_paths = [\"/a b\"]", "[record] ignore_paths"),
+        ("[record]\nignore_paths = [\"a\"]", "[record] ignore_paths"),
+        ("[store]\nmax_bytes = 1048575", "[store] max_bytes must be at least"),
     ];
     for (text, want) in bad {
         let err = format!("{:#}", Config::parse(text).expect_err(text));
@@ -65,6 +76,22 @@ fn defaults_and_template_agree() {
     assert_eq!(Config::parse("[proxy]\nidle_timeout_secs = 9").unwrap().proxy.idle_timeout_secs, 9);
     assert_eq!(defaults.sink.kind, SinkKind::Local);
     assert_eq!(defaults.sink.path, ".reproit/captures");
+    assert_eq!((defaults.store.max_bytes, defaults.record.cooldown_secs), (536_870_912, 60));
+    let parse = |text: &str| Config::parse(text).unwrap_or_else(|err| panic!("{text}: {err:#}"));
+    assert_eq!(parse("[store]\nmax_bytes = 1048576").store.max_bytes, 1 << 20);
+    assert_eq!(parse("[record]\ncooldown_secs = 0").record.cooldown_secs, 0);
+    let paths = parse("[record]\ncooldown_secs = 5").record.ignore_paths;
+    assert_eq!(paths, ["/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics"]);
+    assert_eq!(parse("[record]\nignore_paths = [\"/ping\"]").record.ignore_paths, ["/ping"]);
+    assert_eq!(parse("[record]\nignore_paths = []").record.ignore_paths, Vec::<String>::new());
+    let trace = parse("[trace]\nservice = \"gw\"\ninternal_hosts = [\"billing:8102\"]").trace;
+    assert_eq!(trace.internal_hosts, ["billing:8102"]);
+    parse(&format!("[record]\nignore_paths = {:?}", vec!["/a"; 64]));
+    let long = format!("[record]\nignore_paths = [\"/{}\"]", "a".repeat(256));
+    for bad in [long, format!("[record]\nignore_paths = {:?}", vec!["/a"; 65])] {
+        let err = Config::parse(&bad).unwrap_err().to_string();
+        assert!(err.contains("[record] ignore_paths"), "{err}");
+    }
     // The template that init writes parses to the defaults plus its command.
     let argv = vec!["node".to_owned(), "a \"b\".js".to_owned()];
     assert_eq!(Config::parse(&config_text(&argv).unwrap()).unwrap().app.command, argv);
