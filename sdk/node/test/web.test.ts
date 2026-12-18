@@ -114,3 +114,16 @@ test('runOp: record sends a JOB start, keeps the outer trace, and reports a thro
   assert.equal(await shim.runOp('big', 10n, (p) => p + 1n), 11n);
   assert.equal(fake.of('start').length, n + 3);
 });
+
+test('web wrapper: a streamed body over the cap still reaches the handler whole',
+  { timeout: 10_000 }, async () => {
+    const chunk = new Uint8Array(64 * 1024).fill(97);
+    let left = 80; // 5 MiB, over the 4 MiB cap.
+    const body = new ReadableStream<Uint8Array>({
+      pull: (c) => { if (left-- > 0) c.enqueue(chunk); else c.close(); },
+    });
+    const echo = shim.withReproit(async (req: Request) =>
+      new Response(String((await req.arrayBuffer()).byteLength)));
+    const req = new Request('http://app.local/up', { method: 'POST', body, duplex: 'half' });
+    assert.equal(await (await echo(req)).text(), String(80 * chunk.length));
+  });

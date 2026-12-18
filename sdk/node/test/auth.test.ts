@@ -55,3 +55,22 @@ test('an async verify that rejects records null, and replay fails closed', async
     shim.AuthReplayError);
 });
 fake.close();
+
+test('concurrent async verifies keep call order, and an unsettled one replays as a failure',
+  async () => {
+    const ctx = newCtx('op5', 't5');
+    let late: (v: unknown) => void = () => {};
+    const slow = als.run(ctx, () => shim.verifyAuth('a', () => new Promise((r) => { late = r; })));
+    const fast = als.run(ctx, () => shim.verifyAuth('b', async () => ({ sub: 'fast' })));
+    void als.run(ctx, () => shim.verifyAuth('c', () => new Promise(() => {})));
+    assert.deepEqual(await fast, { sub: 'fast' });
+    late({ sub: 'slow' });
+    await slow;
+    assert.deepEqual(ctx.rec.auth, [{ sub: 'slow' }, { sub: 'fast' }, null]);
+    const replay = replayOf(ctx);
+    await als.run(replay, async () => {
+      assert.deepEqual(shim.verifyAuth('a', never), { sub: 'slow' });
+      assert.deepEqual(shim.verifyAuth('b', never), { sub: 'fast' });
+      assert.throws(() => shim.verifyAuth('c', never), shim.AuthReplayError);
+    });
+  });

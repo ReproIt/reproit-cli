@@ -5,14 +5,20 @@ const FAILED = { status: 500 };
 
 /** Reads a copy of the body. Returns null when it is over the limit. */
 async function readCopy(req: Request): Promise<Buffer | null> {
-  if (!req.body) return Buffer.alloc(0);
+  // The clone tees the body, so the original stream stays intact for the app.
+  const reader = req.body ? req.clone().body?.getReader() : undefined;
+  if (!reader) return Buffer.alloc(0);
   const chunks: Uint8Array[] = [];
   let size = 0;
-  // Leaving the loop early cancels the copy. The original stream stays intact for the app.
-  for await (const chunk of req.clone().body ?? []) {
-    size += chunk.length;
-    if (size > MAX_BODY_BYTES) return null;
-    chunks.push(chunk);
+  for (let r = await reader.read(); !r.done; r = await reader.read()) {
+    size += r.value.length;
+    if (size > MAX_BODY_BYTES) {
+      // A cancelled tee branch settles only once the other branch is read or cancelled too.
+      // The app reads that branch, so awaiting here would hang until the app runs.
+      reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(r.value);
   }
   return Buffer.concat(chunks);
 }

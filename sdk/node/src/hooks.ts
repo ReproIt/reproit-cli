@@ -30,26 +30,34 @@ function jsonCopy(v: unknown): unknown {
   }
 }
 
+// Replay serves reads in call order, so a slot is taken at the call and filled when it settles.
+// It holds null until then, so a read that never settles replays as a failure.
+function slot(r: Recording, list: () => unknown[]): (x: unknown) => void {
+  if (!r.room()) return () => {};
+  const l = list();
+  const at = l.push(null) - 1;
+  return (x) => { l[at] = x; };
+}
+
 /**
  * Calls `verify` and records the claims, never the token. A throw or a rejection records null, so
  * replay fails closed, and the original error goes to the caller. A promise is recorded when it
  * settles, and a sync `verify` stays sync.
  */
 export function recordAuth<T>(r: Recording, token: string, verify: (token: string) => T): T {
-  const push = (x: unknown): void => { if (r.room()) r.auth.push(x); };
-  let out: T;
-  try { out = verify(token); } catch (e) { push(null); throw e; }
-  if (!(out instanceof Promise)) { push(out); return out; }
-  return out.then((x: unknown) => { push(x); return x; }, (e: unknown) => { push(null); throw e; }) as T;
+  const fill = slot(r, () => r.auth);
+  const out = verify(token);
+  if (!(out instanceof Promise)) { fill(out); return out; }
+  return out.then((x: unknown) => { fill(x); return x; }) as T;
 }
 
 /** Calls `fn` and records a JSON copy of its result, or of the value its promise resolves to. */
 export function recordRead<T>(r: Recording, name: string, fn: () => T): T {
+  if (!validValueName(name)) return fn();
+  const fill = slot(r, () => (r.values[name] ??= []));
   const v = fn();
-  if (!validValueName(name)) return v;
-  const push = (x: unknown): void => { if (r.room()) (r.values[name] ??= []).push(jsonCopy(x)); };
-  if (!(v instanceof Promise)) { push(v); return v; }
-  return v.then((x: unknown) => { push(x); return x; }) as T;
+  if (!(v instanceof Promise)) { fill(jsonCopy(v)); return v; }
+  return v.then((x: unknown) => { fill(jsonCopy(x)); return x; }) as T;
 }
 
 /** The first 1,000 code points of a capture reason. */

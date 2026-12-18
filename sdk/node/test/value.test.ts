@@ -68,3 +68,16 @@ test('an async fn records the resolved value, and replay serves it', async () =>
   const live = async (): Promise<unknown> => assert.fail('fn must not run on replay');
   assert.deepEqual(await als.run(replay, () => shim.recordValue('user', live)), { name: 'ada' });
 });
+
+test('concurrent async reads keep call order, and a rejected one keeps its slot', async () => {
+  const ctx = newCtx('op-c', 't-c');
+  let late: (v: unknown) => void = () => {};
+  const slow = als.run(ctx, () => shim.recordValue('k', () => new Promise((r) => { late = r; })));
+  const bad = als.run(ctx, () => shim.recordValue('k', async () => { throw new Error('down'); }));
+  const fast = als.run(ctx, () => shim.recordValue('k', async () => 'fast'));
+  await assert.rejects(bad);
+  assert.equal(await fast, 'fast');
+  late('slow');
+  await slow;
+  assert.deepEqual({ ...ctx.rec.values }, { k: ['slow', null, 'fast'] });
+});
