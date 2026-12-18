@@ -41,7 +41,7 @@ dotnet_ver="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' sdk/dotnet/Direc
 hello_check() { # file, grep flags, text
   grep -q"$2" -- "$3" "$1" || fail "$1 must send SDK version $want in its control hello ($3)"
 }
-hello_check sdk/node/src/control.ts F "sdk: 'node', version: '$want'"
+hello_check sdk/node/src/control.ts xF "const SDK_VERSION = '$want';"
 hello_check sdk/python/src/reproit/_client.py xF "VERSION = \"$want\""
 hello_check sdk/dotnet/Reproit/Control.cs F "SdkVersion = \"$want\";"
 
