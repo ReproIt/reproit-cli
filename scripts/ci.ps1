@@ -121,7 +121,10 @@ try {
     Invoke-Checked cargo @('test', '--workspace')
 
     Step 'install.ps1 against a local release mirror'
-    Test-Installer (Join-Path $repo 'target\debug\reproit.exe')
+    # Cargo builds into CARGO_TARGET_DIR when it is set. A relative one starts at the repository.
+    $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+    if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path $repo $target }
+    Test-Installer (Join-Path $target 'debug\reproit.exe')
 
     Step 'all checks passed'
 } finally {
