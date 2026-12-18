@@ -1,5 +1,5 @@
 // The RPIT1 capsule for the edge: the capture JSON of crates/record, its call keys, its limits,
-// the XChaCha20-Poly1305 seal of crates/engine/src/cipher.rs, and the Cloud metadata. Web
+// the XChaCha20-Poly1305 seal of crates/capsule/src/cipher.rs, and the Cloud metadata. Web
 // standard APIs only: no Node import, so it bundles for Workers and Vercel Edge.
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -145,7 +145,7 @@ export function sealCapsule(key: Uint8Array, plain: Uint8Array): Uint8Array {
   return out;
 }
 
-/** The redacted metadata of `POST /v1/captures`, as `cloud::metadata` builds it. */
+/** The redacted metadata of `POST /v1/captures`, as crates/capsule/src/metadata.rs builds it. */
 export function metadata(c: Capture, maskText: (text: string) => string): Record<string, unknown> {
   const clean = (text: string, max: number): string => Array.from(maskText(text)).slice(0, max).join('');
   const { request: r, outcome: o } = c;

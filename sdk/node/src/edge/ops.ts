@@ -2,7 +2,7 @@
 // concurrent requests stay apart through AsyncLocalStorage when the runtime has it. Without it
 // the ops that overlap are marked ambiguous and never captured, like the proxy does.
 import { type Recording, cutReason, guards, recordAuth, recordRead } from '../hooks.ts';
-import { type Body, type Effect, type Identity, type Ticks, MAX_BODY_BYTES, MAX_TICKS, bodyOf, callUrl, httpKey } from './capsule.ts';
+import { type Body, type Effect, type Identity, type Ticks, MAX_BODY_BYTES, MAX_EFFECTS, MAX_TICKS, bodyOf, callUrl, httpKey } from './capsule.ts';
 
 export interface Op {
   id: string;
@@ -156,7 +156,7 @@ async function edgeFetch(input: Request | string | URL, init?: RequestInit): Pro
   } catch {
     return realFetch(input, init);
   }
-  if (op.effects.length >= 2_000) op.lost = true;
+  if (op.effects.length >= MAX_EFFECTS) op.lost = true;
   const copy = req.clone();
   const res = await realFetch(req);
   const slot = op.effects.length;

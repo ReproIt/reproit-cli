@@ -1,4 +1,4 @@
-// Record-time redaction, the same rules as crates/engine/src/redact.rs: blocked headers, blocked
+// Record-time redaction, the same rules as crates/capsule/src/redact.rs: blocked headers, blocked
 // JSON fields, and secret patterns become `tok_<16 hex>` (HMAC-SHA256 under a key that lives for
 // one capture), the same secret gets the same placeholder everywhere, and call keys are
 // computed again.
