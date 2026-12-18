@@ -37,7 +37,12 @@ public static class Reproit
         T claims;
         try { claims = verify(token); }
         catch { op.Auth(() => null); throw; }
-        op.Auth(() => JsonSerializer.SerializeToNode(claims));
+        // Claims that do not serialize must not fail a valid login. A null record makes replay fail closed.
+        op.Auth(() =>
+        {
+            try { return JsonSerializer.SerializeToNode(claims); }
+            catch (Exception e) when (e is JsonException or NotSupportedException or InvalidOperationException) { return null; }
+        });
         return claims;
     }
 

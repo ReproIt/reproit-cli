@@ -237,6 +237,27 @@ public sealed class ShimTests
         Assert.Equal(1, Reproit.VerifyAuth("t", t => t.Length));
     }
 
+    private sealed class CyclicClaims { public CyclicClaims? Self { get; set; } }
+
+    [Fact]
+    public async Task Unserializable_claims_are_returned_and_recorded_as_a_failed_check()
+    {
+        var claims = new CyclicClaims();
+        claims.Self = claims;
+        await using var h = await Harness.StartAsync(new FakeEngine(), a => a.MapGet("/c", () =>
+            ReferenceEquals(Reproit.VerifyAuth("t", _ => claims), claims) ? "same" : "other"));
+        Assert.Equal("same", await h.SendAsync("/c"));
+        var end = await h.EndFrameAsync();
+        Assert.Equal("[null]", end["ticks"]!["auth"]!.ToJsonString());
+        var ticks = (JsonObject)JsonNode.Parse("""{"auth":[null]}""")!;
+        await using var r = await Harness.StartAsync(new FakeEngine("replay", ticks), a => a.MapGet("/r", () =>
+        {
+            try { return Reproit.VerifyAuth<CyclicClaims>("t", _ => claims) is null ? "null" : "served"; }
+            catch (AuthReplayException e) { return e.Message; }
+        }));
+        Assert.Equal("the recorded auth verification failed", await r.SendAsync("/r", "op-1"));
+    }
+
     [Fact]
     public async Task Replay_serves_claims_without_verify_and_fails_closed()
     {
