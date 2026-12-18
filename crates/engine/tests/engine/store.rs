@@ -122,6 +122,49 @@ async fn quota_evicts_oldest_first_and_spares_checks() {
     std::fs::remove_dir_all(&probe).unwrap();
 }
 
+/// Makes the next prune of `dir` fail while a write still works, until the guard is dropped.
+/// Unix: the folder loses its read bit, so it cannot be listed (root ignores this, so `None`).
+/// Windows: an old capture is held open with no sharing, so eviction cannot rename it.
+#[cfg(unix)]
+fn block_prune(dir: &std::path::Path) -> Option<impl Sized> {
+    use std::os::unix::fs::PermissionsExt;
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let restore = Restore(dir.to_owned());
+    std::fs::read_dir(dir).is_err().then_some(restore)
+}
+
+#[cfg(windows)]
+fn block_prune(dir: &std::path::Path) -> Option<impl Sized> {
+    use std::os::windows::fs::OpenOptionsExt;
+    seed(dir, "old.cap", 100);
+    Some(std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("old.cap")).unwrap())
+}
+
+/// A capture that reached the sink is saved, even when the quota prune after it fails.
+#[tokio::test]
+async fn prune_failure_after_a_good_write_still_saves() {
+    let cap = capture(vec![redis(&["GET", "k"], "v")], vec![], vec![]);
+    let dir = temp_dir("prune-fail");
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::new(Sink::Local { dir: dir.clone() }, Cipher::generate()).with_max_bytes(1);
+    let Some(guard) = block_prune(&dir) else {
+        eprintln!("skipped: this user can list a folder without its read bit");
+        return std::fs::remove_dir_all(&dir).unwrap();
+    };
+    let saved = store.save(&cap).await;
+    drop(guard);
+    assert!(saved.is_ok(), "{saved:?}");
+    assert!(dir.join(format!("{}.cap", cap.id)).exists());
+    assert_eq!(store.prune_errors(), 1, "the failed prune is counted");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Two writers prune one folder at once, so each sees files the other already removed. The
 /// counts together must equal the files that are gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

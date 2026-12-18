@@ -14,6 +14,7 @@ pub struct Store {
     cipher: Cipher,
     max_bytes: u64,
     evicted: AtomicU64,
+    prune_errors: AtomicU64,
 }
 
 fn object_name(id: &CaptureId) -> String {
@@ -23,7 +24,8 @@ fn object_name(id: &CaptureId) -> String {
 impl Store {
     #[must_use]
     pub fn new(sink: Sink, cipher: Cipher) -> Self {
-        Self { sink, cipher, max_bytes: u64::MAX, evicted: AtomicU64::new(0) }
+        let (evicted, prune_errors) = (AtomicU64::new(0), AtomicU64::new(0));
+        Self { sink, cipher, max_bytes: u64::MAX, evicted, prune_errors }
     }
 
     /// After each write, deletes the oldest files of the local folder down to `max_bytes`.
@@ -47,13 +49,27 @@ impl Store {
         self.evicted.load(Ordering::Relaxed)
     }
 
-    async fn enforce(&self, keep: &str) -> Result<(), EngineError> {
+    /// Quota prunes that failed. The object they followed was still written.
+    pub fn prune_errors(&self) -> u64 {
+        self.prune_errors.load(Ordering::Relaxed)
+    }
+
+    /// Prunes after a write. The object is safe by now, so a failed prune only leaves the folder
+    /// over its quota. It prints once, then only counts, and never fails the write.
+    async fn enforce(&self, keep: &str) {
         let dir = match &self.sink {
             Sink::Local { dir } => dir,
             Sink::Cloud(cloud) => cloud.cache(),
-            Sink::S3(_) => return Ok(()),
+            Sink::S3(_) => return,
         };
-        prune(dir, keep, self.max_bytes, &self.evicted).await
+        if let Err(err) = prune(dir, keep, self.max_bytes, &self.evicted).await
+            && self.prune_errors.fetch_add(1, Ordering::Relaxed) == 0
+        {
+            let label = self.sink_label();
+            eprintln!(
+                "reproit: could not prune {label} to its quota: {err} (later ones only count)"
+            );
+        }
     }
 
     /// # Errors
@@ -71,7 +87,8 @@ impl Store {
         {
             let _ = signal_flush(dir, trace).await;
         }
-        self.enforce(&name).await
+        self.enforce(&name).await;
+        Ok(())
     }
 
     /// The traces that another service asked this service to flush, and the sink clock to pass
@@ -99,7 +116,7 @@ impl Store {
         let name = object_name(id);
         let sealed = self.sink.get(&name).await?;
         if matches!(self.sink, Sink::Cloud(_)) {
-            self.enforce(&name).await?; // a cache miss downloaded the blob
+            self.enforce(&name).await; // a cache miss downloaded the blob
         }
         let capture = Capture::from_json(&self.cipher.open(&sealed)?)?;
         // A renamed object must not pass as another capture.
@@ -135,7 +152,8 @@ impl Store {
         let json = serde_json::to_vec(stats).map_err(|e| EngineError::Transport(e.to_string()))?;
         let name = format!("stats-{source}.json.sealed");
         self.sink.put(&name, self.cipher.seal(&json)).await?;
-        self.enforce(&name).await
+        self.enforce(&name).await;
+        Ok(())
     }
 
     /// The ambiguity counts of all record processes, summed. A bad object counts as zero, so
