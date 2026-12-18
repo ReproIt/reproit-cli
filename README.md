@@ -13,7 +13,7 @@ Repro It makes production failures runnable and diagnosable locally, without a d
 ## Install
 
 ```sh
-curl -fsSL https://github.com/ReproIt/reproit-cli/releases/latest/download/install.sh | sh
+curl -fsSL https://reproit.com/install.sh | sh
 ```
 
 Add the lightweight SDK (MIT) for your language:

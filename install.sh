@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the reproit binary from GitHub Releases and verifies its SHA-256 checksum.
-#   curl -fsSL https://github.com/ReproIt/reproit-cli/releases/latest/download/install.sh | sh
+#   curl -fsSL https://reproit.com/install.sh | sh
 # REPROIT_VERSION picks a release tag (default: the latest release).
 # REPROIT_INSTALL_DIR picks the folder (default: $HOME/.local/bin).
 # REPROIT_DOWNLOAD_BASE replaces the GitHub download URL, for a mirror.
