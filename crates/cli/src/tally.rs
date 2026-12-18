@@ -56,15 +56,6 @@ impl Checked {
         }
     }
 
-    /// The message of a check that could not run.
-    #[must_use]
-    pub fn error(&self) -> Option<&str> {
-        match &self.replayed {
-            Replayed::Capture(Err(message)) | Replayed::Trace(Err(message)) => Some(message),
-            Replayed::Capture(Ok(_)) | Replayed::Trace(Ok(_)) => None,
-        }
-    }
-
     #[must_use]
     pub fn upstream_sockets(&self) -> u64 {
         match &self.replayed {
@@ -90,14 +81,12 @@ impl Checked {
     /// a divergence.
     fn lines(&self) -> Vec<String> {
         let label = &self.label;
-        if let Some(message) = self.error() {
-            return vec![format!("ERROR {label}: {message}")];
-        }
-        if self.passed() {
-            return vec![format!("PASS {label}")];
-        }
         let diverged = self.verdict() == Some(Verdict::Diverged);
         match &self.replayed {
+            Replayed::Capture(Err(message)) | Replayed::Trace(Err(message)) => {
+                vec![format!("ERROR {label}: {message}")]
+            }
+            _ if self.passed() => vec![format!("PASS {label}")],
             Replayed::Capture(Ok(report)) if diverged => vec![output::report_text(report)],
             Replayed::Trace(Ok(run)) if diverged => vec![run.text()],
             Replayed::Capture(Ok(report)) => {
@@ -107,7 +96,6 @@ impl Checked {
                 std::iter::once(format!("REGRESSION {label}: {summary}")).chain(items).collect()
             }
             Replayed::Trace(Ok(run)) => vec![format!("REGRESSION {label}: {}", run.summary)],
-            Replayed::Capture(Err(_)) | Replayed::Trace(Err(_)) => Vec::new(),
         }
     }
 }
