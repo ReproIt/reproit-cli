@@ -2,6 +2,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -169,7 +170,8 @@ fn write_new(path: &Path, data: &[u8], mode: u32) -> Result<bool> {
 
 fn write_file(path: &Path, data: &[u8], mode: u32, replace: bool) -> std::io::Result<()> {
     let mut options = OpenOptions::new();
-    options.write(true).mode(mode);
+    options.write(true);
+    set_mode(&mut options, mode);
     if replace {
         options.create(true).truncate(true);
     } else {
@@ -177,6 +179,15 @@ fn write_file(path: &Path, data: &[u8], mode: u32, replace: bool) -> std::io::Re
     }
     options.open(path)?.write_all(data)
 }
+
+/// Sets the Unix mode of a new file. A Windows file takes the access rules of its folder.
+#[cfg(unix)]
+fn set_mode(options: &mut OpenOptions, mode: u32) {
+    options.mode(mode);
+}
+
+#[cfg(windows)]
+fn set_mode(_options: &mut OpenOptions, _mode: u32) {}
 
 fn replace_file(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     write_file(path, data, mode, true).with_context(|| format!("cannot write {}", path.display()))

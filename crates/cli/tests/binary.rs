@@ -1,5 +1,6 @@
 //! The real binary in a temp project: `init`, `list`, `check`, errors, and the MCP server.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Output;
@@ -23,6 +24,8 @@ fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// The Unix mode bits. Windows has no such bits, so the mode checks run on Unix only.
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
@@ -38,7 +41,9 @@ fn init_then_empty_list_and_check() {
     assert!(config.contains(r#"command = ["node", "server.js"]"#), "{config}");
     let key = std::fs::read_to_string(base.join("local.key")).unwrap();
     assert_eq!(key.trim().len(), 64);
+    #[cfg(unix)]
     assert_eq!(mode(&base.join("local.key")), 0o600);
+    #[cfg(unix)]
     assert_eq!(mode(&base.join("ca.key")), 0o600);
     let cert = std::fs::read_to_string(base.join("ca.pem")).unwrap();
     let bundle = std::fs::read_to_string(base.join("ca-bundle.pem")).unwrap();

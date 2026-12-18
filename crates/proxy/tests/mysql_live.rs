@@ -2,6 +2,8 @@
 //! record a text query and a prepared statement with a NULL parameter, check that the server
 //! never sees the tag, replay with no upstream socket, diverge on an unrecorded query, and record
 //! over upstream TLS, and replay one op alone on a new connection. Without Docker the test prints that it was skipped.
+// The server runs in a Linux Docker container, which the Windows job does not run.
+#![cfg(not(windows))]
 
 mod common;
 

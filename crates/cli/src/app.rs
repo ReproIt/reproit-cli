@@ -1,16 +1,21 @@
-//! The app as a child process. It runs in its own process group so that `reproit` can signal or
-//! kill the app together with any workers it starts.
+//! The app as a child process. On Unix it runs in its own process group so that `reproit` can
+//! signal or kill the app together with any workers it starts. Windows has no such group: the app
+//! shares the console, so Ctrl+C reaches it directly.
 
 use std::io::{IsTerminal, Write};
-use std::os::fd::AsFd;
-use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
+#[cfg(unix)]
+use std::os::{fd::AsFd, unix::process::ExitStatusExt};
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+#[cfg(unix)]
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, killpg, pthread_sigmask};
+#[cfg(unix)]
 use nix::unistd::{Pid, getpgrp, tcsetpgrp};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr, Command};
@@ -31,12 +36,22 @@ pub enum Output {
     Terminal,
 }
 
+/// A stop request that `reproit` passes on to the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Interrupt,
+    Terminate,
+}
+
 pub struct App {
     child: Child,
+    /// The app's process group. Windows has none.
+    #[cfg(unix)]
     group: Pid,
     tail: Arc<Mutex<Vec<u8>>>,
     reader: Option<JoinHandle<()>>,
     /// The app's group is the terminal's foreground group until `kill` gives it back.
+    #[cfg(unix)]
     terminal: bool,
 }
 
@@ -58,26 +73,36 @@ impl App {
             .current_dir(dir)
             .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(if out == Output::Terminal { Stdio::inherit() } else { Stdio::null() })
-            .process_group(0)
             .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
         if out == Output::Stderr {
-            let stderr = std::io::stderr().as_fd().try_clone_to_owned()?;
-            command.stdout(Stdio::from(stderr)).stderr(Stdio::piped());
+            command.stdout(stderr_stdio()?).stderr(Stdio::piped());
         }
         let mut child =
             command.spawn().with_context(|| format!("cannot start the app {program:?}"))?;
-        let pid = child.id().context("the app exited at once")?;
-        let group = Pid::from_raw(i32::try_from(pid).context("app pid out of range")?);
+        #[cfg(unix)]
+        let group = process_group_of(&child)?;
         let tail = Arc::default();
         let reader = child.stderr.take().map(|err| tokio::spawn(copy_tail(err, Arc::clone(&tail))));
+        #[cfg(unix)]
+        let terminal = out == Output::Terminal && std::io::stdin().is_terminal();
         // Only the foreground group may read the terminal. An app that read it before this got
         // SIGTTIN and stopped, so it gets SIGCONT.
-        let terminal = out == Output::Terminal && std::io::stdin().is_terminal();
+        #[cfg(unix)]
         if terminal {
             foreground(group).context("cannot give the app the terminal")?;
             let _ = killpg(group, Signal::SIGCONT);
         }
-        Ok(Self { child, group, tail, reader, terminal })
+        Ok(Self {
+            child,
+            #[cfg(unix)]
+            group,
+            tail,
+            reader,
+            #[cfg(unix)]
+            terminal,
+        })
     }
 
     /// The last lines of the app's stderr, read until it closes or `TAIL_WAIT` passes.
@@ -112,10 +137,23 @@ impl App {
         tokio::time::timeout(timeout, poll).await.map_err(|_| late())?
     }
 
-    /// Sends `signal` to the app's process group.
-    pub fn signal(&self, signal: Signal) {
-        // The group may already be gone, which is the wanted end state.
-        let _ = killpg(self.group, signal);
+    /// Passes `stop` on to the app.
+    pub fn signal(&mut self, stop: Stop) {
+        #[cfg(unix)]
+        {
+            let signal = match stop {
+                Stop::Interrupt => Signal::SIGINT,
+                Stop::Terminate => Signal::SIGTERM,
+            };
+            // The group may already be gone, which is the wanted end state.
+            let _ = killpg(self.group, signal);
+        }
+        // The console already sent Ctrl+C to the app, so an interrupt needs nothing more. Windows
+        // has no softer signal to send, so a terminate request ends the app.
+        #[cfg(windows)]
+        if stop == Stop::Terminate {
+            let _ = self.child.start_kill();
+        }
     }
 
     /// # Errors
@@ -124,22 +162,47 @@ impl App {
         Ok(self.child.wait().await?)
     }
 
-    /// Kills the whole process group and reaps the app.
+    /// Kills the app and its process group, and reaps the app.
     pub async fn kill(mut self) {
-        self.signal(Signal::SIGKILL);
+        #[cfg(unix)]
+        let _ = killpg(self.group, Signal::SIGKILL);
+        #[cfg(windows)]
+        let _ = self.child.start_kill();
         let _ = self.child.wait().await;
-        let _ = self.terminal.then(|| foreground(getpgrp()));
+        #[cfg(unix)]
+        if self.terminal {
+            let _ = foreground(getpgrp());
+        }
     }
+}
+
+/// The app's process group: the child's pid, since the child leads its own group.
+#[cfg(unix)]
+fn process_group_of(child: &Child) -> Result<Pid> {
+    let pid = child.id().context("the app exited at once")?;
+    Ok(Pid::from_raw(i32::try_from(pid).context("app pid out of range")?))
 }
 
 /// Makes `group` the terminal's foreground group. A background process that does this gets
 /// SIGTTOU, which would stop it, so this thread blocks SIGTTOU meanwhile.
+#[cfg(unix)]
 fn foreground(group: Pid) -> nix::Result<()> {
     let mut old = SigSet::empty();
     pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&Signal::SIGTTOU.into()), Some(&mut old))?;
     let set = tcsetpgrp(std::io::stdin(), group);
     pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&old), None)?;
     set
+}
+
+/// A handle to reproit's stderr for the app's stdout, so that both write to one stream.
+#[cfg(unix)]
+fn stderr_stdio() -> std::io::Result<Stdio> {
+    Ok(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?))
+}
+
+#[cfg(windows)]
+fn stderr_stdio() -> std::io::Result<Stdio> {
+    Ok(Stdio::from(std::io::stderr().as_handle().try_clone_to_owned()?))
 }
 
 /// Copies the app's stderr to reproit's stderr and keeps its last `TAIL_BYTES`.
@@ -158,5 +221,16 @@ async fn copy_tail(mut from: ChildStderr, tail: Arc<Mutex<Vec<u8>>>) {
 /// The shell convention: the exit code, or 128 plus the signal number.
 #[must_use]
 pub fn exit_code(status: ExitStatus) -> i32 {
-    status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(2)
+    status.code().or_else(|| killed_by(status).map(|s| 128 + s)).unwrap_or(2)
+}
+
+#[cfg(unix)]
+fn killed_by(status: ExitStatus) -> Option<i32> {
+    status.signal()
+}
+
+/// Windows ends a process with an exit code and never with a signal.
+#[cfg(windows)]
+fn killed_by(_status: ExitStatus) -> Option<i32> {
+    None
 }

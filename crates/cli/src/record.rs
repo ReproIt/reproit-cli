@@ -6,15 +6,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use nix::sys::signal::Signal;
 use reproit_engine::{DEFAULT_COOLDOWN, Notifier, RecordStats, Recorder, Store};
 use reproit_proxy::{HttpMode, HttpUpstreamTls, Mode, UpstreamTls};
 use reproit_record::Limits;
 use serde_json::json;
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
 
-use crate::app::{self, App, Output};
+use crate::app::{self, App, Output, Stop};
 use crate::appenv::{self, EnvMode};
 use crate::output;
 use crate::project::Project;
@@ -164,11 +164,13 @@ fn print_env(env: &[(String, String)]) -> Result<()> {
     Ok(out.flush()?)
 }
 
+#[cfg(unix)]
 struct Signals {
     int: tokio::signal::unix::Signal,
     term: tokio::signal::unix::Signal,
 }
 
+#[cfg(unix)]
 impl Signals {
     fn new() -> Result<Self> {
         Ok(Self {
@@ -177,15 +179,34 @@ impl Signals {
         })
     }
 
-    async fn next(&mut self) -> Signal {
+    async fn next(&mut self) -> Stop {
         tokio::select! {
-            _ = self.int.recv() => Signal::SIGINT,
-            _ = self.term.recv() => Signal::SIGTERM,
+            _ = self.int.recv() => Stop::Interrupt,
+            _ = self.term.recv() => Stop::Terminate,
         }
     }
 }
 
-/// Waits for the app and forwards SIGINT and SIGTERM to it. The app runs in its own process
+/// Windows has only Ctrl+C here. The stream is registered at once, so that a Ctrl+C during the
+/// spawn is not lost.
+#[cfg(windows)]
+struct Signals {
+    ctrl_c: tokio::signal::windows::CtrlC,
+}
+
+#[cfg(windows)]
+impl Signals {
+    fn new() -> Result<Self> {
+        Ok(Self { ctrl_c: tokio::signal::windows::ctrl_c().context("cannot watch Ctrl+C")? })
+    }
+
+    async fn next(&mut self) -> Stop {
+        let _ = self.ctrl_c.recv().await;
+        Stop::Interrupt
+    }
+}
+
+/// Waits for the app and forwards the stop requests to it. On Unix the app runs in its own process
 /// group, so a terminal Ctrl-C reaches it only through this forward.
 async fn supervise(app: &mut App, signals: &mut Signals) -> Result<i32> {
     loop {

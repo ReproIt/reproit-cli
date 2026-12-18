@@ -1,5 +1,5 @@
-# On a v* tag: build `reproit` for three targets and attach the archives with SHA-256 checksums
-# to the GitHub release of the tag. install.sh downloads these files.
+# On a v* tag: build `reproit` for four targets and attach the archives with SHA-256 checksums
+# to the GitHub release of the tag. install.sh and install.ps1 download these files.
 name: release
 
 on:
@@ -20,7 +20,12 @@ jobs:
             runner: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       # rustup reads the channel and components from rust-toolchain.toml.
@@ -28,17 +33,33 @@ jobs:
         run: rustup toolchain install && rustup target add ${{ matrix.target }}
       - name: Build
         run: cargo build --release --locked -p reproit-cli --target ${{ matrix.target }}
-      - name: Package
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
         run: |
           name="reproit-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir "$name"
           cp "target/${{ matrix.target }}/release/reproit" LICENSE README.md "$name/"
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "reproit-$env:GITHUB_REF_NAME-$env:TARGET"
+          New-Item -ItemType Directory -Path $name | Out-Null
+          Copy-Item "target/$env:TARGET/release/reproit.exe", LICENSE, README.md -Destination $name
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "$name.zip").Hash.ToLowerInvariant()
+          # LF line ends, so that sha256sum -c reads the file on Linux.
+          [IO.File]::WriteAllText("$PWD/$name.zip.sha256", "$hash  $name.zip`n")
+        env:
+          TARGET: ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: reproit-*.tar.gz*
+          path: |
+            reproit-*.tar.gz*
+            reproit-*.zip*
 
   release:
     needs: build
@@ -57,7 +78,9 @@ jobs:
       # Sigstore build provenance: `gh attestation verify <archive> --repo ReproIt/reproit-cli`.
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
       - name: Write SHA256SUMS and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -65,6 +88,7 @@ jobs:
           cd dist
           cat ./*.sha256 > SHA256SUMS
           sha256sum -c SHA256SUMS
-          cp ../install.sh .
+          cp ../install.sh ../install.ps1 .
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$GITHUB_REF_NAME" --generate-notes ./*.tar.gz ./*.sha256 SHA256SUMS install.sh
+            --title "$GITHUB_REF_NAME" --generate-notes ./*.tar.gz ./*.zip ./*.sha256 SHA256SUMS \
+            install.sh install.ps1

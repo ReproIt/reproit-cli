@@ -2,7 +2,7 @@
 
 ## CLI
 
-Push a tag `v<version>`. `.github/workflows/release.yml` builds `reproit` for macOS arm64 and Linux x86_64 and arm64, and attaches the archives, `SHA256SUMS`, and `install.sh` to the GitHub release.
+Push a tag `v<version>`. `.github/workflows/release.yml` builds `reproit` for macOS arm64, Linux x86_64 and arm64, and Windows x86_64, and attaches the archives (`.tar.gz` and `.zip`), `SHA256SUMS`, `install.sh`, and `install.ps1` to the GitHub release.
 
 ## SDKs
 

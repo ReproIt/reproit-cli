@@ -9,5 +9,8 @@ mod recorder;
 mod redact;
 mod replayer;
 mod s3;
+// The MinIO server runs in a Linux Docker container, which the Windows job does not run.
+#[cfg(not(windows))]
+mod s3_minio;
 mod store;
 mod tail;

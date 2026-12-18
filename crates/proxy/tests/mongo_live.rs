@@ -1,6 +1,8 @@
 //! MongoDB proxy with the real Rust driver and a real MongoDB 8.0 server in Docker: record a tagged
 //! insert and find, check that the server never saw the tag, replay with no upstream, diverge on
 //! a new command, and record through upstream TLS.
+// The server runs in a Linux Docker container, which the Windows job does not run.
+#![cfg(not(windows))]
 
 mod common;
 

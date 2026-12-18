@@ -1,6 +1,8 @@
 //! Upstream TLS: real Postgres and Redis (scripts/e2e-services.sh) behind a TLS terminator with
 //! a throwaway CA. Record goes through TLS while the app speaks plaintext, replay opens no
 //! upstream socket, and a Postgres server that refuses TLS fails the app connection.
+// The services come from scripts/e2e-services.sh, a bash script, so only Unix runs this file.
+#![cfg(unix)]
 
 mod common;
 

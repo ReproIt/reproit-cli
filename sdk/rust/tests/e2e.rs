@@ -1,4 +1,7 @@
 //! Golden flow: real `reproit`, Postgres and Redis, and a buggy then fixed axum app.
+// The flow starts its services with a bash script and links the app with symlinks, so only Unix
+// runs it.
+#![cfg(unix)]
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
