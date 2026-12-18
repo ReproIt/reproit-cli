@@ -107,6 +107,34 @@ async fn record_fails_open_on_garbage() {
     assert_eq!(hub.effects().len(), 1, "nothing recorded after failing open");
 }
 
+/// Regression: an empty line where a RESP type byte belongs panicked the connection task. Record
+/// must fail open on it from either side, and replay must answer with an error.
+#[tokio::test]
+async fn an_empty_resp_line_fails_open_in_record_and_errors_in_replay() {
+    let empty_arg = b"*1\r\n\r\n".to_vec();
+    // From the client, then from the server, each on its own connection.
+    let cases = [
+        (empty_arg.clone(), b"-ERR Protocol error\r\n".to_vec()),
+        (cmd(&["GET", "k"]), b"\r\n".to_vec()),
+    ];
+    for (send, reply) in cases {
+        let (upstream, server) = scripted(vec![(send.clone(), reply.clone())]).await;
+        let hub = Arc::new(FakeHub::default());
+        let (mut client, stats) = connect(Mode::Record { upstream, tls: None }, &hub).await;
+        let got =
+            tokio::time::timeout(Duration::from_secs(5), exchange(&mut client, &send, &reply));
+        assert_eq!(got.await.expect("the bytes were relayed"), reply);
+        drop(client);
+        assert_eq!(server.await.unwrap()[0], send);
+        assert_eq!((stats.snapshot().fail_open, hub.effects().len()), (1, 0));
+    }
+
+    let (mut client, _) = connect(Mode::Replay, &Arc::new(FakeHub::default())).await;
+    let want = b"-ERR reproit malformed frame: empty resp line\r\n";
+    let got = tokio::time::timeout(Duration::from_secs(5), exchange(&mut client, &empty_arg, want));
+    assert_eq!(got.await.expect("replay answers"), want);
+}
+
 #[tokio::test]
 async fn op_tag_attributes_the_next_command_and_stays_local() {
     let tag = |op: &str| cmd(&["REPROIT.OP", op]);

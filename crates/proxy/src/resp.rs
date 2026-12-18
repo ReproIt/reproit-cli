@@ -4,7 +4,7 @@
 
 use reproit_record::RedisValue;
 
-use crate::{MAX_FRAME_BYTES, ProxyError, check_size};
+use crate::{MAX_FRAME_BYTES, Parsed, ProxyError, check_size};
 
 /// The kind of a complete server frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +28,7 @@ pub fn reply_frame(buf: &[u8]) -> Result<Option<(ReplyFrame, usize)>, ProxyError
     // Elements still to read. Aggregates add their children, so one loop walks any nesting.
     let mut pending: usize = 1;
     while pending > 0 {
-        let Some((kind, line, next)) = header(buf, pos) else { return Ok(None) };
+        let Some(((kind, line), next)) = header(buf, pos)? else { return Ok(None) };
         pos = next;
         pending -= 1;
         let children = match kind {
@@ -67,11 +67,11 @@ pub fn parse_command(buf: &[u8]) -> Result<Option<(Command, usize)>, ProxyError>
     if first != b'*' {
         return Ok(inline_command(buf));
     }
-    let Some((_, line, mut pos)) = header(buf, 0) else { return Ok(None) };
+    let Some(((_, line), mut pos)) = header(buf, 0)? else { return Ok(None) };
     let Some(arg_count) = blob_len(line)? else { return Ok(Some((Vec::new(), pos))) };
     let mut args = Vec::with_capacity(arg_count.min(1024));
     for _ in 0..arg_count {
-        let Some((kind, line, next)) = header(buf, pos) else { return Ok(None) };
+        let Some(((kind, line), next)) = header(buf, pos)? else { return Ok(None) };
         let (b'$', Some(len)) = (kind, blob_len(line)?) else {
             return Err(ProxyError::Malformed("command argument"));
         };
@@ -146,11 +146,15 @@ fn push_line(out: &mut Vec<u8>, kind: u8, text: &str) {
     out.extend_from_slice(b"\r\n");
 }
 
-/// The type byte, the line after it, and the position after its CRLF.
-fn header(buf: &[u8], pos: usize) -> Option<(u8, &[u8], usize)> {
-    let rest = buf.get(pos..)?;
-    let end = rest.windows(2).position(|w| w == b"\r\n")?;
-    Some((rest[0], &rest[1..end], pos + end + 2))
+/// The type byte, the line after it, and the position after its CRLF. `None` until the line is
+/// complete. An empty line has no type byte, and either peer can send one, so it is an error.
+fn header(buf: &[u8], pos: usize) -> Parsed<(u8, &[u8])> {
+    let Some(rest) = buf.get(pos..) else { return Ok(None) };
+    let Some(end) = rest.windows(2).position(|w| w == b"\r\n") else { return Ok(None) };
+    if end == 0 {
+        return Err(ProxyError::Malformed("empty resp line"));
+    }
+    Ok(Some(((rest[0], &rest[1..end]), pos + end + 2)))
 }
 
 /// A length that may be -1 (null): `None` for null.

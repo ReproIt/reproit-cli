@@ -45,6 +45,9 @@ fn reply_frames() {
         (b"$?\r\n;3\r\nfoo\r\n;0\r\n", Error),
         (b"@1\r\n", Error),
         (b"$999999999\r\n", Error),
+        // Regression: an empty line where a type byte belongs panicked in the parser.
+        (b"\r\n", Error),
+        (b"*1\r\n\r\n", Error),
     ];
     for (bytes, want) in CASES {
         let got = match reply_frame(bytes) {
@@ -77,7 +80,8 @@ fn commands() {
         let want = want.map(|(args, used)| (args.iter().map(|a| a.to_vec()).collect(), used));
         assert_eq!(got, want, "{}", String::from_utf8_lossy(bytes));
     }
-    for bad in [&b"*1\r\n:1\r\n"[..], b"*x\r\n", b"*1\r\n$-5\r\n"] {
+    // `*1` then an empty line is the regression case: it panicked in the parser.
+    for bad in [&b"*1\r\n:1\r\n"[..], b"*x\r\n", b"*1\r\n$-5\r\n", b"*1\r\n\r\n"] {
         assert!(parse_command(bad).is_err(), "{}", String::from_utf8_lossy(bad));
     }
     let encoded = encode_command(&[b"SET", b"k", b"v"]);
