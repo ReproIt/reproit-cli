@@ -248,7 +248,10 @@ async fn request(
     raw: Vec<u8>,
     target: &Target,
 ) -> Result<bool, ProxyError> {
-    if ctx.relay_only || header(&head.headers, "upgrade").is_some() {
+    let upgrade = header(&head.headers, "upgrade").is_some();
+    if ctx.relay_only || upgrade {
+        // An upgrade switches the protocol, so its connection stays with this upstream.
+        let raw = if upgrade { raw } else { closing(&raw) };
         return unrecordable(ctx, conn, &raw, target, 502).await;
     }
     if header_has(&head.headers, "expect", "100-continue") {
@@ -261,7 +264,7 @@ async fn request(
     let body = match body {
         Ok(body) => body,
         Err(ProxyError::Io(err)) => return Err(err.into()),
-        Err(_) => return unrecordable(ctx, conn, &raw, target, 413).await,
+        Err(_) => return unrecordable(ctx, conn, &closing(&raw), target, 413).await,
     };
     let close = header_has(&head.headers, "connection", "close")
         || header_has(&head.headers, "proxy-connection", "close")
@@ -300,6 +303,16 @@ async fn unrecordable(
         HttpMode::Replay => conn.write_status(status).await?,
     }
     Ok(false)
+}
+
+/// `raw_head` with `connection: close` added, so that a request relayed raw is the last on its
+/// connection. A keep-alive client then sends its next request, maybe for another host, on a
+/// new connection that the proxy routes again, not into this relay.
+fn closing(raw_head: &[u8]) -> Vec<u8> {
+    // The head ends with an empty line: CRLF, or a bare LF, which the parser also accepts.
+    let blank = 1 + usize::from(raw_head.ends_with(b"\r\n"));
+    let (fields, blank) = raw_head.split_at(raw_head.len() - blank);
+    [fields, b"connection: close\r\n", blank].concat()
 }
 
 /// Replies to one request. Returns false when an injected fault ended the connection.
