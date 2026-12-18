@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use reproit_record::TraceId;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
@@ -191,18 +192,14 @@ fn value_args(value: &Value) -> Result<Overrides> {
     }
 }
 
+#[derive(Deserialize)]
+struct AnswerArg {
+    key: String,
+    file: PathBuf,
+}
+
 fn answer_args(value: &Value) -> Result<Vec<(String, PathBuf)>> {
-    let items = match value {
-        Value::Null => return Ok(Vec::new()),
-        Value::Array(items) => items,
-        _ => bail!("answers must be an array"),
-    };
-    items
-        .iter()
-        .map(|item| {
-            let key = item["key"].as_str().context("each answer needs a key")?;
-            let file = item["file"].as_str().context("each answer needs a file")?;
-            Ok((key.to_owned(), PathBuf::from(file)))
-        })
-        .collect()
+    let answers: Option<Vec<AnswerArg>> = serde_json::from_value(value.clone())
+        .context("answers must be an array of {key, file} objects")?;
+    Ok(answers.unwrap_or_default().into_iter().map(|a| (a.key, a.file)).collect())
 }
