@@ -1,7 +1,10 @@
 //! RESP2 and RESP3 framing: reply frames with the full grammar, partial frames, commands in
 //! array and inline form, and answer encoding.
 
-use reproit_proxy::{ReplyFrame, encode_command, encode_value, parse_command, reply_frame};
+mod common;
+
+use common::encode_command;
+use reproit_proxy::{ReplyFrame, encode_value, parse_command, reply_frame};
 use reproit_record::RedisValue;
 
 #[derive(Debug, PartialEq)]

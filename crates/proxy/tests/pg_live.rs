@@ -6,7 +6,9 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{FakeHub, exchange, scripted, start};
+use common::{
+    FakeHub, exchange, pg_bind, pg_parse, pg_startup, pg_startup_message, scripted, start,
+};
 use reproit_proxy::{
     Attribution, Backend, Mode, PostgresProxy, Replayed, encode_msg, error_response,
 };
@@ -20,16 +22,6 @@ const DIVERGED: &str = "reproit: replay diverged, see the reproit output";
 fn text_columns(names: &[&str]) -> Vec<u8> {
     let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
     Backend::typed_row_description(&names, &[], &[])
-}
-
-fn ssl_request() -> Vec<u8> {
-    [8u32.to_be_bytes(), 80_877_103u32.to_be_bytes()].concat()
-}
-
-fn startup_message() -> Vec<u8> {
-    let body = b"user\0app\0database\0shop\0\0";
-    let len = u32::try_from(8 + body.len()).unwrap();
-    [&len.to_be_bytes()[..], &196_608u32.to_be_bytes(), body].concat()
 }
 
 fn auth(code: u32) -> Vec<u8> {
@@ -48,9 +40,8 @@ fn session() -> Vec<u8> {
 /// Parse, Bind, Describe portal, Execute, Sync, with `sql` (which may carry a tag).
 fn extended(sql: &str) -> Vec<u8> {
     [
-        encode_msg(b'P', format!("\0{sql}\0\0\0").as_bytes()),
-        // Unnamed portal and statement, no formats, one text parameter "7", no result formats.
-        encode_msg(b'B', b"\0\0\0\0\0\x01\0\0\0\x017\0\0"),
+        pg_parse("", sql),
+        pg_bind("", &[Some("7")], &[]),
         encode_msg(b'D', b"P\0"),
         encode_msg(b'E', b"\0\0\0\0\0"),
         encode_msg(b'S', b""),
@@ -94,14 +85,14 @@ fn synthesized_session() -> Vec<u8> {
 async fn replay_client(addr: std::net::SocketAddr) -> TcpStream {
     let mut client = TcpStream::connect(addr).await.unwrap();
     let session = synthesized_session();
-    assert_eq!(exchange(&mut client, &startup_message(), &session).await, session);
+    assert_eq!(exchange(&mut client, &pg_startup_message(), &session).await, session);
     client
 }
 
 async fn connect_and_start(addr: std::net::SocketAddr, after_startup: &[u8]) -> TcpStream {
     let mut client = TcpStream::connect(addr).await.unwrap();
-    assert_eq!(exchange(&mut client, &ssl_request(), b"N").await, b"N");
-    assert_eq!(exchange(&mut client, &startup_message(), after_startup).await, after_startup);
+    assert_eq!(exchange(&mut client, &pg_startup(80_877_103, b""), b"N").await, b"N");
+    assert_eq!(exchange(&mut client, &pg_startup_message(), after_startup).await, after_startup);
     client
 }
 
@@ -110,7 +101,7 @@ async fn record_then_replay_extended_round_trip() {
     let password = encode_msg(b'p', b"secret\0");
     let tagged = extended("/*reproit:op1*/ select $1::int");
     let (upstream, server) = scripted(vec![
-        (startup_message(), auth(3)),
+        (pg_startup_message(), auth(3)),
         (password.clone(), [auth(0), session()].concat()),
         (extended("select $1::int"), select_reply()),
     ])
@@ -179,8 +170,8 @@ async fn replay_encodes_answer_rows() {
     let row = Backend::data_row(&[Some("1".to_owned()), None]);
     let done = Backend::command_complete("SELECT 1");
     let messages = [
-        encode_msg(b'P', b"\0select id, price from t\0\0\0"),
-        encode_msg(b'B', b"\0\0\0\0\0\0\0\0"),
+        pg_parse("", "select id, price from t"),
+        pg_bind("", &[], &[]),
         encode_msg(b'D', b"P\0"),
         encode_msg(b'E', b"\0\0\0\0\0"),
         encode_msg(b'S', b""),
@@ -247,9 +238,9 @@ async fn replay_encodes_typed_answers_in_text_and_binary() {
     let binary: [Option<&[u8]>; 6] =
         [Some(&n), Some(&big), Some(&f), Some(&[1]), Some(b"\x01{\"a\":1}"), None];
     let messages = [
-        encode_msg(b'P', b"\0select typed\0\0\0"),
-        // No parameters, and one result format for all columns: binary.
-        encode_msg(b'B', b"\0\0\0\0\0\0\0\x01\0\x01"),
+        pg_parse("", "select typed"),
+        // One result format for all columns: binary.
+        pg_bind("", &[], &[1]),
         encode_msg(b'D', b"P\0"),
         encode_msg(b'E', b"\0\0\0\0\0"),
         encode_msg(b'S', b""),
@@ -292,12 +283,7 @@ async fn replay_divergence_is_an_error_response() {
 
 /// Parse a named statement, Describe it, Flush: what asyncpg sends before it waits.
 fn asyncpg_prepare(sql: &str) -> Vec<u8> {
-    [
-        encode_msg(b'P', format!("s1\0{sql}\0\0\0").as_bytes()),
-        encode_msg(b'D', b"Ss1\0"),
-        encode_msg(b'H', b""),
-    ]
-    .concat()
+    [pg_parse("s1", sql), encode_msg(b'D', b"Ss1\0"), encode_msg(b'H', b"")].concat()
 }
 
 fn prepare_reply() -> Vec<u8> {
@@ -306,12 +292,8 @@ fn prepare_reply() -> Vec<u8> {
 
 /// Bind the prepared statement with the text parameter "7", Execute, Sync.
 fn asyncpg_execute() -> Vec<u8> {
-    [
-        encode_msg(b'B', b"\0s1\0\0\0\0\x01\0\0\0\x017\0\0"),
-        encode_msg(b'E', b"\0\0\0\0\0"),
-        encode_msg(b'S', b""),
-    ]
-    .concat()
+    [pg_bind("s1", &[Some("7")], &[]), encode_msg(b'E', b"\0\0\0\0\0"), encode_msg(b'S', b"")]
+        .concat()
 }
 
 fn execute_reply() -> Vec<u8> {
@@ -331,7 +313,7 @@ async fn flushed_prepare_records_and_replays_before_sync() {
     // The Bind has no SQL, so it takes the op tag of its statement's Parse.
     let tagged = asyncpg_prepare("/*reproit:op1*/ select $1::int");
     let (upstream, server) = scripted(vec![
-        (startup_message(), [auth(0), session()].concat()),
+        (pg_startup_message(), [auth(0), session()].concat()),
         (asyncpg_prepare("select $1::int"), prepare_reply()),
         (asyncpg_execute(), execute_reply()),
     ])
@@ -377,8 +359,7 @@ async fn flushed_execute_with_a_row_limit_records_and_replays_before_sync() {
     let execute_one = encode_msg(b'E', b"\0\0\0\0\x01");
     let flush = encode_msg(b'H', b"");
     let first = |sql: &str| {
-        let parse = encode_msg(b'P', format!("\0{sql}\0\0\0").as_bytes());
-        [parse, encode_msg(b'B', b"\0\0\0\0\0\0\0\0"), execute_one.clone(), flush.clone()].concat()
+        [pg_parse("", sql), pg_bind("", &[], &[]), execute_one.clone(), flush.clone()].concat()
     };
     let suspended = encode_msg(b's', b"");
     let row = |n: &str| Backend::data_row(&[Some(n.to_owned())]);
@@ -392,7 +373,7 @@ async fn flushed_execute_with_a_row_limit_records_and_replays_before_sync() {
             .chain([(sync.clone(), ready.clone())])
             .collect::<Vec<_>>()
     };
-    let mut steps = vec![(startup_message(), [auth(0), session()].concat())];
+    let mut steps = vec![(pg_startup_message(), [auth(0), session()].concat())];
     steps.extend(rounds("select n from t"));
     let (upstream, server) = scripted(steps).await;
     let hub = Arc::new(FakeHub::default());
@@ -457,7 +438,7 @@ async fn answered_prepare_keeps_declared_parameter_types() {
     let want = [encode_msg(b'1', b""), types, encode_msg(b'n', b"")].concat();
     assert_eq!(exchange(&mut client, &prepare.concat(), &want).await, want);
     assert_eq!(stats.snapshot().guessed_unbound, 1);
-    let bind = encode_msg(b'B', b"\0s1\0\0\0\0\x03\0\0\0\x01a\0\0\0\x011\0\0\0\x01b\0\0");
+    let bind = pg_bind("s1", &[Some("a"), Some("1"), Some("b")], &[]);
     let want = [error_response("XX000", DIVERGED), Backend::ready(b'I')].concat();
     assert_eq!(exchange(&mut client, &[bind, encode_msg(b'S', b"")].concat(), &want).await, want);
     assert_eq!(stats.snapshot().guessed_unbound, 0, "the app bound the statement");

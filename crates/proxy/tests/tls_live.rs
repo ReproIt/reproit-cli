@@ -9,8 +9,8 @@ mod common;
 use std::process::Command;
 use std::sync::Arc;
 
-use common::{FakeHub, TestCa, exchange, start};
-use reproit_proxy::{Mode, PostgresProxy, RedisProxy, UpstreamTls, encode_command};
+use common::{FakeHub, TestCa, encode_command, exchange, start};
+use reproit_proxy::{Mode, PostgresProxy, RedisProxy, UpstreamTls};
 use reproit_record::{Body, Call, PgStep, Reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};

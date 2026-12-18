@@ -1,16 +1,20 @@
 //! Shared test parts: a fake `Hub` that records into a Vec and replays from a map, a proxy
-//! started on an ephemeral port, and a scripted upstream that checks the exact bytes it gets.
+//! started on an ephemeral port, a scripted upstream that checks the exact bytes it gets, client
+//! message builders, and Docker containers for the live database tests.
 
 #![allow(dead_code)] // Each test binary uses a different part of this module.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::process::Command;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rcgen::{BasicConstraints, Certificate, CertificateParams, IsCa, Issuer, KeyPair};
-use reproit_proxy::{Attribution, Ca, HttpMode, HttpProxy, Hub, Replayed, Stats, WireProxy, serve};
+use reproit_proxy::{
+    Attribution, Ca, HttpMode, HttpProxy, Hub, Replayed, Stats, WireProxy, encode_msg, serve,
+};
 use reproit_record::{Call, CallKey, Effect, OpId, Protocol};
 use rustls::ServerConfig;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -199,5 +203,95 @@ impl TestCa {
             .with_single_cert(vec![self.leaf.der().clone()], key)
             .unwrap();
         TlsAcceptor::from(Arc::new(config))
+    }
+}
+
+/// Encodes a Redis command as an array of bulk strings, as clients send it.
+pub fn encode_command(args: &[&[u8]]) -> Vec<u8> {
+    let mut out = format!("*{}\r\n", args.len()).into_bytes();
+    for arg in args {
+        out.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
+        out.extend_from_slice(arg);
+        out.extend_from_slice(b"\r\n");
+    }
+    out
+}
+
+/// A Postgres startup-phase packet: its length, `code`, then `extra`.
+pub fn pg_startup(code: u32, extra: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(8 + extra.len()).unwrap();
+    [&len.to_be_bytes()[..], &code.to_be_bytes(), extra].concat()
+}
+
+/// The protocol 3.0 `StartupMessage` of user `app` for database `shop`.
+pub fn pg_startup_message() -> Vec<u8> {
+    pg_startup(196_608, b"user\0app\0database\0shop\0\0")
+}
+
+/// `Parse` of `sql` as statement `name`, with no declared parameter types.
+pub fn pg_parse(name: &str, sql: &str) -> Vec<u8> {
+    encode_msg(b'P', format!("{name}\0{sql}\0\0\0").as_bytes())
+}
+
+/// `Bind` of `statement` to the unnamed portal with text parameters, and one result format
+/// code (0 text, 1 binary) for each entry of `results`.
+pub fn pg_bind(statement: &str, params: &[Option<&str>], results: &[u16]) -> Vec<u8> {
+    let mut body = format!("\0{statement}\0").into_bytes();
+    body.extend([0, 0]);
+    body.extend(u16::try_from(params.len()).unwrap().to_be_bytes());
+    for param in params {
+        match param {
+            Some(text) => {
+                body.extend(u32::try_from(text.len()).unwrap().to_be_bytes());
+                body.extend(text.as_bytes());
+            }
+            None => body.extend((-1i32).to_be_bytes()),
+        }
+    }
+    body.extend(u16::try_from(results.len()).unwrap().to_be_bytes());
+    body.extend(results.iter().flat_map(|code| code.to_be_bytes()));
+    encode_msg(b'B', &body)
+}
+
+/// True when Docker runs. Without it the test prints that it skipped, except in CI (`CI` is
+/// set), where Docker is part of the Linux job, so a missing Docker fails there.
+pub fn docker_available(test: &str) -> bool {
+    let info = Command::new("docker").args(["info", "--format", "{{.ServerVersion}}"]).output();
+    if info.is_ok_and(|out| out.status.success()) {
+        return true;
+    }
+    assert!(std::env::var_os("CI").is_none(), "{test}: Docker is required in CI");
+    eprintln!("SKIPPED {test}: Docker is not available");
+    false
+}
+
+/// Runs `docker` with `args` and returns its trimmed stdout.
+pub fn docker(args: &[&str]) -> String {
+    let out = Command::new("docker").args(args).output().expect("docker must be installed");
+    assert!(out.status.success(), "docker {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A container with one port published on a loopback port that Docker picks. It stops, and so
+/// is removed, when it drops, also when the test panics.
+pub struct Container {
+    pub id: String,
+    pub addr: String,
+}
+
+impl Container {
+    /// `docker run` with `args`: any run options, then the image and its arguments.
+    pub fn run(port: u16, args: &[&str]) -> Self {
+        let publish = format!("127.0.0.1::{port}");
+        let id = docker(&[&["run", "-d", "--rm", "-p", &publish][..], args].concat());
+        let mut container = Self { id, addr: String::new() };
+        container.addr = docker(&["port", &container.id, &format!("{port}/tcp")]);
+        container
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        let _ = Command::new("docker").args(["stop", "-t", "1", &self.id]).output();
     }
 }

@@ -7,13 +7,13 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use common::encode_command;
 use mongodb::Client;
 use mongodb::bson::{Document, doc};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts};
 use reproit_proxy::{
     Attribution, HttpMode, Hub, Mode, MongoProxy, MysqlProxy, PostgresProxy, RedisProxy, Replayed,
-    encode_command,
 };
 use reproit_record::{Answer, Call, Effect, OpId, Protocol};
 use serde_json::json;
@@ -241,9 +241,7 @@ fn pg_fault(call: &Call) -> Option<serde_json::Value> {
 async fn postgres_fault_closes_the_connection_after_the_startup() {
     let (addr, _hub) = start(PostgresProxy { mode: Mode::Replay }, pg_fault).await;
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let body = [&196_608u32.to_be_bytes()[..], b"user\0app\0\0"].concat();
-    let startup = [&(u32::try_from(body.len() + 4).unwrap()).to_be_bytes()[..], &body].concat();
-    client.write_all(&startup).await.unwrap();
+    client.write_all(&common::pg_startup_message()).await.unwrap();
     let mut got = Vec::new();
     // The startup reply ends with ReadyForQuery.
     while !got.ends_with(&[b'Z', 0, 0, 0, 5, b'I']) {

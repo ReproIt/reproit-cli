@@ -6,8 +6,8 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{FakeHub, exchange, scripted, start};
-use reproit_proxy::{Attribution, Mode, RedisProxy, Replayed, Stats, encode_command};
+use common::{FakeHub, encode_command, exchange, scripted, start};
+use reproit_proxy::{Attribution, Mode, RedisProxy, Replayed, Stats};
 use reproit_record::{Answer, Body, Call, RedisValue, Reply};
 use tokio::net::TcpStream;
 

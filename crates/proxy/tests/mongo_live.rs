@@ -1,15 +1,15 @@
 //! MongoDB proxy with the real Rust driver and a real MongoDB 8.0 server in Docker: record a tagged
 //! insert and find, check that the server never saw the tag, replay with no upstream, diverge on
-//! a new command, and record through upstream TLS.
+//! a new command, and record through upstream TLS. Without Docker it skips (see
+//! `docker_available`).
 // The server runs in a Linux Docker container, which the Windows job does not run.
 #![cfg(not(windows))]
 
 mod common;
 
-use std::process::Command;
 use std::time::{Duration, Instant};
 
-use common::{FakeHub, TestCa, start};
+use common::{Container, FakeHub, TestCa, docker, docker_available, start};
 use mongodb::Client;
 use mongodb::bson::{Bson, Document, doc, rawdoc};
 use reproit_proxy::mongo_wire::{OP_QUERY, OP_REPLY, mongo_message, reply_doc};
@@ -20,35 +20,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// Pinned: newer 8.0 images refuse to start on Linux kernels 6.19 to 7.0.13 (SERVER-121912).
 const IMAGE: &str = "mongo:8.0.4";
 
-/// A MongoDB container on a port that Docker picks, stopped on drop.
-struct Mongo {
-    id: String,
-    addr: String,
-}
-
-impl Mongo {
-    fn start(args: &[&str]) -> Self {
-        let id = docker(&[&["run", "-d", "--rm", "-p", "127.0.0.1::27017"][..], args].concat());
-        let mongo = Self { addr: docker(&["port", &id, "27017/tcp"]), id };
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !docker(&["logs", &mongo.id]).contains("Waiting for connections") {
-            assert!(Instant::now() < deadline, "mongod did not start");
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        mongo
+/// Starts MongoDB (`args`: run options, the image, its arguments) and waits until it listens.
+fn start_mongo(args: &[&str]) -> Container {
+    let mongo = Container::run(27017, args);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !docker(&["logs", &mongo.id]).contains("Waiting for connections") {
+        assert!(Instant::now() < deadline, "mongod did not start");
+        std::thread::sleep(Duration::from_millis(200));
     }
-}
-
-impl Drop for Mongo {
-    fn drop(&mut self) {
-        let _ = Command::new("docker").args(["stop", "-t", "1", &self.id]).output();
-    }
-}
-
-fn docker(args: &[&str]) -> String {
-    let out = Command::new("docker").args(args).output().expect("docker must be installed");
-    assert!(out.status.success(), "docker {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    mongo
 }
 
 async fn client(addr: impl std::fmt::Display) -> Client {
@@ -71,7 +51,10 @@ async fn insert_and_find(app: &Client) -> Vec<Document> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn record_then_replay_with_real_mongo() {
-    let mongo = Mongo::start(&[IMAGE]);
+    if !docker_available("record_then_replay_with_real_mongo") {
+        return;
+    }
+    let mongo = start_mongo(&[IMAGE]);
     let direct = client(&mongo.addr).await;
     direct.database("shop").run_command(doc! {"profile": 2}).await.unwrap();
     let hub = std::sync::Arc::new(FakeHub::default());
@@ -126,6 +109,9 @@ async fn record_then_replay_with_real_mongo() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn record_through_upstream_tls() {
+    if !docker_available("record_through_upstream_tls") {
+        return;
+    }
     let ca = TestCa::new("localhost");
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("mongo-tls");
     std::fs::create_dir_all(&dir).unwrap();
@@ -134,7 +120,7 @@ async fn record_through_upstream_tls() {
     let volume = format!("{}:/certs:ro", dir.display());
     let tls = "--tlsMode requireTLS --tlsCertificateKeyFile /certs/server.pem --tlsCAFile \
         /certs/ca.pem --tlsAllowConnectionsWithoutCertificates";
-    let mongo = Mongo::start(
+    let mongo = start_mongo(
         &[&["-v", &volume, IMAGE][..], &tls.split_whitespace().collect::<Vec<_>>()].concat(),
     );
     let tls = UpstreamTls::new("localhost", Some(ca.pem.as_bytes())).unwrap();

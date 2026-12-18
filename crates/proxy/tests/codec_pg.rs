@@ -1,49 +1,21 @@
 //! Postgres v3 framing: startup packets, typed messages, the SQL tag, and named statements.
 
+mod common;
+
+use common::{pg_bind, pg_parse, pg_startup};
 use reproit_proxy::{
     FrontendMsg, PgFrame, Startup, Trip, encode_msg, is_session_sql, parse_frontend, pg_frame,
     startup_frame, strip_sql_tag,
 };
 use reproit_record::{Body, Call, PgStep};
 
-fn startup(code: u32, extra: &[u8]) -> Vec<u8> {
-    let len = u32::try_from(8 + extra.len()).unwrap();
-    let mut out = len.to_be_bytes().to_vec();
-    out.extend(code.to_be_bytes());
-    out.extend(extra);
-    out
-}
-
-fn bind(statement: &str, params: &[Option<&str>]) -> Vec<u8> {
-    let mut body = b"\0".to_vec();
-    body.extend(statement.as_bytes());
-    body.extend([0, 0, 0]);
-    body.extend(u16::try_from(params.len()).unwrap().to_be_bytes());
-    for param in params {
-        match param {
-            Some(text) => {
-                body.extend(u32::try_from(text.len()).unwrap().to_be_bytes());
-                body.extend(text.as_bytes());
-            }
-            None => body.extend((-1i32).to_be_bytes()),
-        }
-    }
-    // Result formats: two columns, the second in binary.
-    body.extend([0, 2, 0, 0, 0, 1]);
-    encode_msg(b'B', &body)
-}
-
-fn parse(name: &str, sql: &str) -> Vec<u8> {
-    encode_msg(b'P', format!("{name}\0{sql}\0\0\0").as_bytes())
-}
-
 #[test]
 fn startup_packets() {
-    let message = startup(196_608, b"user\0u\0\0");
+    let message = pg_startup(196_608, b"user\0u\0\0");
     let cases: Vec<(Vec<u8>, Option<Startup>)> = vec![
-        (startup(80_877_103, b""), Some(Startup::Ssl)),
-        (startup(80_877_104, b""), Some(Startup::GssEnc)),
-        (startup(80_877_102, &[0; 8]), Some(Startup::Cancel(startup(80_877_102, &[0; 8])))),
+        (pg_startup(80_877_103, b""), Some(Startup::Ssl)),
+        (pg_startup(80_877_104, b""), Some(Startup::GssEnc)),
+        (pg_startup(80_877_102, &[0; 8]), Some(Startup::Cancel(pg_startup(80_877_102, &[0; 8])))),
         (message.clone(), Some(Startup::Message(message.clone()))),
         (message[..6].to_vec(), None),
         (message[..12].to_vec(), None),
@@ -56,7 +28,7 @@ fn startup_packets() {
         assert_eq!(got, expected, "{bytes:?}");
     }
     assert!(startup_frame(&[0, 0, 0, 4, 0, 0, 0, 0]).is_err(), "length below 8");
-    assert!(startup_frame(&startup(0x0002_0000, b"")).is_err(), "protocol 2");
+    assert!(startup_frame(&pg_startup(0x0002_0000, b"")).is_err(), "protocol 2");
 }
 
 #[test]
@@ -64,11 +36,11 @@ fn typed_messages() {
     let cases: Vec<(Vec<u8>, FrontendMsg)> = vec![
         (encode_msg(b'Q', b"select 1\0"), FrontendMsg::Query { sql: "select 1".into() }),
         (
-            parse("s1", "select $1"),
+            pg_parse("s1", "select $1"),
             FrontendMsg::Parse { name: "s1".into(), sql: "select $1".into(), rest: vec![0, 0] },
         ),
         (
-            bind("s1", &[Some("7"), None]),
+            pg_bind("s1", &[Some("7"), None], &[0, 1]),
             FrontendMsg::Bind {
                 portal: String::new(),
                 statement: "s1".into(),
@@ -162,8 +134,8 @@ fn round_trips_and_named_statements() {
         },
         Case {
             messages: vec![
-                parse("", "/*reproit:op2*/ select $1"),
-                bind("", &[Some("7")]),
+                pg_parse("", "/*reproit:op2*/ select $1"),
+                pg_bind("", &[Some("7")], &[]),
                 encode_msg(b'D', b"P\0"),
                 exec.clone(),
                 sync.clone(),
@@ -176,10 +148,10 @@ fn round_trips_and_named_statements() {
         },
         Case {
             messages: vec![
-                parse("s1", "select $1"),
+                pg_parse("s1", "select $1"),
                 encode_msg(b'D', b"Ss1\0"),
                 sync.clone(),
-                bind("s1", &[None]),
+                pg_bind("s1", &[None], &[]),
                 exec.clone(),
                 sync.clone(),
             ],
@@ -190,7 +162,7 @@ fn round_trips_and_named_statements() {
         },
         Case {
             messages: vec![
-                parse("s1", "select 2"),
+                pg_parse("s1", "select 2"),
                 sync.clone(),
                 encode_msg(b'C', b"Ss1\0"),
                 sync.clone(),
@@ -206,7 +178,8 @@ fn round_trips_and_named_statements() {
             .collect();
         assert_eq!(run_trips(&case.messages), want);
     }
-    let mut unknown = parse_frontend(&pg_frame(&bind("nope", &[])).unwrap().unwrap().0).unwrap();
+    let mut unknown =
+        parse_frontend(&pg_frame(&pg_bind("nope", &[], &[])).unwrap().unwrap().0).unwrap();
     assert!(Trip::default().feed(&mut unknown).is_err(), "bind of an unknown statement");
 }
 
@@ -246,7 +219,9 @@ fn driver_session_sql_is_support_and_app_sql_is_not() {
     assert!(is_session_sql("RESET ALL", true));
 
     let mut trip = Trip::default();
-    for msg in [parse("j", "SELECT set_config('jit', $1, false)"), bind("j", &[Some("on")])] {
+    for msg in
+        [pg_parse("j", "SELECT set_config('jit', $1, false)"), pg_bind("j", &[Some("on")], &[])]
+    {
         trip.feed(&mut parse_frontend(&pg_frame(&msg).unwrap().unwrap().0).unwrap()).unwrap();
     }
     trip.feed(&mut FrontendMsg::Execute { portal: String::new() }).unwrap();

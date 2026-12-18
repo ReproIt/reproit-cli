@@ -94,18 +94,6 @@ fn inline_command(buf: &[u8]) -> Option<(Vec<Vec<u8>>, usize)> {
     Some((args, end + 1))
 }
 
-/// Encodes a command as an array of bulk strings.
-#[must_use]
-pub fn encode_command(args: &[&[u8]]) -> Vec<u8> {
-    let mut out = format!("*{}\r\n", args.len()).into_bytes();
-    for arg in args {
-        out.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
-        out.extend_from_slice(arg);
-        out.extend_from_slice(b"\r\n");
-    }
-    out
-}
-
 /// Encodes an answer value. Null is `$-1` in RESP2 and `_` in RESP3.
 #[must_use]
 pub fn encode_value(value: &RedisValue, resp3: bool) -> Vec<u8> {
