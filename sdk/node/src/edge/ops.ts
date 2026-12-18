@@ -94,12 +94,13 @@ const randomNext = (): number => {
   if (op && room(op)) op.ticks.rand.push(v);
   return v;
 };
-const uuidNext = (): `${string}-${string}-${string}-${string}-${string}` => {
-  const v = (realUUID ?? crypto.randomUUID.bind(crypto))();
+// Without a real randomUUID at load there is nothing to wrap, and the global stays as it is.
+const uuidNext = realUUID && ((): `${string}-${string}-${string}-${string}-${string}` => {
+  const v = realUUID();
   const op = current();
   if (op && room(op)) op.ticks.uuid.push(v);
   return v;
-};
+});
 
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te',
   'trailer', 'transfer-encoding', 'upgrade', 'proxy-connection']);
@@ -173,7 +174,7 @@ function patch(): void {
     construct: (t, a, nt) => Reflect.construct(t, a.length || !current() ? a : [clockNow()], nt),
   });
   globalThis.fetch = edgeFetch;
-  try { Object.defineProperty(globalThis.crypto, 'randomUUID', { value: uuidNext, configurable: true, writable: true }); } catch { /* read-only here */ }
+  if (uuidNext) { try { Object.defineProperty(globalThis.crypto, 'randomUUID', { value: uuidNext, configurable: true, writable: true }); } catch { /* read-only here */ } }
 }
 function restore(): void {
   Math.random = realRandom;

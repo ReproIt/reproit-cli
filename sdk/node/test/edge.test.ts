@@ -184,6 +184,25 @@ test('a service that is empty or over 64 UTF-8 bytes is never sealed, as Capture
   assert.ok(!validCapture({ ...cap, service: '' }));
 });
 
+test('without crypto.randomUUID at load, the edge leaves it alone instead of calling itself', async () => {
+  const own = Object.getOwnPropertyDescriptor(globalThis.crypto, 'randomUUID');
+  Object.defineProperty(globalThis.crypto, 'randomUUID', { value: undefined, configurable: true, writable: true });
+  try {
+    // A query gives a fresh module, which reads crypto.randomUUID again at load.
+    const fresh = '../src/edge/ops.ts?no-uuid';
+    const ops = (await import(fresh)) as typeof import('../src/edge/ops.ts');
+    await ops.initStorage();
+    const op = ops.newOp('a', 'b', undefined, []);
+    const seen = ops.enter(op, () => typeof crypto.randomUUID);
+    ops.leave(op);
+    assert.equal(seen, 'undefined');
+    assert.deepEqual(op.ticks.uuid, []);
+  } finally {
+    if (own) Object.defineProperty(globalThis.crypto, 'randomUUID', own);
+    else delete (globalThis.crypto as { randomUUID?: unknown }).randomUUID;
+  }
+});
+
 test('the edge entry imports no Node module and uses no Node global', () => {
   const dir = path.join(import.meta.dirname, '../src/edge');
   for (const file of [...fs.readdirSync(dir), '../hooks.ts']) {
