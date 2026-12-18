@@ -452,20 +452,14 @@ async fn record_value_outside_an_op_only_calls_f() {
 /// One `GET /r` that answers a JSON body of `size` bytes plus padding. Returns the `end` outcome
 /// and the length of the body the client got. The engine answers `start` with `start_reply`.
 async fn response_outcome(mode: Mode, start_reply: Value, size: usize) -> (Value, usize) {
-    let (addr, frames) = fake(move |f| match f["t"].as_str() {
-        Some("start") => Some(start_reply.clone()),
-        _ => Some(json!({"t": "ok"})),
-    })
-    .await;
-    let router = Router::new()
-        .route(
-            "/r",
-            get(move || async move {
-                let body = format!("{{\"pad\":\"{}\"}}", "x".repeat(size));
-                ([("content-type", "application/json"), ("x-app", "1")], body)
-            }),
-        )
-        .layer(ReproitLayer::new(&addr, mode));
+    let reply =
+        move |f: &Value| if f["t"] == "start" { Some(start_reply.clone()) } else { record_ok(f) };
+    let (addr, frames) = fake(reply).await;
+    let page = move || async move {
+        let body = format!("{{\"pad\":\"{}\"}}", "x".repeat(size));
+        ([("content-type", "application/json"), ("x-app", "1")], body)
+    };
+    let router = Router::new().route("/r", get(page)).layer(ReproitLayer::new(&addr, mode));
     let got = call(&router, get_req("/r", Some("op1"))).await.1.len();
     (frames_of(&frames, "end", 1).await[0]["outcome"].clone(), got)
 }
