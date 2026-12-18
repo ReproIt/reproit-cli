@@ -8,9 +8,8 @@ use reproit_record::{Answer, Call, CallKey, Capture, Effect};
 use serde::Serialize;
 
 /// Where replay is relative to the replayed request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
     /// Before the replayed request starts: calls match `boot`.
     Boot,
     /// While the replayed request runs: calls match `effects`.
@@ -26,15 +25,15 @@ pub struct KeyedCall {
     pub call: Call,
 }
 
-/// The result of one lookup.
 impl From<&Effect> for KeyedCall {
     fn from(effect: &Effect) -> Self {
         Self { key: effect.key.clone(), call: effect.call.clone() }
     }
 }
 
+/// The result of one lookup.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Lookup {
+pub(crate) enum Lookup {
     Hit(Replayed),
     /// No reply. `expected` is the first unused effect of the same protocol in the phase list.
     Miss {
@@ -44,7 +43,7 @@ pub enum Lookup {
 
 /// Tracks which recorded effects replay has used.
 #[derive(Clone, Debug)]
-pub struct Matcher {
+pub(crate) struct Matcher {
     capture: Capture,
     answers: BTreeMap<CallKey, Answer>,
     boot_used: Vec<bool>,

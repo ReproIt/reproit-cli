@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use reproit_engine::{CheckReport, Cipher, Cloud, CloudSink, Redactor, Sink, Store, metadata};
+use reproit_capsule::metadata;
+use reproit_engine::{CheckReport, Cipher, Cloud, CloudSink, Redactor, Sink, Store};
 use reproit_record::ErrorIdentity;
 
 use crate::common::{capture, temp_dir};

@@ -183,7 +183,7 @@ fn outcome_text_loses_the_secrets_found_in_the_capture() {
         assert_eq!(norm(&error.message), "Unauthorized: unknown key tok_*, Bearer tok_*");
         assert_eq!(norm(error.frame.as_deref().unwrap()), "auth.js:tok_*");
         assert_eq!(norm(reason), "bad key tok_*");
-        let meta = reproit_engine::metadata(&redactor, &c).to_string();
+        let meta = reproit_capsule::metadata(&redactor, &c).to_string();
         assert!(!meta.contains(key) && !meta.contains("abcdefgh1"), "{meta}");
     }
 }
@@ -234,7 +234,7 @@ fn free_text_secret_classes_are_masked_in_text_shown_calls_and_cloud_metadata() 
     cap.name = Some(SECRETS.join(" "));
     let error = ErrorIdentity { kind: "E".into(), message: SECRETS.join(" "), frame: None };
     cap.outcome.error = Some(error);
-    let meta = reproit_engine::metadata(&redactor, &cap).to_string();
+    let meta = reproit_capsule::metadata(&redactor, &cap).to_string();
     assert!(!meta.contains("CANARY"), "{meta}");
 }
 
