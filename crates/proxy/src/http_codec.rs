@@ -186,49 +186,115 @@ fn declared_kind(headers: &[(String, String)]) -> Result<Option<BodyKind>, Proxy
 /// # Errors
 /// A chunk size is not hex, a chunk end is missing, or the body is over the frame limit.
 pub fn decode_chunked(buf: &[u8]) -> Result<Option<(Vec<u8>, usize)>, ProxyError> {
-    let mut body = Vec::new();
-    let mut pos = 0;
-    loop {
-        let Some((line, next)) = line_at(buf, pos)? else { return Ok(None) };
-        let size_text = line.split(|&b| b == b';').next().unwrap_or_default();
-        let size = std::str::from_utf8(size_text)
-            .ok()
-            .and_then(|text| usize::from_str_radix(text.trim(), 16).ok())
-            .ok_or(ProxyError::Malformed("chunk size"))?;
-        check_size(body.len().saturating_add(size))?;
-        pos = next;
-        if size == 0 {
-            return trailers(buf, pos).map(|end| end.map(|end| (body, end)));
+    let (mut follow, mut body) = (BodyFollow::new(BodyKind::Chunked), Vec::new());
+    let used = follow.feed(buf, &mut body)?;
+    check_size(body.len())?;
+    Ok(follow.ended().then_some((body, used)))
+}
+
+/// Follows a body as its bytes arrive, so that the proxy can pass on each read at once and still
+/// find where the body ends. It decodes chunk framing on the way.
+pub(crate) struct BodyFollow {
+    state: Follow,
+    /// A line of chunk framing that is not complete yet.
+    line: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+enum Follow {
+    /// Payload bytes left of a Content-Length body.
+    Length(usize),
+    /// Payload bytes left of the current chunk.
+    Data(usize),
+    /// The CRLF after chunk data.
+    DataEnd,
+    Size,
+    Trailer,
+    UntilClose,
+    Ended,
+}
+
+impl BodyFollow {
+    pub(crate) fn new(kind: BodyKind) -> Self {
+        let state = match kind {
+            BodyKind::Empty | BodyKind::Length(0) => Follow::Ended,
+            BodyKind::Length(len) => Follow::Length(len),
+            BodyKind::Chunked => Follow::Size,
+            BodyKind::UntilClose => Follow::UntilClose,
+        };
+        Self { state, line: Vec::new() }
+    }
+
+    /// True when the body is complete.
+    pub(crate) fn ended(&self) -> bool {
+        matches!(self.state, Follow::Ended)
+    }
+
+    /// True when the end of the stream now is the end of the body, not a cut.
+    pub(crate) fn ends_at_close(&self) -> bool {
+        matches!(self.state, Follow::UntilClose | Follow::Ended)
+    }
+
+    /// Appends the payload in `bytes` to `out`. Returns how many bytes belong to the body, which
+    /// is fewer than all only when the body ended.
+    pub(crate) fn feed(&mut self, bytes: &[u8], out: &mut Vec<u8>) -> Result<usize, ProxyError> {
+        let mut rest = bytes;
+        while let Some(&first) = rest.first() {
+            let payload = match self.state {
+                Follow::Ended => break,
+                Follow::DataEnd | Follow::Size | Follow::Trailer => {
+                    self.framing_byte(first)?;
+                    rest = &rest[1..];
+                    continue;
+                }
+                Follow::UntilClose => rest.len(),
+                Follow::Length(left) | Follow::Data(left) => {
+                    let used = left.min(rest.len());
+                    self.state = match self.state {
+                        Follow::Length(_) if left == used => Follow::Ended,
+                        Follow::Length(_) => Follow::Length(left - used),
+                        _ if left == used => Follow::DataEnd,
+                        _ => Follow::Data(left - used),
+                    };
+                    used
+                }
+            };
+            out.extend_from_slice(&rest[..payload]);
+            rest = &rest[payload..];
         }
-        if buf.len() < pos + size + 2 {
-            return Ok(None);
-        }
-        if &buf[pos + size..pos + size + 2] != b"\r\n" {
+        Ok(bytes.len() - rest.len())
+    }
+
+    /// Takes one byte of chunk framing: the CRLF after data, or a size or trailer line.
+    fn framing_byte(&mut self, byte: u8) -> Result<(), ProxyError> {
+        self.line.push(byte);
+        if matches!(self.state, Follow::DataEnd) && !b"\r\n".starts_with(&self.line) {
             return Err(ProxyError::Malformed("chunk end"));
         }
-        body.extend_from_slice(&buf[pos..pos + size]);
-        pos += size + 2;
-    }
-}
-
-/// Skips trailer lines up to the empty line. Returns the position after it.
-fn trailers(buf: &[u8], mut pos: usize) -> Result<Option<usize>, ProxyError> {
-    loop {
-        let Some((line, next)) = line_at(buf, pos)? else { return Ok(None) };
-        pos = next;
-        if line.is_empty() {
-            return Ok(Some(pos));
+        if self.line.len() > MAX_HEAD_BYTES {
+            return Err(ProxyError::Malformed("chunk line"));
         }
+        let Some(line) = self.line.strip_suffix(b"\r\n") else { return Ok(()) };
+        self.state = match self.state {
+            Follow::DataEnd => Follow::Size,
+            Follow::Trailer if line.is_empty() => Follow::Ended,
+            Follow::Trailer => Follow::Trailer,
+            _ => match chunk_size(line)? {
+                0 => Follow::Trailer,
+                size => Follow::Data(size),
+            },
+        };
+        self.line.clear();
+        Ok(())
     }
 }
 
-fn line_at(buf: &[u8], pos: usize) -> Result<Option<(&[u8], usize)>, ProxyError> {
-    let rest = &buf[pos.min(buf.len())..];
-    match rest.windows(2).position(|w| w == b"\r\n") {
-        Some(end) => Ok(Some((&rest[..end], pos + end + 2))),
-        None if rest.len() > MAX_HEAD_BYTES => Err(ProxyError::Malformed("chunk line")),
-        None => Ok(None),
-    }
+fn chunk_size(line: &[u8]) -> Result<usize, ProxyError> {
+    let size_text = line.split(|&b| b == b';').next().unwrap_or_default();
+    std::str::from_utf8(size_text)
+        .ok()
+        .and_then(|text| usize::from_str_radix(text.trim(), 16).ok())
+        .ok_or(ProxyError::Malformed("chunk size"))
 }
 
 /// Removes `x-reproit-op` (returning its op ID when valid), hop-by-hop headers, and headers
@@ -263,9 +329,42 @@ pub fn encode_request(
 ) -> Vec<u8> {
     let mut out = format!("{method} {target} HTTP/1.1\r\n").into_bytes();
     let with_length = !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH");
-    write_headers(&mut out, headers, with_length.then_some(body.len()));
+    let framing = if with_length { Framing::Length(body.len()) } else { Framing::AsIs };
+    write_headers(&mut out, headers, framing);
     out.extend_from_slice(body);
     out
+}
+
+/// How the proxy frames a body it sends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Framing {
+    /// The headers stay as they are: no body, or a bodiless response.
+    AsIs,
+    Length(usize),
+    Chunked,
+    /// The body ends when the connection closes, for an HTTP/1.0 client.
+    Close,
+}
+
+/// Encodes a response head for a body that follows with `framing`.
+pub(crate) fn encode_head(status: u16, headers: &[(String, String)], framing: Framing) -> Vec<u8> {
+    let mut out = format!("HTTP/1.1 {status} {}\r\n", reason(status)).into_bytes();
+    write_headers(&mut out, headers, framing);
+    out
+}
+
+/// Appends one piece of a streamed body to `out`, as a chunk when the body is chunked.
+pub(crate) fn encode_piece(framing: Framing, piece: &[u8], out: &mut Vec<u8>) {
+    if piece.is_empty() {
+        return;
+    }
+    if framing == Framing::Chunked {
+        out.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
+        out.extend_from_slice(piece);
+        out.extend_from_slice(b"\r\n");
+    } else {
+        out.extend_from_slice(piece);
+    }
 }
 
 /// Encodes a response. A bodiless response keeps its headers as they are (a HEAD response's
@@ -277,27 +376,42 @@ pub fn encode_response(
     body: &[u8],
     bodiless: bool,
 ) -> Vec<u8> {
-    let mut out = format!("HTTP/1.1 {status} {}\r\n", reason(status)).into_bytes();
     if bodiless {
-        write_headers(&mut out, headers, None);
-    } else {
-        write_headers(&mut out, headers, Some(body.len()));
-        out.extend_from_slice(body);
+        return encode_head(status, headers, Framing::AsIs);
     }
+    let mut out = encode_head(status, headers, Framing::Length(body.len()));
+    out.extend_from_slice(body);
     out
 }
 
-fn write_headers(out: &mut Vec<u8>, headers: &[(String, String)], length: Option<usize>) {
+fn write_headers(out: &mut Vec<u8>, headers: &[(String, String)], framing: Framing) {
     for (name, value) in headers {
-        if length.is_some() && name.eq_ignore_ascii_case("content-length") {
+        if framing != Framing::AsIs && name.eq_ignore_ascii_case("content-length") {
             continue;
         }
         out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
     }
-    if let Some(len) = length {
-        out.extend_from_slice(format!("content-length: {len}\r\n").as_bytes());
+    match framing {
+        Framing::AsIs => {}
+        Framing::Length(len) => {
+            out.extend_from_slice(format!("content-length: {len}\r\n").as_bytes());
+        }
+        Framing::Chunked => out.extend_from_slice(b"transfer-encoding: chunked\r\n"),
+        Framing::Close => out.extend_from_slice(b"connection: close\r\n"),
     }
     out.extend_from_slice(b"\r\n");
+}
+
+/// `raw_head` without the headers meant for the proxy (`Proxy-Authorization`,
+/// `Proxy-Connection`), for a request that goes on raw. The framing headers stay, so the body
+/// after the head still matches it.
+pub(crate) fn without_proxy_headers(raw_head: &[u8]) -> Vec<u8> {
+    raw_head
+        .split_inclusive(|&b| b == b'\n')
+        .filter(|line| !line.get(..6).is_some_and(|name| name.eq_ignore_ascii_case(b"proxy-")))
+        .flatten()
+        .copied()
+        .collect()
 }
 
 /// A reason phrase. Clients ignore it, and an empty one is valid HTTP/1.1.

@@ -22,7 +22,7 @@ const MAX_PENDING: usize = 4096;
 /// Room for a frame header on top of the frame limit, before a buffer counts as too large.
 const BUFFER_SLACK: usize = 64 * 1024;
 
-const READ_CHUNK: usize = 16 * 1024;
+pub(crate) const READ_CHUNK: usize = 16 * 1024;
 
 /// Process-wide: the CLI sets it once at load, and passing it through every loop costs more.
 static IDLE_MS: AtomicU64 = AtomicU64::new(300_000);

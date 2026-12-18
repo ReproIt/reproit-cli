@@ -7,12 +7,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{FakeHub, http_proxy, read_http, scripted, start};
+use reproit_proxy::decode_chunked;
 use reproit_proxy::{Attribution, Ca, HttpMode, Replayed, Stats};
 use reproit_record::{Answer, Body, Call, Effect, Reply};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
 
 fn request(upstream: &str) -> String {
@@ -46,7 +47,14 @@ async fn record_then_replay() {
     let (addr, stats) = start(http_proxy(HttpMode::Record, None), &hub).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(request(&upstream).as_bytes()).await.unwrap();
-    assert_eq!(read_http(&mut client).await, RESPONSE);
+    // The body streams, so a chunked upstream body stays chunked for the app.
+    let streamed = read_until(&mut client, b"0\r\n\r\n", 5).await.expect("no reply");
+    let (head, body) = streamed.split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        head,
+        "HTTP/1.1 201 Created\r\ncontent-type: text/plain\r\ntransfer-encoding: chunked"
+    );
+    assert_eq!(decode_chunked(body.as_bytes()).unwrap().unwrap().0, b"abc");
     drop(client);
     let got = server.await.unwrap();
     assert_eq!(String::from_utf8(got[0].clone()).unwrap(), forwarded(&upstream));
@@ -168,7 +176,8 @@ async fn a_hung_upstream_ends_when_the_client_gives_up_or_at_the_upstream_timeou
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(request(&upstream).as_bytes()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    // The app's own timeout fires and it closes the connection.
+    // The app's own timeout fires and it resets the connection.
+    client.set_zero_linger().unwrap();
     drop(client);
     // An app that waits gets a 504 after the upstream timeout, far before its own 100 s.
     let mut client = TcpStream::connect(addr).await.unwrap();
@@ -213,4 +222,123 @@ async fn an_attributed_call_ends_when_the_upstream_fails() {
     assert_eq!(got, unfollowable, "relayed raw");
     assert_eq!(hub.settled_open_calls().await, 0, "the relayed call stayed open");
     assert_eq!((hub.effects().len(), stats.snapshot().fail_open), (1, 1));
+}
+
+/// Reads until the bytes received end with `end`. `None` when that takes over `limit_secs`.
+async fn read_until(stream: &mut TcpStream, end: &[u8], limit_secs: u64) -> Option<String> {
+    let read = async {
+        let mut buf = Vec::new();
+        while !buf.ends_with(end) {
+            let mut byte = [0u8; 1];
+            stream.read_exact(&mut byte).await.expect("the proxy closed the connection");
+            buf.push(byte[0]);
+        }
+        String::from_utf8(buf).unwrap()
+    };
+    tokio::time::timeout(Duration::from_secs(limit_secs), read).await.ok()
+}
+
+/// An upstream for one request: it reads the head, writes each part after its delay in
+/// milliseconds, then closes.
+async fn paced(parts: Vec<(u64, Vec<u8>)>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0u8; 1];
+            tcp.read_exact(&mut byte).await.unwrap();
+            head.push(byte[0]);
+        }
+        for (delay_ms, bytes) in parts {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            tcp.write_all(&bytes).await.unwrap();
+        }
+    });
+    addr
+}
+
+/// Regression: the proxy held a response until the upstream closed, so server-sent events
+/// reached the app only at the end of the stream. Each event arrives as the upstream sends it,
+/// also past the upstream timeout, and the whole stream is still recorded.
+#[tokio::test]
+async fn a_streamed_response_reaches_the_app_as_it_arrives() {
+    reproit_proxy::set_upstream_timeout_ms(1000);
+    let head = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+    let first = [&head[..], b"data: 1\n\n"].concat();
+    let upstream = paced(vec![(0, first), (1500, b"data: 2\n\n".to_vec())]).await;
+    let hub = Arc::new(FakeHub::default());
+    let (addr, _) = start(http_proxy(HttpMode::Record, None), &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let get =
+        format!("GET http://{upstream}/events HTTP/1.1\r\nHost: x\r\nx-reproit-op: op7\r\n\r\n");
+    client.write_all(get.as_bytes()).await.unwrap();
+    let early = read_until(&mut client, b"data: 1\n\n\r\n", 1).await;
+    assert!(early.is_some(), "the first event waited for the end of the stream");
+    let rest = read_until(&mut client, b"0\r\n\r\n", 5).await;
+    assert!(rest.expect("the stream did not end").contains("data: 2"));
+    assert_eq!(hub.settled_open_calls().await, 0, "the call stayed open");
+    let bodies: Vec<_> = hub.effects().into_iter().map(|(_, e, _)| e.reply).collect();
+    let want = Body::from_bytes(b"data: 1\n\ndata: 2\n\n");
+    assert!(matches!(&bodies[..], [Reply::Http { status: 200, body, .. }] if *body == want));
+}
+
+/// Regression: a client that closed its write half after the request counted as gone, so it
+/// never got its response.
+#[tokio::test]
+async fn a_client_that_half_closes_still_gets_its_response() {
+    let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok".to_vec();
+    let upstream = paced(vec![(300, reply)]).await;
+    let (addr, _) = start(http_proxy(HttpMode::Record, None), &Arc::new(FakeHub::default())).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let get = format!("GET http://{upstream}/x HTTP/1.1\r\nHost: x\r\n\r\n");
+    client.write_all(get.as_bytes()).await.unwrap();
+    client.shutdown().await.unwrap();
+    let mut got = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut got));
+    read.await.expect("the proxy kept the connection open").unwrap();
+    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("ok"), "{got:?}");
+}
+
+/// Regression: a request relayed raw (here an upgrade) took the proxy credentials on to the
+/// origin. The proxy headers go, and the body framing stays.
+#[tokio::test]
+async fn a_raw_relayed_request_does_not_send_proxy_headers_on() {
+    let request = |host: &str, proxy: &str| {
+        format!(
+            "POST http://{host}/ws HTTP/1.1\r\nHost: {host}\r\n{proxy}Upgrade: websocket\r\n\
+             Connection: Upgrade\r\nContent-Length: 5\r\n\r\nhello"
+        )
+    };
+    let reply = b"HTTP/1.1 400 Bad Request\r\ncontent-length: 2\r\n\r\nno".to_vec();
+    let placeholder = "127.0.0.1:00000";
+    let (upstream, server) =
+        scripted(vec![(request(placeholder, "").into_bytes(), reply.clone())]).await;
+    let (addr, _) = start(http_proxy(HttpMode::Record, None), &Arc::new(FakeHub::default())).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let proxy = "Proxy-Authorization: Basic c2VjcmV0\r\nProxy-Connection: keep-alive\r\n";
+    client.write_all(request(&upstream, proxy).as_bytes()).await.unwrap();
+    let mut got = vec![0; reply.len()];
+    let read = tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut got));
+    read.await.expect("no reply").unwrap();
+    assert_eq!(got, reply);
+    drop(client);
+    let seen = tokio::time::timeout(Duration::from_secs(5), server).await.expect("relay hung");
+    assert_eq!(String::from_utf8_lossy(&seen.unwrap()[0]), request(&upstream, ""));
+}
+
+/// A streamed body over the frame limit still reaches the app whole, and is not recorded.
+#[tokio::test]
+async fn a_streamed_body_over_the_limit_is_passed_on_unrecorded() {
+    let size = reproit_proxy::MAX_FRAME_BYTES + 1;
+    let head = format!("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n{size:x}\r\n");
+    let body = [head.as_bytes(), &vec![b'x'; size], b"\r\n0\r\n\r\n"].concat();
+    let upstream = paced(vec![(0, body)]).await;
+    let hub = Arc::new(FakeHub::default());
+    let (addr, stats) = start(http_proxy(HttpMode::Record, None), &hub).await;
+    let reply = common::get(addr, &format!("http://{upstream}/big")).await;
+    assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("\r\n0\r\n\r\n"));
+    assert_eq!(reply.bytes().filter(|&b| b == b'x').count(), size);
+    assert_eq!((hub.effects().len(), stats.snapshot().fail_open), (0, 1));
 }

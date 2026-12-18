@@ -278,7 +278,8 @@ async fn request(
     }
     let keep = match ctx.proxy.mode {
         HttpMode::Record => {
-            http_record::exchange(ctx, conn, target, (method, headers, body), tag.as_ref()).await?
+            let client = (tag.as_ref(), head.version == 0);
+            http_record::exchange(ctx, conn, target, (method, headers, body), client).await?
         }
         HttpMode::Replay => {
             let (url, body) = (target.url.clone(), Body::from_bytes(&body));
