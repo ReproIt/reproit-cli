@@ -448,3 +448,58 @@ async fn replay_serves_recorded_values_then_falls_back_to_the_real_read() {
 async fn record_value_outside_an_op_only_calls_f() {
     assert_eq!(reproit::record_value("flags", || vec![1, 2]), vec![1, 2]);
 }
+
+/// One `GET /r` that answers a JSON body of `size` bytes plus padding. Returns the `end` outcome
+/// and the length of the body the client got. The engine answers `start` with `start_reply`.
+async fn response_outcome(mode: Mode, start_reply: Value, size: usize) -> (Value, usize) {
+    let (addr, frames) = fake(move |f| match f["t"].as_str() {
+        Some("start") => Some(start_reply.clone()),
+        _ => Some(json!({"t": "ok"})),
+    })
+    .await;
+    let router = Router::new()
+        .route(
+            "/r",
+            get(move || async move {
+                let body = format!("{{\"pad\":\"{}\"}}", "x".repeat(size));
+                ([("content-type", "application/json"), ("x-app", "1")], body)
+            }),
+        )
+        .layer(ReproitLayer::new(&addr, mode));
+    let got = call(&router, get_req("/r", Some("op1"))).await.1.len();
+    (frames_of(&frames, "end", 1).await[0]["outcome"].clone(), got)
+}
+
+fn ok_asking(flag: Option<bool>) -> Value {
+    flag.map_or(json!({"t": "ok"}), |f| json!({"t": "ok", "capture_response": f}))
+}
+
+#[tokio::test]
+async fn response_is_captured_when_the_engine_asks() {
+    let (outcome, _) = response_outcome(Mode::Record, ok_asking(Some(true)), 3).await;
+    let expect = json!({"status": 200, "headers": [["content-type", "application/json"],
+        ["x-app", "1"]], "body": {"text": "{\"pad\":\"xxx\"}"}});
+    assert_eq!(outcome["response"], expect);
+}
+
+#[tokio::test]
+async fn response_is_left_out_without_the_flag() {
+    for reply in [ok_asking(None), ok_asking(Some(false))] {
+        let (outcome, _) = response_outcome(Mode::Record, reply, 3).await;
+        assert!(outcome.get("response").is_none(), "{outcome}");
+    }
+}
+
+#[tokio::test]
+async fn response_over_the_cap_is_left_out_and_still_served() {
+    let (outcome, got) = response_outcome(Mode::Record, ok_asking(Some(true)), 4 << 20).await;
+    assert!(outcome.get("response").is_none());
+    assert_eq!(got, (4 << 20) + 10, "the client gets the whole body");
+}
+
+#[tokio::test]
+async fn replay_always_captures_the_response() {
+    let reply = json!({"t": "ticks", "ticks": {}});
+    let (outcome, _) = response_outcome(Mode::Replay, reply, 3).await;
+    assert_eq!(outcome["response"]["body"], json!({"text": "{\"pad\":\"xxx\"}"}));
+}

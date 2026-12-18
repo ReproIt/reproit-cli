@@ -95,10 +95,20 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+fn services_script() -> PathBuf {
+    root().join("scripts/e2e-services.sh")
+}
+
 /// The script's stop is safe to repeat, and a no-op when nothing started.
 fn stop_services(svc: &Path) {
-    let script = root().join("scripts/e2e-services.sh");
-    Command::new(script).arg("stop").arg(svc).status().unwrap();
+    Command::new(services_script()).arg("stop").arg(svc).status().unwrap();
+}
+
+/// The sealed capture `id` of the project at `proj`, opened with its local key.
+fn open_capture(proj: &Path, id: &str) -> Capture {
+    let key = fs::read_to_string(proj.join(".reproit/local.key")).unwrap();
+    let sealed = fs::read(proj.join(format!(".reproit/captures/{id}.cap"))).unwrap();
+    Capture::from_json(&Cipher::from_hex(key.trim()).unwrap().open(&sealed).unwrap()).unwrap()
 }
 
 /// Everything the flow starts, stopped even when an assertion fails.
@@ -144,8 +154,7 @@ fn start_services(svc: &Path) -> Option<(String, String)> {
             return None;
         }
     }
-    let script = root().join("scripts/e2e-services.sh");
-    let out = Command::new(script).arg("start").arg(svc).output().unwrap();
+    let out = Command::new(services_script()).arg("start").arg(svc).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let text = String::from_utf8(out.stdout).unwrap();
     let find = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).unwrap().to_owned();
@@ -294,10 +303,7 @@ fn crash_record_replay_fix_keep_check() {
         (&"process_crashed".into(), &"process_crashed".into())
     );
     let id = bug["id"].as_str().unwrap().to_owned();
-    let key = fs::read_to_string(flow.proj.join(".reproit/local.key")).unwrap();
-    let sealed = fs::read(flow.proj.join(format!(".reproit/captures/{id}.cap"))).unwrap();
-    let capture =
-        Capture::from_json(&Cipher::from_hex(key.trim()).unwrap().open(&sealed).unwrap()).unwrap();
+    let capture = open_capture(&flow.proj, &id);
     assert!(
         matches!(&capture.effects[..], [e] if matches!(&e.call, Call::Postgres { steps } if steps[0].sql.contains("SELECT item"))),
         "{capture:?}"
@@ -398,10 +404,7 @@ fn authored_create_verifies_then_seals() {
         (&"authored".into(), &0.into())
     );
     assert_eq!(json_of(&run(&["list", "--json"]))["bugs"].as_array().map(Vec::len), Some(1));
-    let key = fs::read_to_string(proj.join(".reproit/local.key")).unwrap();
-    let sealed = fs::read(proj.join(format!(".reproit/captures/{id}.cap"))).unwrap();
-    let capture =
-        Capture::from_json(&Cipher::from_hex(key.trim()).unwrap().open(&sealed).unwrap()).unwrap();
+    let capture = open_capture(&proj, &id);
     assert_eq!((capture.origin, capture.answers.len()), (reproit_record::Origin::Authored, 2));
     let replay = json_of(&run(&[&id, "--json"]));
     let want = (&"still_fails".into(), &0.into(), &"panic".into());
