@@ -415,11 +415,12 @@ fn failed(kind: &str, message: String) -> Outcome {
 }
 
 /// True when the child failed to bind the chosen replay port because another process grabbed it.
+/// The texts are those of Unix, Node (`EADDRINUSE`), Rust (`AddrInUse`), and Windows (10048).
 fn is_addr_in_use(err: &anyhow::Error) -> bool {
     let text = format!("{err:#}").to_ascii_lowercase();
-    text.contains("address already in use")
-        || text.contains("eaddrinuse")
-        || text.contains("addrinuse")
+    ["address already in use", "addrinuse", "os error 10048", "only one usage of each socket"]
+        .iter()
+        .any(|needle| text.contains(needle))
 }
 
 /// # Errors
@@ -438,4 +439,25 @@ pub fn free_ports(count: usize) -> Result<Vec<u16>> {
         .map(|_| std::net::TcpListener::bind(LOOPBACK_ANY).context("no free port"))
         .collect::<Result<_>>()?;
     held.iter().map(|l| Ok(l.local_addr()?.port())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_addr_in_use;
+
+    #[test]
+    fn port_collision_texts_of_every_os_are_seen() {
+        for text in [
+            "Address already in use (os error 48)",
+            "Error: listen EADDRINUSE: address already in use :::3000",
+            "AddrInUse",
+            "Only one usage of each socket address (protocol/network address/port) is normally \
+             permitted. (os error 10048)",
+            "[WinError 10048] Only one usage of each socket address is normally permitted",
+            "bind failed (os error 10048)",
+        ] {
+            assert!(is_addr_in_use(&anyhow::anyhow!("{text}")), "{text}");
+        }
+        assert!(!is_addr_in_use(&anyhow::anyhow!("connection refused (os error 61)")));
+    }
 }
