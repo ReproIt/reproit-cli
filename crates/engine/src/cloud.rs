@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use reproit_capsule::{Redactor, metadata};
 use reproit_record::{Capture, CaptureId, TraceId};
+use reqwest::Method;
 use serde_json::{Value, json};
 
 use crate::EngineError;
@@ -60,20 +61,10 @@ impl Cloud {
     }
 
     /// Calls the Cloud API and returns the JSON reply. A 409 (the capture exists) is success,
-    /// so a retried upload is not an error.
+    /// so a retried upload is not an error. A `timeout` replaces the one of the client.
     async fn api(
         &self,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<Value, EngineError> {
-        self.api_within(method, path, body, None).await
-    }
-
-    /// `api` with a request timeout in place of the client one.
-    async fn api_within(
-        &self,
-        method: reqwest::Method,
+        method: Method,
         path: &str,
         body: Option<&Value>,
         timeout: Option<Duration>,
@@ -128,14 +119,14 @@ impl Cloud {
     async fn upload(&self, meta: &Value, sealed: Vec<u8>) -> Result<(), EngineError> {
         // Cloud signs the size into the URL, so the bucket takes no other body.
         let body = json!({"id": meta["id"], "size": sealed.len()});
-        let reply = self.api(reqwest::Method::POST, "/v1/captures/upload-url", Some(&body)).await?;
+        let reply = self.api(Method::POST, "/v1/captures/upload-url", Some(&body), None).await?;
         self.transfer(Some(sealed), &Self::presigned(&reply)?).await?;
-        self.api(reqwest::Method::POST, "/v1/captures", Some(meta)).await.map(drop)
+        self.api(Method::POST, "/v1/captures", Some(meta), None).await.map(drop)
     }
 
     /// The capture IDs of the org, newest first (the Cloud API returns at most 200).
     async fn list(&self, query: &str) -> Result<Vec<String>, EngineError> {
-        let rows = self.api(reqwest::Method::GET, &format!("/v1/captures{query}"), None).await?;
+        let rows = self.api(Method::GET, &format!("/v1/captures{query}"), None, None).await?;
         let rows = rows.as_array().ok_or_else(|| {
             EngineError::Transport("the Cloud API capture list is not an array".to_owned())
         })?;
@@ -164,7 +155,7 @@ impl Cloud {
     ) -> Result<(u64, Vec<TraceId>), EngineError> {
         let path = format!("/v1/traces/flushes?since_ms={since_ms}&wait_ms={}", wait.as_millis());
         let timeout = Some(wait + FLUSH_REPLY_SLACK);
-        let reply = self.api_within(reqwest::Method::GET, &path, None, timeout).await?;
+        let reply = self.api(Method::GET, &path, None, timeout).await?;
         let bad = || EngineError::Transport("the Cloud API flush reply is malformed".to_owned());
         let now = reply["now_ms"].as_u64().ok_or_else(bad)?;
         let ids = reply["trace_ids"].as_array().ok_or_else(bad)?;
@@ -178,12 +169,12 @@ impl Cloud {
     /// Cloud cannot be reached, or does not hold the capture.
     pub async fn rename(&self, id: &CaptureId, name: Option<&str>) -> Result<(), EngineError> {
         let path = format!("/v1/captures/{id}");
-        self.api(reqwest::Method::PATCH, &path, Some(&json!({"name": name}))).await.map(drop)
+        self.api(Method::PATCH, &path, Some(&json!({"name": name})), None).await.map(drop)
     }
 
     async fn download(&self, id: &str) -> Result<Vec<u8>, EngineError> {
         let path = format!("/v1/captures/{id}/download-url");
-        let reply = self.api(reqwest::Method::GET, &path, None).await?;
+        let reply = self.api(Method::GET, &path, None, None).await?;
         self.transfer(None, &Self::presigned(&reply)?).await
     }
 
@@ -206,7 +197,7 @@ impl Cloud {
             .collect();
         for batch in results.chunks(MAX_REPORT) {
             let body = json!({"commit": commit, "branch": branch, "results": batch});
-            self.api(reqwest::Method::POST, "/v1/checks/report", Some(&body)).await?;
+            self.api(Method::POST, "/v1/checks/report", Some(&body), None).await?;
         }
         Ok(())
     }
@@ -271,7 +262,7 @@ impl CloudSink {
     pub(crate) async fn delete(&self, name: &str) -> Result<(), EngineError> {
         let id = name.strip_suffix(".cap").ok_or_else(|| EngineError::NotFound(name.to_owned()))?;
         let path = format!("/v1/captures/{id}");
-        let deleted = match self.inner.0.api(reqwest::Method::DELETE, &path, None).await {
+        let deleted = match self.inner.0.api(Method::DELETE, &path, None, None).await {
             Ok(_) => Ok(()),
             Err(EngineError::NotFound(_)) => Err(EngineError::NotFound(id.to_owned())),
             Err(other) => return Err(other),
