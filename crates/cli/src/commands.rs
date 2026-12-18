@@ -114,7 +114,7 @@ pub async fn replay_id(
     let answers = replay::load_answers(answers)?;
     let mut capture = project.load_capture(id).await?;
     values::apply(&mut capture.ticks, values)?;
-    let report = replay::replay_with(project, capture, answers, diff).await?;
+    let report = replay::replay(project, capture, answers, diff).await?;
     Ok(done(&report))
 }
 
@@ -160,7 +160,7 @@ pub async fn keep(
         capture.name.clone_from(name);
     }
     capture.answers.extend(answers);
-    let report = replay::replay(project, capture.clone(), BTreeMap::new()).await?;
+    let report = replay::replay(project, capture.clone(), BTreeMap::new(), false).await?;
     let mut done = done(&report);
     if !matches!(report.result, Verdict::Fixed | Verdict::Pass) {
         let what = match mode {
@@ -216,7 +216,7 @@ pub async fn check(
             Ok(capture)
         });
         let replayed = match loaded {
-            Ok(capture) => replay::replay_with(project, capture, BTreeMap::new(), opts.diff).await,
+            Ok(capture) => replay::replay(project, capture, BTreeMap::new(), opts.diff).await,
             Err(err) => Err(err),
         };
         let label =

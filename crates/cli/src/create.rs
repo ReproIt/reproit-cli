@@ -151,7 +151,7 @@ pub async fn create(
     let service = project.config.service_name(&project.root);
     let mut capture = build(&spec, id, now, service)?;
     capture.name = name;
-    let report = replay::replay(project, capture.clone(), BTreeMap::new()).await?;
+    let report = replay::replay(project, capture.clone(), BTreeMap::new(), false).await?;
     let got = output::outcome_summary(report.status, report.error.as_ref());
     if report.result == Verdict::Diverged {
         return Ok(diverged(&report));

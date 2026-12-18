@@ -121,23 +121,12 @@ pub fn read_answers(pairs: &[(String, PathBuf)]) -> Result<BTreeMap<CallKey, Val
     Ok(answers)
 }
 
-/// Runs the app against `capture` and reports the verdict.
+/// Runs the app against `capture` and reports the verdict. With `diff`, a bug capture gets its
+/// behavior diff too.
 ///
 /// # Errors
 /// The app has no command, does not start, or does not answer and the shim sent no outcome.
 pub async fn replay(
-    project: &Project,
-    capture: Capture,
-    answers: BTreeMap<CallKey, Answer>,
-) -> Result<Report> {
-    replay_with(project, capture, answers, false).await
-}
-
-/// As [`replay`]. With `diff`, a bug capture gets its behavior diff too.
-///
-/// # Errors
-/// As for [`replay`].
-pub async fn replay_with(
     project: &Project,
     capture: Capture,
     answers: BTreeMap<CallKey, Answer>,
