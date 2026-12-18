@@ -29,7 +29,7 @@ mod upload;
 use reproit_capsule::{Cipher, Redactor, try_random};
 use reproit_record::{
     Body, Call, Capture, CaptureId, CaptureStatus, Effect, ErrorIdentity, FORMAT, HttpRequest,
-    Kind, Limits, MAX_VALUE_NAME_BYTES, OpId, Origin, Outcome, Reply, Ticks, TraceId,
+    Kind, Limits, OpId, Origin, Outcome, Reply, Ticks, TraceId, is_value_name,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -199,9 +199,7 @@ impl EdgeOp {
     /// Records what the app read from in-memory state under `name`. A name that is empty, over
     /// 256 bytes, or holds a control character is never recorded.
     pub fn record_value(&mut self, name: &str, value: Value) {
-        let valid = !name.is_empty()
-            && name.len() <= MAX_VALUE_NAME_BYTES
-            && !name.chars().any(char::is_control);
+        let valid = is_value_name(name);
         if valid && value.to_string().len() <= MAX_BODY_BYTES {
             self.tick(|t| t.values.entry(name.to_owned()).or_default().push(value));
         } else if valid {
@@ -261,20 +259,16 @@ impl EdgeOp {
     /// panics, so a recorder fault cannot fail the app.
     #[must_use]
     pub fn finish(self, status: u16, error: Option<EdgeError>) -> Option<SealedCapture> {
-        let failed = status >= 500 || error.is_some() || self.reason.is_some();
-        let valid = (100..=599).contains(&status)
-            && self.request.target.starts_with('/')
-            && !self.request.method.is_empty()
-            && self.request.method.bytes().all(|b| b.is_ascii_uppercase());
-        if !failed || self.overflow || !valid {
-            return None;
-        }
         let error =
             error.map(|e| ErrorIdentity { kind: e.kind, message: e.message, frame: e.frame });
-        let (op_id, trace_id) = self.ids?;
-        let id = CaptureId::new(self.started_ms, u32::from_le_bytes(try_random()?));
         let mut outcome = Outcome::new(status, error);
         outcome.capture_reason = self.reason;
+        // An invalid request or status ends at `to_json`, which validates the capture.
+        if !outcome.is_failure() || self.overflow {
+            return None;
+        }
+        let (op_id, trace_id) = self.ids?;
+        let id = CaptureId::new(self.started_ms, u32::from_le_bytes(try_random()?));
         let mut capture = Capture {
             format: FORMAT,
             id,
