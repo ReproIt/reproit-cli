@@ -12,7 +12,7 @@ use crate::config::{self, Config, DIR, SinkKind};
 use crate::init::{CA_BUNDLE, CA_CERT, CA_KEY};
 use crate::key;
 
-pub const CHECKS: &str = "checks";
+const CHECKS: &str = "checks";
 const RECORD_SOURCE: &str = "record-source";
 
 pub struct Project {
@@ -245,7 +245,7 @@ fn cloud(config: &Config) -> Result<Cloud> {
 }
 
 /// Where Cloud blobs are cached. Git ignores it.
-pub const CACHE: &str = "cache";
+const CACHE: &str = "cache";
 
 fn sink(root: &Path, config: &Config, redactor: &Redactor) -> Result<Sink> {
     let sink = &config.sink;

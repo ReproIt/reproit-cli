@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::config::{self, DIR, is_service_name};
 use crate::project::Project;
 
-pub const SYSTEM_FILE: &str = "system.toml";
+const SYSTEM_FILE: &str = "system.toml";
 /// More services than this in one trace is almost always a wrong path or a loop.
 const MAX_SERVICES: usize = 32;
 

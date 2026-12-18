@@ -66,7 +66,7 @@ pub fn encode(req: &HttpRequest, op: &OpId, port: u16) -> Result<Vec<u8>> {
 ///
 /// # Errors
 /// The response does not start with a status line.
-pub fn parse_status(response: &[u8]) -> Result<u16> {
+fn parse_status(response: &[u8]) -> Result<u16> {
     let line_end = response.iter().position(|b| *b == b'\n').unwrap_or(response.len());
     let line = String::from_utf8_lossy(&response[..line_end]);
     let mut parts = line.split_whitespace();

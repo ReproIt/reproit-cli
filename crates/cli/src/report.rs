@@ -24,7 +24,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
 ///
 /// # Errors
 /// The folder is not in a git repository, or no branch is known.
-pub fn commit_and_branch(root: &Path) -> Result<(String, String)> {
+fn commit_and_branch(root: &Path) -> Result<(String, String)> {
     let commit = git(root, &["rev-parse", "HEAD"])?;
     let mut branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     if branch == "HEAD" {
