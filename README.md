@@ -16,6 +16,12 @@ Repro It makes production failures runnable and diagnosable locally, without a d
 curl -fsSL https://reproit.com/install.sh | sh
 ```
 
+On Windows, in PowerShell:
+
+```powershell
+irm https://reproit.com/install.ps1 | iex
+```
+
 Add the lightweight SDK (MIT) for your language:
 
 ```sh
