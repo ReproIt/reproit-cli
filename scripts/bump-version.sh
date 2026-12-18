@@ -49,6 +49,9 @@ replace_first Cargo.toml "reproit-capsule = { path = \"crates/capsule\", version
 replace_first sdk/node/package.json "\"version\": \"$old\"" "\"version\": \"$new\""
 replace_first sdk/python/pyproject.toml "version = \"$old\"" "version = \"$new\""
 replace_first sdk/dotnet/Directory.Build.props "<Version>$old</Version>" "<Version>$new</Version>"
+replace_first sdk/node/src/control.ts "sdk: 'node', version: '$old'" "sdk: 'node', version: '$new'"
+replace_first sdk/python/src/reproit/_client.py "VERSION = \"$old\"" "VERSION = \"$new\""
+replace_first sdk/dotnet/Reproit/Control.cs "SdkVersion = \"$old\";" "SdkVersion = \"$new\";"
 
 scripts/check-versions.sh
 echo "bumped CLI $old_cli -> $new and SDKs $old -> $new (refresh lockfiles before committing)"

@@ -37,6 +37,14 @@ py_ver="$(awk '/^\[project\]/{p=1; next} /^\[/{p=0} p && /^version = "/{gsub(/^v
 dotnet_ver="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' sdk/dotnet/Directory.Build.props | head -1)"
 [ "$dotnet_ver" = "$want" ] || fail "sdk/dotnet/Directory.Build.props has $dotnet_ver, expected $want"
 
+# The version each SDK sends in its control hello. Match the exact text, so a stale one fails.
+hello_check() { # file, grep flags, text
+  grep -q"$2" -- "$3" "$1" || fail "$1 must send SDK version $want in its control hello ($3)"
+}
+hello_check sdk/node/src/control.ts F "sdk: 'node', version: '$want'"
+hello_check sdk/python/src/reproit/_client.py xF "VERSION = \"$want\""
+hello_check sdk/dotnet/Reproit/Control.cs F "SdkVersion = \"$want\";"
+
 override="$(grep -rn '<Version>' sdk/dotnet --include='*.csproj' || true)"
 [ -z "$override" ] || fail "individual .csproj must not override Directory.Build.props <Version>: $override"
 
