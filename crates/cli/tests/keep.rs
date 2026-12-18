@@ -192,7 +192,8 @@ fn fake_app() {
         return;
     }
     let var = |name: &str| std::env::var(name).unwrap();
-    if calls == "late_crash" {
+    let in_service_a = std::env::current_dir().unwrap().ends_with("a");
+    if calls == "late_crash" || (calls == "worker" && in_service_a) {
         // Listens, passes the readiness probe, then dies on the replayed request.
         let listener = TcpListener::bind(("127.0.0.1", common::app_port())).unwrap();
         let _probe = listener.accept().unwrap();
@@ -200,6 +201,16 @@ fn fake_app() {
         read_head(&mut stream);
         eprintln!("KeyError: 'STRIPE_URL'");
         std::process::exit(1);
+    }
+    #[cfg(unix)]
+    if calls == "worker" {
+        // A worker in the app's process group, as a web server's worker processes are.
+        let null = std::process::Stdio::null;
+        let mut worker = std::process::Command::new("sleep");
+        let worker = worker.arg("60").stdin(null()).stdout(null()).stderr(null()).spawn().unwrap();
+        std::fs::write("worker.pid", worker.id().to_string()).unwrap();
+        common::serve(MAX_CONNECTIONS, |_| (200, Some(json!({"status": 200})), String::new()));
+        return;
     }
     let proxy = var("HTTP_PROXY").trim_start_matches("http://").to_owned();
     common::serve(MAX_CONNECTIONS, |_| {
@@ -233,4 +244,33 @@ async fn replay_retries_when_chosen_port_is_taken_before_app_binds() {
     let out = reproit(tmp.path(), "addr_once", &[&id.to_string()]);
     assert!(out.status.success(), "{out:?}");
     assert!(text(&out).contains("fixed"), "{}", text(&out));
+}
+
+/// A trace whose first service fails must still stop every other service with its workers. It
+/// once returned on the first error, and the workers of later services outlived the command.
+/// Windows has no process groups, so this runs on Unix only.
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_trace_stops_the_workers_of_every_service() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for name in ["a", "b"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+        project(&dir.join(name), &[]).await;
+    }
+    let out =
+        reproit(dir, "worker", &["trace", "t-cascade", "--service", "a=a", "--service", "b=b"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(text(&out).contains("KeyError: 'STRIPE_URL'"), "{out:?}");
+    let pid = std::fs::read_to_string(dir.join("b/worker.pid")).unwrap();
+    let alive = || Command::new("kill").args(["-0", &pid]).output().unwrap().status.success();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let leaked = alive();
+    let _ = Command::new("kill").args(["-9", &pid]).output();
+    assert!(!leaked, "the worker of service b outlived reproit trace: {}", text(&out));
 }

@@ -202,8 +202,12 @@ pub async fn replay(
         }
     }
     let mut reports = Vec::new();
-    for (service, outcome) in started.into_iter().zip(outcomes) {
-        let mut report = service.finish(outcome.unwrap_or(Ok(None))).await?;
+    let mut services = started.into_iter().zip(outcomes);
+    while let Some((service, outcome)) = services.next() {
+        let mut report = match service.finish(outcome.unwrap_or(Ok(None))).await {
+            Ok(report) => report,
+            Err(err) => return Err(stop_all(services.map(|(s, _)| s).collect(), err).await),
+        };
         // A tail-flushed success is the evidence that the failing hop got. Fixing the service
         // changes its response on purpose, so a changed 2xx response is not a regression here.
         let answered = report.status.is_some_and(|s| (200..300).contains(&s));
