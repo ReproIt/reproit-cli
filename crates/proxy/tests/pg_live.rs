@@ -356,6 +356,18 @@ async fn flushed_prepare_records_and_replays_before_sync() {
 /// answer, but replay waited for Sync, so the app hung until the idle timeout.
 #[tokio::test]
 async fn flushed_execute_with_a_row_limit_records_and_replays_before_sync() {
+    cursor_records_and_replays(b'I').await;
+}
+
+/// Regression: a cursor in an open transaction. Replay sent an idle `ReadyForQuery` at the Sync
+/// after the flushed executes, where the server sent "in transaction".
+#[tokio::test]
+async fn sync_after_flushed_execute_replays_the_recorded_transaction_status() {
+    cursor_records_and_replays(b'T').await;
+}
+
+/// Records and replays a cursor whose Sync gets `ReadyForQuery` with `tx_status`.
+async fn cursor_records_and_replays(tx_status: u8) {
     let execute_one = encode_msg(b'E', b"\0\0\0\0\x01");
     let flush = encode_msg(b'H', b"");
     let first = |sql: &str| {
@@ -366,7 +378,7 @@ async fn flushed_execute_with_a_row_limit_records_and_replays_before_sync() {
     let first_reply = [encode_msg(b'1', b""), encode_msg(b'2', b""), row("1"), suspended].concat();
     let second = [execute_one.clone(), flush.clone()].concat();
     let second_reply = [row("2"), Backend::command_complete("SELECT 2")].concat();
-    let (sync, ready) = (encode_msg(b'S', b""), Backend::ready(b'I'));
+    let (sync, ready) = (encode_msg(b'S', b""), Backend::ready(tx_status));
     let rounds = |sql: &str| {
         [(first(sql), first_reply.clone()), (second.clone(), second_reply.clone())]
             .into_iter()

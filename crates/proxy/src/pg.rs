@@ -120,8 +120,14 @@ async fn record(
         replies: 0,
         ends: Arc::clone(&ends),
     };
-    let mut down = ServerSide { rec: Arc::clone(&rec), reply: Vec::new(), ends, done: 0 };
-    pump_both(client, server, (cbuf, sbuf), (&mut up, &mut down), &rec).await
+    let reply = Vec::new();
+    let mut down = ServerSide { rec: Arc::clone(&rec), reply, ends, done: 0, held: None };
+    let pumped = pump_both(client, server, (cbuf, sbuf), (&mut up, &mut down), &rec).await;
+    if let Some(held) = down.held.take() {
+        rec.finish(Reply::Postgres { wire: Body::from_bytes(&held) })
+            .map_err(std::io::Error::other)?;
+    }
+    pumped
 }
 
 /// Relays authentication until the first `ReadyForQuery`. Returns the `ParameterStatus`,
@@ -175,8 +181,9 @@ pub(crate) async fn relay_both(
 /// Where the server's reply to a queued round trip ends.
 #[derive(Clone, Copy, Debug)]
 enum ReplyEnd {
-    /// At `ReadyForQuery`: the round trip ended with Sync or Query.
-    Ready,
+    /// At `ReadyForQuery`: the round trip ended with Sync or Query. `empty` is a round trip
+    /// without a statement, which record does not keep.
+    Ready { empty: bool },
     /// After this many completion messages, or at an error: a round trip that the client
     /// flushed. The server sends no `ReadyForQuery` until the client sends Sync.
     Flushed(usize),
@@ -206,9 +213,11 @@ impl Direction for ClientSide {
             // Queued before the bytes go out, so the reply always finds its call.
             // A round trip without a statement (Close, Sync) has a reply the protocol fixes and
             // would get the startup key, so it is paired but not recorded.
-            let call = (!trip.is_empty()).then_some(trip.call);
+            let empty = trip.is_empty();
+            let call = (!empty).then_some(trip.call);
             self.rec.push(call, trip.tag.as_ref(), trip.support)?;
-            let end = if flushed { ReplyEnd::Flushed(self.replies) } else { ReplyEnd::Ready };
+            let end =
+                if flushed { ReplyEnd::Flushed(self.replies) } else { ReplyEnd::Ready { empty } };
             lock(&self.ends).push_back(end);
             self.replies = 0;
         }
@@ -228,6 +237,10 @@ struct ServerSide {
     ends: Ends,
     /// The completion messages so far of a flushed round trip.
     done: usize,
+    /// The reply of the last flushed round trip, kept until the next reply ends. When that is
+    /// the Sync of an empty round trip, its `ReadyForQuery` goes on the end of this reply, so
+    /// replay sends the real transaction status at that Sync and not a stale one.
+    held: Option<Vec<u8>>,
 }
 
 /// Backend messages of the query phase. COPY responses and anything else fail open.
@@ -251,14 +264,23 @@ impl Direction for ServerSide {
                 self.done += usize::from(completes);
                 frame.tag == b'E' || self.done >= *count
             }
-            Some(ReplyEnd::Ready) | None => frame.tag == b'Z',
+            Some(ReplyEnd::Ready { .. }) | None => frame.tag == b'Z',
         };
         if complete {
-            ends.pop_front();
+            let end = ends.pop_front();
             drop(ends);
             self.done = 0;
             let wire = std::mem::take(&mut self.reply);
-            self.rec.finish(Reply::Postgres { wire: Body::from_bytes(&wire) })?;
+            if let Some(mut held) = self.held.take() {
+                if matches!(end, Some(ReplyEnd::Ready { empty: true })) {
+                    held.extend_from_slice(bytes);
+                }
+                self.rec.finish(Reply::Postgres { wire: Body::from_bytes(&held) })?;
+            }
+            match end {
+                Some(ReplyEnd::Flushed(_)) => self.held = Some(wire),
+                _ => self.rec.finish(Reply::Postgres { wire: Body::from_bytes(&wire) })?,
+            }
         }
         out.extend_from_slice(bytes);
         Ok(Step::Consumed(used))
