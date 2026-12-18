@@ -207,6 +207,7 @@ fn fake_app() {
         // A worker in the app's process group, as a web server's worker processes are.
         let null = std::process::Stdio::null;
         let mut worker = std::process::Command::new("sleep");
+        #[expect(clippy::zombie_processes, reason = "only a kill of the app's group ends it")]
         let worker = worker.arg("60").stdin(null()).stdout(null()).stderr(null()).spawn().unwrap();
         std::fs::write("worker.pid", worker.id().to_string()).unwrap();
         common::serve(MAX_CONNECTIONS, |_| (200, Some(json!({"status": 200})), String::new()));
