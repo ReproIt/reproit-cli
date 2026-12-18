@@ -282,18 +282,17 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
             commands::check(&Project::open()?, &services, &values::collect(values)?, opts).await?
         }
         Command::Keep { id, name, services, answer, update } => {
-            let mode = if update { KeepMode::Update } else { KeepMode::New };
-            match TraceId::try_from(id.clone()) {
-                Ok(_) if (update || !answer.is_empty()) && parse_id(&id).is_err() => {
+            match (parse_id(&id), TraceId::try_from(id.clone())) {
+                (Err(_), Ok(_)) if update || !answer.is_empty() => {
                     bail!("--answer and --update are for a capture, not a trace")
                 }
-                Ok(trace) if parse_id(&id).is_err() => {
+                (Err(_), Ok(trace)) => {
                     commands::keep_trace(&trace, &services, name.as_deref()).await?
                 }
-                _ => {
-                    let (project, id) = (Project::open()?, parse_id(&id)?);
-                    let answers = answer_pairs(&answer);
-                    commands::keep(&project, &id, name.as_deref(), &answers, mode).await?
+                (id, _) => {
+                    let mode = if update { KeepMode::Update } else { KeepMode::New };
+                    let (project, answers) = (Project::open()?, answer_pairs(&answer));
+                    commands::keep(&project, &id?, name.as_deref(), &answers, mode).await?
                 }
             }
         }
