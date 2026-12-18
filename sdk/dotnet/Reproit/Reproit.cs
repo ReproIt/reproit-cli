@@ -110,7 +110,7 @@ public static class Reproit
                 r => r ? Environment.GetEnvironmentVariable("REPROIT_REPLAY_OP") ?? "" : OpContext.NewId(8),
                 outer?.Trace ?? OpContext.NewId(16), outer?.Op, req);
             if (replay)
-                payload = JsonSerializer.Deserialize<T>((string?)(reply["payload"] ?? reply["ticks"]?["payload"])?["text"] ?? throw new InvalidOperationException("no job payload"))!;
+                payload = JsonSerializer.Deserialize<T>((string?)reply["payload"]?["text"] ?? throw new InvalidOperationException("no job payload"))!;
         }
         catch (Exception) when (!replay)
         {

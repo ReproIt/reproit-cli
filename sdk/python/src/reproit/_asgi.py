@@ -15,13 +15,13 @@ from typing import Any
 from . import _op
 from ._client import Client
 from ._hooks import HEADER
+from ._op import MAX_BODY_BYTES
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 
-MAX_BODY_BYTES = 4 * 1024 * 1024
 RECORD_START_TIMEOUT_S = 2.0
 REPLAY_START_TIMEOUT_S = 60.0
 _NOT_APP = (os.path.dirname(__file__), sysconfig.get_paths()["stdlib"])

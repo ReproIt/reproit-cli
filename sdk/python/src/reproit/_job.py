@@ -43,7 +43,7 @@ def _begin(name: str, payload: Any) -> tuple[contextlib.AbstractContextManager[N
         start = client.request(_op.start_frame(op_id, req, trace, parent))
         reply = start.result(REPLAY_START_TIMEOUT_S if replay else RECORD_START_TIMEOUT_S)
         if replay:  # The recorded payload replaces the given one.
-            payload = json.loads((reply.get("payload") or reply["ticks"]["payload"])["text"])
+            payload = json.loads(reply["payload"]["text"])
         if replay or reply.get("t") == "ok":
             return _in_op(client, _op.Op(op_id, reply["ticks"] if replay else None, trace)), payload
     except (OSError, TimeoutError, ValueError, TypeError, KeyError, AttributeError) as err:
