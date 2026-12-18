@@ -1,13 +1,32 @@
 #!/usr/bin/env bash
-# Verify every publishable crate and SDK shares the version in root Cargo.toml.
-# Pass `--tag vX.Y.Z` to also assert the git release tag matches.
+# Verify the release versions.
+# The SDKs (reproit-record, reproit-capsule, sdk/rust, sdk/node, sdk/python, sdk/dotnet) all use
+# the [workspace.package] version. The CLI (crates/cli) has its own version: same MAJOR.MINOR as
+# the SDKs and a patch that is not lower, so a CLI-only patch release needs no SDK release.
+# Usage: scripts/check-versions.sh [--sdk-only] [--tag vX.Y.Z]
+# --tag checks that the git release tag matches the CLI version.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+sdk_only=0
+tag=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sdk-only) sdk_only=1; shift ;;
+    --tag) [ $# -ge 2 ] || { echo "--tag needs a value" >&2; exit 2; }; tag="$2"; shift 2 ;;
+    *) echo "usage: scripts/check-versions.sh [--sdk-only] [--tag vX.Y.Z]" >&2; exit 2 ;;
+  esac
+done
+
+semver_re='^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$'
 
 want="$(awk '/^\[workspace\.package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version = "/{gsub(/^version = "|"$/, ""); print; exit}' Cargo.toml)"
 [ -n "$want" ] || { echo "could not read [workspace.package] version from Cargo.toml" >&2; exit 1; }
 
 fail() { echo "version mismatch: $*" >&2; exit 1; }
+
+[[ "$want" =~ $semver_re ]] || fail "Cargo.toml [workspace.package] version $want is not X.Y.Z"
+sdk_major="${BASH_REMATCH[1]}"; sdk_minor="${BASH_REMATCH[2]}"; sdk_patch="${BASH_REMATCH[3]}"
 
 node_ver="$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' sdk/node/package.json | head -1)"
 [ "$node_ver" = "$want" ] || fail "sdk/node/package.json has $node_ver, expected $want"
@@ -29,9 +48,23 @@ for dep in reproit-record reproit-capsule; do
   grep -q "^$dep = {.*version = \"$want\"" Cargo.toml || fail "Cargo.toml [workspace.dependencies] $dep must pin version = \"$want\""
 done
 
-if [ "${1:-}" = "--tag" ]; then
-  tag="${2:-}"
-  [ "$tag" = "v$want" ] || fail "tag $tag does not match Cargo.toml version v$want"
+if [ "$sdk_only" = 1 ]; then
+  [ -z "$tag" ] || fail "--tag checks the CLI version and cannot be used with --sdk-only"
+  echo "versions OK: SDKs $want"
+  exit 0
 fi
 
-echo "versions OK: $want"
+cli="$(awk '/^\[package\]/{p=1; next} /^\[/{p=0} p && /^version = "/{gsub(/^version = "|"$/, ""); print; exit}' crates/cli/Cargo.toml)"
+[ -n "$cli" ] || fail "crates/cli/Cargo.toml must set an explicit version = \"X.Y.Z\" in [package]"
+[[ "$cli" =~ $semver_re ]] || fail "crates/cli/Cargo.toml version $cli is not X.Y.Z"
+cli_major="${BASH_REMATCH[1]}"; cli_minor="${BASH_REMATCH[2]}"; cli_patch="${BASH_REMATCH[3]}"
+
+[ "$cli_major.$cli_minor" = "$sdk_major.$sdk_minor" ] \
+  || fail "CLI $cli must have the same MAJOR.MINOR as the SDKs ($want)"
+[ "$cli_patch" -ge "$sdk_patch" ] || fail "CLI patch in $cli must not be lower than the SDK patch in $want"
+
+if [ -n "$tag" ]; then
+  [ "$tag" = "v$cli" ] || fail "tag $tag does not match crates/cli/Cargo.toml version v$cli"
+fi
+
+echo "versions OK: CLI $cli, SDKs $want"

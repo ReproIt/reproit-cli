@@ -19,7 +19,7 @@ If you rename the workflow file or move the repository, update every trusted pub
 
 Each release:
 
-1. Run `scripts/bump-version.sh X.Y.Z`. It sets the version in the workspace `Cargo.toml`, `sdk/node/package.json`, `sdk/python/pyproject.toml`, and `sdk/dotnet/Directory.Build.props`, then runs `scripts/check-versions.sh`.
+1. Run `scripts/bump-version.sh X.Y.Z`. It sets the version in `crates/cli/Cargo.toml`, the workspace `Cargo.toml`, `sdk/node/package.json`, `sdk/python/pyproject.toml`, and `sdk/dotnet/Directory.Build.props`, then runs `scripts/check-versions.sh`.
 2. Commit and push the version change.
 3. Run the `publish-sdks` workflow: `gh workflow run publish-sdks.yml -f sdk=all`. The `verify` job runs `scripts/check-versions.sh` and stops the release if the versions differ.
 
@@ -28,3 +28,8 @@ The Rust job publishes three MIT crates in dependency order: `reproit-record`, t
 ## Versions
 
 Repro It follows SemVer. A patch release fixes bugs or security problems. A minor release adds features, SDKs, or protocols. 1.0.0 freezes the stable interface after production adoption.
+
+The CLI and the SDKs share `MAJOR.MINOR`. The four SDKs (and `reproit-record` and `reproit-capsule`) always have the same version, the `[workspace.package]` version. The CLI (`crates/cli/Cargo.toml`) has its own version, and `scripts/check-versions.sh` requires the same `MAJOR.MINOR` as the SDKs and a patch that is not lower.
+
+- A minor or major release, or any SDK change: bump everything in lockstep with `scripts/bump-version.sh X.Y.Z`.
+- A CLI-only patch: run `scripts/bump-version.sh --cli X.Y.Z`, refresh `Cargo.lock`, and push the tag `vX.Y.Z`. Do not run `publish-sdks`. The release tag always matches the CLI version.

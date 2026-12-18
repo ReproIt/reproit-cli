@@ -1,5 +1,6 @@
 # Installs the reproit binary from GitHub Releases and verifies its SHA-256 checksum.
-# Run it with: powershell -ExecutionPolicy Bypass -File install.ps1
+# Run it with: irm https://reproit.com/install.ps1 | iex
+# Or from a downloaded copy: powershell -ExecutionPolicy Bypass -File install.ps1
 # REPROIT_VERSION picks a release tag (default: the latest release).
 # REPROIT_INSTALL_DIR picks the folder (default: $env:LOCALAPPDATA\reproit\bin).
 # REPROIT_REPO picks the GitHub repository (default: ReproIt/reproit-cli).

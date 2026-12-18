@@ -1,24 +1,47 @@
 #!/usr/bin/env bash
-# Update the single-source version across Cargo.toml and all four SDK manifests.
+# Bump release versions.
+# scripts/bump-version.sh X.Y.Z        sets the CLI and all four SDKs to X.Y.Z (lockstep).
+# scripts/bump-version.sh --cli X.Y.Z  sets only the CLI (crates/cli), for a CLI-only patch.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-new="${1:-}"
-[[ "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
-  echo "usage: scripts/bump-version.sh <X.Y.Z>" >&2
+usage() {
+  echo "usage: scripts/bump-version.sh [--cli] <X.Y.Z>" >&2
   exit 2
 }
 
-old="$(awk '/^\[workspace\.package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version = "/{gsub(/^version = "|"$/, ""); print; exit}' Cargo.toml)"
-[ -n "$old" ] || { echo "could not read current version from Cargo.toml" >&2; exit 1; }
+cli_only=0
+if [ "${1:-}" = "--cli" ]; then
+  cli_only=1
+  shift
+fi
+[ $# -eq 1 ] || usage
+new="$1"
+[[ "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || usage
 
 replace_first() {
   local file="$1" from="$2" to="$3"
+  grep -qF -- "$from" "$file" || { echo "$file does not contain: $from" >&2; exit 1; }
   awk -v from="$from" -v to="$to" '
-    !done && index($0, from) { sub(from, to); done=1 }
+    !done && (i = index($0, from)) {
+      $0 = substr($0, 1, i - 1) to substr($0, i + length(from)); done = 1
+    }
     { print }
   ' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
 }
+
+old_cli="$(awk '/^\[package\]/{p=1; next} /^\[/{p=0} p && /^version = "/{gsub(/^version = "|"$/, ""); print; exit}' crates/cli/Cargo.toml)"
+[ -n "$old_cli" ] || { echo "could not read the version from crates/cli/Cargo.toml" >&2; exit 1; }
+replace_first crates/cli/Cargo.toml "version = \"$old_cli\"" "version = \"$new\""
+
+if [ "$cli_only" = 1 ]; then
+  scripts/check-versions.sh
+  echo "bumped CLI $old_cli -> $new (refresh Cargo.lock before committing)"
+  exit 0
+fi
+
+old="$(awk '/^\[workspace\.package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version = "/{gsub(/^version = "|"$/, ""); print; exit}' Cargo.toml)"
+[ -n "$old" ] || { echo "could not read current version from Cargo.toml" >&2; exit 1; }
 
 replace_first Cargo.toml "version = \"$old\"" "version = \"$new\""
 replace_first Cargo.toml "reproit-record = { path = \"crates/record\", version = \"$old\" }" "reproit-record = { path = \"crates/record\", version = \"$new\" }"
@@ -28,4 +51,4 @@ replace_first sdk/python/pyproject.toml "version = \"$old\"" "version = \"$new\"
 replace_first sdk/dotnet/Directory.Build.props "<Version>$old</Version>" "<Version>$new</Version>"
 
 scripts/check-versions.sh
-echo "bumped $old -> $new (refresh lockfiles before committing)"
+echo "bumped CLI $old_cli -> $new and SDKs $old -> $new (refresh lockfiles before committing)"
