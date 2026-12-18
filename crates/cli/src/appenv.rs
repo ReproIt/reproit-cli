@@ -61,19 +61,20 @@ pub fn app_env(
     if let EnvMode::Replay { port_env, port } = mode {
         env.push(((*port_env).into(), port.to_string()));
     }
+    // Replay with no inherited URL still needs one in each driver's format. Port 1 never answers.
     let deps = [
-        (&names.database, addrs.postgres, "postgres://reproit:reproit@127.0.0.1"),
-        (&names.redis, addrs.redis, "redis://127.0.0.1"),
-        (&names.mysql, addrs.mysql, "mysql://reproit:reproit@127.0.0.1"),
-        (&names.mongodb, addrs.mongodb, "mongodb://127.0.0.1"),
+        (&names.database, addrs.postgres, "postgres://reproit:reproit@127.0.0.1:1/reproit"),
+        (&names.redis, addrs.redis, "redis://127.0.0.1:1"),
+        (&names.mysql, addrs.mysql, "mysql://reproit:reproit@127.0.0.1:1/reproit"),
+        (&names.mongodb, addrs.mongodb, "mongodb://127.0.0.1:1/reproit"),
     ];
+    let replay = matches!(mode, EnvMode::Replay { .. });
     for (name, addr, fallback) in deps {
         let Some(addr) = addr else { continue };
-        let replay = matches!(mode, EnvMode::Replay { .. });
         let url = match inherited(name) {
             Some(url) if replay => DepUrl::parse(&url)?.without_mongo_login(),
             Some(url) => DepUrl::parse(&url)?,
-            None if replay => DepUrl::parse(&format!("{fallback}:1{}", db_suffix(fallback)))?,
+            None if replay => DepUrl::parse(fallback)?,
             None => continue,
         };
         env.push((name.clone(), url.app_url(addr)));
@@ -137,11 +138,4 @@ pub fn trace_env(trace: &Trace, job: Option<&Capture>) -> Vec<(String, String)> 
         ));
     }
     env
-}
-
-fn db_suffix(fallback: &str) -> &'static str {
-    match fallback.split_once(':').map(|(scheme, _)| scheme) {
-        Some("postgres" | "mysql" | "mongodb") => "/reproit",
-        _ => "",
-    }
 }
