@@ -166,8 +166,8 @@ export async function begin(req: StartReq, ids = inboundIds(req.headers)): Promi
     return { kind: 'run', ctx };
   }
   const ticks = reply?.t === 'ticks' ? cleanTicks(reply.ticks) : undefined;
-  if (!ticks || !reply) return FAIL;
-  const text = (reply.payload as { text?: unknown } | null | undefined)?.text;
+  if (!ticks) return FAIL;
+  const text = (reply?.payload as { text?: unknown } | null | undefined)?.text;
   const ctx = newCtx(op, trace, ticks);
   if (wantResp) ctx.resp = { chunks: [], size: 0, over: false };
   return typeof text === 'string' ? { kind: 'run', ctx, payload: text } : { kind: 'run', ctx };

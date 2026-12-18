@@ -30,8 +30,8 @@ async function through(binding: string, kind: string, sql: string, params: unkno
   const host = getHost();
   const verb = /^\s*\(?\s*([A-Za-z]+)/.exec(sql)?.[1]?.toLowerCase() ?? 'sql';
   const name = `d1:${binding}:${kind}:${verb}:${hash(`${sql}\0${JSON.stringify(params) ?? ''}`)}`;
+  // The runner wraps D1 only for replay, so a host here is always replaying.
   if (host) {
-    if (!host.replaying) return run();
     const hit = host.recordValue<Entry | typeof MISS>(name, () => MISS);
     if (hit === MISS) return run();
     if ((hit as Entry).error !== undefined) throw new Error((hit as Entry).error);

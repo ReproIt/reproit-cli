@@ -35,11 +35,11 @@ type Handler<E, C> = (req: Request, env: E, ctx: C) => Response | Promise<Respon
 
 const text = (env: Env, name: string): string | undefined => (typeof env[name] === 'string' ? env[name] : undefined);
 
-function wrapEnv<E extends Env>(env: E, names: string[] | undefined, record: boolean): E {
+function wrapEnv<E extends Env>(env: E, names: string[] | undefined): E {
   if (!env || typeof env !== 'object') return env;
   const out: Env = Object.create(env) as Env;
   for (const [k, v] of Object.entries(env)) {
-    if ((names ? names.includes(k) : isD1(v)) && isD1(v)) out[k] = record ? wrapD1(k, v) : v;
+    if ((names ? names.includes(k) : isD1(v)) && isD1(v)) out[k] = wrapD1(k, v);
   }
   return out as E;
 }
@@ -121,7 +121,7 @@ export function withEdgeReproit<E extends Env = Env, C extends EdgeContext = Edg
   const internalHosts = (opts.internalHosts ?? []).map((h) => h.toLowerCase());
   return async (req, env, ctx) => {
     const host = getHost();
-    if (host) return handler(req, wrapEnv(env, opts.d1, host.replaying), ctx);
+    if (host) return handler(req, host.replaying ? wrapEnv(env, opts.d1) : env, ctx);
     let op: Op | undefined;
     let bodyCopy: Request | undefined;
     const key = fromHex(text(env, 'REPROIT_KEY') ?? '');
@@ -141,7 +141,7 @@ export function withEdgeReproit<E extends Env = Env, C extends EdgeContext = Edg
     let err: unknown;
     let threw = false;
     try {
-      res = await enter(op, () => handler(req, wrapEnv(env, opts.d1, true), ctx));
+      res = await enter(op, () => handler(req, wrapEnv(env, opts.d1), ctx));
     } catch (e) {
       threw = true;
       err = e;
