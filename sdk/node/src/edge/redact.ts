@@ -179,8 +179,9 @@ export class Redactor {
       this.headerList(e.reply.http.headers);
       this.bodyText(e.reply.http.body);
     }
-    const values = Object.entries(c.ticks.values);
-    for (const [, list] of values) {
+    // Replay gives recorded values and auth claims to the app as it gives replies.
+    const values = [...Object.values(c.ticks.values), c.ticks.auth];
+    for (const list of values) {
       list.forEach((v, i) => {
         this.blockedFields(v);
         list[i] = stringsIn(v, (t) => this.free(t));
@@ -191,7 +192,7 @@ export class Redactor {
     this.spreadBody(req.body);
     req.target = this.spread(req.target);
     effects.forEach((e) => this.effect(e));
-    for (const [, list] of values) list.forEach((v, i) => { list[i] = stringsIn(v, (t) => this.spread(t)); });
+    for (const list of values) list.forEach((v, i) => { list[i] = stringsIn(v, (t) => this.spread(t)); });
     // The error text and the assert reason reach Cloud and notices in clear.
     this.spreadList = this.longestFirst();
     const { error } = c.outcome;

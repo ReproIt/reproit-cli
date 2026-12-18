@@ -270,3 +270,24 @@ fn recorded_values_lose_their_secrets_and_calls_follow() {
     let Some(Body::Text(param)) = &steps[0].params[0] else { panic!() };
     assert_eq!(placeholders(param), placeholders(notes[0].as_str().unwrap()));
 }
+
+/// Replay gives recorded auth claims to the app, so their blocked fields and secret patterns
+/// leave the saved capture like those of a recorded value. A failed verification stays null.
+#[test]
+fn recorded_auth_claims_lose_their_secrets() {
+    let mut c = capture(vec![], vec![], vec![]);
+    let claims = serde_json::json!({
+        "sub": "u1",
+        "refresh_token": "claim-refresh-0001",
+        "note": "key sk_live_claimnote0002",
+    });
+    c.ticks.auth = vec![claims, serde_json::Value::Null];
+    Redactor::new(&[], &[]).redact(&mut c);
+    let saved = json(&c);
+    for secret in ["claim-refresh-0001", "sk_live_claimnote0002"] {
+        assert!(!saved.contains(secret), "{secret} in {saved}");
+    }
+    let auth = &c.ticks.auth;
+    assert_eq!((&auth[0]["sub"], &auth[1]), (&serde_json::json!("u1"), &serde_json::Value::Null));
+    assert_eq!(norm(auth[0]["note"].as_str().unwrap()), "key tok_*");
+}

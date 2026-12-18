@@ -10,7 +10,8 @@ import { fakeCloud, listen } from './fake.ts';
 
 type Json = Record<string, any>;
 const KEY = 'ab'.repeat(32);
-const SECRETS = ['sk_live_edgeHeaderSecret0001', 'edge-body-secret-0002', 'edge-query-secret-0003', 'sid=edgeCookieSecret0004'];
+const SECRETS = ['sk_live_edgeHeaderSecret0001', 'edge-body-secret-0002', 'edge-query-secret-0003', 'sid=edgeCookieSecret0004',
+  'edge-claim-secret-0005', 'sk_live_edgeClaimNote0006'];
 
 const cloud = await fakeCloud('reproit_live_testkey');
 const { blobs, metas } = cloud;
@@ -43,7 +44,7 @@ const checkout = withEdgeReproit<typeof env>(async (req, e) => {
   const order = (await req.json()) as Json;
   const [now, rnd, id] = [Date.now(), Math.random(), crypto.randomUUID()];
   const flag = recordValue('flags', () => ({ beta: true }));
-  const claims = await verifyAuth('tok', async () => ({ sub: 'user-1' }));
+  const claims = await verifyAuth('tok', async () => ({ sub: 'user-1', refresh_token: SECRETS[4]!, note: `key ${SECRETS[5]}` }));
   const rate = (await (await fetch(`${mockUrl}/rates?token=${SECRETS[2]}`, { headers: { authorization: `Bearer ${SECRETS[0]}` } })).json()) as Json;
   const rows = await (e.DB.prepare('SELECT id FROM orders WHERE id = ?') as any).bind(order.id).all();
   if (order.assert) edgeAssert(false, 'total is negative');
@@ -78,7 +79,10 @@ test('a 500 is sealed as RPIT1, redacted, and uploaded with its ticks, values, a
   assert.equal(cap.ticks.rand.length, 1);
   assert.match(cap.ticks.uuid[0], /^[0-9a-f-]{36}$/);
   assert.deepEqual(cap.ticks.values.flags, [{ beta: true }]);
-  assert.deepEqual(cap.ticks.auth, [{ sub: 'user-1' }]);
+  const [claims] = cap.ticks.auth;
+  assert.equal(claims.sub, 'user-1');
+  assert.match(claims.refresh_token, /^tok_[0-9a-f]{16}$/);
+  assert.match(claims.note, /^key tok_[0-9a-f]{16}$/);
   assert.equal(cap.effects.length, 1);
   assert.match(cap.effects[0].key, /^http:get:[0-9a-f]{12}$/);
   assert.match(cap.effects[0].call.http.url, /^http:\/\/127\.0\.0\.1:\d+\/rates\?token=tok_[0-9a-f]{16}$/);

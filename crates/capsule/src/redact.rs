@@ -159,10 +159,10 @@ impl Redactor {
                 pass.http(headers, body);
             }
         }
-        // Replay gives recorded values to the app as it gives replies, so they are searched
-        // the same way and their secrets also leave the calls the app makes with them.
+        // Replay gives recorded values and auth claims to the app as it gives replies, so they
+        // are searched the same way and their secrets also leave the calls the app makes.
         let values = capture.ticks.values.values_mut().flatten();
-        values.for_each(|value| pass.value(value));
+        values.chain(&mut capture.ticks.auth).for_each(|value| pass.value(value));
         let kept_out = |s: &str| kept.as_ref().is_some_and(|(t, f)| t.contains(s) || f.contains(s));
         pass.spread = pass.longest_first(|s| !kept_out(s));
         if self.inbound {
@@ -175,7 +175,7 @@ impl Redactor {
         }
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
         effects.chain(&mut capture.support).for_each(|effect| pass.effect(effect));
-        let values = capture.ticks.values.values_mut().flatten();
+        let values = capture.ticks.values.values_mut().flatten().chain(&mut capture.ticks.auth);
         values.for_each(|value| strings_mut(value, &mut |text| pass.spread(text)));
         // The error text and the assert reason reach Cloud and notices in clear.
         pass.spread = pass.longest_first(|_| true);
