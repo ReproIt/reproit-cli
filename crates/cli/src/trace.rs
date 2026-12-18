@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use reproit_proxy::{Route, header};
-use reproit_record::{Answer, CallKey, Capture, Kind, TraceId, clean_name, label};
+use reproit_record::{Answer, Call, CallKey, Capture, Effect, Kind, TraceId, clean_name, label};
 use serde_json::{Value, json};
 
 use crate::config::SinkKind;
@@ -152,16 +152,51 @@ pub fn load_kept(dir: &Path, services: &[ServiceSpec]) -> Result<Vec<Member>> {
     Ok(members)
 }
 
+/// Splits `host[:port]` and `[v6][:port]`. The host keeps no brackets.
+fn split_authority(text: &str) -> (&str, Option<&str>) {
+    if let Some(rest) = text.strip_prefix('[')
+        && let Some((host, tail)) = rest.split_once(']')
+    {
+        return (host, tail.strip_prefix(':'));
+    }
+    text.rsplit_once(':').map_or((text, None), |(host, port)| (host, Some(port)))
+}
+
+/// The port of a host header without one is the default of the scheme that the parent used in
+/// its outbound call to that host, because the header never says http or https.
+fn default_port(host: &str, parent: &[Effect]) -> u16 {
+    let secure = |url: &str| {
+        let (scheme, rest) = url.split_once("://")?;
+        let authority = rest.split(['/', '?', '#']).next()?;
+        let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+        let (name, port) = split_authority(authority);
+        Some(
+            scheme.eq_ignore_ascii_case("https")
+                && port.is_none()
+                && name.eq_ignore_ascii_case(host),
+        )
+    };
+    let https = parent
+        .iter()
+        .any(|e| matches!(&e.call, Call::Http { url, .. } if secure(url) == Some(true)));
+    if https { 443 } else { 80 }
+}
+
 /// Where the caller sent a hop in production: the recorded `host` header.
-fn route_of(member: &Member, port: u16) -> Result<Route> {
+fn route_of(member: &Member, caller: &Member, port: u16) -> Result<Route> {
     let capture = &member.capture;
-    let host = header(&capture.request.headers, "host")
+    let value = header(&capture.request.headers, "host")
         .ok_or_else(|| anyhow!("the capture of {} has no host header", member.name))?;
-    let (host, port_text) = host.rsplit_once(':').unwrap_or((host, "80"));
-    let bad = || anyhow!("the host header {host:?} of {} has no valid port", member.name);
+    let (host, port_text) = split_authority(value);
+    let host = host.to_ascii_lowercase();
+    let bad = || anyhow!("the host header {value:?} of {} has no valid port", member.name);
+    let recorded = match port_text {
+        Some(text) => text.parse().map_err(|_| bad())?,
+        None => default_port(&host, &caller.capture.effects),
+    };
     Ok(Route {
-        host: host.trim_matches(['[', ']']).to_ascii_lowercase(),
-        port: port_text.parse().map_err(|_| bad())?,
+        host,
+        port: recorded,
         addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         op: capture.op_id.clone(),
         trace: capture.trace_id.clone(),
@@ -179,12 +214,16 @@ pub async fn replay(
 ) -> Result<TraceRun> {
     let ops: HashMap<_, _> = members.iter().map(|m| (&m.capture.op_id, m.name.as_str())).collect();
     let caller = |m: &Member| m.capture.parent_op_id.as_ref().and_then(|p| ops.get(p).copied());
+    let parent = |m: &Member| {
+        let op = m.capture.parent_op_id.as_ref();
+        members.iter().find(|p| Some(&p.capture.op_id) == op)
+    };
     let ports = free_ports(members.len())?;
     let routes: Arc<[Route]> = members
         .iter()
         .zip(&ports)
         .filter(|(member, _)| caller(member).is_some_and(|c| c != member.name))
-        .map(|(member, port)| route_of(member, *port))
+        .filter_map(|(member, port)| parent(member).map(|p| route_of(member, p, *port)))
         .collect::<Result<_>>()?;
     let mut started = Vec::new();
     for (member, port) in members.iter().zip(&ports) {
@@ -270,4 +309,33 @@ fn summary<'a>(
         "services": services});
     let (trace, summary) = (trace.clone(), lines.join("\n"));
     TraceRun { trace, verdict, json, summary, upstream_sockets: sockets }
+}
+
+#[cfg(test)]
+mod tests {
+    use reproit_record::{Body, Call, Effect, Reply};
+
+    use super::default_port;
+
+    fn get(url: &str) -> Effect {
+        let call = Call::Http {
+            method: "GET".into(),
+            url: url.into(),
+            headers: vec![],
+            body: Body::default(),
+        };
+        let reply = Reply::Http { status: 200, headers: vec![], body: Body::default() };
+        Effect::new(call, reply)
+    }
+
+    #[test]
+    fn host_header_without_port_takes_the_default_of_the_parent_scheme() {
+        let https = [get("https://billing.internal/pay?x=1")];
+        let http = [get("http://Billing.internal/pay")];
+        assert_eq!(default_port("billing.internal", &https), 443);
+        assert_eq!(default_port("billing.internal", &http), 80);
+        assert_eq!(default_port("other.internal", &https), 80);
+        let v6 = [get("https://[::1]/pay")];
+        assert_eq!(default_port("::1", &v6), 443);
+    }
 }
