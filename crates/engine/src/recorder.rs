@@ -434,6 +434,14 @@ impl Hub for Recorder {
         }
     }
 
+    fn release(&self, attribution: Attribution) {
+        if let Attribution::Op(op) = attribution
+            && let Some(flight) = self.state().in_flight.get_mut(&op)
+        {
+            flight.open_calls = flight.open_calls.saturating_sub(1);
+        }
+    }
+
     fn replay(&self, _call: &Call) -> Option<Replayed> {
         None
     }

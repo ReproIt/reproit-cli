@@ -298,3 +298,17 @@ async fn ignored_probe_in_flight_does_not_make_a_call_ambiguous() {
     let stats = recorder.stats();
     assert_eq!((stats.captures, stats.dropped_ambiguous, stats.ignored_requests), (1, 0, 1));
 }
+
+#[tokio::test]
+async fn a_released_call_does_not_hold_a_closed_op_for_its_reply() {
+    let recorder = recorder();
+    recorder.start(op("a"), request(), TraceLink::default());
+    let attribution = recorder.attribute(Protocol::Http, Some(&op("a")));
+    recorder.release(attribution);
+    let started = std::time::Instant::now();
+    recorder.closed(vec![op("a")]).await;
+    // The crash wait for open replies is 1 s. A released call must not cost it.
+    assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
+    recorder.flush().await;
+    assert_eq!(recorder.stats().crashed, 1);
+}
