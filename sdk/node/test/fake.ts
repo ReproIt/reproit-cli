@@ -1,7 +1,38 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 
 export type Json = Record<string, any>;
+
+/** Listens on a free loopback port and returns the port. */
+export const listen = (s: net.Server): Promise<number> =>
+  new Promise((r) => s.listen(0, '127.0.0.1', () => r((s.address() as AddressInfo).port)));
+
+/**
+ * A fake Repro It Cloud: the three upload calls, with the stored blobs and metadata. The upload
+ * URL call must carry `Bearer <apiKey>`. While `refuse` is set every call gets a 503.
+ */
+export async function fakeCloud(apiKey: string) {
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c)).on('end', () => {
+      const body = Buffer.concat(chunks);
+      if (cloud.refuse) return void res.writeHead(503).end();
+      if (req.url === '/v1/captures/upload-url') {
+        assert.equal(req.headers.authorization, `Bearer ${apiKey}`);
+        const { id, size } = JSON.parse(body.toString()) as Json;
+        return void res.end(JSON.stringify({ url: `${cloud.url}/blob/${id}?size=${size}` }));
+      }
+      if (req.method === 'PUT') cloud.blobs.set(req.url!.split('/')[2]!.split('?')[0]!, body);
+      if (req.url === '/v1/captures') cloud.metas.push(JSON.parse(body.toString()) as Json);
+      res.end('{}');
+    });
+  });
+  const cloud = { blobs: new Map<string, Buffer>(), metas: [] as Json[], refuse: false,
+    url: `http://127.0.0.1:${await listen(server)}`, close: () => server.close() };
+  return cloud;
+}
 
 export interface FakeOpts {
   mode: 'record' | 'replay';
@@ -49,8 +80,7 @@ export class FakeControl {
   }
 
   async listen(): Promise<string> {
-    await new Promise<void>((r) => this.#server.listen(0, '127.0.0.1', r));
-    return `127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
+    return `127.0.0.1:${await listen(this.#server)}`;
   }
 
   of = (t: string): Json[] => this.frames.filter((f) => f.t === t);

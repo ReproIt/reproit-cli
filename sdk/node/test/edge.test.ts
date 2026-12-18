@@ -1,41 +1,21 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { type Capture, validCapture } from '../src/edge/capsule.ts';
 import { assert as edgeAssert, captureNow, initStorage, recordValue, verifyAuth, withEdgeReproit } from '../src/edge/index.ts';
+import { fakeCloud, listen } from './fake.ts';
 
 type Json = Record<string, any>;
 const KEY = 'ab'.repeat(32);
 const SECRETS = ['sk_live_edgeHeaderSecret0001', 'edge-body-secret-0002', 'edge-query-secret-0003', 'sid=edgeCookieSecret0004'];
 
-// A fake Cloud: the three upload calls, with the stored blobs and metadata.
-const blobs = new Map<string, Buffer>();
-const metas: Json[] = [];
-let refuse = false;
-const cloud = http.createServer((req, res) => {
-  const chunks: Buffer[] = [];
-  req.on('data', (c: Buffer) => chunks.push(c)).on('end', () => {
-    const body = Buffer.concat(chunks);
-    if (refuse) return void res.writeHead(503).end();
-    if (req.url === '/v1/captures/upload-url') {
-      assert.equal(req.headers.authorization, 'Bearer reproit_live_testkey');
-      const { id, size } = JSON.parse(body.toString()) as Json;
-      return void res.end(JSON.stringify({ url: `http://127.0.0.1:${port}/blob/${id}?size=${size}` }));
-    }
-    if (req.method === 'PUT') blobs.set(req.url!.split('/')[2]!.split('?')[0]!, body);
-    if (req.url === '/v1/captures') metas.push(JSON.parse(body.toString()) as Json);
-    res.end('{}');
-  });
-});
-await new Promise<void>((r) => cloud.listen(0, '127.0.0.1', r));
-const port = (cloud.address() as AddressInfo).port;
+const cloud = await fakeCloud('reproit_live_testkey');
+const { blobs, metas } = cloud;
 const mock = http.createServer((_q, r) => r.setHeader('set-cookie', 'sid=edgeCookieSecret0004; Path=/').end('{"rate":1.5}'));
-await new Promise<void>((r) => mock.listen(0, '127.0.0.1', r));
-const mockUrl = `http://127.0.0.1:${(mock.address() as AddressInfo).port}`;
+const mockUrl = `http://127.0.0.1:${await listen(mock)}`;
 after(() => { cloud.close(); mock.close(); });
 
 const d1 = {
@@ -46,7 +26,7 @@ const d1 = {
   },
   batch: async () => [], exec: async () => ({}),
 };
-const env = { REPROIT_KEY: KEY, REPROIT_API_KEY: 'reproit_live_testkey', REPROIT_CLOUD_URL: `http://127.0.0.1:${port}`, DB: d1 };
+const env = { REPROIT_KEY: KEY, REPROIT_API_KEY: 'reproit_live_testkey', REPROIT_CLOUD_URL: cloud.url, DB: d1 };
 const waits: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p) };
 const drain = async (): Promise<void> => void (await Promise.all(waits.splice(0)));
@@ -128,10 +108,10 @@ test('a thrown error is rethrown and captured, a failed assert and captureNow ca
 
 test('it fails open: a down Cloud, no key, and a bad key never change the response', async () => {
   reset();
-  refuse = true;
+  cloud.refuse = true;
   assert.equal((await call(checkout, '/checkout', fail)).status, 500);
   await drain();
-  refuse = false;
+  cloud.refuse = false;
   for (const bad of [{ ...env, REPROIT_KEY: undefined }, { ...env, REPROIT_KEY: 'zz' }, { ...env, REPROIT_API_KEY: undefined }]) {
     const h = withEdgeReproit(async () => new Response('x', { status: 500 }));
     assert.equal((await h(new Request('http://w.local/x'), bad as any, ctx)).status, 500);

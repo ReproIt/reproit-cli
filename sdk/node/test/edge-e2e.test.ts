@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { bin, buildPackage, makeProject, root } from './project.ts';
+import { fakeCloud, listen } from './fake.ts';
+import { bin, buildPackage, newProject, root } from './project.ts';
 
 // The row has no price, so the Worker throws on `toFixed`. Replay answers D1 from the recording.
 const d1 = {
@@ -18,35 +16,19 @@ const d1 = {
 test('edge golden flow: record in process, replay offline, fix, keep, check', async (t) => {
   if (!fs.existsSync(bin)) return t.skip(`no reproit binary at ${bin}`);
   buildPackage();
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reproit-edge-'));
-  const project = path.join(tmp, 'project');
-  makeProject(project);
   const buggy = fs.readFileSync(path.join(root, 'test/fixtures/worker.mjs'), 'utf8');
   const fixed = buggy.replace('row.price_cents.toFixed(0)', '(row.price_cents ?? 0).toFixed(0)');
   assert.notEqual(buggy, fixed);
+  const { tmp, project, run } = newProject('reproit-edge-', 'worker.mjs', buggy);
   const file = path.join(project, 'worker.mjs');
-  fs.writeFileSync(file, buggy);
-  const run = (args: string[], env: NodeJS.ProcessEnv = process.env) =>
-    spawnSync(bin, args, { cwd: project, env, encoding: 'utf8' });
-  const blobs = new Map<string, Buffer>();
-  const cloud = http.createServer((req, res) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (c: Buffer) => chunks.push(c)).on('end', () => {
-      const here = `http://127.0.0.1:${(cloud.address() as AddressInfo).port}`;
-      if (req.url === '/v1/captures/upload-url') {
-        return void res.end(JSON.stringify({ url: `${here}/blob/${(JSON.parse(Buffer.concat(chunks).toString()) as { id: string }).id}` }));
-      }
-      if (req.method === 'PUT') blobs.set(req.url!.split('/')[2]!, Buffer.concat(chunks));
-      res.end('{}');
-    });
-  });
+  const cloud = await fakeCloud('reproit_live_test');
+  const blobs = cloud.blobs;
   const rates = http.createServer((_q, r) => r.end('{"rate": 1.5}'));
-  const listen = (s: http.Server): Promise<number> => new Promise((r) => s.listen(0, '127.0.0.1', () => r((s.address() as AddressInfo).port)));
   try {
     assert.equal(run(['init', '--', 'node', 'node_modules/@reproit/node/dist/edge-run.js', 'worker.mjs', '--d1', 'DB']).status, 0);
     const key = fs.readFileSync(path.join(project, '.reproit/local.key'), 'utf8').trim();
     const ratesUrl = `http://127.0.0.1:${await listen(rates)}`;
-    const env = { REPROIT_KEY: key, REPROIT_API_KEY: 'reproit_live_test', REPROIT_CLOUD_URL: `http://127.0.0.1:${await listen(cloud)}`, DB: d1, RATES_URL: ratesUrl };
+    const env = { REPROIT_KEY: key, REPROIT_API_KEY: 'reproit_live_test', REPROIT_CLOUD_URL: cloud.url, DB: d1, RATES_URL: ratesUrl };
     const pending: Promise<unknown>[] = [];
     const worker = (await import(pathToFileURL(file).href) as { default: { fetch(r: Request, e: unknown, c: unknown): Promise<Response> } }).default;
     const res = await worker.fetch(new Request('http://w.local/orders', { method: 'POST', body: '{"id":7}', headers: { authorization: 'Bearer sk_live_edgeE2eSecret01' } }), env, { waitUntil: (p: Promise<unknown>) => pending.push(p) }).catch((e: unknown) => e);
