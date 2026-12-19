@@ -124,9 +124,9 @@ impl Cloud {
         self.api(Method::POST, "/v1/captures", Some(meta), None).await.map(drop)
     }
 
-    /// The capture IDs of the org, newest first (the Cloud API returns at most 200).
-    async fn list(&self, query: &str) -> Result<Vec<String>, EngineError> {
-        let rows = self.api(Method::GET, &format!("/v1/captures{query}"), None, None).await?;
+    /// The capture IDs of a `/v1/captures` list, in its order (the Cloud API returns at most 200).
+    async fn list(&self, path: &str) -> Result<Vec<String>, EngineError> {
+        let rows = self.api(Method::GET, &format!("/v1/captures{path}"), None, None).await?;
         let rows = rows.as_array().ok_or_else(|| {
             EngineError::Transport("the Cloud API capture list is not an array".to_owned())
         })?;
@@ -139,6 +139,26 @@ impl Cloud {
     /// The request fails or the Cloud API refuses it.
     pub async fn trace_ids(&self, trace: &TraceId) -> Result<Vec<CaptureId>, EngineError> {
         let ids = self.list(&format!("?trace_id={trace}")).await?;
+        Ok(ids.into_iter().filter_map(|id| CaptureId::try_from(id).ok()).collect())
+    }
+
+    /// The success baseline of the org (of `service` only, when given): at most `limit` capture
+    /// IDs, the newest of each route first. Each blob downloads on first load into the local
+    /// cache and opens only with the local key.
+    ///
+    /// # Errors
+    /// `service` is not a service name, the request fails, or the Cloud API refuses it.
+    pub async fn baseline(
+        &self,
+        service: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<CaptureId>, EngineError> {
+        let service = service.unwrap_or_default();
+        // The name goes into the query as it is, so only URL-safe names pass.
+        if !service.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) {
+            return Err(EngineError::Transport(format!("{service:?} is not a service name")));
+        }
+        let ids = self.list(&format!("/baseline?limit={limit}&service={service}")).await?;
         Ok(ids.into_iter().filter_map(|id| CaptureId::try_from(id).ok()).collect())
     }
 
@@ -179,6 +199,8 @@ impl Cloud {
     }
 
     /// Posts the results of `reproit check` for one commit, in batches that the Cloud API takes.
+    /// Cloud marks the captures kept, unless they are the `baseline` (`--from-cloud`), which
+    /// must stay under its rolling cap.
     ///
     /// # Errors
     /// The request fails or the Cloud API refuses it.
@@ -187,6 +209,7 @@ impl Cloud {
         commit: &str,
         branch: &str,
         results: &[CheckReport],
+        baseline: bool,
     ) -> Result<(), EngineError> {
         let results: Vec<Value> = results
             .iter()
@@ -196,7 +219,11 @@ impl Cloud {
             })
             .collect();
         for batch in results.chunks(MAX_REPORT) {
-            let body = json!({"commit": commit, "branch": branch, "results": batch});
+            let mut body = json!({"commit": commit, "branch": branch, "results": batch});
+            // Only sent when set, so that an older Cloud server still takes the report.
+            if baseline {
+                body["baseline"] = json!(true);
+            }
             self.api(Method::POST, "/v1/checks/report", Some(&body), None).await?;
         }
         Ok(())

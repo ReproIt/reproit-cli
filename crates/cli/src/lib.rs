@@ -4,6 +4,7 @@
 pub mod app;
 pub mod appenv;
 pub mod behavior;
+pub mod check;
 pub mod cli;
 pub mod commands;
 pub mod config;

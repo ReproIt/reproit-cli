@@ -1,6 +1,7 @@
 //! Arguments and dispatch. `reproit <id>` is a replay, so a first argument that looks like a
 //! capture ID goes to the replay parser and anything else goes to the subcommand parser.
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{self, Done, KeepMode, Scope};
 use crate::project::{Project, parse_id};
-use crate::{config, create, init, mcp, record, values};
+use crate::{check, config, create, init, mcp, record, values};
 
 /// The exit code for config, key, capture, and app start errors.
 pub const EXIT_ERROR: i32 = 2;
@@ -86,7 +87,7 @@ pub enum Command {
         #[arg(long = "service")]
         services: Vec<String>,
     },
-    /// Replay every kept check and kept trace.
+    /// Replay every kept check and kept trace, or the Cloud success baseline.
     #[command(
         after_help = "Exit codes: 0 pass, 1 regression, 3 diverged (no regression), 2 error."
     )]
@@ -107,6 +108,19 @@ pub enum Command {
         /// Replay with this JSON as every `record_value` read of NAME (e.g. a flipped flag).
         #[arg(long = "value", value_name = "NAME=JSON", value_parser = values::parse)]
         values: Vec<(String, Value)>,
+        /// Give the call with this key the reply in this JSON file, in every replay.
+        #[arg(long, num_args = 2, value_names = ["CALL_KEY", "FILE"], action = ArgAction::Append)]
+        answer: Vec<String>,
+        /// Replay the rolling success baseline of this service from Repro It Cloud instead of
+        /// the kept checks.
+        #[arg(long)]
+        from_cloud: bool,
+        /// With --from-cloud: replay at most this many baseline captures (1 to 200).
+        #[arg(long, requires = "from_cloud", value_parser = clap::value_parser!(u16).range(1..=200))]
+        limit: Option<u16>,
+        /// Replay this many checks at once (1 to 16). The output keeps the check order.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=16))]
+        jobs: u8,
     },
     /// Replay one request across services: every capture with this trace ID.
     Trace {
@@ -277,9 +291,23 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::List { kept, all, success, .. } => {
             commands::list(&Project::open()?, Scope::from_flags(kept, all), success).await?
         }
-        Command::Check { services, report, diff, markdown, values, .. } => {
-            let opts = commands::CheckOpts { report, diff, markdown };
-            commands::check(&Project::open()?, &services, &values::collect(values)?, opts).await?
+        Command::Check {
+            services,
+            report,
+            diff,
+            markdown,
+            values,
+            answer,
+            from_cloud,
+            limit,
+            jobs,
+            ..
+        } => {
+            let from_cloud = from_cloud.then(|| usize::from(limit.unwrap_or(50)));
+            let jobs = NonZeroUsize::new(usize::from(jobs)).unwrap_or(NonZeroUsize::MIN);
+            let opts = check::CheckOpts { report, diff, markdown, from_cloud, jobs };
+            let (project, values) = (Project::open()?, values::collect(values)?);
+            check::check(&project, &services, &values, &answer_pairs(&answer), opts).await?
         }
         Command::Keep { id, name, services, answer, update } => {
             match (parse_id(&id), TraceId::try_from(id.clone())) {

@@ -1,11 +1,11 @@
-//! `list`, `<id>`, `keep`, `check`, and `remove`. Each returns its JSON, its text, and its exit
+//! `list`, `<id>`, `keep`, and `remove` (`check` is in `check.rs`). Each returns its JSON, its text, and its exit
 //! code, so that the command line and the MCP server give the same answers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail, ensure};
-use reproit_engine::{CheckReport, EngineError};
+use reproit_engine::EngineError;
 use reproit_record::{CaptureId, Kind, TraceId, clean_name, label};
 use serde_json::{Value, json};
 
@@ -13,9 +13,8 @@ use crate::config::SinkKind;
 use crate::output::{self, BugRow};
 use crate::project::{Project, dir_entries};
 use crate::replay::{self, Report, Verdict};
-use crate::tally::{self, Checked, Replayed, Tally};
 use crate::values::{self, Overrides};
-use crate::{markdown, report, system, trace};
+use crate::{system, trace};
 
 pub struct Done {
     pub json: Value,
@@ -184,90 +183,8 @@ pub async fn keep(
     Ok(done)
 }
 
-/// What `reproit check` does besides replay.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CheckOpts {
-    /// Send the results to Repro It Cloud.
-    pub report: bool,
-    /// Diff the response and writes of bug checks too.
-    pub diff: bool,
-    /// Print a GitHub summary instead of lines.
-    pub markdown: bool,
-}
-
-/// Replays every kept check, and every kept trace with the services of the system. With the
-/// cloud sink or `opts.report`, it sends the results to Repro It Cloud, unless `values` is set.
-/// A failed report is printed and does not change the result.
-///
-/// # Errors
-/// The checks folder cannot be read, or kept traces exist and the system does not load.
-pub async fn check(
-    project: &Project,
-    services: &[String],
-    values: &Overrides,
-    opts: CheckOpts,
-) -> Result<Done> {
-    let ids = project.check_ids()?;
-    let traces = kept_traces(project)?;
-    let (mut checked, mut reports) = (Vec::new(), Vec::new());
-    for id in &ids {
-        let loaded = project.load_check(id).and_then(|mut capture| {
-            values::apply(&mut capture.ticks, values)?;
-            Ok(capture)
-        });
-        let replayed = match loaded {
-            Ok(capture) => replay::replay(project, capture, BTreeMap::new(), opts.diff).await,
-            Err(err) => Err(err),
-        };
-        let label =
-            replayed.as_ref().map_or(id.to_string(), |r| tagged(r.kind, r.name.as_deref(), id));
-        let replayed = Replayed::Capture(replayed.map(Box::new).map_err(|err| format!("{err:#}")));
-        let check = Checked { label, replayed };
-        let pass = check.passed();
-        reports.push(CheckReport { id: id.to_string(), kind: "capture", pass });
-        checked.push(check);
-    }
-    if !traces.is_empty() {
-        let system = system::load(&std::env::current_dir()?, services)?;
-        for (trace, dir) in &traces {
-            let name = trace::kept_name(dir);
-            let label =
-                format!("trace {}", label(name.as_ref().ok().and_then(Option::as_deref), trace));
-            let members = name.and_then(|_| trace::load_kept(dir, &system));
-            let replayed = match members.and_then(|members| with_values(members, values)) {
-                Ok(members) => trace::replay(trace, &members, &BTreeMap::new()).await,
-                Err(err) => Err(err),
-            };
-            let replayed = Replayed::Trace(replayed.map_err(|err| format!("{err:#}")));
-            let check = Checked { label, replayed };
-            let pass = check.passed();
-            reports.push(CheckReport { id: trace.to_string(), kind: "trace", pass });
-            checked.push(check);
-        }
-    }
-    let (result, code) = Tally::of(&checked).result();
-    let mut lines = tally::lines(&checked);
-    if code == 0 {
-        lines.push(format!("PASS ({} checks)", ids.len() + traces.len()));
-    }
-    let results: Vec<Value> = checked.iter().map(Checked::json).collect();
-    let mut text = if opts.markdown { markdown::summary(&checked) } else { lines.join("\n") };
-    let mut json = json!({"result": result, "checks": results});
-    let report = opts.report || project.config.sink.kind == SinkKind::Cloud;
-    // A `--value` run tests a change that is not in production, so its regressions must not
-    // reach Cloud and the issue trackers.
-    if report && !values.is_empty() {
-        text = format!("{text}\nnot reported to Repro It Cloud: --value replays are what-if runs");
-    } else if report {
-        let sent = report::send(project, &reports).await;
-        json["reported"] = json!(sent.is_ok());
-        text = format!("{text}\n{}", sent.unwrap_or_else(|err| format!("WARNING: {err:#}")));
-    }
-    Ok(Done { json, text, code })
-}
-
 /// The kept traces: `trace-<trace_id>` folders in the checks folder, sorted.
-fn kept_traces(project: &Project) -> Result<Vec<(TraceId, PathBuf)>> {
+pub(crate) fn kept_traces(project: &Project) -> Result<Vec<(TraceId, PathBuf)>> {
     let mut traces = Vec::new();
     for entry in dir_entries(&project.checks_dir())? {
         let path = entry.path();
@@ -304,7 +221,10 @@ impl From<trace::TraceRun> for Done {
     }
 }
 
-fn with_values(mut members: Vec<trace::Member>, values: &Overrides) -> Result<Vec<trace::Member>> {
+pub(crate) fn with_values(
+    mut members: Vec<trace::Member>,
+    values: &Overrides,
+) -> Result<Vec<trace::Member>> {
     for member in &mut members {
         values::apply(&mut member.capture.ticks, values)?;
     }

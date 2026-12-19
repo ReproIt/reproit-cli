@@ -21,6 +21,7 @@ reproit-proxy.workspace = true
 reproit-engine.workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

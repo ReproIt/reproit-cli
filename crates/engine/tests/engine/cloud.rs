@@ -83,13 +83,18 @@ async fn reports_go_in_batches_and_traces_by_id() {
     let cloud = Cloud::new(&base, "reproit_live_test".to_owned());
     let report = |i| CheckReport { id: format!("f-{i}"), kind: "capture", pass: true };
     let results: Vec<CheckReport> = (0..2_500).map(report).collect();
-    cloud.report("c1", "main", &results).await.unwrap();
+    cloud.report("c1", "main", &results, false).await.unwrap();
     let mut sizes = Vec::new();
     while let Ok(got) = seen.try_recv() {
         assert_eq!(got.0, "POST /v1/checks/report HTTP/1.1");
         sizes.push(got.2["results"].as_array().unwrap().len());
     }
     assert_eq!(sizes, [1_000, 1_000, 500]);
+    // Only a baseline report says so, so that an older Cloud server takes the others.
+    for baseline in [true, false] {
+        cloud.report("c1", "pr-1", &results[..1], baseline).await.unwrap();
+        assert_eq!(seen.recv().await.unwrap().2.get("baseline"), baseline.then_some(&true.into()));
+    }
     let trace = reproit_record::TraceId::try_from("t-1".to_owned()).unwrap();
     // The mock answers with no list, which is an error, after it has seen the request.
     assert!(cloud.trace_ids(&trace).await.is_err());
@@ -129,6 +134,22 @@ async fn trace_flushes_sends_the_key_and_keeps_only_valid_ids() {
     let want = "GET /v1/traces/flushes?since_ms=1699999999000&wait_ms=25000 ";
     assert!(head.starts_with(want), "{head}");
     assert!(head.to_lowercase().contains("authorization: bearer reproit_live_test"), "{head}");
+}
+
+#[tokio::test]
+async fn baseline_asks_for_the_service_and_keeps_only_capture_ids() {
+    let reply = r#"[{"id":"f-1797166492921-18bb0d50"},{"id":"bad id"},{"id":7}]"#;
+    let (url, seen) = serve_once(reply, Duration::ZERO).await;
+    let cloud = Cloud::new(&url, "reproit_live_test".to_owned());
+    let ids = cloud.baseline(Some("shop-api"), 50).await.unwrap();
+    assert_eq!(
+        ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        ["f-1797166492921-18bb0d50"]
+    );
+    let head = seen.await.unwrap();
+    assert!(head.starts_with("GET /v1/captures/baseline?limit=50&service=shop-api "), "{head}");
+    // A name that would change the query is refused before any request.
+    assert!(cloud.baseline(Some("a&kept=true"), 50).await.is_err());
 }
 
 #[tokio::test]

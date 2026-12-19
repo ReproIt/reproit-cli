@@ -49,6 +49,21 @@ reproit <id> --answer <call_key> fault.json   # fault injection, shapes in answe
 
 Commit `.reproit/checks/` and set the secret `REPROIT_KEY`. Templates: [ci-github-actions.yml](ci-github-actions.yml) (per service, `reproit check --report --markdown >> "$GITHUB_STEP_SUMMARY"`) and [ci-fusion-github-actions.yml](ci-fusion-github-actions.yml) (cross-repo, `repository_dispatch`, uses `.reproit/system.toml`, no database services).
 
+## Rolling production baseline in CI
+
+With the cloud sink and sampled success captures, Cloud keeps the newest `success` captures of each service (200 by default, older ones are deleted). `reproit check --from-cloud` replays a route-diverse set of them against the PR: the newest of each route first, at most `--limit` (default 50, max 200). The blobs download into `.reproit/cache` and open only with the project key (`REPROIT_KEY` in CI). `--jobs` (1 to 16) replays that many at once, and the output keeps the baseline order. It composes with `--value`, `--answer`, `--diff`, `--json`, and `--markdown`. The report to Cloud does not mark the baseline captures kept.
+
+The job needs `permissions: pull-requests: write`:
+
+```yaml
+- name: Replay the production baseline
+  env: { REPROIT_KEY: "${{ secrets.REPROIT_KEY }}", REPROIT_API_KEY: "${{ secrets.REPROIT_API_KEY }}", GH_TOKEN: "${{ github.token }}" }
+  run: |
+    code=0; reproit check --from-cloud --limit 50 --jobs 4 --markdown > baseline.md || code=$?
+    gh pr comment "${{ github.event.pull_request.number }}" --body-file baseline.md
+    exit $code
+```
+
 ## Coding agents (MCP)
 
 `reproit mcp` exposes `list`, `replay`, `keep`, `check`, `trace`, and `create`. `replay`, `check`, and `trace` take a `values` map.

@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::commands::{self, Done, KeepMode, Scope};
-use crate::create;
 use crate::project::{Project, parse_id};
 use crate::values::{self, Overrides};
+use crate::{check, create};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The longest request line. A longer one is refused, not buffered.
@@ -154,8 +154,9 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
             commands::list(&Project::open()?, scope, flag("success")).await
         }
         "check" => {
-            let opts = commands::CheckOpts { diff: flag("diff"), ..Default::default() };
-            commands::check(&Project::open()?, &[], &value_args(&args["values"])?, opts).await
+            let opts = check::CheckOpts { diff: flag("diff"), ..Default::default() };
+            let values = value_args(&args["values"])?;
+            check::check(&Project::open()?, &[], &values, &[], opts).await
         }
         "create" => create::create(&Project::open()?, &args["spec"], None, flag("success")).await,
         "trace" => {

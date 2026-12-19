@@ -163,8 +163,41 @@ fn upstream_tls_and_plaintext_app_url() {
 }
 
 fn check_json() -> Command {
-    let (report, diff, markdown) = (false, false, false);
-    Command::Check { json: true, report, diff, markdown, services: vec![], values: vec![] }
+    let (report, diff, markdown, from_cloud) = (false, false, false, false);
+    let (services, values, answer) = (vec![], vec![], vec![]);
+    let (limit, jobs) = (None, 1);
+    Command::Check {
+        json: true,
+        report,
+        diff,
+        markdown,
+        services,
+        values,
+        answer,
+        from_cloud,
+        limit,
+        jobs,
+    }
+}
+
+#[test]
+fn check_bounds_limit_and_jobs() {
+    let check = |list: &[&str]| parse(&args(&[&["check"][..], list].concat()));
+    let Ok(Invocation::Command(Command::Check { from_cloud, limit, jobs, answer, .. })) =
+        check(&["--from-cloud", "--limit", "200", "--jobs", "16", "--answer", "k", "a.json"])
+    else {
+        panic!("check flags")
+    };
+    assert_eq!((from_cloud, limit, jobs, answer.len()), (true, Some(200), 16, 2));
+    for bad in [
+        &["--limit", "5"][..],
+        &["--from-cloud", "--limit", "0"],
+        &["--from-cloud", "--limit", "201"],
+        &["--jobs", "0"],
+        &["--jobs", "17"],
+    ] {
+        assert!(check(bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]

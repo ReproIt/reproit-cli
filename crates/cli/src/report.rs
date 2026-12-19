@@ -34,13 +34,14 @@ fn commit_and_branch(root: &Path) -> Result<(String, String)> {
     Ok((commit, branch))
 }
 
-/// Posts the results and returns the line to print.
+/// Posts the results (of the Cloud `baseline`, which Cloud does not keep) and returns the line
+/// to print.
 ///
 /// # Errors
 /// git, the API key, or the request fails.
-pub async fn send(project: &Project, results: &[CheckReport]) -> Result<String> {
+pub async fn send(project: &Project, results: &[CheckReport], baseline: bool) -> Result<String> {
     let (commit, branch) = commit_and_branch(&project.root)?;
-    let cloud = project.cloud()?;
-    cloud.report(&commit, &branch, results).await.context("cannot report to Repro It Cloud")?;
+    let sent = project.cloud()?.report(&commit, &branch, results, baseline).await;
+    sent.context("cannot report to Repro It Cloud")?;
     Ok(format!("reported {} checks to Repro It Cloud ({branch} at {commit})", results.len()))
 }
