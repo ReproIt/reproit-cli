@@ -92,6 +92,18 @@ impl Replayer {
     pub fn unused_effects(&self) -> Vec<KeyedCall> {
         self.state().matcher.unused_effects()
     }
+
+    /// How many calls the app made that replay served from the capture or from an answer.
+    #[must_use]
+    pub fn calls_served(&self) -> usize {
+        self.state().matcher.calls_served()
+    }
+
+    /// The keys of answers that the app never asked for.
+    #[must_use]
+    pub fn unmatched_answers(&self) -> Vec<CallKey> {
+        self.state().matcher.unmatched_answers()
+    }
 }
 
 impl Hub for Replayer {

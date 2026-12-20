@@ -5,10 +5,15 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use reproit_record::Capture;
+use reproit_record::{Capture, Protocol};
 
 use crate::config::{EnvNames, Trace};
 use crate::urls::DepUrl;
+
+const PG_FALLBACK: &str = "postgres://reproit:reproit@127.0.0.1:1/reproit";
+const REDIS_FALLBACK: &str = "redis://127.0.0.1:1";
+const MYSQL_FALLBACK: &str = "mysql://reproit:reproit@127.0.0.1:1/reproit";
+const MONGO_FALLBACK: &str = "mongodb://127.0.0.1:1/reproit";
 
 /// Where the engine and proxies listen. A proxy that is not running has no address.
 #[derive(Clone, Copy, Debug)]
@@ -23,8 +28,15 @@ pub struct Addrs {
 
 #[derive(Debug)]
 pub enum EnvMode<'a> {
-    Record { no_proxy: &'a str },
-    Replay { port_env: &'a str, port: u16 },
+    Record {
+        no_proxy: &'a str,
+    },
+    /// `used` are the backends that the capture or an answer calls. Only they get a fallback URL.
+    Replay {
+        port_env: &'a str,
+        port: u16,
+        used: &'a [Protocol],
+    },
 }
 
 /// The variables to set on the app. `inherited` reads the environment of `reproit`.
@@ -58,23 +70,31 @@ pub fn app_env(
             env.push((name.into(), bundle.display().to_string()));
         }
     }
-    if let EnvMode::Replay { port_env, port } = mode {
+    if let EnvMode::Replay { port_env, port, .. } = mode {
         env.push(((*port_env).into(), port.to_string()));
     }
-    // Replay with no inherited URL still needs one in each driver's format. Port 1 never answers.
+    // A replay URL needs each driver's format. Port 1 never answers. An app that records with
+    // no URL for a backend must replay with none too, because it may switch the backend on when
+    // the variable is set. So a fallback goes only to a backend that the capture used or that
+    // `[env]` names on purpose.
+    let defaults = EnvNames::default();
     let deps = [
-        (&names.database, addrs.postgres, "postgres://reproit:reproit@127.0.0.1:1/reproit"),
-        (&names.redis, addrs.redis, "redis://127.0.0.1:1"),
-        (&names.mysql, addrs.mysql, "mysql://reproit:reproit@127.0.0.1:1/reproit"),
-        (&names.mongodb, addrs.mongodb, "mongodb://127.0.0.1:1/reproit"),
+        (&names.database, &defaults.database, Protocol::Postgres, addrs.postgres, PG_FALLBACK),
+        (&names.redis, &defaults.redis, Protocol::Redis, addrs.redis, REDIS_FALLBACK),
+        (&names.mysql, &defaults.mysql, Protocol::Mysql, addrs.mysql, MYSQL_FALLBACK),
+        (&names.mongodb, &defaults.mongodb, Protocol::Mongo, addrs.mongodb, MONGO_FALLBACK),
     ];
-    let replay = matches!(mode, EnvMode::Replay { .. });
-    for (name, addr, fallback) in deps {
+    let (replay, used) = match mode {
+        EnvMode::Replay { used, .. } => (true, *used),
+        EnvMode::Record { .. } => (false, &[][..]),
+    };
+    for (name, default, protocol, addr, fallback) in deps {
         let Some(addr) = addr else { continue };
+        let wanted = used.contains(&protocol) || name != default;
         let url = match inherited(name) {
             Some(url) if replay => DepUrl::parse(&url)?.without_mongo_login(),
             Some(url) => DepUrl::parse(&url)?,
-            None if replay => DepUrl::parse(fallback)?,
+            None if replay && wanted => DepUrl::parse(fallback)?,
             None => continue,
         };
         env.push((name.clone(), url.app_url(addr)));

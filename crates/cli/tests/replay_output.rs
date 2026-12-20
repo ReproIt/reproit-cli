@@ -281,6 +281,27 @@ async fn debug_waits_past_the_request_timeout() {
     assert_eq!(debug, json!([1, "still_fails", 0, null]));
 }
 
+/// A failure capture with a recorded call that the app answers 200 without making is no `fixed`:
+/// the replayed request never reached the failing code, as when redaction masked a cookie.
+#[tokio::test]
+async fn failure_answered_early_without_the_recorded_calls_gets_no_verdict() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (project, mut capture) = project(dir).await;
+    let step = PgStep { sql: "SELECT 1".to_owned(), params: vec![], execute: true };
+    let reply = Reply::Postgres { wire: Body::default() };
+    capture.effects = vec![Effect::new(Call::Postgres { steps: vec![step] }, reply)];
+    project.store.save(&capture).await.unwrap();
+    let id = capture.id.to_string();
+    let env = [(LEAK_ENV, "")];
+    let shown = replay_json(dir, &env, &[&id]);
+    assert_eq!(shown[0], 2, "{shown}");
+    assert_eq!(shown[1], "error", "{shown}");
+    let message = shown[3].as_str().unwrap();
+    assert!(message.contains("without making any of the 1 recorded calls"), "{message}");
+    assert!(message.contains("inbound = false"), "{message}");
+}
+
 const INSERT: &str = "INSERT INTO orders (total_cents) VALUES (2900)";
 
 /// A kept success check that recorded `body` and the Postgres `statements`.

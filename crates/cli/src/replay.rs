@@ -11,7 +11,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use reproit_engine::{Redactor, Replayer, masked_inbound};
 use reproit_proxy::{HttpMode, Mode, Route};
 use reproit_record::{
-    Answer, CallKey, Capture, CaptureId, CaptureStatus, ErrorIdentity, Kind, Outcome,
+    Answer, CallKey, Capture, CaptureId, CaptureStatus, ErrorIdentity, Kind, Origin, Outcome,
+    Protocol,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -86,6 +87,9 @@ pub struct Report {
     /// See `StatsSnapshot::guessed_unbound`. `create` refuses a failure that this may explain.
     #[serde(skip)]
     pub guessed_unbound: u64,
+    /// Answers that no call of the replay matched. `keep` warns about the ones it was given.
+    #[serde(skip)]
+    pub unmatched_answers: Vec<CallKey>,
 }
 
 /// Reads `--answer <key> <file>` pairs as parsed answers. The key decides how the file is read.
@@ -159,6 +163,9 @@ pub struct Service {
     /// Diff a bug capture too. A success capture with a recorded response is always diffed.
     pub diff: bool,
     ignore_fields: Vec<String>,
+    /// Calls to other services of a trace go live to them and never reach the replayer, so the
+    /// count of served calls says nothing there.
+    routed: bool,
     replayer: Arc<Replayer>,
     redactor: Redactor,
     running: Running,
@@ -184,7 +191,9 @@ impl Service {
         let ca = project.ca()?;
         let bundle = project.ca_bundle();
         let bundle = (ca.is_some() && bundle.is_file()).then_some(bundle);
+        let answers_keys: Vec<CallKey> = answers.keys().cloned().collect();
         let replayer = Replayer::new(capture.clone(), answers);
+        let other_services = !routes.is_empty();
         let any = || Some((LOOPBACK_ANY, Mode::Replay));
         let spec = Spec {
             control: LOOPBACK_ANY,
@@ -200,7 +209,8 @@ impl Service {
         };
         let running = servers::start(spec, replayer.clone(), replayer.clone()).await?;
         let cfg = &project.config;
-        let mode = EnvMode::Replay { port_env: &cfg.app.port_env, port };
+        let used = used_protocols(&capture, &answers_keys);
+        let mode = EnvMode::Replay { port_env: &cfg.app.port_env, port, used: &used };
         let inherited = |name: &str| std::env::var(name).ok();
         let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle.as_deref())?;
         env.extend(trace_env(&cfg.trace, capture.is_job().then_some(&capture)));
@@ -215,6 +225,7 @@ impl Service {
             capture,
             diff: false,
             ignore_fields,
+            routed: other_services,
             replayer,
             redactor,
             running,
@@ -326,7 +337,12 @@ impl Service {
         let (upstream_sockets, guessed_unbound) =
             (self.running.upstream_sockets(), self.running.guessed_unbound());
         drop(self.running);
-        let outcome = outcome?;
+        // A divergence that kills the app is the cause of its exit, so it stays the verdict and
+        // keeps its call key. Without one, the failure to answer is an error.
+        let outcome = match outcome {
+            Err(_) if self.replayer.divergence().is_some() => None,
+            other => other?,
+        };
         // Masked here, before the report exists, so text, JSON, and MCP output all get it.
         let diverged = self
             .replayer
@@ -339,19 +355,10 @@ impl Service {
         let success = self.capture.kind == Kind::Success;
         let strict = success || self.capture.status == CaptureStatus::ProcessCrashed;
         let fails = |o: &Outcome| o.is_failure() || (strict && !(200..300).contains(&o.status));
-        // A request without its secrets that the app refuses proves nothing about the fix.
-        let refused = |o: &Outcome| matches!(o.status, 401 | 403) && masked_inbound(&self.capture);
         if let (None, Some(o)) = (&diverged, &outcome)
             && !fails(o)
-            && refused(o)
         {
-            bail!(
-                "{}: the app answered {} to the replayed request, whose secrets were redacted at \
-                 record time, so replay cannot judge the fix. Wrap the token check in the \
-                 shim verify-auth hook, or record with `[redact] inbound = false`",
-                self.capture.id,
-                o.status
-            );
+            refuse_unjudged(&self.capture, &self.replayer, self.routed, o)?;
         }
         let diffed = self.diff || (success && self.capture.outcome.response.is_some());
         let behavior = match (&diverged, &outcome) {
@@ -371,6 +378,7 @@ impl Service {
             (None, None) => Verdict::NotCalled,
         };
         let status = outcome.as_ref().map(|o| o.status);
+        let unmatched_answers = self.replayer.unmatched_answers();
         Ok(Report {
             result,
             id: self.capture.id,
@@ -383,8 +391,60 @@ impl Service {
             diverged,
             behavior,
             guessed_unbound,
+            unmatched_answers,
         })
     }
+}
+
+/// Refuses a verdict that the replay cannot support. The app answered a non-failure, but
+/// the request may never have reached the failing code.
+fn refuse_unjudged(
+    capture: &Capture,
+    replayer: &Replayer,
+    routed: bool,
+    outcome: &Outcome,
+) -> Result<()> {
+    let id = &capture.id;
+    let status = outcome.status;
+    // A request without its secrets that the app refuses proves nothing about the fix.
+    if matches!(status, 401 | 403) && masked_inbound(capture) {
+        bail!(
+            "{id}: the app answered {status} to the replayed request, whose secrets were \
+             redacted at record time, so replay cannot judge the fix. Wrap the token check in \
+             the shim verify-auth hook, or record with `[redact] inbound = false`"
+        );
+    }
+    // A fix that skips some recorded calls on purpose still used others. Only an app that
+    // made none of them answered before it reached the code that failed. An answer counts as
+    // a served call, and a success check is judged by its own diff.
+    let recorded = capture.effects.len();
+    let early = (200..400).contains(&status) && capture.kind != Kind::Success;
+    if early && !routed && recorded > 0 && replayer.calls_served() == 0 {
+        bail!(
+            "{id}: the app answered {status} without making any of the {recorded} recorded \
+             calls, so the replayed request probably never reached the failing code and \
+             replay cannot judge the fix. Redacted inbound data (a cookie or a token) or \
+             state from an earlier request (a session or an OAuth state held in memory) can \
+             cause this. Record with `[redact] inbound = false`, or seed the state in the \
+             app when `REPROIT_MODE` is `replay`"
+        );
+    }
+    Ok(())
+}
+
+/// The protocols that a replay can call: those of the capture's calls and of every answer key,
+/// since a fix may add a call that only an answer supplies. An authored spec starts with no
+/// calls and no record run says which backends the app reads, so it gets them all.
+fn used_protocols(capture: &Capture, answers: &[CallKey]) -> Vec<Protocol> {
+    if capture.origin == Origin::Authored {
+        return Protocol::ALL.to_vec();
+    }
+    let calls = capture.boot.iter().chain(&capture.effects).chain(&capture.support);
+    let mut used: Vec<Protocol> = calls.map(|e| e.call.protocol()).collect();
+    used.extend(answers.iter().chain(capture.answers.keys()).map(CallKey::protocol));
+    used.sort_unstable();
+    used.dedup();
+    used
 }
 
 /// The exception text comes from the live app, so it can hold a secret that record-time

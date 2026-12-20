@@ -191,6 +191,27 @@ fn fake_app() {
         common::serve(MAX_CONNECTIONS, |_| (200, Some(json!({"status": 200})), String::new()));
         return;
     }
+    if calls == "boot_miss" {
+        // As an EF migration at startup: a call that the capture lacks fails, so the app aborts
+        // before it listens.
+        let proxy = std::env::var("HTTP_PROXY").unwrap();
+        let proxy = proxy.trim_start_matches("http://");
+        if get(proxy, "/unrecorded") != 200 {
+            eprintln!("migration failed");
+            std::process::exit(134);
+        }
+    }
+    if calls == "late_miss" {
+        // As an unhandled rejection after the request: the answer-less call kills the app.
+        let listener = TcpListener::bind(("127.0.0.1", common::app_port())).unwrap();
+        let _probe = listener.accept().unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&mut stream);
+        let proxy = std::env::var("HTTP_PROXY").unwrap();
+        if get(proxy.trim_start_matches("http://"), "/unrecorded") != 200 {
+            std::process::exit(1);
+        }
+    }
     let var = |name: &str| std::env::var(name).unwrap();
     let in_service_a = std::env::current_dir().unwrap().ends_with("a");
     if calls == "late_crash" || (calls == "worker" && in_service_a) {
@@ -274,4 +295,53 @@ async fn failed_trace_stops_the_workers_of_every_service() {
     let leaked = alive();
     let _ = Command::new("kill").args(["-9", &pid]).output();
     assert!(!leaked, "the worker of service b outlived reproit trace: {}", text(&out));
+}
+
+/// A divergence that ends the app, before it listens or after it answered, once gave `error`
+/// with no call key. The proxy had seen the call, so the verdict is `diverged` with its key.
+#[tokio::test]
+async fn divergence_that_kills_the_app_keeps_its_call_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let id = project(dir, &[]).await.1.to_string();
+    for calls in ["boot_miss", "late_miss"] {
+        let human = reproit(dir, calls, &[&id]);
+        assert_eq!(human.status.code(), Some(3), "{calls}: {}", text(&human));
+        let shown = text(&human);
+        assert!(shown.contains("diverged") && shown.contains("--answer http:get:"), "{shown}");
+        let out = reproit(dir, calls, &[&id, "--json"]);
+        assert_eq!(out.status.code(), Some(3), "{calls}: {}", text(&out));
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["result"], "diverged", "{json}");
+        let key = json["diverged"]["actual"]["key"].as_str().unwrap();
+        assert!(key.starts_with("http:get:"), "{json}");
+        assert!(json["diverged"]["answer"].as_str().unwrap().contains(key), "{json}");
+    }
+}
+
+/// An app that skips some recorded calls on purpose still uses others, so it is still `fixed`.
+#[tokio::test]
+async fn fix_that_skips_one_recorded_call_is_still_fixed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let id = project(dir, &["/a", "/b"]).await.1.to_string();
+    let out = reproit(dir, "/a", &[&id, "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("\"result\":\"fixed\""), "{}", text(&out));
+}
+
+/// `keep --update` with a key that the replay never asks for once stored it without a sign.
+#[tokio::test]
+async fn keep_update_warns_about_an_answer_that_no_call_used() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let id = project(dir, &["/orders"]).await.1.to_string();
+    assert_eq!(reproit(dir, "/orders", &["keep", &id]).status.code(), Some(0));
+    let answer = answer_file(dir);
+    let stale = "http:get:0123456789ab";
+    let args = ["keep", "--update", &id, "--answer", stale, &answer];
+    let out = reproit(dir, "/orders", &args);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("warning") && err.contains(stale) && err.contains("never used"), "{err}");
 }

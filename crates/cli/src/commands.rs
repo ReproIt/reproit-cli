@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail, ensure};
 use reproit_engine::EngineError;
-use reproit_record::{CaptureId, Kind, TraceId, clean_name, label};
+use reproit_record::{CallKey, CaptureId, Kind, TraceId, clean_name, label};
 use serde_json::{Value, json};
 
 use crate::config::SinkKind;
@@ -150,6 +150,7 @@ pub async fn keep(
 ) -> Result<Done> {
     let name = name.map(clean_name).transpose()?;
     let answers = replay::read_answers(answers)?;
+    let supplied: Vec<CallKey> = answers.keys().cloned().collect();
     let mut capture = match mode {
         KeepMode::New => project.load_capture(id).await?,
         KeepMode::Update if project.check_path(id).is_file() => project.load_check(id)?,
@@ -160,6 +161,7 @@ pub async fn keep(
     }
     capture.answers.extend(answers);
     let report = replay::replay(project, capture.clone(), BTreeMap::new(), false).await?;
+    warn_unmatched(&supplied, &report.unmatched_answers);
     let mut done = done(&report);
     if !matches!(report.result, Verdict::Fixed | Verdict::Pass) {
         let what = match mode {
@@ -181,6 +183,17 @@ pub async fn keep(
         done.text = format!("{}\nWARNING: {err:#}", done.text);
     }
     Ok(done)
+}
+
+/// Tells the user about an `--answer` key that the replay never asked for. It still ships in
+/// the kept check, so a typo or a stale key would otherwise pass without a sign.
+fn warn_unmatched(supplied: &[CallKey], unmatched: &[CallKey]) {
+    for key in supplied.iter().filter(|key| unmatched.contains(key)) {
+        eprintln!(
+            "reproit: warning: the answer for {key} was never used, because the replay made no \
+             call with that key. Check the key against the `diverged` output"
+        );
+    }
 }
 
 /// The kept traces: `trace-<trace_id>` folders in the checks folder, sorted.

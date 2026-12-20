@@ -1,7 +1,7 @@
 //! Replay matching. Pure and deterministic: a call takes the first unused recorded effect with
 //! its key, in recorded order, so the result never depends on thread timing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use reproit_proxy::Replayed;
 use reproit_record::{Answer, Call, CallKey, Capture, Effect};
@@ -48,6 +48,7 @@ pub(crate) struct Matcher {
     answers: BTreeMap<CallKey, Answer>,
     boot_used: Vec<bool>,
     effects_used: Vec<bool>,
+    answers_hit: BTreeSet<CallKey>,
 }
 
 impl Matcher {
@@ -59,6 +60,7 @@ impl Matcher {
         Self {
             boot_used: vec![false; capture.boot.len()],
             effects_used: vec![false; capture.effects.len()],
+            answers_hit: BTreeSet::new(),
             capture,
             answers: all,
         }
@@ -69,6 +71,7 @@ impl Matcher {
     pub fn lookup(&mut self, phase: Phase, call: &Call) -> Lookup {
         let key = call.key();
         if let Some(answer) = self.answers.get(&key) {
+            self.answers_hit.insert(key);
             return Lookup::Hit(Replayed::Answer(answer.clone()));
         }
         let (list, used) = match phase {
@@ -97,6 +100,18 @@ impl Matcher {
     pub fn unused_effects(&self) -> Vec<KeyedCall> {
         let pairs = self.capture.effects.iter().zip(&self.effects_used);
         pairs.filter(|(_, used)| !**used).map(|(e, _)| KeyedCall::from(e)).collect()
+    }
+
+    /// How many calls replay served from the capture's effects or from an answer.
+    #[must_use]
+    pub fn calls_served(&self) -> usize {
+        self.effects_used.iter().filter(|used| **used).count() + self.answers_hit.len()
+    }
+
+    /// The keys of answers that no call matched.
+    #[must_use]
+    pub fn unmatched_answers(&self) -> Vec<CallKey> {
+        self.answers.keys().filter(|key| !self.answers_hit.contains(*key)).cloned().collect()
     }
 
     /// The `reproit` command that gives replay a reply for `key`.
