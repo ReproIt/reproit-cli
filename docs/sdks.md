@@ -98,7 +98,7 @@ Replay runs the Worker on Node, offline, with the recorded values and replies. P
 command = ["node", "node_modules/@reproit/node/dist/edge-run.js", "worker.mjs", "--d1", "DB"]
 ```
 
-`--d1 NAME` binds a stub that answers only from the capture. The runner passes `process.env` as `env`, so give it the same plain vars the Worker had (such as an API base URL). A request body over 4 MiB, a multipart or stream body on an outbound call, a failed outbound `fetch`, or an overlapping request without isolation makes that capture unreplayable, so it is dropped.
+`--d1 NAME` binds a stub that answers only from the capture. Run replay from the project root, because the Worker imports `@reproit/node/edge` from there. The runner passes `process.env` as `env`, so give `reproit` the same plain vars the Worker had (such as an API base URL). A request body over 4 MiB, a multipart or stream body on an outbound call, a failed outbound `fetch`, or an overlapping request without isolation makes that capture unreplayable, so it is dropped.
 
 Concurrency limits:
 
@@ -106,4 +106,4 @@ Concurrency limits:
 - With `AsyncLocalStorage` (`nodejs_compat` or `nodejs_als` on Workers, the default on Vercel Edge) each request keeps its own ticks and calls.
 - Without it, one isolate has a single shared slot. Requests that overlap in time are marked ambiguous and not captured. A request that runs alone is captured normally. Tested with `wrangler dev`: two overlapping failures give 2 captures with `nodejs_compat` and 0 without.
 - Code that runs after the handler returns (a streamed body, a `waitUntil` task) is outside the request and is not recorded.
-- Rust Workers: build with the `edge` feature (`reproit = { version = "0.2", features = ["edge"] }`, target `wasm32-unknown-unknown`). `reproit::edge::EdgeRecorder` records the same capture. You pass a `Transport` that wraps `worker::Fetch`, then call `ctx.wait_until(recorder.upload(sealed, &transport))`. Time comes from the caller, because `std::time` panics on Workers.
+- Rust Workers: build with the `edge` feature (`reproit = { version = "0.2", features = ["edge"] }`, target `wasm32-unknown-unknown`). `reproit::edge::EdgeRecorder` records the same capture. You pass a `Transport` that wraps `worker::Fetch`, then call `ctx.wait_until(recorder.upload(sealed, &transport))`. Time comes from the caller, because `std::time` panics on Workers. Build with `worker-build --release` (the `[build] command` of `wrangler.toml`). There is no replay runner for a Rust Worker: put the handler in a crate that the Worker and a native binary (axum with `ReproitLayer`) both use, and set `[app] command` to the native binary.

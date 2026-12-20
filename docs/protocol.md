@@ -52,7 +52,7 @@ One JSON object per line (UTF-8, max 8 MiB). A shim uses one loopback TCP connec
 - **Bodies:** `{"text":"..."}` for UTF-8, else `{"b64":"..."}`, max 4 MiB. Over the limit the shim sends no `start` and the request runs unrecorded.
 - **Waiting:** the shim waits for the `start` reply before the handler runs. Record waits at most 2 s, then runs without Repro It (fail open). Replay fails the request with 500 if ticks do not come (fail closed).
 - **`end`** is fire-and-forget. Record sends the ticks read. Replay sends `"ticks":{}`.
-- **Connection close** (EOF, reset, error) means the app ended. Each open op becomes a capture with `"status":"process_crashed"` and error kind `process_crashed`, holding the calls recorded before the close, `boot`, and `support`, but no ticks. Counted in `crashed`. Replay ignores a close. A capture without `status` is `"failed"`.
+- **Connection close** (EOF, reset, error) means the app ended. Each open op becomes a capture with `"status":"process_crashed"` and error kind `process_crashed`, holding the calls recorded before the close, `boot`, and `support`, but no ticks. Counted in `crashed`. After `reproit proxy` passes a stop signal (SIGINT, SIGTERM) to the app, open ops are dropped instead and counted in `dropped_at_stop`, because the app ended on that signal. Replay ignores a close. A capture without `status` is `"failed"`.
 
 ### Ticks
 

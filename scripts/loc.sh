@@ -38,8 +38,8 @@ row "sdk/dotnet" "$dotnet_prod" "$(count sdk/dotnet/Reproit.Tests -name '*.cs')"
 row "scripts" "$(count scripts -name '*.py' -o -name '*.rs' -o -name '*.ts')" 0
 echo "| **Total** | **$prod_total** | **$test_total** | **$((prod_total + test_total))** |"
 
-# --check: fail on the size limits. Production at most 21,053, tests at most 13,056, total at most
-# 34,109, and no counted source file over 500 lines. The limits rose from 16,000, 8,500, and 24,500
+# --check: fail on the size limits. Production at most 21,072, tests at most 13,069, total at most
+# 34,141, and no counted source file over 500 lines. The limits rose from 16,000, 8,500, and 24,500
 # for the v0.1.0 fixes, the record hook in the four SDKs, the AI verification layer (response
 # capture, sampled success, behavioral diff), tail-triggered trace capture, `--value` overrides,
 # fault answers, and the Cloud flush long-poll. The pre-v0.1.0 cleanup brought them down to the
@@ -62,11 +62,12 @@ echo "| **Total** | **$prod_total** | **$test_total** | **$((prod_total + test_t
 # fixes (no SCRAM channel binding on the plaintext leg, Redis INFO as setup, a CA for a run
 # without ca.key) raised them to 21,045, 13,039, and 34,084. node-redis 5 failing open and the
 # Python control client backing off after a send timeout raised them to 21,053, 13,056, and
-# 34,109. Each
+# 34,109. Dropping ops that are open after a forwarded stop signal (not crash captures) raised
+# them to 21,072, 13,069, and 34,141. Each
 # line added needs its code.
 [ "${1:-}" = --check ] || exit 0
 status=0
-if ((prod_total > 21053 || test_total > 13056 || prod_total + test_total > 34109)); then
+if ((prod_total > 21072 || test_total > 13069 || prod_total + test_total > 34141)); then
   echo "over the LOC limits: production $prod_total, tests $test_total" >&2
   status=1
 fi

@@ -77,6 +77,11 @@ impl Control for Recorder {
                 if !self.state().in_flight.contains_key(&op) {
                     continue;
                 }
+                if self.shared.stopping.load(Ordering::Acquire) {
+                    self.state().in_flight.remove(&op);
+                    self.count(|s| s.dropped_at_stop += 1);
+                    continue;
+                }
                 self.count(|s| s.crashed += 1);
                 let outcome = Outcome::process_crashed();
                 let status = CaptureStatus::ProcessCrashed;

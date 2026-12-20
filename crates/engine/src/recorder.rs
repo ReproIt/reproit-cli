@@ -3,7 +3,7 @@
 //! app's request, and memory stays bounded.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,9 @@ pub struct RecordStats {
     /// Ops that were open when their shim connection closed. Each one becomes a
     /// `process_crashed` capture unless it is ambiguous or too large.
     pub crashed: u64,
+    /// Ops that were open when the shim connection closed after `reproit proxy` passed a stop
+    /// signal to the app. The app ended on that signal, so they are not crash captures.
+    pub dropped_at_stop: u64,
     /// Failures not written because a failure of the same shape was captured within
     /// `[record] cooldown_secs`.
     pub suppressed_duplicates: u64,
@@ -114,6 +117,7 @@ struct Shared {
     idle: Notify,
     dedup: OnceLock<Dedup>,
     throttle: Mutex<Throttle>,
+    stopping: AtomicBool,
 }
 
 impl Shared {
@@ -206,6 +210,13 @@ impl Recorder {
 
     /// Writes one capture per failure shape in each `cooldown`, so that an outage storm cannot
     /// flood the sink. Zero writes every failure. Only the first call counts.
+    /// `reproit proxy` passed a stop signal to the app. From now on an op that is open when its
+    /// shim connection closes is dropped, not captured as a crash: a deploy that stops the app
+    /// can end it before the shim sends `end` for a request that already answered.
+    pub fn stopping(&self) {
+        self.shared.stopping.store(true, Ordering::Release);
+    }
+
     pub fn set_cooldown(&self, cooldown: Duration) {
         let _ = self.shared.dedup.set(Dedup::new(cooldown));
     }

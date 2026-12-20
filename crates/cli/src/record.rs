@@ -97,7 +97,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         0
     } else {
         let mut app = App::spawn(argv, &std::env::current_dir()?, &env, Output::Inherit)?;
-        let code = supervise(&mut app, &mut signals).await?;
+        let code = supervise(&mut app, &mut signals, &recorder).await?;
         // Requests open when the app ended become crash captures once the control server sees
         // the shim connection close. Wait for that before the flush.
         recorder.settle(SETTLE).await;
@@ -206,11 +206,14 @@ impl Signals {
 
 /// Waits for the app and forwards the stop requests to it. On Unix the app runs in its own process
 /// group, so a terminal Ctrl-C reaches it only through this forward.
-async fn supervise(app: &mut App, signals: &mut Signals) -> Result<i32> {
+async fn supervise(app: &mut App, signals: &mut Signals, recorder: &Recorder) -> Result<i32> {
     loop {
         tokio::select! {
             status = app.wait() => return Ok(app::exit_code(status?)),
-            sig = signals.next() => app.signal(sig),
+            sig = signals.next() => {
+                recorder.stopping();
+                app.signal(sig);
+            }
         }
     }
 }
