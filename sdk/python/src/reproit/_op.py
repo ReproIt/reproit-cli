@@ -62,7 +62,15 @@ class Op:
         self.resp: bytearray | None = None
         self.resp_headers: list[list[str]] = []
         self._lock = threading.Lock()
-        self._prng = random.Random(op_id)  # Seeded by the op id, so replays agree with each other.
+        self._prng_cache: random.Random | None = None
+
+    @property
+    def _prng(self) -> random.Random:
+        """Seeded by the op id, so replays agree with each other. Built on first use, because
+        seeding costs several microseconds and most ops never run out of recorded values."""
+        if self._prng_cache is None:
+            self._prng_cache = random.Random(self.id)
+        return self._prng_cache
 
     def _next(self, kind: str, real: Callable[[], Any], fallback: Callable[[], Any]) -> Any:
         with self._lock:

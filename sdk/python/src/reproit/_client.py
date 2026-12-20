@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import socket
@@ -10,25 +11,48 @@ import time
 from concurrent.futures import Future
 from typing import Any
 
+from ._aconn import AsyncConn
+
 VERSION = "0.2.0"
 MAX_LINE_BYTES = 8 * 1024 * 1024
 CONNECT_TIMEOUT_S = 2.0
 RETRY_AFTER_S = 1.0
+SEND_TIMEOUT_S = 0.5
+
+
+Reply = dict[str, Any]
+
+
+def _settle(fut: Future[Reply], outcome: Reply | BaseException) -> None:
+    if fut.done():
+        return
+    if isinstance(outcome, BaseException):
+        fut.set_exception(outcome)
+    else:
+        fut.set_result(outcome)
 
 
 class Client:
-    """Frames carry an increasing `id`. A reader thread resolves the matching pending future."""
+    """Frames carry an increasing `id`. A reader thread settles the waiter of each reply.
+
+    A notify registers no waiter, so a fire-and-forget frame costs no future and its reply is
+    dropped by the reader. Sends have a timeout, so a stalled server cannot block the caller (often
+    the event loop thread) for longer than SEND_TIMEOUT_S: the connection is dropped instead.
+    """
 
     def __init__(self, address: str) -> None:
         host, _, port = address.rpartition(":")
         self._addr = (host or "127.0.0.1", int(port))
         self._wlock = threading.Lock()
         self._plock = threading.Lock()
-        self._pending: dict[int, Future[dict[str, Any]]] = {}
+        self._pending: dict[int, Future[Reply]] = {}
         self._next_id = 0
         self._sock: socket.socket | None = None
         self._retry_at = 0.0
         self.mode = ""
+        self._aconns: dict[asyncio.AbstractEventLoop, AsyncConn] = {}
+        self._alocks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+        self._aretry_at = 0.0
 
     def connect(self) -> str:
         """Connect if needed and return the hello mode. Raises OSError."""
@@ -36,29 +60,68 @@ class Client:
             self._sock or self._connect()
             return self.mode
 
-    def request(self, msg: dict[str, Any]) -> Future[dict[str, Any]]:
+    def request(self, msg: Reply) -> Future[Reply]:
         """Send a frame and return a future for its reply. Raises OSError when not connected."""
+        fut: Future[Reply] = Future()
         with self._wlock:
-            return self._send(self._sock or self._connect(), msg)
+            self._send(self._sock or self._connect(), msg, fut)
+        return fut
 
-    def notify(self, msg: dict[str, Any]) -> None:  # Never raises.
-        with contextlib.suppress(OSError):
-            self.request(msg).add_done_callback(lambda f: f.exception())
+    async def aconn(self) -> AsyncConn:
+        """The connection of the running loop, opened on first use. Raises OSError.
 
-    def _send(self, sock: socket.socket, msg: dict[str, Any]) -> Future[dict[str, Any]]:
-        fut: Future[dict[str, Any]] = Future()
-        with self._plock:
-            self._next_id += 1
-            frame_id = self._next_id
-            self._pending[frame_id] = fut
+        Each loop (and so each forked worker) has its own connection and its own ops. A failed
+        open is not retried for RETRY_AFTER_S, like the threaded connection.
+        """
+        loop = asyncio.get_running_loop()
+        if (conn := self._aconns.get(loop)) is not None and not conn.closed:
+            return conn
+        if time.monotonic() < self._aretry_at:
+            raise ConnectionError("control server unavailable")
+        async with self._alocks.setdefault(loop, asyncio.Lock()):
+            if (conn := self._aconns.get(loop)) is not None and not conn.closed:
+                return conn  # Another request opened it while this one waited.
+            if time.monotonic() < self._aretry_at:
+                raise ConnectionError("control server unavailable")
+            return await self._aopen(loop)
+
+    async def _aopen(self, loop: asyncio.AbstractEventLoop) -> AsyncConn:
+        conn = AsyncConn(loop)
+        try:
+            async with asyncio.timeout(CONNECT_TIMEOUT_S):
+                await loop.create_connection(lambda: conn, *self._addr)
+                reply = await conn.request({"t": "hello", "sdk": "python", "version": VERSION})
+            if reply.get("t") != "hello" or reply.get("mode") not in ("record", "replay"):
+                raise ConnectionError("bad hello reply")
+        except (OSError, TimeoutError) as err:
+            conn.abort()
+            self._aretry_at = time.monotonic() + RETRY_AFTER_S
+            raise ConnectionError(str(err)) from err
+        conn.mode = reply["mode"]
+        for old in [k for k in self._aconns if k.is_closed()]:  # Bounds the table.
+            del self._aconns[old], self._alocks[old]
+        self._aconns[loop] = conn
+        return conn
+
+    def notify(self, msg: Reply) -> None:  # Never raises.
+        with contextlib.suppress(OSError), self._wlock:
+            self._send(self._sock or self._connect(), msg, None)
+
+    def _send(self, sock: socket.socket, msg: Reply, fut: Future[Reply] | None) -> None:
+        self._next_id += 1
+        frame_id = self._next_id
+        if fut is not None:
+            with self._plock:
+                self._pending[frame_id] = fut
         try:
             sock.sendall(
                 (json.dumps({"id": frame_id, **msg}, separators=(",", ":")) + "\n").encode()
             )
-        except OSError:
+        except OSError:  # Includes a send timeout. A half-written frame ends the connection.
+            with self._plock:
+                self._pending.pop(frame_id, None)
             self._drop(sock)
             raise
-        return fut
 
     def _connect(self) -> socket.socket:
         if time.monotonic() < self._retry_at:
@@ -66,11 +129,13 @@ class Client:
         sock = None
         try:  # A refused or confused control server is not retried on every request.
             sock = socket.create_connection(self._addr, timeout=CONNECT_TIMEOUT_S)
-            sock.settimeout(None)
+            sock.settimeout(SEND_TIMEOUT_S)
             self._sock = sock
             threading.Thread(target=self._read, args=(sock,), daemon=True).start()
             hello = {"t": "hello", "sdk": "python", "version": VERSION}
-            reply = self._send(sock, hello).result(CONNECT_TIMEOUT_S)
+            hello_reply: Future[Reply] = Future()
+            self._send(sock, hello, hello_reply)
+            reply = hello_reply.result(CONNECT_TIMEOUT_S)
             if reply.get("t") != "hello" or reply.get("mode") not in ("record", "replay"):
                 raise ConnectionError("bad hello reply")
             self.mode = reply["mode"]
@@ -84,15 +149,21 @@ class Client:
     def _read(self, sock: socket.socket) -> None:
         buf = b""
         try:
-            while chunk := sock.recv(65536):
+            while True:
+                try:
+                    chunk = sock.recv(65536)
+                except TimeoutError:
+                    continue  # The socket timeout is for sends. An idle wait is not an error.
+                if not chunk:
+                    break
                 buf += chunk
                 while (nl := buf.find(b"\n")) >= 0:
                     line, buf = buf[:nl], buf[nl + 1 :]
                     reply = json.loads(line)
                     with self._plock:
-                        fut = self._pending.pop(reply["id"], None)
-                    if fut is not None:
-                        fut.set_result(reply)
+                        waiter = self._pending.pop(reply["id"], None)
+                    if waiter is not None:
+                        _settle(waiter, reply)
                 if len(buf) > MAX_LINE_BYTES:
                     break
         except (OSError, ValueError, KeyError, TypeError):
@@ -106,5 +177,5 @@ class Client:
             sock.close()
         with self._plock:
             pending, self._pending = self._pending, {}
-        for fut in pending.values():
-            fut.set_exception(ConnectionError("control connection closed"))
+        for waiter in pending.values():
+            _settle(waiter, ConnectionError("control connection closed"))

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
-import secrets
 import sysconfig
 import traceback
 from collections import deque
@@ -13,6 +12,7 @@ from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
 from . import _op
+from ._aconn import AsyncConn
 from ._client import Client
 from ._hooks import HEADER
 from ._op import MAX_BODY_BYTES
@@ -65,34 +65,40 @@ async def _read_request(
     return {"method": scope["method"], "target": target, "headers": headers, "body": text}
 
 
-async def _start(client: Client, request: dict[str, Any]) -> tuple[_op.Op | None, int]:
-    """The op, or None plus a status to answer with (0 means run the app without Repro It)."""
+async def _start(
+    client: Client, request: dict[str, Any]
+) -> tuple[_op.Op | None, int, AsyncConn | None]:
+    """The op and the connection it runs on, or None plus a status to answer with (0 means run
+    the app without Repro It)."""
+    conn: AsyncConn | None = None
     try:
-        replay = client.connect() == "replay"
+        conn = await client.aconn()
+        replay = conn.mode == "replay"
     except OSError:
         replay = os.environ.get("REPROIT_MODE") == "replay"
     refuse = 500 if replay else 0
     headers = {k.lower(): v for k, v in request["headers"]}
-    op_id = _op.valid_id(headers.get(HEADER) if replay else secrets.token_hex(8))
-    if op_id is None:
-        return None, refuse
-    trace = _op.valid_id(headers.get(_op.TRACE_HEADER)) or secrets.token_hex(16)
+    op_id = _op.valid_id(headers.get(HEADER) if replay else os.urandom(8).hex())
+    if op_id is None or conn is None:
+        return None, refuse, None
+    trace = _op.valid_id(headers.get(_op.TRACE_HEADER)) or os.urandom(16).hex()
     parent = _op.valid_id(headers.get(_op.PARENT_HEADER))
     timeout = REPLAY_START_TIMEOUT_S if replay else RECORD_START_TIMEOUT_S
     try:
-        start = client.request(_op.start_frame(op_id, request, trace, parent))
-        reply = await asyncio.wait_for(asyncio.wrap_future(start), timeout)
+        start = conn.request(_op.start_frame(op_id, request, trace, parent))
+        async with asyncio.timeout(timeout):
+            reply = await start
         if replay and reply.get("t") == "ticks":
             op = _op.Op(op_id, reply["ticks"], trace)
             op.resp = bytearray()  # Replay always captures.
-            return op, 0
+            return op, 0, conn
         if not replay and reply.get("t") == "ok":
             op = _op.Op(op_id, None, trace)
             op.resp = bytearray() if reply.get("capture_response") is True else None
-            return op, 0
+            return op, 0, conn
     except (OSError, TimeoutError, ValueError, TypeError, AttributeError):
         pass
-    return None, refuse
+    return None, refuse, None
 
 
 class ReproItMiddleware:
@@ -111,23 +117,23 @@ class ReproItMiddleware:
         async def replay_receive() -> Message:
             return buffered.popleft() if buffered else await receive()
 
-        op, refuse = await _start(client, request) if request else (None, 0)
-        if op is not None:
-            return await self._run(client, op, scope, replay_receive, send)
+        op, refuse, conn = await _start(client, request) if request else (None, 0, None)
+        if op is not None and conn is not None:
+            return await self._run(conn, op, scope, replay_receive, send)
         if refuse:
             await send({"type": "http.response.start", "status": refuse, "headers": []})
             return await send({"type": "http.response.body", "body": b"reproit: replay failed"})
         return await self.app(scope, replay_receive, send)
 
     async def _run(
-        self, client: Client, op: _op.Op, scope: Scope, recv: Receive, send: Send
+        self, conn: AsyncConn, op: _op.Op, scope: Scope, recv: Receive, send: Send
     ) -> None:
         state: dict[str, Any] = {"status": 0, "error": None, "ended": False}
 
         def end() -> None:
             if not state["ended"]:
                 state["ended"] = True
-                client.notify(op.end_frame(state["status"] or 500, state["error"]))
+                conn.notify(op.end_frame(state["status"] or 500, state["error"]))
 
         async def wrapped_send(msg: Message) -> None:
             if msg["type"] == "http.response.start":

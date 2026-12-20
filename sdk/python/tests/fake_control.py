@@ -49,13 +49,16 @@ class FakeControl:
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
     def _serve(self, conn: socket.socket) -> None:
-        with conn, conn.makefile("rwb") as stream:
-            for line in stream:
-                frame = json.loads(line)
-                with self._lock:
-                    self.frames.append(frame)
-                stream.write(self._reply(frame))
-                stream.flush()
+        try:
+            with conn, conn.makefile("rwb") as stream:
+                for line in stream:
+                    frame = json.loads(line)
+                    with self._lock:
+                        self.frames.append(frame)
+                    stream.write(self._reply(frame))
+                    stream.flush()
+        except OSError:
+            pass  # The app side reset the connection, as an exiting event loop does.
 
     def _reply(self, frame: dict[str, Any]) -> bytes:
         if self.garbage and frame["t"] != "hello":
