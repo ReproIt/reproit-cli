@@ -2,7 +2,9 @@
 
 An answer is the reply replay sends for one call. Use one when replay reports `diverged`, or to change a recorded reply. `reproit create` specs use the same shapes in `calls`. Pass one with `reproit <id> --answer <call_key> answer.json`.
 
-A call key is `<protocol>:<verb>:<12 hex>` (protocol `http`, `pg`, `mysql`, `mongo`, or `redis`), for example `redis:incr:0b1c2d3e4f5a`. The `diverged` output prints the key, the call (for SQL, the statement), and the `--answer` command to give it a reply. A file with the wrong shape for its protocol is refused with the reason.
+A call key is `<protocol>:<verb>:<12 hex>` (protocol `http`, `pg`, `mysql`, `mongo`, or `redis`), for example `redis:incr:0b1c2d3e4f5a`. The `diverged` output prints the key, the call (for SQL, the statement), and the `--answer` command to give it a reply. A file with the wrong shape for its protocol is refused with the reason. `reproit keep` warns on stderr about an `--answer` key that no replayed call used, because that key is probably a typo or stale.
+
+An answer replaces every call with its key, recorded ones included. If an answer has the key of the recorded failing call, the kept check gets the answer on reverted code too, so `check` cannot find the regression. Answer each call as the real database would, so that the fixed code makes calls with new keys.
 
 ## HTTP
 
@@ -24,7 +26,7 @@ A call key is `<protocol>:<verb>:<12 hex>` (protocol `http`, `pg`, `mysql`, `mon
 | Key | Value |
 |---|---|
 | `columns`, `rows` | Column names (required for rows), and rows with one value per column |
-| `command` | Default `SELECT <rows>`. Use `INSERT 0 1`, `UPDATE 3`, and so on |
+| `command` | Default `SELECT <rows>`. Use `INSERT 0 1`, `UPDATE 3`, and so on. `BEGIN`, `COMMIT`, `ROLLBACK`, and `ROLLBACK TO` set the transaction status that replay reports, as a real server does. MySQL answers do the same for `BEGIN`, `START TRANSACTION`, `COMMIT`, and `ROLLBACK` |
 | `types` | `int4`, `int8`, `float8`, `bool`, `text`, `jsonb`, or `null` (infer) per column |
 | `error` | `code` (SQLSTATE) and `message`. Sends an `ErrorResponse` |
 

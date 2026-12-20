@@ -49,16 +49,18 @@ HTTP opens a new upstream connection per request, so most of its overhead is TCP
 
 ### Real app under load
 
-PawSome-Backend (FastAPI, one uvicorn worker, Postgres 17.12, Redis 7.4.9) on an NVIDIA GB10 Linux host, `GET /matches/super-woof/remaining` (one Postgres `SELECT` and one Redis `GET` per request). `oha`, 15 s warmup, 3 interleaved 30 s runs per setting, medians. The baseline runs the same app with the SDK and no proxy. The proxy runs use the default `reproit init` config, so no passing request is recorded. All runs had 0 errors.
+PawSome-Backend (FastAPI, one uvicorn worker, Postgres 17.12, Redis 7.4.9) on an NVIDIA GB10 Linux host, `GET /matches/super-woof/remaining` (one Postgres `SELECT` and one Redis `GET` per request). `oha`, 15 s warmup, 3 interleaved 30 s runs per setting, medians. The baseline runs the same app with the SDK and no proxy. The proxy runs use the default `reproit init` config, so no passing request is recorded. All runs had 0 errors. Before is `reproit` and the Python SDK 0.2.0. After is the Python SDK that sends the ASGI `start` and `end` frames on an asyncio connection. The two runs were back to back on the same host.
 
 | Concurrency | Throughput (req/s) | p50 (ms) | p95 (ms) | p99 (ms) | Proxy CPU, RSS |
 |---|---:|---:|---:|---:|---|
-| 16, baseline | 1,538 | 9.6 | 13.4 | 45.6 | |
-| 16, proxy | 1,127 (-26.7%) | 13.4 (+3.7) | 16.2 (+2.8) | 59.3 (+13.8) | 41% of a core, 13.8 MiB |
-| 64, baseline | 1,396 | 42.5 | 110.1 | 151.2 | |
-| 64, proxy | 1,047 (-25.0%) | 15.9 (-26.6) | 220.2 (+110.1) | 332.4 (+181.2) | 40% of a core, 13.9 MiB |
+| 16, baseline | 1,520 | 9.8 | 13.6 | 46.1 | |
+| 16, proxy, before | 1,063 (-26.9%) | 14.0 | 17.4 | 64.3 | 26% of a core, 13.7 MiB |
+| 16, proxy, after | 1,224 (-19.4%) | 12.0 (+2.2) | 16.4 (+2.8) | 58.9 (+12.9) | 40% of a core, 13.6 MiB |
+| 64, baseline | 1,384 | 42.8 | 111.0 | 153.4 | |
+| 64, proxy, before | 1,002 (-27.3%) | 15.1 | 276.4 | 490.2 | 24% of a core, 13.5 MiB |
+| 64, proxy, after | 1,149 (-17.0%) | 14.1 (-28.7) | 191.8 (+80.8) | 308.1 (+154.8) | 39% of a core, 13.6 MiB |
 
-The app worker is the bottleneck in every run. The proxy process uses less than half a core. Most of the cost is the per-request work of the SDK in the app: the control round trip per request and the `REPROIT.OP` tag before each Redis command. A handler that does more work per request has a smaller percentage. At 64 connections the latency distribution has a different shape: p50 goes down, but p95 and p99 double. In a 600 s run at 64 connections, proxy RSS grew from 13.4 to 14.7 MiB and then stayed flat.
+The before percentages use the baseline of their own run (1,455 and 1,378 req/s). The app worker is the bottleneck in every run. The proxy process uses less than half a core. Before the fix, the middleware waited for each `start` reply through a reader thread, so each request paid a thread wakeup and a GIL handoff. The remaining cost is per-request SDK work in the app: about 50 us in the middleware, about 40 us in the asyncpg SQL tag, and about 18 us in the `REPROIT.OP` tag before each Redis command (ablations on the same host). With the SQLAlchemy asyncpg dialect, the SQL tag is cached in the prepared statement, so about one Postgres call per request is not attributed to its op. A handler that does more work per request has a smaller percentage. At 64 connections p50 goes down, but p95 and p99 rise. In a 600 s run at 64 connections (0.2.0), proxy RSS grew from 13.4 to 14.7 MiB and then stayed flat.
 
 ## Limits
 

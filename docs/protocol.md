@@ -27,6 +27,7 @@ app --REDIS_URL---------->  Redis proxy     /
 | `[env] redis` (`REDIS_URL`) | Pointed at the Redis proxy. `rediss://` becomes `redis://` |
 | `[env] mysql` (`MYSQL_URL`) | Pointed at the MySQL proxy. `ssl-mode` becomes `DISABLED`, `sslmode=disable`, `ssl=false` |
 | `[env] mongodb` (`MONGODB_URL`) | Pointed at the MongoDB proxy, no `tls*`/`ssl`, `directConnection=true`. Replay also drops user and `auth*` |
+| Backend URLs in replay | Set when `reproit` has the variable, when the capture or an answer calls that backend, or when `[env]` renames it. An authored capture gets all four. Otherwise the variable stays unset, as in record |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` | `.reproit/ca-bundle.pem` when HTTPS interception is on |
 | `PORT` (`[app] port_env`) | Replay only: a free port for the app. Replay also puts it in the app command: `$PORT`, `${PORT}`, and the number in `--port N`, `-p N`, `--bind host:N`, `-b host:N`, and `--urls http://host:N` |
 | `REPROIT_INTERNAL_HOSTS` | Comma-separated `[trace] internal_hosts`. Empty means none |
@@ -36,7 +37,7 @@ Record mode takes upstream URLs from its own environment and relays startup and 
 
 ## Control frames
 
-One JSON object per line (UTF-8, max 8 MiB), one loopback TCP connection per process. Each shim frame has an `id` unique on the connection, echoed in the reply.
+One JSON object per line (UTF-8, max 8 MiB). A shim uses one loopback TCP connection per process, and the Python ASGI middleware uses one more for each running event loop. An op's `start` and `end` always go on the same connection. Each shim frame has an `id` unique on the connection, echoed in the reply.
 
 | Shim sends | Record reply | Replay reply |
 |---|---|---|
@@ -142,8 +143,9 @@ Stats go to the sink as `stats-<host name>.json.sealed` at start, at most every 
 | `still_fails` | Status 500+, or an unhandled exception (`process_crashed` capture: also `app_exited` or `no_response` within `[app] request_timeout_ms`) | 1 |
 | `pass` | Success check: 2xx, no exception, no failed assert, no diff | 0 |
 | `regression` | Success check: anything else | 1 |
-| `diverged` | A call had no recorded reply | 3 |
+| `diverged` | A call had no recorded reply. Also when that divergence then made the app exit, before or after it listened: the output keeps the call key and the `--answer` command | 3 |
 | error | Config, key, capture, or app start problem. The message has the exit status and last stderr lines | 2 |
+| error (no verdict) | A failure capture that replay cannot judge: a 401/403 to a request with masked inbound data, or a 2xx/3xx before the app made any of the recorded calls (a login redirect for a masked cookie, or missing in-memory state). A capture with no recorded calls gets a verdict as usual | 2 |
 
 A success check with a recorded response is diffed. `--diff` reports the diff for bug captures without failing them:
 
@@ -161,7 +163,7 @@ A success check with a recorded response is diffed. `--diff` reports the diff fo
 | Command | Contract |
 |---|---|
 | `check` | Replays `.reproit/checks/` with stored answers. `PASS [bug\|success] <id>` (exit 0) or `REGRESSION ...` (exit 1), divergence exit 3. `--markdown` prints a GitHub step summary |
-| `keep <id>` | Writes `.reproit/checks/<id>.cap` only on `fixed` or `pass`. `--answer <key> <file>` (repeatable) is stored. `--update` starts from the kept check and adds or replaces answers |
+| `keep <id>` | Writes `.reproit/checks/<id>.cap` only on `fixed` or `pass`. `--answer <key> <file>` (repeatable) is stored. `--update` starts from the kept check and adds or replaces answers. A warning on stderr names each `--answer` key that no replayed call used |
 | `remove <id>` | Deletes from sink and checks. `--kept-only` deletes only the check (`"removed_from_sink": false`) |
 | `list` | Newest first. `--kept`, `--all`, `--success`. JSON: `{"bugs", "traces", "unreadable", "warnings", "dropped_ambiguous", "ambiguous_by_protocol"}`, rows with `kept` |
 | `--json` | `result`, `id`, `capture_status`, `status`, `error`, `upstream_sockets`, `kind` (`failure`/`success`), `diverged` |
