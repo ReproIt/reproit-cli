@@ -465,7 +465,7 @@ fn failed(kind: &str, message: String) -> Outcome {
 
 /// True when the child failed to bind the chosen replay port because another process grabbed it.
 /// The texts are those of Unix, Node (`EADDRINUSE`), Rust (`AddrInUse`), and Windows (10048).
-fn is_addr_in_use(err: &anyhow::Error) -> bool {
+pub(crate) fn is_addr_in_use(err: &anyhow::Error) -> bool {
     let text = format!("{err:#}").to_ascii_lowercase();
     ["address already in use", "addrinuse", "os error 10048", "only one usage of each socket"]
         .iter()

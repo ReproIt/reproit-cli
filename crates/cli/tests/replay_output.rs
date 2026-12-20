@@ -23,6 +23,8 @@ const BODY_ENV: &str = "REPROIT_TEST_BODY";
 const STDERR_ENV: &str = "REPROIT_TEST_STDERR_LEAK";
 /// Set: the app waits this long (ms) to answer and sends no `end`, as one held at a breakpoint.
 const SLEEP_ENV: &str = "REPROIT_TEST_SLEEP_MS";
+/// A marker file. Missing: the app creates it and exits as if another process took its port.
+const COLLIDE_ONCE_ENV: &str = "REPROIT_TEST_COLLIDE_ONCE";
 const MAX_CONNECTIONS: usize = 16;
 
 /// A project whose app is `leak_app`, with a failed capture of `GET /x` in the sink.
@@ -179,6 +181,25 @@ async fn markdown_shows_a_failing_kept_trace_by_its_id() {
     assert!(!shown.contains("`?`") && !shown.contains("no status"), "{shown}");
 }
 
+/// Another process can take a free port before a trace service binds it. The trace replay then
+/// tries again on new ports, as a single replay does, and does not report an error.
+#[tokio::test]
+async fn trace_replay_retries_a_port_that_another_process_took() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (project, capture) = project(dir).await;
+    project.write_sealed(&dir.join(".reproit/checks/trace-t-leak/a.cap"), &capture).unwrap();
+    std::fs::write(dir.join(".reproit/system.toml"), "[[service]]\nname = \"a\"\npath = \".\"\n")
+        .unwrap();
+    let marker = dir.join("collided").display().to_string();
+    let env = [(LEAK_ENV, "boom"), (COLLIDE_ONCE_ENV, marker.as_str())];
+    let out = reproit(dir, &env, &["check", "--markdown"]);
+    let shown = text(&out);
+    assert!(Path::new(&marker).exists(), "the first start did not collide: {shown}");
+    assert_eq!(out.status.code(), Some(1), "{shown}");
+    assert!(shown.contains("### still_fails: `trace t-leak`"), "{shown}");
+}
+
 #[test]
 fn cooldown_warning_names_the_configured_cooldown() {
     let stats = RecordStats { suppressed_duplicates: 3, ..RecordStats::default() };
@@ -206,6 +227,12 @@ fn init_cloud_does_not_say_kept_when_it_rewrites_sink() {
 /// The app under replay. It runs only when `reproit` starts this binary with `LEAK_ENV` set.
 #[test]
 fn leak_app() {
+    if let Ok(marker) = std::env::var(COLLIDE_ONCE_ENV)
+        && std::fs::File::create_new(&marker).is_ok()
+    {
+        eprintln!("Error: Os {{ code: 98, kind: AddrInUse, message: \"Address already in use\" }}");
+        std::process::exit(101);
+    }
     if let Ok(leak) = std::env::var(STDERR_ENV) {
         eprintln!("{leak}");
         std::process::exit(1);

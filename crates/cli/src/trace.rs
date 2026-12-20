@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::config::SinkKind;
 use crate::output;
 use crate::project::Project;
-use crate::replay::{Report, Service, Verdict};
+use crate::replay::{Report, Service, Verdict, is_addr_in_use};
 use crate::servers::free_ports;
 use crate::system::ServiceSpec;
 
@@ -208,6 +208,23 @@ fn route_of(member: &Member, caller: &Member, port: u16) -> Result<Route> {
 /// # Errors
 /// A service does not start or its root request fails without an outcome.
 pub async fn replay(
+    trace: &TraceId,
+    members: &[Member],
+    answers: &BTreeMap<CallKey, Answer>,
+) -> Result<TraceRun> {
+    // Another process can take a free port before its service binds it, as in a single replay.
+    // Every service stops before the next attempt, so new ports are free of this run.
+    const PORT_ATTEMPTS: usize = 3;
+    for _ in 1..PORT_ATTEMPTS {
+        let run = replay_once(trace, members, answers).await;
+        if !run.as_ref().is_err_and(is_addr_in_use) {
+            return run;
+        }
+    }
+    replay_once(trace, members, answers).await
+}
+
+async fn replay_once(
     trace: &TraceId,
     members: &[Member],
     answers: &BTreeMap<CallKey, Answer>,
