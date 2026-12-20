@@ -3,6 +3,8 @@
 //! `"types"` list, else from the JSON values of the column, else it is `text`.
 
 use serde_json::{Map, Value};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::RecordError;
 
@@ -16,11 +18,23 @@ pub enum PgType {
     Bool,
     Text,
     Jsonb,
+    /// Only from `"types"`: a decimal string or a JSON number.
+    Numeric,
+    /// Only from `"types"`: an RFC 3339 string. Cells hold the UTC text form that Postgres sends.
+    Timestamptz,
 }
 
 impl PgType {
-    const ALL: [Self; 6] =
-        [Self::Int4, Self::Int8, Self::Float8, Self::Bool, Self::Text, Self::Jsonb];
+    const ALL: [Self; 8] = [
+        Self::Int4,
+        Self::Int8,
+        Self::Float8,
+        Self::Bool,
+        Self::Text,
+        Self::Jsonb,
+        Self::Numeric,
+        Self::Timestamptz,
+    ];
 
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -31,6 +45,8 @@ impl PgType {
             Self::Bool => "bool",
             Self::Text => "text",
             Self::Jsonb => "jsonb",
+            Self::Numeric => "numeric",
+            Self::Timestamptz => "timestamptz",
         }
     }
 
@@ -68,10 +84,14 @@ impl PgType {
                 n.as_i64().and_then(|i| i32::try_from(i).ok()).map(|i| i.to_string())
             }
             (Self::Int8, Value::Number(n)) => n.as_i64().map(|i| i.to_string()),
-            (Self::Float8, Value::Number(n)) => Some(n.to_string()),
+            (Self::Float8 | Self::Numeric, Value::Number(n)) => Some(n.to_string()),
             (Self::Bool | Self::Text, Value::Bool(b)) => Some(if *b { "t" } else { "f" }.into()),
             (Self::Text, Value::String(s)) => Some(s.clone()),
             (Self::Text | Self::Jsonb, other) => Some(other.to_string()),
+            (Self::Numeric, Value::String(s)) if is_decimal(s) => Some(s.clone()),
+            (Self::Timestamptz, Value::String(s)) => {
+                timestamptz_micros(s).and_then(timestamptz_text)
+            }
             _ => None,
         }
     }
@@ -142,4 +162,49 @@ fn fixed_types(value: Option<&Value>, columns: usize) -> Result<Vec<Option<PgTyp
             other => Err(bad(format!("{other} is not a type name"))),
         })
         .collect()
+}
+
+/// True for a plain decimal (`-12.50`, `3`, `.5`) or `NaN`: the forms that Postgres accepts for a
+/// `numeric` and that replay can encode in binary.
+fn is_decimal(text: &str) -> bool {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    text == "NaN"
+        || (!(int.is_empty() && frac.is_empty())
+            && int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit()))
+}
+
+/// Microseconds from 1970-01-01 to 2000-01-01 UTC, the Postgres epoch.
+const PG_EPOCH_MICROS: i128 = 946_684_800_000_000;
+
+/// Microseconds since 2000-01-01 UTC (the binary `timestamptz`) of an RFC 3339 time such as
+/// `2026-01-05T10:00:00Z`, `2026-01-05 10:00:00.25+02:00`, or `2026-01-05 10:00:00+00`. A finer
+/// fraction is refused,
+/// because Postgres keeps microseconds.
+#[must_use]
+pub fn timestamptz_micros(text: &str) -> Option<i64> {
+    let mut rfc = text.to_owned();
+    if rfc.as_bytes().get(10) == Some(&b' ') {
+        rfc.replace_range(10..11, "T");
+    }
+    // The text form that Postgres sends (and answers store) has an hour-only offset: `+00`.
+    if rfc.len() > 3 && matches!(rfc.as_bytes()[rfc.len() - 3], b'+' | b'-') {
+        rfc.push_str(":00");
+    }
+    let nanos = OffsetDateTime::parse(&rfc, &Rfc3339).ok()?.unix_timestamp_nanos();
+    (nanos % 1000 == 0).then(|| i64::try_from(nanos / 1000 - PG_EPOCH_MICROS).ok())?
+}
+
+/// The text form of a `timestamptz` that Postgres sends with `TimeZone` UTC and the ISO
+/// `DateStyle` (replay reports both): `2026-01-05 10:00:00.25+00`.
+fn timestamptz_text(micros: i64) -> Option<String> {
+    let at =
+        OffsetDateTime::from_unix_timestamp_nanos((i128::from(micros) + PG_EPOCH_MICROS) * 1000)
+            .ok()?;
+    let (date, (h, m, s)) = (at.date(), at.to_hms());
+    let mut out = format!("{date} {h:02}:{m:02}:{s:02}");
+    if at.microsecond() != 0 {
+        out.push_str(format!(".{:06}", at.microsecond()).trim_end_matches('0'));
+    }
+    Some(out + "+00")
 }

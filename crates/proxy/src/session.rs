@@ -11,9 +11,20 @@ const SESSION_FUNCTIONS: &str = "version current_setting set_config pg_advisory_
 /// Statements that change or reset the session and return no table data.
 const RESETS: &[&str] = &["discard ", "deallocate ", "reset ", "unlisten ", "close all"];
 
-/// `SHOW` forms that read settings. Other forms (`SHOW WARNINGS`, `SHOW STATUS`) read state that
-/// changes from call to call.
-const SHOW_SETTINGS: &[&str] = &["variables", "session variables", "global variables", "collation"];
+/// `SHOW` forms that read settings: MySQL lists, and the Postgres settings with spaces in their
+/// names (`SQLAlchemy` reads the isolation level when it connects). Other forms (`SHOW WARNINGS`,
+/// `SHOW STATUS`) read state that changes from call to call.
+const SHOW_SETTINGS: &[&str] = &[
+    "variables",
+    "session variables",
+    "global variables",
+    "collation",
+    "transaction isolation level",
+    "transaction read only",
+    "transaction deferrable",
+    "time zone",
+    "session authorization",
+];
 const SHOW_STATE: &str =
     "warnings errors status processlist tables databases grants events triggers profiles";
 

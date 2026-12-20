@@ -86,7 +86,7 @@ fn pg_answer_types_are_inferred_or_set() {
     };
     let Ok(Answer::Rows { types, .. }) = one(json!(["jsonb"]), json!([null])) else { panic!() };
     assert_eq!(types, [Jsonb]);
-    let names = "use one of int4, int8, float8, bool, text, jsonb, or null";
+    let names = "use one of int4, int8, float8, bool, text, jsonb, numeric, timestamptz, or null";
     for (types, row, want) in [
         (json!(["integer"]), json!([1]), names),
         (json!([1]), json!([1]), names),
@@ -94,6 +94,11 @@ fn pg_answer_types_are_inferred_or_set() {
         (json!(["int4"]), json!([5_000_000_000_i64]), "does not fit int4"),
         (json!(["bool"]), json!([1]), "does not fit bool"),
         (json!([null]), json!([u64::MAX]), "does not fit int8"),
+        (json!(["numeric"]), json!(["1e5"]), "does not fit numeric"),
+        (json!(["numeric"]), json!(["."]), "does not fit numeric"),
+        (json!(["timestamptz"]), json!(["2026-02-30T00:00:00Z"]), "does not fit timestamptz"),
+        (json!(["timestamptz"]), json!(["2026-01-05T10:00:00"]), "does not fit timestamptz"),
+        (json!(["timestamptz"]), json!([1_767_600_000]), "does not fit timestamptz"),
     ] {
         let err = one(types, row).unwrap_err();
         assert!(err.contains(want), "{err}");
@@ -104,6 +109,41 @@ fn pg_answer_types_are_inferred_or_set() {
     let typo = json!({"columns": ["a"], "rows": [], "type": ["int4"]});
     let err = Answer::parse(Protocol::Postgres, &typo).unwrap_err().to_string();
     assert!(err.contains(r#""type" is not a key, use columns, rows, command, types, error"#));
+}
+
+/// `numeric` and `timestamptz` come only from `"types"`. Cells hold the text that Postgres sends
+/// with `TimeZone` UTC, and the binary microseconds match Postgres `timestamptz_send`.
+#[test]
+fn pg_answer_numeric_and_timestamptz() {
+    let value = json!({"columns": ["price", "at"], "types": ["numeric", "timestamptz"], "rows": [
+        ["12.50", "2026-01-05T10:00:00.25+02:00"],
+        [3, "2024-02-29 00:00:00.000001Z"],
+        ["-0.0001", "1999-12-31T23:59:59+00:00"],
+        ["NaN", null],
+    ]});
+    let Answer::Rows { types, rows, .. } = Answer::parse(Protocol::Postgres, &value).unwrap()
+    else {
+        panic!("not rows")
+    };
+    assert_eq!(types, [PgType::Numeric, PgType::Timestamptz]);
+    let cells: Vec<Vec<Option<&str>>> =
+        rows.iter().map(|r| r.iter().map(Option::as_deref).collect()).collect();
+    assert_eq!(
+        cells,
+        [
+            [Some("12.50"), Some("2026-01-05 08:00:00.25+00")],
+            [Some("3"), Some("2024-02-29 00:00:00.000001+00")],
+            [Some("-0.0001"), Some("1999-12-31 23:59:59+00")],
+            [Some("NaN"), None],
+        ]
+    );
+    // `select encode(timestamptz_send('...'::timestamptz), 'hex')` on Postgres 17.
+    let micros = reproit_record::timestamptz_micros;
+    assert_eq!(micros("2026-01-05T10:00:00.25+02:00"), Some(0x0002_ea9e_36e6_d090));
+    assert_eq!(micros("1999-12-31 23:59:59Z"), Some(-1_000_000));
+    // Replay encodes a binary cell from the stored text, which has the Postgres `+00` offset.
+    assert_eq!(micros("2026-01-05 08:00:00.25+00"), Some(0x0002_ea9e_36e6_d090));
+    assert_eq!(micros("2026-01-05T10:00:00.1234567Z"), None);
 }
 
 /// A Redis object answer that is not `{"status"}` or `{"error"}` names both keys and the plain

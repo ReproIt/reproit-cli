@@ -280,7 +280,47 @@ fn binary_cell(ty: PgType, text: &str) -> Option<Vec<u8>> {
         PgType::Text => text.as_bytes().to_vec(),
         // The binary jsonb format is a version byte (1), then the JSON text.
         PgType::Jsonb => [&[1], text.as_bytes()].concat(),
+        PgType::Timestamptz => reproit_record::timestamptz_micros(text)?.to_be_bytes().to_vec(),
+        PgType::Numeric => binary_numeric(text)?,
     })
+}
+
+/// The binary `numeric` of a decimal that `Answer::parse` checked: digit count, weight (in
+/// base-10000 digits), sign, display scale, then the base-10000 digits without zeros at
+/// either end.
+fn binary_numeric(text: &str) -> Option<Vec<u8>> {
+    const NAN: u16 = 0xC000;
+    let header = |n: u16, weight: i16, sign: u16, scale: u16| {
+        [n.to_be_bytes(), weight.to_be_bytes(), sign.to_be_bytes(), scale.to_be_bytes()].concat()
+    };
+    if text == "NaN" {
+        return Some(header(0, 0, NAN, 0));
+    }
+    let negative = text.starts_with('-');
+    let digits = text.trim_start_matches(['-', '+']);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    let scale = u16::try_from(frac.len()).ok()?;
+    // Pad both parts to whole groups of 4 digits, so the decimal point falls between groups.
+    let int_pad = (4 - int.len() % 4) % 4;
+    let frac_pad = (4 - frac.len() % 4) % 4;
+    let all = format!("{}{int}{frac}{}", "0".repeat(int_pad), "0".repeat(frac_pad));
+    let groups: Vec<u16> = all
+        .as_bytes()
+        .chunks(4)
+        .map(|c| std::str::from_utf8(c).ok()?.parse().ok())
+        .collect::<Option<_>>()?;
+    let int_groups = i16::try_from((int.len() + int_pad) / 4).ok()?;
+    let lead = groups.iter().take_while(|g| **g == 0).count();
+    let trail = groups.iter().rev().take_while(|g| **g == 0).count();
+    if lead == groups.len() {
+        return Some(header(0, 0, 0, scale));
+    }
+    let kept = &groups[lead..groups.len() - trail];
+    let weight = int_groups - 1 - i16::try_from(lead).ok()?;
+    let sign = if negative { 0x4000 } else { 0 };
+    let mut out = header(u16::try_from(kept.len()).ok()?, weight, sign, scale);
+    out.extend(kept.iter().flat_map(|g| g.to_be_bytes()));
+    Some(out)
 }
 
 /// Session parameters for a replay that has no recorded startup.

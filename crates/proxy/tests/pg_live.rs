@@ -204,39 +204,37 @@ fn field(name: &str, oid: u32, size: i16, format: u16) -> Vec<u8> {
     out
 }
 
-/// A typed answer from JSON: a simple Query gets text values, and an extended round trip whose
-/// Bind asks for binary results gets the binary form of each type, jsonb with its version byte.
-#[tokio::test]
-async fn replay_encodes_typed_answers_in_text_and_binary() {
+type Cells = Vec<Vec<Option<Vec<u8>>>>;
+
+/// Replays a typed answer to a simple Query (text cells) and to an extended round trip whose Bind
+/// asks for binary results (binary cells), and checks the `RowDescription` fields.
+async fn typed_round_trip(
+    json: serde_json::Value,
+    fields: &[(&str, u32, i16)],
+    text: Cells,
+    binary: Cells,
+) {
     let hub = Arc::new(FakeHub::default());
-    let json = serde_json::json!({"columns": ["n", "big", "f", "ok", "j", "s"],
-        "rows": [[7, 5_000_000_000_i64, 0.5, true, {"a": 1}, null]]});
     let answer = Answer::parse(reproit_record::Protocol::Postgres, &json).unwrap();
     let step = |execute| PgStep { sql: "select typed".into(), params: vec![], execute };
     hub.answer(&Call::Postgres { steps: vec![step(true)] }, Replayed::Answer(answer.clone()));
     hub.answer(&Call::Postgres { steps: vec![step(false), step(true)] }, Replayed::Answer(answer));
     let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
     let mut client = replay_client(addr).await;
-
-    let types = [("n", 23, 4), ("big", 20, 8), ("f", 701, 8), ("ok", 16, 1), ("j", 3802, -1)];
     let description = |format: u16| {
-        let mut body = 6u16.to_be_bytes().to_vec();
-        for (name, oid, size) in types {
-            body.extend(field(name, oid, size, format));
+        let mut body = u16::try_from(fields.len()).unwrap().to_be_bytes().to_vec();
+        for (name, oid, size) in fields {
+            body.extend(field(name, *oid, *size, format));
         }
-        body.extend(field("s", 25, -1, format));
         encode_msg(b'T', &body)
     };
-    let done = Backend::command_complete("SELECT 1");
-    let text: [Option<&[u8]>; 6] =
-        [Some(b"7"), Some(b"5000000000"), Some(b"0.5"), Some(b"t"), Some(br#"{"a":1}"#), None];
-    let want = [description(0), Backend::data_row(&text), done.clone(), Backend::ready(b'I')];
+    let done = Backend::command_complete(&format!("SELECT {}", text.len()));
+    let mut want = vec![description(0)];
+    want.extend(text.iter().map(|row| Backend::data_row(row)));
+    want.extend([done.clone(), Backend::ready(b'I')]);
     let query = encode_msg(b'Q', b"select typed\0");
     assert_eq!(exchange(&mut client, &query, &want.concat()).await, want.concat());
 
-    let (n, big, f) = (7i32.to_be_bytes(), 5_000_000_000_i64.to_be_bytes(), 0.5f64.to_be_bytes());
-    let binary: [Option<&[u8]>; 6] =
-        [Some(&n), Some(&big), Some(&f), Some(&[1]), Some(b"\x01{\"a\":1}"), None];
     let messages = [
         pg_parse("", "select typed"),
         // One result format for all columns: binary.
@@ -245,16 +243,60 @@ async fn replay_encodes_typed_answers_in_text_and_binary() {
         encode_msg(b'E', b"\0\0\0\0\0"),
         encode_msg(b'S', b""),
     ];
-    let want = [
-        encode_msg(b'1', b""),
-        encode_msg(b'2', b""),
-        description(1),
-        Backend::data_row(&binary),
-        done,
-        Backend::ready(b'I'),
-    ];
+    let mut want = vec![encode_msg(b'1', b""), encode_msg(b'2', b""), description(1)];
+    want.extend(binary.iter().map(|row| Backend::data_row(row)));
+    want.extend([done, Backend::ready(b'I')]);
     assert_eq!(exchange(&mut client, &messages.concat(), &want.concat()).await, want.concat());
     assert_eq!(stats.snapshot().divergent_replies, 0);
+}
+
+fn cells(row: &[Option<&[u8]>]) -> Vec<Option<Vec<u8>>> {
+    row.iter().map(|cell| cell.map(<[u8]>::to_vec)).collect()
+}
+
+/// A typed answer from JSON: text values, and the binary form of each type, jsonb with its
+/// version byte.
+#[tokio::test]
+async fn replay_encodes_typed_answers_in_text_and_binary() {
+    let json = serde_json::json!({"columns": ["n", "big", "f", "ok", "j", "s"],
+        "rows": [[7, 5_000_000_000_i64, 0.5, true, {"a": 1}, null]]});
+    let fields = [
+        ("n", 23, 4),
+        ("big", 20, 8),
+        ("f", 701, 8),
+        ("ok", 16, 1),
+        ("j", 3802, -1),
+        ("s", 25, -1),
+    ];
+    let text = [Some(b"7".as_slice()), Some(b"5000000000"), Some(b"0.5"), Some(b"t")];
+    let text = [text.as_slice(), &[Some(br#"{"a":1}"#), None]].concat();
+    let (n, big, f) = (7i32.to_be_bytes(), 5_000_000_000_i64.to_be_bytes(), 0.5f64.to_be_bytes());
+    let binary =
+        [Some(n.as_slice()), Some(&big), Some(&f), Some(&[1]), Some(b"\x01{\"a\":1}"), None];
+    typed_round_trip(json, &fields, vec![cells(&text)], vec![cells(&binary)]).await;
+}
+
+/// `numeric` and `timestamptz` answers: text as Postgres sends it with `TimeZone` UTC, and binary
+/// bytes equal to Postgres 17 `numeric_send` and `timestamptz_send` for the same values.
+#[tokio::test]
+async fn replay_encodes_numeric_and_timestamptz_in_text_and_binary() {
+    let values = ["0", "12.50", "-0.0001", "123456789.123", "10000", "NaN", ".5", "007.10", "-3"];
+    let at = "2026-01-05T10:00:00.25+02:00";
+    let rows: Vec<_> = values.iter().map(|v| serde_json::json!([v, at])).collect();
+    let json = serde_json::json!({"columns": ["n", "at"], "types": ["numeric", "timestamptz"],
+        "rows": rows});
+    let at_text = b"2026-01-05 08:00:00.25+00".as_slice();
+    let text = values.iter().map(|v| cells(&[Some(v.as_bytes()), Some(at_text)])).collect();
+    let numeric_send = "0000000000000000 0002000000000002000c1388 0001ffff400000040001 \
+        0004000200000003000109291a8504ce 00010001000000000001 00000000c0000000 \
+        0001ffff000000011388 0002000000000002000703e8 00010000400000000003";
+    let hex = |h: &str| -> Vec<u8> {
+        (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect()
+    };
+    let at = hex("0002ea9e36e6d090");
+    let binary =
+        numeric_send.split_whitespace().map(|n| vec![Some(hex(n)), Some(at.clone())]).collect();
+    typed_round_trip(json, &[("n", 1700, -1), ("at", 1184, 8)], text, binary).await;
 }
 
 #[tokio::test]

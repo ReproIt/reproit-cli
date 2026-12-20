@@ -24,6 +24,7 @@ dev = [
   "redis>=5",
   "asyncpg>=0.32.0",
   "pynacl>=1.6.2",
+  "sqlalchemy[asyncio]>=2.0",
 ]
 
 [build-system]

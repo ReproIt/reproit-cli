@@ -86,6 +86,14 @@ impl Matcher {
         if let Some(effect) = self.capture.support.iter().find(|e| e.key == key) {
             return Lookup::Hit(Replayed::Recorded(effect.reply.clone()));
         }
+        // A fresh replay process can open and roll back a transaction that the warm recorded
+        // connection did not (`SQLAlchemy` checks settings in one when it connects). A plain
+        // BEGIN or ROLLBACK returns no data, so its recorded reply serves it again.
+        if opens_or_rolls_back(call)
+            && let Some(effect) = list.iter().find(|e| e.key == key)
+        {
+            return Lookup::Hit(Replayed::Recorded(effect.reply.clone()));
+        }
         let protocol = call.protocol();
         let expected = list
             .iter()
@@ -119,4 +127,21 @@ impl Matcher {
     pub fn answer_command(&self, key: &CallKey) -> String {
         format!("reproit {} --answer {key} answer.json", self.capture.id)
     }
+}
+
+/// A Postgres `BEGIN`, `START TRANSACTION`, `ROLLBACK`, or `ABORT` without parameters: not
+/// `ROLLBACK TO`, and not `COMMIT`, which can fail on deferred constraints.
+fn opens_or_rolls_back(call: &Call) -> bool {
+    let Call::Postgres { steps } = call else { return false };
+    let [step] = steps.as_slice() else { return false };
+    let sql = step.sql.trim().trim_end_matches(';').to_ascii_lowercase();
+    let mut words = sql.split_whitespace();
+    let first = words.next().unwrap_or_default();
+    let rest: Vec<&str> = words.collect();
+    step.params.is_empty()
+        && match first {
+            "begin" | "start" => true,
+            "rollback" | "abort" => !rest.contains(&"to"),
+            _ => false,
+        }
 }

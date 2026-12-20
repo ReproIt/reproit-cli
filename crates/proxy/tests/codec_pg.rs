@@ -198,6 +198,7 @@ fn driver_session_sql_is_support_and_app_sql_is_not() {
         "DISCARD ALL",
         "/* driver */ DEALLOCATE ALL",
         "SHOW server_version",
+        "show transaction isolation level",
     ];
     for sql in session {
         assert!(is_session_sql(sql, false), "{sql}");

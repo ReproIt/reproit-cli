@@ -142,6 +142,30 @@ fn matching_and_divergence() {
     }
 }
 
+/// Regression: a fresh replay process of a `SQLAlchemy` request opens and rolls back a transaction
+/// when it connects, which used up the recorded BEGIN and ROLLBACK of the request. A plain BEGIN
+/// or ROLLBACK reuses its recorded reply. A COMMIT, a ROLLBACK TO, and other SQL do not.
+#[test]
+fn begin_and_rollback_reuse_their_recorded_reply() {
+    let tx = |sql: &str| {
+        let step = reproit_record::PgStep { sql: sql.to_owned(), params: vec![], execute: true };
+        let call = Call::Postgres { steps: vec![step] };
+        let reply = Reply::Postgres { wire: Body::Text(sql.to_owned()) };
+        Effect::new(call, reply)
+    };
+    let sqls = ["BEGIN;", "ROLLBACK;", "COMMIT", "ROLLBACK TO SAVEPOINT s", "SELECT 1"];
+    let effects: Vec<Effect> = sqls.iter().map(|sql| tx(sql)).collect();
+    let replayer = Replayer::new(capture(effects.clone(), vec![], vec![]), BTreeMap::new());
+    drop(replayer.start(op("op1"), request(), TraceLink::default()));
+    for effect in &effects {
+        assert_eq!(replayer.replay(&effect.call), Some(Replayed::Recorded(effect.reply.clone())));
+    }
+    for (effect, again) in effects.iter().zip([true, true, false, false, false]) {
+        let want = again.then(|| Replayed::Recorded(effect.reply.clone()));
+        assert_eq!(replayer.replay(&effect.call), want, "{:?}", effect.call);
+    }
+}
+
 #[test]
 fn answer_files_parse_and_serve_by_protocol() {
     let http = http_call("http://pay/charge", &[], "{}");

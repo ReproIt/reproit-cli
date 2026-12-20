@@ -323,6 +323,36 @@ def test_int_array_pool_keeps_captures_and_replays_warm_offline(
     assert report["error"]["kind"] == "IndexError", report
 
 
+def test_sqlalchemy_reused_statements_take_the_current_op(
+    tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
+) -> None:
+    # Regression: the SQLAlchemy asyncpg dialect caches each prepared statement per connection.
+    # A reused statement kept the op tag of the request that prepared it, so its Bind and
+    # Execute went to that old op or to none (`dropped_unattributed`).
+    urls, stop_upstreams = stack
+    project, env = init_project(
+        tmp_path, urls, (SDK / "tests/fixtures/sqla_app.py").read_text(), dedup=False
+    )
+    routes = ["item", "stream"]
+    paths = [f"/{routes[n % 2]}/{7 if n % 4 < 2 else 8}" for n in range(120)]
+
+    def drive(port: int) -> None:
+        with ThreadPoolExecutor(8) as pool:
+            codes = list(pool.map(lambda p: fetch(port, p), paths))
+        assert codes == [500 if p.endswith("/7") else 200 for p in paths], codes
+
+    stats = record_stats(run_proxy(project, env, drive))
+    assert (stats["dropped_unattributed"], stats["dropped_ambiguous"]) == (0, 0), stats
+    assert stats["captures"] == 60, stats
+    bugs = json.loads(reproit(project, "bugs", "--json", env=env).stdout)["bugs"]
+    for bug in bugs:
+        sql = [q for q in pg_sql(project, bug["id"]) if "orders" in q]
+        assert len(sql) == 1, sql
+    stop_upstreams()
+    report = json.loads(reproit(project, bugs[0]["id"], "--json", env=offline(env)).stdout)
+    assert (report["result"], report["upstream_sockets"]) == ("still_fails", 0), report
+
+
 def create_answering(project: Path, env: dict[str, str], spec: dict[str, Any]) -> Any:
     """`reproit create`, with the suggested reply for each call that diverges."""
     for _ in range(8):
