@@ -11,6 +11,8 @@ pub const CLIENT_SSL: u32 = 0x800;
 pub const CLIENT_DEPRECATE_EOF: u32 = 1 << 24;
 /// Cleared for the app: TLS, compression, zstd, optional metadata, and query attributes.
 pub const CLEARED_CAPS: u32 = CLIENT_SSL | 0x20 | (1 << 25) | (1 << 26) | (1 << 27);
+/// Cleared flags that change the stream, so a response with one is relayed raw.
+pub const UNMASKABLE_CAPS: u32 = CLIENT_SSL | 0x20;
 pub const MAX_STATEMENTS: usize = 10_000;
 const MORE_RESULTS: u16 = 0x0008;
 
@@ -62,6 +64,14 @@ pub fn replay_greeting() -> Vec<u8> {
     let head = [caps[0], caps[1], 255, 2, 0, caps[2], caps[3], 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let tail = b"reproit-salt\0caching_sha2_password\0";
     encode_packet(0, &[b"\x0a8.4.0-reproit\0\x01\0\0\0reproit1\0", &head[..], tail].concat())
+}
+
+/// Clears `CLEARED_CAPS` in the client flags, so that the server agrees to what the app saw.
+#[must_use]
+pub fn mask_response(mut response: Packet) -> Packet {
+    let caps = (client_caps(&response.payload) & !CLEARED_CAPS).to_le_bytes();
+    response.payload[..4].copy_from_slice(&caps);
+    response
 }
 
 pub fn client_caps(payload: &[u8]) -> u32 {

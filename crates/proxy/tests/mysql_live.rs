@@ -11,6 +11,8 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
 use common::{Container, FakeHub, TestCa, docker_available, start};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts};
@@ -153,4 +155,55 @@ async fn mysql_record_replay_and_upstream_tls() {
     admin.disconnect().await.unwrap();
     std::fs::remove_dir_all(&certs).unwrap();
     eprintln!("RAN mysql_live against {IMAGE}");
+}
+
+/// Regression: mysql2 and the `mysql:8.4` client set `CLIENT_QUERY_ATTRIBUTES` in the handshake
+/// although the proxy's greeting clears it. The proxy must not relay the flag, or the server
+/// expects query attributes and `select 1` fails with `ER_MALFORMED_PACKET`.
+#[tokio::test]
+async fn mysql_client_that_sets_query_attributes_works_through_record() {
+    if !docker_available("mysql_live") {
+        return;
+    }
+    let env = ["-e", "MYSQL_ROOT_PASSWORD=pw", "-e", "MYSQL_DATABASE=shop", IMAGE];
+    let container = Container::run(3306, &env);
+    for _ in 0..180 {
+        if let Ok(conn) = Conn::new(Opts::from_url(&url(&container.addr)).unwrap()).await {
+            conn.disconnect().await.unwrap();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let hub = Arc::new(FakeHub::default());
+    let mode = Mode::Record { upstream: container.addr.clone(), tls: None };
+    let (addr, stats) = start(MysqlProxy { mode }, &hub).await;
+    let mut conn = connect(&query_attributes_shim(addr.to_string()).await).await;
+    let rows: Vec<i32> = conn.query("select 1").await.unwrap();
+    assert_eq!(rows, vec![1]);
+    conn.disconnect().await.unwrap();
+    assert_eq!(stats.snapshot().fail_open, 0, "recording stays on");
+}
+
+/// A listener in front of `proxy` that sets `CLIENT_QUERY_ATTRIBUTES` (bit 27) in the app's
+/// handshake response, as mysql2 does. `mysql_async` has no option for it.
+async fn query_attributes_shim(proxy: String) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        let (mut app, _) = listener.accept().await.unwrap();
+        let mut server = tokio::net::TcpStream::connect(proxy).await.unwrap();
+        let (mut from_app, mut to_app) = app.split();
+        let (mut from_server, mut to_server) = server.split();
+        let up = async {
+            let mut first = [0; 4096];
+            let n = from_app.read(&mut first).await.unwrap();
+            assert_eq!(first[3], 1, "the first app packet is the handshake response");
+            first[7] |= 0x08; // The top byte of the flags: bit 27 is 0x08 of byte 3.
+            to_server.write_all(&first[..n]).await.unwrap();
+            let _ = tokio::io::copy(&mut from_app, &mut to_server).await;
+        };
+        let down = tokio::io::copy(&mut from_server, &mut to_app);
+        tokio::select! { () = up => {}, _ = down => {} }
+    });
+    addr
 }

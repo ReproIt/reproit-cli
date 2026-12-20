@@ -1,11 +1,18 @@
 //! MySQL framing: packets, the greeting flags, commands, tags, execute parameters, and where a
 //! reply ends.
 
+mod common;
+
+use std::sync::Arc;
+
+use common::{FakeHub, exchange, scripted, start};
 use reproit_proxy::{
-    Command, Packet, ReplyCut, Statement, encode_packet, execute_params, mysql_command,
-    mysql_packet, rewrite_greeting, strip_tag,
+    Command, Mode, MysqlProxy, Packet, ReplyCut, Statement, encode_packet, execute_params,
+    mysql_command, mysql_packet, rewrite_greeting, strip_tag,
 };
 use reproit_record::Body;
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpStream;
 
 #[test]
 fn packets_parse_whole_partial_and_oversized() {
@@ -130,4 +137,37 @@ fn reply_ends() {
     let mut cut = ReplyCut::new(false, false);
     assert!(cut.feed(b"\xfbdata.csv").is_err(), "LOAD DATA LOCAL fails open");
     assert!(ReplyCut::new(true, false).feed(&[1, 2]).is_err(), "not a prepare OK");
+}
+
+fn handshake_response(caps: u32) -> Vec<u8> {
+    let mut payload = caps.to_le_bytes().to_vec();
+    payload.extend([0, 0, 0, 1, 45]);
+    payload.extend([0; 23]);
+    payload.extend(b"root\0\0");
+    encode_packet(1, &payload)
+}
+
+/// mysql2 sets `CLIENT_QUERY_ATTRIBUTES` although the greeting it got from the proxy lacks it.
+/// The server must see only what the app saw, or it sends and expects query attributes that the
+/// app does not use, and every query fails.
+#[tokio::test]
+async fn handshake_flags_the_app_did_not_see_are_masked_before_the_server() {
+    let ok = encode_packet(2, &[0, 0, 0, 2, 0, 0, 0]);
+    let offered = greeting(0xDFFF_FFFF);
+    let base = 0x200 | 0x8000 | 1 << 24;
+    let seen_by_server = handshake_response(base);
+    let sent = handshake_response(base | 1 << 25 | 1 << 26 | 1 << 27);
+    let steps = vec![(vec![], encode_packet(0, &offered)), (seen_by_server.clone(), ok.clone())];
+    let (upstream, server) = scripted(steps).await;
+    let hub = Arc::new(FakeHub::default());
+    let mode = Mode::Record { upstream, tls: None };
+    let (addr, stats) = start(MysqlProxy { mode }, &hub).await;
+    let mut app = TcpStream::connect(addr).await.unwrap();
+    let mut hello = vec![0; 4 + offered.len()];
+    app.read_exact(&mut hello).await.unwrap();
+    assert_eq!(exchange(&mut app, &sent, &ok).await, ok);
+    drop(app);
+    let got = server.await.unwrap();
+    assert_eq!(got[1], seen_by_server, "the server sees the flags the app saw");
+    assert_eq!(stats.snapshot().fail_open, 0, "recording stays on");
 }

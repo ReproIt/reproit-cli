@@ -9,9 +9,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 use crate::mysql_codec::{
-    CLEARED_CAPS, CLIENT_DEPRECATE_EOF, CLIENT_PROTOCOL_41, CLIENT_SSL, Command, MAX_STATEMENTS,
-    Packet, ReplyCut, Statement, client_caps, command_call, encode_packet, mysql_command,
-    mysql_packet, prepare_ok, rewrite_greeting,
+    CLIENT_DEPRECATE_EOF, CLIENT_PROTOCOL_41, CLIENT_SSL, Command, MAX_STATEMENTS, Packet,
+    ReplyCut, Statement, UNMASKABLE_CAPS, client_caps, command_call, encode_packet, mask_response,
+    mysql_command, mysql_packet, prepare_ok, rewrite_greeting,
 };
 use crate::pg::relay_both;
 use crate::pump::{Direction, Recorder, Step, pump_both, read_frame};
@@ -115,12 +115,17 @@ async fn greet(
     let greeting = encode_packet(greeting.seq, &payload);
     client.write_all(&greeting).await?;
     let Some(response) = read_frame(client, cbuf, mysql_packet).await? else { return Ok(None) };
-    // An app that sets a cleared flag anyway, or a pre-4.1 client, is relayed unchanged.
+    // TLS and compression change the stream after the handshake, so an app that sets them
+    // anyway, or a pre-4.1 client, is relayed unchanged. That is consistent: both sides agree.
     let caps = client_caps(&response.payload);
-    if caps & CLEARED_CAPS != 0 || caps & CLIENT_PROTOCOL_41 == 0 || response.payload.len() < 32 {
+    if caps & UNMASKABLE_CAPS != 0 || caps & CLIENT_PROTOCOL_41 == 0 || response.payload.len() < 32
+    {
         cbuf.splice(0..0, encode_packet(response.seq, &response.payload));
         return Err(ProxyError::Unsupported("mysql handshake response"));
     }
+    // The app saw a greeting without the other cleared flags, but some drivers (mysql2) set
+    // them anyway. Relaying them would make the server use features the app does not expect.
+    let response = mask_response(response);
     Ok(Some((greeting, server_caps, response)))
 }
 
