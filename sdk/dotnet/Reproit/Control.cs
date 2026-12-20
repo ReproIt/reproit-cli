@@ -9,7 +9,7 @@ namespace ReproitSdk;
 // and a pending map hands each reply to the caller that waits for it.
 internal sealed class Control(string? address, string? modeHint)
 {
-    public const string SdkVersion = "0.2.0";
+    public const string SdkVersion = "0.2.1";
 
     private readonly object _sync = new();
     private long _nextId;

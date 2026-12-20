@@ -328,7 +328,9 @@ fn crash_record_replay_fix_keep_check() {
     use_app(&flow.built.fixed, &flow.app);
     assert_eq!(json_of(&run(&[&id, "--json"]))["result"], "fixed");
     assert!(run(&["keep", &id]).status.success());
-    assert!(String::from_utf8_lossy(&run(&["check"]).stdout).contains("PASS"));
+    let check = run(&["check"]);
+    let out = String::from_utf8_lossy(&check.stdout);
+    assert!(out.contains("PASS"), "{out}{}", String::from_utf8_lossy(&check.stderr));
     fs::remove_dir_all(&flow.tmp).unwrap();
 }
 
