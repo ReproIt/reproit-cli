@@ -120,6 +120,9 @@ class Client:
         except OSError:  # Includes a send timeout. A half-written frame ends the connection.
             with self._plock:
                 self._pending.pop(frame_id, None)
+            # A stalled server is not reconnected on the next request, which would wait for
+            # its hello reply on the app's hot path.
+            self._retry_at = time.monotonic() + RETRY_AFTER_S
             self._drop(sock)
             raise
 

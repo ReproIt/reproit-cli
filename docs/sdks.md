@@ -41,7 +41,7 @@ Or turn on an auto-tagger once at startup, before the first query:
 
 | Language | Postgres | Redis |
 |---|---|---|
-| Node.js | `instrumentPg(pg)`: pools, clients, `pg.Query`, `pg-cursor`, `pg-query-stream`, Drizzle, `@prisma/adapter-pg` | `instrumentRedis(Redis)` (ioredis), `instrumentRedis(redis)` (node-redis, incl. `createClientPool`) |
+| Node.js | `instrumentPg(pg)`: pools, clients, `pg.Query`, `pg-cursor`, `pg-query-stream`, Drizzle, `@prisma/adapter-pg` | `instrumentRedis(Redis)` (ioredis), `instrumentRedis(redis)` (node-redis 6.4 or later, incl. `createClientPool`) |
 | Python | `PgConnection`, `PgAsyncConnection` (psycopg 3), `AsyncpgConnection` (`connection_class=`) | `reproit.instrument_redis()` (redis-py, sync and asyncio) |
 | .NET | `ReproitCommandInterceptor` (EF Core) | manual only |
 | Rust | `tag_sql` | manual only |

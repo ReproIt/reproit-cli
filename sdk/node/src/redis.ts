@@ -84,7 +84,8 @@ function patchNodeRedis(mod: NodeRedisModule): void {
  * sends it to the server. Pass the `ioredis` `Redis` class (the default export) or the `redis`
  * (node-redis) module once, before the first command. It covers clients and node-redis pools.
  * Pipelines and MULTI are not tagged. Outside an operation, or with `REPROIT_CONTROL` unset,
- * nothing changes. Calling it again does nothing.
+ * nothing changes. Calling it again does nothing. Another module (node-redis before 6.4 exports
+ * no `RedisClient`) is left untagged with one warning, so the app still starts.
  */
 export function instrumentRedis<T extends object>(mod: T): T {
   const m = mod as Partial<NodeRedisModule> & { Redis?: unknown };
@@ -92,7 +93,11 @@ export function instrumentRedis<T extends object>(mod: T): T {
   const io = (m.Redis ?? mod) as Partial<IoredisModule>;
   const isIoredis = typeof io.Command === 'function' && typeof io.prototype === 'object';
   if (!m.RedisClient && !isIoredis) {
-    throw new TypeError('instrumentRedis takes the ioredis Redis class or the redis module');
+    process.emitWarning(
+      'reproit: instrumentRedis takes the ioredis Redis class or the redis module (6.4 or later). ' +
+        'Redis commands are not tagged, so concurrent requests can be dropped as ambiguous.',
+    );
+    return mod;
   }
   if (!process.env['REPROIT_CONTROL']) return mod;
   if (m.RedisClient) patchNodeRedis(m as NodeRedisModule);

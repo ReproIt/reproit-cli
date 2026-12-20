@@ -27,7 +27,7 @@ reproit keep <trace_id> --name "billing-outage"   # writes .reproit/checks/trace
 reproit check
 ```
 
-Internal hops run live against your local code. Databases, caches, and third-party HTTP replay offline (`upstream_sockets: 0`). Commit `.reproit/system.toml` with `.reproit/checks/`. A row that service A writes and B reads later stays pinned to what B recorded, unless you use `--answer`.
+Internal hops run live against your local code. Databases, caches, and third-party HTTP replay offline (`upstream_sockets: 0`). Commit `.reproit/system.toml` with `.reproit/checks/`. A row that service A writes and B reads later stays pinned to what B recorded, unless you use `--answer` ([answers.md](answers.md)). `reproit trace` takes `--answer`, but `reproit keep <trace_id>` does not. A trace whose fix adds a call can be replayed with answers, but not kept.
 
 ## Tail capture
 
