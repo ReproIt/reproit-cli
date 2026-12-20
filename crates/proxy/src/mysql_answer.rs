@@ -9,23 +9,29 @@ const VAR_STRING: u8 = 0xFD;
 /// `utf8mb4_0900_ai_ci`, the MySQL 8 default.
 const UTF8MB4: u16 = 255;
 const AUTOCOMMIT: u16 = 0x0002;
+/// `SERVER_STATUS_IN_TRANS`, which a server sets while a transaction is open.
+const IN_TRANS: u16 = 0x0001;
 
 /// The reply packets for a MySQL `answer`, or `None` for an answer of another protocol.
 /// `binary` is for the rows of a `COM_STMT_EXECUTE`. `stmt_id` is the ID a prepare OK gives.
+/// `in_trans` is whether a transaction is open after the statement, which drivers read from the
+/// status flags.
 #[must_use]
 pub fn encode_answer(
     answer: &Answer,
     binary: bool,
     deprecate_eof: bool,
     stmt_id: u32,
+    in_trans: bool,
 ) -> Option<Vec<u8>> {
+    let status = if in_trans { AUTOCOMMIT | IN_TRANS } else { AUTOCOMMIT };
     let mut packets: Vec<Vec<u8>> = Vec::new();
     match answer {
         Answer::MysqlOk { affected_rows, last_insert_id } => {
             let mut ok = vec![0];
             lenenc(&mut ok, *affected_rows);
             lenenc(&mut ok, *last_insert_id);
-            ok.extend(ok_tail());
+            ok.extend(ok_tail(status));
             packets.push(ok);
         }
         Answer::MysqlError { code, message } => {
@@ -41,7 +47,7 @@ pub fn encode_answer(
             packets.push(ok);
             packets.extend((0..*params).map(|_| column("?")));
             if *params > 0 && !deprecate_eof {
-                packets.push(eof());
+                packets.push(eof(status));
             }
         }
         Answer::MysqlRows { columns, rows } => {
@@ -50,16 +56,16 @@ pub fn encode_answer(
             packets.push(count);
             packets.extend(columns.iter().map(|name| column(name)));
             if !deprecate_eof {
-                packets.push(eof());
+                packets.push(eof(status));
             }
             packets.extend(
                 rows.iter().map(|row| if binary { binary_row(row) } else { text_row(row) }),
             );
             // With CLIENT_DEPRECATE_EOF an OK packet with the EOF header ends the rows.
             packets.push(if deprecate_eof {
-                [&[0xFE, 0, 0][..], &ok_tail()].concat()
+                [&[0xFE, 0, 0][..], &ok_tail(status)].concat()
             } else {
-                eof()
+                eof(status)
             });
         }
         _ => return None,
@@ -67,13 +73,13 @@ pub fn encode_answer(
     Some((1u8..).zip(&packets).flat_map(|(seq, payload)| encode_packet(seq, payload)).collect())
 }
 
-fn ok_tail() -> [u8; 4] {
-    let [a, b] = AUTOCOMMIT.to_le_bytes();
+fn ok_tail(status: u16) -> [u8; 4] {
+    let [a, b] = status.to_le_bytes();
     [a, b, 0, 0]
 }
 
-fn eof() -> Vec<u8> {
-    [&[0xFE, 0, 0][..], &AUTOCOMMIT.to_le_bytes()].concat()
+fn eof(status: u16) -> Vec<u8> {
+    [&[0xFE, 0, 0][..], &status.to_le_bytes()].concat()
 }
 
 fn lenenc(out: &mut Vec<u8>, n: u64) {
@@ -125,4 +131,17 @@ fn binary_row(row: &[Option<String>]) -> Vec<u8> {
         }
     }
     [&[0][..], &bitmap, &values].concat()
+}
+
+/// Whether a transaction is open after `sql` ran, given whether one was open before.
+#[must_use]
+pub fn in_trans_after(before: bool, sql: &str) -> bool {
+    let mut words = sql.split_whitespace().map(str::to_ascii_uppercase);
+    match (words.next().as_deref(), words.next().as_deref()) {
+        (Some("BEGIN"), _) | (Some("START"), Some("TRANSACTION")) => true,
+        // ROLLBACK TO a savepoint keeps the transaction open.
+        (Some("ROLLBACK"), Some("TO")) => before,
+        (Some("ROLLBACK" | "COMMIT"), _) => false,
+        _ => before,
+    }
 }

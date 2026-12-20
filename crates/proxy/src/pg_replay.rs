@@ -13,6 +13,7 @@ use crate::pg_codec::{
     parse_frontend, pg_frame, startup_frame,
 };
 use crate::pg_trip::Trip;
+use crate::pg_tx;
 use crate::pump::{Direction, Step, pump_replay};
 use crate::{Hub, ProxyError, Replayed, Stats};
 
@@ -149,6 +150,9 @@ impl Replayer {
                 }
                 Some(Replayed::Answer(Answer::Rows { columns, types, rows, command })) => {
                     let (columns, types, rows) = (&columns, &types, &rows);
+                    let sql = last_sql(&trip.call);
+                    let (tx_status, command) = pg_tx::after_command(tx_status, &command, sql);
+                    self.tx_status = tx_status;
                     let answer = AnswerRows { columns, types, rows, command: &command, tx_status };
                     encode_answer_rows(&msgs, &self.trip, &answer)
                 }
@@ -156,6 +160,8 @@ impl Replayer {
                     return Some(fault.after_ms());
                 }
                 Some(Replayed::Answer(Answer::PgError { code, message })) => {
+                    let tx_status = pg_tx::after_error(tx_status);
+                    self.tx_status = tx_status;
                     Some([error_response(&code, &message), Backend::ready(tx_status)].concat())
                 }
                 _ => None,
@@ -176,6 +182,14 @@ impl Replayer {
         }
         out.extend(bytes);
         None
+    }
+}
+
+/// The SQL of the last statement of a round trip, which decides its transaction status.
+fn last_sql(call: &Call) -> &str {
+    match call {
+        Call::Postgres { steps } => steps.last().map_or("", |step| step.sql.as_str()),
+        _ => "",
     }
 }
 

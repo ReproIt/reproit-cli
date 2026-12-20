@@ -9,7 +9,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 use crate::mysql::greeting_call;
-use crate::mysql_answer::encode_answer;
+use crate::mysql_answer::{encode_answer, in_trans_after};
 use crate::mysql_codec::{
     CLIENT_DEPRECATE_EOF, Command, MAX_STATEMENTS, Statement, client_caps, command_call,
     err_packet, mysql_command, mysql_packet, ok_packet, prepare_ok, replay_greeting,
@@ -30,6 +30,7 @@ pub(crate) async fn replay(
         deprecate_eof: false,
         // Far from the IDs that a real server gives, which recorded replies hold.
         next_stmt: 0x4000_0000,
+        in_trans: false,
     };
     // The server speaks first.
     let greeting = replayer.hub.replay_setup(&greeting_call());
@@ -46,6 +47,8 @@ struct Replayer {
     /// The client set `CLIENT_DEPRECATE_EOF`, which it does only when the greeting has it.
     deprecate_eof: bool,
     next_stmt: u32,
+    /// Whether a replayed `BEGIN` opened a transaction that has not ended.
+    in_trans: bool,
 }
 
 impl Direction for Replayer {
@@ -72,6 +75,11 @@ impl Direction for Replayer {
                     return Ok(Step::Hangup { after_ms: fault.after_ms() });
                 }
                 let binary = matches!(command, Command::Execute(_));
+                // Recorded replies carry their own status, but an answer after a recorded BEGIN
+                // must still report the open transaction, so every executed statement counts.
+                if let Call::Mysql { sql, execute: true, .. } = &call {
+                    self.in_trans = in_trans_after(self.in_trans, sql);
+                }
                 let reply = self.reply(replayed, binary).unwrap_or_else(|| self.diverged());
                 // A prepare reply gives the ID that the app's executes use.
                 if let (Call::Mysql { sql, execute: false, .. }, Ok((id, _, param_count))) =
@@ -95,7 +103,7 @@ impl Replayer {
             Replayed::Recorded(Reply::Mysql { wire }) => wire.to_bytes().ok(),
             Replayed::Answer(answer) => {
                 self.next_stmt = self.next_stmt.wrapping_add(1);
-                encode_answer(&answer, binary, self.deprecate_eof, self.next_stmt)
+                encode_answer(&answer, binary, self.deprecate_eof, self.next_stmt, self.in_trans)
             }
             Replayed::Recorded(_) => None,
         }

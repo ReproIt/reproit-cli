@@ -281,3 +281,79 @@ async fn mongo_faults_fail_the_driver_fast_and_error_strings_are_command_errors(
     let mongodb::error::ErrorKind::Command(command) = *err.kind else { panic!("{err}") };
     assert_eq!((command.code, command.message.as_str()), (1, "disk on fire"));
 }
+
+fn tx_answer(call: &Call) -> Option<serde_json::Value> {
+    let Call::Postgres { steps } = call else { return None };
+    Some(match steps.last()?.sql.as_str() {
+        "BEGIN" => json!({"columns": [], "rows": [], "command": "BEGIN"}),
+        "UPDATE t SET n = 1" => json!({"columns": [], "rows": [], "command": "UPDATE 1"}),
+        "COMMIT" => json!({"columns": [], "rows": [], "command": "COMMIT"}),
+        _ => return None,
+    })
+}
+
+/// Reads one backend reply up to its `ReadyForQuery` and returns the transaction status.
+async fn pg_ready_status(client: &mut tokio::net::TcpStream) -> u8 {
+    let mut got = Vec::new();
+    while !(got.len() >= 6 && got[got.len() - 6] == b'Z') {
+        let mut chunk = [0; 512];
+        let n = client.read(&mut chunk).await.unwrap();
+        assert!(n > 0, "closed: {got:?}");
+        got.extend(&chunk[..n]);
+    }
+    got[got.len() - 1]
+}
+
+/// A driver such as Npgsql ends its transaction object when `ReadyForQuery` says `I`, so an
+/// answered `BEGIN` must report `T` and the answered `COMMIT` must report `I`.
+#[tokio::test]
+async fn postgres_answered_begin_opens_a_transaction() {
+    let (addr, hub) = start(PostgresProxy { mode: Mode::Replay }, tx_answer).await;
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client.write_all(&common::pg_startup_message()).await.unwrap();
+    assert_eq!(pg_ready_status(&mut client).await, b'I');
+    for (sql, want) in [("BEGIN", b'T'), ("UPDATE t SET n = 1", b'T'), ("COMMIT", b'I')] {
+        let len = u32::try_from(sql.len() + 5).unwrap();
+        let query = [&[0x51][..], &len.to_be_bytes(), sql.as_bytes(), &[0]].concat();
+        client.write_all(&query).await.unwrap();
+        assert_eq!(pg_ready_status(&mut client).await, want, "{sql}");
+    }
+    assert!(hub.missed.lock().unwrap().is_empty(), "{:?}", hub.missed.lock().unwrap());
+}
+
+fn mysql_tx_answer(call: &Call) -> Option<serde_json::Value> {
+    let Call::Mysql { sql, .. } = call else { return None };
+    match sql.as_str() {
+        "BEGIN" | "COMMIT" => Some(json!({"affected_rows": 0})),
+        _ => mysql_answer(call),
+    }
+}
+
+async fn mysql_packet(client: &mut tokio::net::TcpStream) -> Vec<u8> {
+    let mut head = [0; 4];
+    client.read_exact(&mut head).await.unwrap();
+    let mut payload = vec![0; usize::from(head[0]) | usize::from(head[1]) << 8];
+    client.read_exact(&mut payload).await.unwrap();
+    payload
+}
+
+/// A driver reads `SERVER_STATUS_IN_TRANS` (0x0001) from the status flags of an OK packet.
+#[tokio::test]
+async fn mysql_answered_begin_sets_the_in_transaction_status() {
+    let (addr, hub) = start(MysqlProxy { mode: Mode::Replay }, mysql_tx_answer).await;
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    mysql_packet(&mut client).await;
+    // A login with no capability flags, which any credentials pass.
+    client.write_all(&[[32, 0, 0, 1].as_slice(), &[0; 32]].concat()).await.unwrap();
+    mysql_packet(&mut client).await;
+    for (sql, want) in [("BEGIN", 0x03), ("INSERT INTO t VALUES (5, 'e')", 0x03), ("COMMIT", 0x02)]
+    {
+        let len = u8::try_from(sql.len() + 1).unwrap();
+        client.write_all(&[len, 0, 0, 0, 0x03]).await.unwrap();
+        client.write_all(sql.as_bytes()).await.unwrap();
+        let ok = mysql_packet(&mut client).await;
+        assert_eq!(ok[0], 0, "{sql}: {ok:?}");
+        assert_eq!(u16::from_le_bytes([ok[3], ok[4]]), want, "{sql}");
+    }
+    assert!(hub.missed.lock().unwrap().is_empty(), "{:?}", hub.missed.lock().unwrap());
+}

@@ -21,6 +21,7 @@ mod pg;
 mod pg_codec;
 mod pg_replay;
 mod pg_trip;
+mod pg_tx;
 mod pump;
 mod redis;
 mod resp;
