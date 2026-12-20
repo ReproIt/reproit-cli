@@ -77,16 +77,38 @@ impl Store {
     pub async fn save(&self, capture: &Capture) -> Result<(), EngineError> {
         let sealed = self.cipher.seal(&capture.to_json()?);
         let name = object_name(&capture.id);
-        match &self.sink {
-            Sink::Cloud(cloud) => cloud.save(capture, sealed).await?,
-            sink => sink.put(&name, sealed).await?,
-        }
+        let saved = match &self.sink {
+            Sink::Cloud(cloud) => cloud.save(capture, sealed).await,
+            sink => sink.put(&name, sealed).await,
+        };
+        // A failed Cloud upload still leaves the cached copy, which counts against the quota.
+        self.enforce(&name).await;
+        saved?;
         // The capture is safe by now, so a marker that cannot be written costs only the flush.
         if let (Sink::Local { dir }, Kind::Failure, Some(trace)) =
             (&self.sink, capture.kind, &capture.trace_id)
         {
             let _ = signal_flush(dir, trace).await;
         }
+        Ok(())
+    }
+
+    /// True when the sink keeps a copy on this host that [`Store::save_cached`] can write.
+    #[must_use]
+    pub fn has_local_cache(&self) -> bool {
+        matches!(self.sink, Sink::Cloud(_))
+    }
+
+    /// Writes the capture to the local Cloud cache only, with no upload.
+    ///
+    /// # Errors
+    /// The sink has no local cache, the capture is not valid, or the cache write failed.
+    pub async fn save_cached(&self, capture: &Capture) -> Result<(), EngineError> {
+        let Sink::Cloud(cloud) = &self.sink else {
+            return Err(EngineError::Dropped("the sink has no local cache"));
+        };
+        let name = object_name(&capture.id);
+        cloud.put(&name, &self.cipher.seal(&capture.to_json()?)).await?;
         self.enforce(&name).await;
         Ok(())
     }

@@ -4,7 +4,7 @@ use reproit_capsule::metadata;
 use reproit_engine::{CheckReport, Cipher, Cloud, CloudSink, Redactor, Sink, Store};
 use reproit_record::ErrorIdentity;
 
-use crate::common::{capture, temp_dir};
+use crate::common::{capture, fail, recorder_over, temp_dir};
 
 #[test]
 fn metadata_holds_no_query_header_body_or_secret() {
@@ -43,6 +43,58 @@ async fn cloud_sink_fails_open_into_the_local_cache() {
     assert!(store.list().await.is_err(), "the list comes only from Cloud");
     assert!(store.remove(&c.id).await.is_err(), "Cloud cannot be reached");
     assert_eq!(store.load(&c.id).await.unwrap(), c, "so the cached copy stays");
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// Regression: a failed upload returned before the quota check, so the cache grew past
+/// `max_bytes` while Cloud was down.
+#[tokio::test]
+async fn failed_uploads_still_keep_the_cache_under_its_quota() {
+    let cache = temp_dir("cloud-quota");
+    let cloud = Cloud::new("http://127.0.0.1:1", "reproit_live_test".to_owned());
+    let sink = Sink::Cloud(CloudSink::new(cloud, cache.clone(), Redactor::new(&[], &[])));
+    let one = capture(Vec::new(), Vec::new(), Vec::new());
+    let size = Cipher::generate().seal(&one.to_json().unwrap()).len() as u64;
+    let store = Store::new(sink, Cipher::generate()).with_max_bytes(size * 3);
+    for n in 0..10 {
+        let mut c = one.clone();
+        c.id = reproit_record::CaptureId::new(1_700_000_000_000 + n, 7);
+        assert!(store.save(&c).await.is_err(), "the upload fails");
+    }
+    let used: u64 =
+        std::fs::read_dir(&cache).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum();
+    assert!(used <= size * 3, "{used} bytes in the cache over a quota of {}", size * 3);
+    assert!(store.evicted() > 0);
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// Regression: with Cloud hanging, the 64 uploads held every write slot and later captures were
+/// dropped, not even cached on this host.
+#[tokio::test]
+async fn captures_past_the_upload_queue_stay_in_the_local_cache() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    // Accept each upload and never answer it.
+    let hang = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((conn, _)) = listener.accept().await {
+            held.push(conn);
+        }
+    });
+    let cache = temp_dir("cloud-hang");
+    let cloud = Cloud::new(&url, "reproit_live_test".to_owned());
+    let sink = Sink::Cloud(CloudSink::new(cloud, cache.clone(), Redactor::new(&[], &[])));
+    let recorder = recorder_over(&std::sync::Arc::new(Store::new(sink, Cipher::generate())));
+    for n in 0..100 {
+        fail(&recorder, &format!("op-{n}"), 500, None);
+    }
+    let cached = || std::fs::read_dir(&cache).map_or(0, Iterator::count);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while cached() < 100 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(cached(), 100, "every capture is on this host: {:?}", recorder.stats());
+    hang.abort();
     let _ = std::fs::remove_dir_all(&cache);
 }
 

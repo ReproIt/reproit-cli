@@ -9,7 +9,7 @@ use std::time::Instant;
 use reproit_record::{Capture, CaptureId, CaptureStatus, FORMAT, Kind, Origin, RecordError};
 
 use super::tail::Held;
-use super::{MAX_PENDING_WRITES, QUEUE_FULL, Recorder};
+use super::{QUEUE_FULL, Recorder};
 
 impl Recorder {
     /// The capture of `held`, or `None` when it is deduplicated, dropped, or too large.
@@ -45,7 +45,7 @@ impl Recorder {
             return None;
         }
         // A sink that is behind would drop the capture anyway, so do not copy boot and support.
-        if self.shared.pending.load(Ordering::Acquire) >= MAX_PENDING_WRITES {
+        if self.shared.pending.load(Ordering::Acquire) >= self.write_limit() {
             self.drop_unsaved(&capture, QUEUE_FULL);
             return None;
         }

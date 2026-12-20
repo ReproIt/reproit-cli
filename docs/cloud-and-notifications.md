@@ -48,4 +48,4 @@ ignore_paths = ["/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics"
 max_bytes = 536870912               # default 512 MiB, min 1 MiB. Caps [sink] path and .reproit/cache/
 ```
 
-Numeric, UUID, and long hex path segments become `:id`, so a storm on `/orders/1..1000` writes 1 capture (`suppressed_duplicates`). Ignored paths count in `ignored_requests`. Over quota, the oldest unkept captures go first (`evicted`). Kept checks are never evicted.
+Numeric, UUID, and long hex path segments become `:id`, so a storm on `/orders/1..1000` writes 1 capture (`suppressed_duplicates`). Ignored paths count in `ignored_requests`. Over quota, the oldest unkept captures go first (`evicted`). Kept checks are never evicted. The quota also holds while Cloud uploads fail. At most 64 uploads run at once. When they are full (for example, Cloud hangs), up to 192 more captures go to `.reproit/cache/` only, with a warning, and count in `sink_errors`. Past that, captures are dropped.

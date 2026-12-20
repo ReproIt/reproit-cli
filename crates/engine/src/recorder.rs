@@ -38,6 +38,11 @@ const MAX_BOOT: usize = 500;
 /// so a slow sink cannot hold unbounded memory.
 const MAX_PENDING_WRITES: usize = 64;
 const QUEUE_FULL: &str = "the write queue is full, the sink is too slow";
+/// Writes allowed past [`MAX_PENDING_WRITES`] that go to the local Cloud cache only. A Cloud
+/// that hangs holds each upload for its timeout, and a local write ends fast, so a capture that
+/// finds the uploads full still stays on this host.
+const MAX_CACHE_ONLY_WRITES: usize = 192;
+const UPLOADS_FULL: &str = "the Cloud upload queue is full, so it is in the local cache only";
 /// How often [`Recorder::settle`] looks at the ops in flight.
 const SETTLE_POLL: Duration = Duration::from_millis(10);
 /// How long a crash capture waits for replies to calls that were on the wire when the app
@@ -345,6 +350,10 @@ impl Recorder {
         let shared = Arc::clone(&self.shared);
         let pending = shared.pending.fetch_add(1, Ordering::AcqRel);
         if pending >= MAX_PENDING_WRITES {
+            if pending < self.write_limit() {
+                self.spawn_cache_only(&runtime, capture);
+                return;
+            }
             shared.write_done();
             self.drop_unsaved(&capture, QUEUE_FULL);
             return;
@@ -369,6 +378,37 @@ impl Recorder {
                     notifier.notify(&capture);
                 }
             }
+            shared.write_done();
+        });
+    }
+}
+
+impl Recorder {
+    /// The pending writes past which a capture is dropped. A sink with a local cache allows
+    /// more, which go to that cache only.
+    fn write_limit(&self) -> usize {
+        if self.store.has_local_cache() {
+            MAX_PENDING_WRITES + MAX_CACHE_ONLY_WRITES
+        } else {
+            MAX_PENDING_WRITES
+        }
+    }
+
+    /// Writes the capture to the local Cloud cache with no upload. It counts as a sink error,
+    /// as a failed upload does, and its slot in `pending` is already taken.
+    fn spawn_cache_only(&self, runtime: &tokio::runtime::Handle, mut capture: Capture) {
+        let shared = Arc::clone(&self.shared);
+        let shape = shared.shape(&capture);
+        let (store, redactor) = (Arc::clone(&self.store), Arc::clone(&self.redactor));
+        runtime.spawn(async move {
+            redactor.redact(&mut capture);
+            let err = match store.save_cached(&capture).await {
+                Ok(()) => EngineError::Dropped(UPLOADS_FULL),
+                Err(err) => err,
+            };
+            shared.warn(&redactor, &capture.id, store.sink_label(), &err);
+            shared.stats().sink_errors += 1;
+            shared.unwritten(shape);
             shared.write_done();
         });
     }
