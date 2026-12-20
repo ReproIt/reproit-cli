@@ -21,7 +21,7 @@ The names (strings) of the variables that hold the backend URLs: `database` (def
 |---|---|---|---|
 | `control`, `http`, `postgres`, `redis`, `mysql`, `mongodb` | string | `127.0.0.1:7410` to `7415` in that order. `init` writes free ports | `ip:port`. Port 0 picks a free port at each start |
 | `no_proxy` | string | `""` | Passed to the app as `NO_PROXY` in record mode |
-| `upstream_ca` | string | none | PEM file of extra CAs for TLS to real Postgres, Redis, and MySQL. Path relative to the project root. Must exist |
+| `upstream_ca` | string | none | PEM file of extra CAs for TLS to real Postgres, Redis, MySQL, MongoDB, and HTTPS upstreams. Path relative to the project root. Must exist |
 | `idle_timeout_secs` | integer | `300` | 1 to 604800 |
 
 ## `[record]`

@@ -68,7 +68,7 @@ Use your normal start command, for example `uvicorn app:app --port 8000`. Replay
 - [Security and encryption](docs/security.md)
 - [Protocol specification](docs/protocol.md)
 - [Build from source, benchmarks, and limits](docs/development.md)
-- [Real-world validation (FastAPI, Express)](docs/real-world-validation.md)
+- [Real-world validation (Node.js, Python, Rust, .NET)](docs/real-world-validation.md)
 - [Releasing](docs/releasing.md)
 
 ## License

@@ -83,13 +83,11 @@ jobs:
             echo "$name: $repo at $(git -C "$path" rev-parse --short HEAD)"
           done
 
-      # No release archive exists yet, so build the CLI from source. cargo puts the binary in
-      # $HOME/.cargo/bin, which is on the PATH of the runner. When a release exists, you can
-      # use its install.sh instead (see docs/releasing.md).
+      # install.sh puts the latest release in $HOME/.local/bin. Set REPROIT_VERSION to pin a tag.
       - name: Install reproit
         run: |
-          rustup update stable
-          cargo install --locked --git https://github.com/ReproIt/reproit-cli reproit-cli
+          curl -fsSL https://reproit.com/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # Install the runtime of each service here. Keep only the blocks that your services need.
       # Node.js services:

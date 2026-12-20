@@ -24,7 +24,7 @@ Turns a JSON spec (bug report, test case, fuzzed input) into a capture. Only `re
 | Offline replay result | `create` does |
 |---|---|
 | `still_fails`, `upstream_sockets: 0` | Seals it (`origin = "authored"`) and prints `reproit <id>` |
-| `diverged` | Exit 3. Prints the missing call key and a reply template for `calls` |
+| `diverged` | Exit 3. Prints the missing call key, the call, and the `--answer` command |
 | Does not fail | Exit 2. Writes nothing |
 
 ## Success checks and diffs

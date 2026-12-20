@@ -2,7 +2,7 @@
 
 An answer is the reply replay sends for one call. Use one when replay reports `diverged`, or to change a recorded reply. `reproit create` specs use the same shapes in `calls`. Pass one with `reproit <id> --answer <call_key> answer.json`.
 
-A call key is `<protocol>:<verb>:<12 hex>` (protocol `http`, `pg`, `mysql`, `mongo`, or `redis`), for example `redis:incr:0b1c2d3e4f5a`. The `diverged` output prints the key and a reply template. A file with the wrong shape for its protocol is refused with the reason.
+A call key is `<protocol>:<verb>:<12 hex>` (protocol `http`, `pg`, `mysql`, `mongo`, or `redis`), for example `redis:incr:0b1c2d3e4f5a`. The `diverged` output prints the key, the call (for SQL, the statement), and the `--answer` command to give it a reply. A file with the wrong shape for its protocol is refused with the reason.
 
 ## HTTP
 
@@ -56,7 +56,7 @@ Other keys are refused. Without `types`, the type comes from the values. `null` 
 {"params": 2}
 ```
 
-The first match wins, in this order: `error` (`code` 0 to 65535, default 0), `params` (`?` count for a `mysql:prepare:` key), rows, then no rows (both default 0). Values go as text. Booleans are `1` or `0`.
+The first match wins, in this order: `error` (`code` 0 to 65535, default 0), `params` (`?` count for a `mysql:prepare:` key), rows, then no rows (both default 0). Values go as text. A boolean goes as `t` or `f`, so use `1` or `0` for a `tinyint(1)` column.
 
 ## MongoDB
 

@@ -70,7 +70,7 @@ Limits: at most 100,000 entries in total. A `values` name is 1 to 256 bytes with
 ### Record filters
 
 - `[record] ignore_paths`: exact path match, query ignored. `start` gets `ok` but no op opens (`ignored_requests`). Entries start with `/`, have no `?`, `#`, or space, max 256 bytes, max 64 entries. Empty tracks all.
-- `[record] cooldown_secs` (default 60, 0 off): one capture per shape per window. Shape: method, path without query, status, error kind, assert reason, and trace ID (so each trace keeps every service). Held back captures count in `suppressed_duplicates` with a warning at exit. Notices ignore the trace ID.
+- `[record] cooldown_secs` (default 60, 0 off): one capture per shape per window. Shape: method, route (path without query, with ID segments as `:id`), status, error kind, and assert reason. The trace ID and the error message are not part of it. Held back captures count in `suppressed_duplicates` with a warning at exit. Notices use the same shape.
 
 ## What a shim does
 
@@ -107,7 +107,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 |---|---|
 | Tagged with an in-flight op | That op |
 | Untagged, one op in flight | That op |
-| Untagged, none in flight | `boot` before the first op, else dropped (`unattributed`) |
+| Untagged, none in flight | `boot` before the first op, else dropped (`dropped_unattributed`) |
 | Untagged, two or more in flight | All in-flight ops become ambiguous: no capture, `dropped_ambiguous`, and `ambiguous_by_protocol` |
 
 When `dropped_ambiguous > 0`, `reproit proxy` prints (on first occurrence per protocol and after the exit stats):

@@ -19,7 +19,7 @@ If you rename the workflow file or move the repository, update every trusted pub
 
 Each release:
 
-1. Run `scripts/bump-version.sh X.Y.Z`. It sets the version in `crates/cli/Cargo.toml`, the workspace `Cargo.toml`, `sdk/node/package.json`, `sdk/python/pyproject.toml`, and `sdk/dotnet/Directory.Build.props`, then runs `scripts/check-versions.sh`.
+1. Run `scripts/bump-version.sh X.Y.Z`. It sets the version in `crates/cli/Cargo.toml`, the workspace `Cargo.toml` (also the `reproit-record` and `reproit-capsule` pins), `sdk/node/package.json`, `sdk/python/pyproject.toml`, and `sdk/dotnet/Directory.Build.props`. It also sets the version that each SDK sends in its control hello (`sdk/node/src/control.ts`, `sdk/python/src/reproit/_client.py`, `sdk/dotnet/Reproit/Control.cs`). Then it runs `scripts/check-versions.sh`.
 2. Commit and push the version change.
 3. Run the `publish-sdks` workflow: `gh workflow run publish-sdks.yml -f sdk=all`. The `verify` job runs `scripts/check-versions.sh` and stops the release if the versions differ.
 
