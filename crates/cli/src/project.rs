@@ -1,7 +1,7 @@
 //! One loaded project: its root, config, key, capture store, and kept checks.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use reproit_engine::{Cipher, Cloud, CloudSink, Redactor, S3Config, S3Sink, Sink, Store};
@@ -9,7 +9,7 @@ use reproit_proxy::Ca;
 use reproit_record::{Capture, CaptureId};
 
 use crate::config::{self, Config, DIR, SinkKind};
-use crate::init::{CA_BUNDLE, CA_CERT, CA_KEY};
+use crate::init::{CA_BUNDLE, CA_CERT, CA_KEY, bundle_text};
 use crate::key;
 
 const CHECKS: &str = "checks";
@@ -20,6 +20,19 @@ pub struct Project {
     pub config: Config,
     pub store: Arc<Store>,
     cipher: Cipher,
+    temp_ca: Mutex<Option<TempCa>>,
+}
+
+/// A CA made for one process, with its bundle file, which is removed on drop.
+struct TempCa {
+    ca: Arc<Ca>,
+    bundle: PathBuf,
+}
+
+impl Drop for TempCa {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.bundle);
+    }
 }
 
 impl Project {
@@ -41,7 +54,7 @@ impl Project {
         let cipher = key::cipher(&root)?;
         let store =
             Arc::new(Store::new(sink, cipher.clone()).with_max_bytes(config.store.max_bytes));
-        Ok(Self { root, config, store, cipher })
+        Ok(Self { root, config, store, cipher, temp_ca: Mutex::new(None) })
     }
 
     /// For `reproit <id> --debug` (`Some`): a paused breakpoint must not end the replay, so no
@@ -87,9 +100,38 @@ impl Project {
         Ok(Some(Arc::new(ca)))
     }
 
-    #[must_use]
-    pub fn ca_bundle(&self) -> PathBuf {
-        self.dir().join(CA_BUNDLE)
+    /// The CA for HTTPS interception and the bundle file for the app, when `reproit init` made a
+    /// CA. A checkout or an image has `ca.pem` but not the git-ignored `ca.key`: then this
+    /// process uses a CA of its own, and the app gets it in a bundle under `.reproit/cache/`.
+    ///
+    /// # Errors
+    /// The CA files exist but do not load, or the temporary bundle cannot be written.
+    pub fn interception(&self) -> Result<Option<(Arc<Ca>, Option<PathBuf>)>> {
+        if let Some(ca) = self.ca()? {
+            let bundle = self.dir().join(CA_BUNDLE);
+            return Ok(Some((ca, bundle.is_file().then_some(bundle))));
+        }
+        if !self.dir().join(CA_CERT).is_file() {
+            return Ok(None);
+        }
+        let mut temp = self.temp_ca.lock().map_err(|_| anyhow!("CA lock poisoned"))?;
+        if temp.is_none() {
+            let made = Ca::generate().map_err(|err| anyhow!("cannot make a CA: {err}"))?;
+            let ca = Ca::from_pem(&made.cert_pem, &made.key_pem)
+                .map_err(|err| anyhow!("cannot load the new CA: {err}"))?;
+            let cache = self.dir().join("cache");
+            std::fs::create_dir_all(&cache)?;
+            let bundle = cache.join(format!("ca-bundle-{}.pem", std::process::id()));
+            std::fs::write(&bundle, bundle_text(&made.cert_pem)?)
+                .with_context(|| format!("cannot write {}", bundle.display()))?;
+            eprintln!(
+                "reproit: {DIR}/{CA_KEY} is missing (git ignores it), so HTTPS interception uses a \
+                 CA made for this run. The app trusts it through NODE_EXTRA_CA_CERTS, \
+                 SSL_CERT_FILE, and REQUESTS_CA_BUNDLE."
+            );
+            *temp = Some(TempCa { ca: Arc::new(ca), bundle });
+        }
+        Ok(temp.as_ref().map(|t| (Arc::clone(&t.ca), Some(t.bundle.clone()))))
     }
 
     #[must_use]

@@ -27,7 +27,11 @@ On by default, before sealing. Masks auth headers, cookies, JSON fields like `pa
 
 `reproit init` writes `.reproit/ca.pem`, `ca.key` (0600, git-ignored), and `ca-bundle.pem` (CA plus system roots). `reproit proxy` passes the bundle only to the app it starts, through `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE`. Never add it to a trust store (except below) and never share `ca.key`: it can mint certificates for any host. To replace it, delete `ca.pem` and `ca.key` and rerun `reproit init`.
 
+A checkout or a container image has `ca.pem` but not `ca.key`. Then each `reproit proxy` or replay run makes a CA of its own, writes its bundle to `.reproit/cache/`, gives that bundle to the app through the same variables, says so on stderr, and removes the bundle when it ends. An app that trusts only the committed `ca.pem` (for example through a system trust store) must get `ca.key` too.
+
 ## TLS notes
+
+The app talks to the Postgres proxy in plaintext, and the proxy talks TLS to the server. SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across the two legs, so the proxy removes it from the server's offer, and the client uses plain `SCRAM-SHA-256`. A client with `channel_binding=require` cannot connect through the proxy.
 
 | Platform | Problem | Fix |
 |---|---|---|

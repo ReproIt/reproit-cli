@@ -188,9 +188,7 @@ impl Service {
         routes: Arc<[Route]>,
         port: u16,
     ) -> Result<Self> {
-        let ca = project.ca()?;
-        let bundle = project.ca_bundle();
-        let bundle = (ca.is_some() && bundle.is_file()).then_some(bundle);
+        let (ca, bundle) = project.interception()?.map_or((None, None), |(ca, b)| (Some(ca), b));
         let answers_keys: Vec<CallKey> = answers.keys().cloned().collect();
         let replayer = Replayer::new(capture.clone(), answers);
         let other_services = !routes.is_empty();

@@ -96,6 +96,32 @@ fn init_then_empty_list_and_check() {
     assert!(!base.join(format!("checks/{id}.cap")).exists());
 }
 
+/// Regression: a checkout or an image has `ca.pem` but not the git-ignored `ca.key`. HTTPS
+/// interception then went off without a word, and the app got no CA variables. Now the run makes
+/// a CA of its own, gives the app its bundle, says so, and removes the bundle when it ends.
+#[cfg(unix)]
+#[test]
+fn proxy_without_ca_key_uses_a_ca_of_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(reproit(dir, &["init", "--", "true"]).status.success());
+    let base = dir.join(".reproit");
+    std::fs::remove_file(base.join("ca.key")).unwrap();
+    let app = r#"echo "$SSL_CERT_FILE" > seen.txt; head -n 2 "$NODE_EXTRA_CA_CERTS" >> seen.txt"#;
+    let out = reproit(dir, &["proxy", "--", "sh", "-c", app]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(".reproit/ca.key is missing"), "{stderr}");
+    let seen = std::fs::read_to_string(dir.join("seen.txt")).unwrap();
+    let mut lines = seen.lines();
+    let bundle = Path::new(lines.next().unwrap());
+    assert!(bundle.parent().unwrap().ends_with(".reproit/cache"), "{seen}");
+    assert_eq!(lines.next(), Some("-----BEGIN CERTIFICATE-----"), "{seen}");
+    let committed = std::fs::read_to_string(base.join("ca.pem")).unwrap();
+    assert!(!committed.contains(lines.next().unwrap()), "a new CA, not the committed one");
+    assert!(!bundle.exists(), "the bundle is removed when the run ends");
+}
+
 #[test]
 fn errors_exit_two() {
     let tmp = tempfile::tempdir().unwrap();

@@ -38,8 +38,8 @@ row "sdk/dotnet" "$dotnet_prod" "$(count sdk/dotnet/Reproit.Tests -name '*.cs')"
 row "scripts" "$(count scripts -name '*.py' -o -name '*.rs' -o -name '*.ts')" 0
 echo "| **Total** | **$prod_total** | **$test_total** | **$((prod_total + test_total))** |"
 
-# --check: fail on the size limits. Production at most 20,977, tests at most 12,983, total at most
-# 33,960, and no counted source file over 500 lines. The limits rose from 16,000, 8,500, and 24,500
+# --check: fail on the size limits. Production at most 21,045, tests at most 13,039, total at most
+# 34,084, and no counted source file over 500 lines. The limits rose from 16,000, 8,500, and 24,500
 # for the v0.1.0 fixes, the record hook in the four SDKs, the AI verification layer (response
 # capture, sampled success, behavioral diff), tail-triggered trace capture, `--value` overrides,
 # fault answers, and the Cloud flush long-poll. The pre-v0.1.0 cleanup brought them down to the
@@ -58,11 +58,13 @@ echo "| **Total** | **$prod_total** | **$test_total** | **$((prod_total + test_t
 # connection of the Python SDK raised them to 20,739, 12,819, and 33,558. Retrying a trace replay
 # on a port collision raised them to 20,756, 12,846, and 33,602. Postgres `numeric` and
 # `timestamptz` answers, asyncpg statements prepared again for each op (SQLAlchemy), and reused
-# BEGIN and ROLLBACK replies raised them to 20,977, 12,983, and 33,960. Each
+# BEGIN and ROLLBACK replies raised them to 20,977, 12,983, and 33,960. The container and TLS
+# fixes (no SCRAM channel binding on the plaintext leg, Redis INFO as setup, a CA for a run
+# without ca.key) raised them to 21,045, 13,039, and 34,084. Each
 # line added needs its code.
 [ "${1:-}" = --check ] || exit 0
 status=0
-if ((prod_total > 20977 || test_total > 12983 || prod_total + test_total > 33960)); then
+if ((prod_total > 21045 || test_total > 13039 || prod_total + test_total > 34084)); then
   echo "over the LOC limits: production $prod_total, tests $test_total" >&2
   status=1
 fi

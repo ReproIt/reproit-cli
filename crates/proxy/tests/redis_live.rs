@@ -77,6 +77,8 @@ async fn record_then_replay_pipelined_commands() {
         (cmd(&["DEL", "k"]), b"-ERR reproit replay diverged\r\n"),
         (cmd(&["SELECT", "2"]), b"+OK\r\n"),
         (cmd(&["HELLO", "3"]), b"-NOPROTO unsupported\r\n"),
+        // Regression: the ioredis ready check, unrecorded here, gave `diverged`.
+        (cmd(&["INFO"]), b"$0\r\n\r\n"),
     ];
     for (send, want) in cases {
         assert_eq!(exchange(&mut client, &send, want).await, want);

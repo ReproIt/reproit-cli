@@ -151,3 +151,31 @@ async fn postgres_server_without_tls_fails_like_sslmode_require() {
     assert!(stderr.contains("does not support SSL, but SSL is required"), "{stderr}");
     assert_eq!(hub.effects().len(), 0);
 }
+
+/// Regression: a Postgres server on TLS offers `SCRAM-SHA-256-PLUS`. The proxy relayed that offer
+/// to libpq on its plaintext leg, and libpq refused the server ("offered SCRAM-SHA-256-PLUS
+/// authentication over a non-SSL connection"). Now libpq gets only `SCRAM-SHA-256` and answers it.
+#[tokio::test]
+async fn libpq_is_not_offered_channel_binding_on_the_plaintext_leg() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap().to_string();
+    let server = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let len = tcp.read_u32().await.unwrap() as usize;
+        let mut startup = vec![0; len - 4];
+        tcp.read_exact(&mut startup).await.unwrap();
+        let body = [&10u32.to_be_bytes()[..], b"SCRAM-SHA-256-PLUS\0SCRAM-SHA-256\0\0"].concat();
+        tcp.write_all(&reproit_proxy::encode_msg(b'R', &body)).await.unwrap();
+        // The SASLInitialResponse starts with the mechanism the client chose.
+        let mut head = [0u8; 5];
+        tcp.read_exact(&mut head).await.unwrap();
+        let mut rest = vec![0; u32::from_be_bytes(head[1..].try_into().unwrap()) as usize - 4];
+        tcp.read_exact(&mut rest).await.unwrap();
+        String::from_utf8_lossy(rest.split(|b| *b == 0).next().unwrap()).into_owned()
+    });
+    let hub = Arc::new(FakeHub::default());
+    let (addr, _) = start(PostgresProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
+    let out = psql(addr, "select 1").await;
+    let mechanism = server.await.unwrap();
+    assert_eq!(mechanism, "SCRAM-SHA-256", "{out:?}");
+}

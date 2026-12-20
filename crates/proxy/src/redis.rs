@@ -14,7 +14,9 @@ use crate::pump::{Direction, Recorder, Step, pump_both, pump_replay};
 use crate::resp::{ReplyFrame, encode_value, parse_command, reply_frame};
 use crate::{Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_server};
 
-const SETUP: &[&str] = &["HELLO", "AUTH", "SELECT", "CLIENT", "PING", "READONLY"];
+/// Connection setup and checks, kept as support for any connection. ioredis sends `INFO` when it
+/// connects (its ready check), so a fresh replay process sends it inside the request.
+const SETUP: &[&str] = &["HELLO", "AUTH", "SELECT", "CLIENT", "PING", "READONLY", "INFO"];
 const NO_REPLY_PAIRING: &[&str] = &["SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "MONITOR"];
 const TAG_COMMAND: &str = "REPROIT.OP";
 const BAD_TAG: &[u8] = b"-ERR reproit REPROIT.OP takes one op ID of 1 to 64 [A-Za-z0-9_-]\r\n";
@@ -181,6 +183,7 @@ impl Replayer {
         match name {
             "PING" => b"+PONG\r\n".to_vec(),
             "HELLO" => b"-NOPROTO unsupported\r\n".to_vec(),
+            "INFO" => b"$0\r\n\r\n".to_vec(),
             _ if SETUP.contains(&name) => b"+OK\r\n".to_vec(),
             _ => {
                 self.stats.add_divergent();

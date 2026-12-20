@@ -147,12 +147,18 @@ fn write_ca(base: &Path, out: &mut impl Write) -> Result<()> {
         replace_file(&cert, ca.cert_pem.as_bytes(), 0o644)?;
         writeln!(out, "wrote {}", cert.display())?;
     }
-    let mut text = std::fs::read_to_string(&cert)?;
+    let text = bundle_text(&std::fs::read_to_string(&cert)?)?;
+    replace_file(&bundle, text.as_bytes(), 0o644)
+}
+
+/// The CA bundle that the app trusts: the CA, then the system roots when the system has them.
+pub(crate) fn bundle_text(cert_pem: &str) -> Result<String> {
+    let mut text = cert_pem.to_owned();
     if let Some(system) = SYSTEM_BUNDLES.iter().find(|p| Path::new(p).is_file()) {
         text.push('\n');
         text.push_str(&std::fs::read_to_string(system)?);
     }
-    replace_file(&bundle, text.as_bytes(), 0o644)
+    Ok(text)
 }
 
 /// Writes `path` only if it does not exist. Returns whether it wrote.

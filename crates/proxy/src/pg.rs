@@ -140,7 +140,10 @@ async fn relay_auth(
 ) -> Result<Option<Vec<u8>>, ProxyError> {
     let mut wire = Vec::new();
     loop {
-        let Some(frame) = read_frame(server, sbuf, pg_frame).await? else { return Ok(None) };
+        let Some(mut frame) = read_frame(server, sbuf, pg_frame).await? else { return Ok(None) };
+        if frame.tag == b'R' {
+            frame.body = without_channel_binding(frame.body);
+        }
         let bytes = encode_msg(frame.tag, &frame.body);
         client.write_all(&bytes).await?;
         match frame.tag {
@@ -160,6 +163,24 @@ async fn relay_auth(
             _ => return Err(ProxyError::Unsupported("postgres startup message")),
         }
     }
+}
+
+/// An `AuthenticationSASL` body without the `-PLUS` mechanisms. The client talks to the proxy
+/// in plaintext, so channel binding to the server's TLS cannot work, and libpq refuses a server
+/// that offers it on a plaintext connection. Other bodies are returned unchanged.
+fn without_channel_binding(body: Vec<u8>) -> Vec<u8> {
+    let Some(([0, 0, 0, 10], list)) = body.split_first_chunk::<4>() else { return body };
+    let names: Vec<&[u8]> = list.split(|b| *b == 0).filter(|name| !name.is_empty()).collect();
+    if !names.iter().any(|name| name.ends_with(b"-PLUS")) {
+        return body;
+    }
+    let mut out = 10u32.to_be_bytes().to_vec();
+    for name in names.into_iter().filter(|name| !name.ends_with(b"-PLUS")) {
+        out.extend_from_slice(name);
+        out.push(0);
+    }
+    out.push(0);
+    out
 }
 
 /// Authentication requests that the client answers: cleartext, MD5, GSS, SSPI, SASL.

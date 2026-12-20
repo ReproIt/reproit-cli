@@ -16,6 +16,8 @@ Repro It makes production failures runnable and diagnosable locally, without a d
 curl -fsSL https://reproit.com/install.sh | sh
 ```
 
+The Linux build is a static binary, so it runs on any distribution, Alpine included. In a Dockerfile, set `REPROIT_INSTALL_DIR=/usr/local/bin` so the binary is on `PATH`, and make `reproit proxy -- <app>` the entrypoint. It passes `SIGTERM` to the app and exits with the app's status.
+
 On Windows, in PowerShell:
 
 ```powershell

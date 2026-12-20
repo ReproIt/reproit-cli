@@ -40,9 +40,7 @@ const POLL: Duration = Duration::from_secs(5);
 pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let config = &project.config;
     let inherited = |name: &str| std::env::var(name).ok();
-    let ca = project.ca()?;
-    let bundle = project.ca_bundle();
-    let bundle = (ca.is_some() && bundle.is_file()).then_some(bundle);
+    let (ca, bundle) = project.interception()?.map_or((None, None), |(ca, b)| (Some(ca), b));
     let recorder = Recorder::new(project.store.clone(), project.redactor(), Limits::DEFAULT);
     recorder.set_cooldown(Duration::from_secs(config.record.cooldown_secs));
     recorder.set_ignore_paths(config.record.ignore_paths.clone());

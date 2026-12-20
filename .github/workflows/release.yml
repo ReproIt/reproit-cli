@@ -16,9 +16,10 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             runner: macos-15
-          - target: x86_64-unknown-linux-gnu
+          # Static musl builds run on any Linux: Debian 12 (glibc 2.36), newer glibc, and Alpine.
+          - target: x86_64-unknown-linux-musl
             runner: ubuntu-24.04
-          - target: aarch64-unknown-linux-gnu
+          - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
@@ -31,6 +32,9 @@ jobs:
       # rustup reads the channel and components from rust-toolchain.toml.
       - name: Install the Rust toolchain
         run: rustup toolchain install && rustup target add ${{ matrix.target }}
+      - name: Install musl-tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build
         run: cargo build --release --locked -p reproit-cli --target ${{ matrix.target }}
       - name: Package (Unix)
