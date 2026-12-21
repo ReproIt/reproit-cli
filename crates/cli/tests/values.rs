@@ -30,7 +30,7 @@ fn replay_check_and_trace_take_values() {
     match parse(&args(&[&[id][..], &flags, &debug].concat())).unwrap() {
         Invocation::Replay { values, answers, debug, .. } => {
             let argv = Some(vec!["node".to_owned(), "s.js".to_owned()]);
-            assert_eq!((values, answers.len(), debug), (want.clone(), 1, argv));
+            assert_eq!((values, answers.pairs.len(), debug), (want.clone(), 1, argv));
         }
         other @ Invocation::Command(_) => panic!("{other:?}"),
     }

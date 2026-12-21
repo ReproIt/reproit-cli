@@ -293,3 +293,36 @@ async fn rename_names_a_kept_check_by_id_only() {
     assert_eq!(stdout(&reproit(dir, &["rename", &id, ""])).trim(), format!("unnamed {id}"));
     assert_eq!(project.load_check(&kept.id).unwrap().name, None);
 }
+
+/// The MCP tools take answers as an object of call key to answer, or as `{key, answer}` items.
+/// A bad answer is refused with the key before any replay starts.
+#[test]
+fn mcp_answers_take_inline_objects_and_name_bad_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(reproit(dir, &["init"]).status.success());
+    let id = "f-1797166492921-18bb0d50";
+    let bad_shape = json!([{"key": "pg:query:abc123abc123", "answer": {"rows": []}}]);
+    let cases = [
+        (json!({"redis:get:0b1c2d3e4f5a": {"nope": 1}}), "redis:get:0b1c2d3e4f5a"),
+        (bad_shape, "pg:query:abc123abc123"),
+        (json!([{"key": "pg:query:abc123abc123"}]), "exactly one of file and answer"),
+        (json!({"nokey": 1}), "not a call key"),
+    ];
+    let requests: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .map(|(n, (answers, _))| {
+            json!({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params":
+                   {"name": "keep", "arguments": {"id": id, "answers": answers}}})
+            .to_string()
+        })
+        .collect();
+    let out = common::mcp(dir, &[], &requests);
+    for (line, (_, want)) in out.lines().zip(&cases) {
+        let reply: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(want), "{want}: {text}");
+    }
+}

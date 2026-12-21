@@ -2,13 +2,13 @@
 //! capture ID goes to the replay parser and anything else goes to the subcommand parser.
 
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use reproit_record::{CaptureId, TraceId};
 use serde_json::{Value, json};
 
+use crate::answers::{AnswerArgs, AnswerFlags};
 use crate::commands::{self, Done, KeepMode, Scope};
 use crate::project::{Project, parse_id};
 use crate::{check, config, create, init, mcp, record, values};
@@ -22,6 +22,11 @@ pub const EXIT_ERROR: i32 = 2;
     version,
     about = "Record failed requests in production and replay them offline.",
     after_help = "Replay a capture: reproit <id> [--answer <call_key> <file.json>]... [--json]\n\
+                  Answer inline: reproit <id> --answer '<call_key>=<json>'\n\
+                  Answer inline, two arguments: reproit <id> --answer <call_key> '<json>'\n\
+                  Many answers: reproit <id> --answers map.json (a {\"<call_key>\": <answer>} object)\n\
+                  The second --answer argument is a file when the path exists, else inline JSON when\n\
+                  it starts with {, [, \", a digit, -, true, false, or null. Put --answer after the ID.\n\
                   Flip a flag in replay: reproit <id> --value <name>=<json>\n\
                   Step through in a debugger: reproit <id> --debug [-- <cmd>...]\n\
                   Keep it with answers: reproit keep <id> --answer <call_key> <file.json>\n\
@@ -77,9 +82,8 @@ pub enum Command {
         /// A display name for the kept check or trace. Empty clears it. Commands take the ID.
         #[arg(long)]
         name: Option<String>,
-        /// Give the call with this key the reply in this JSON file. The kept check stores it.
-        #[arg(long, num_args = 2, value_names = ["CALL_KEY", "FILE"], action = ArgAction::Append)]
-        answer: Vec<String>,
+        #[command(flatten)]
+        answer: AnswerFlags,
         /// Add the answers to the kept check (not the sink capture). Same keys are replaced.
         #[arg(long)]
         update: bool,
@@ -108,9 +112,8 @@ pub enum Command {
         /// Replay with this JSON as every `record_value` read of NAME (e.g. a flipped flag).
         #[arg(long = "value", value_name = "NAME=JSON", value_parser = values::parse)]
         values: Vec<(String, Value)>,
-        /// Give the call with this key the reply in this JSON file, in every replay.
-        #[arg(long, num_args = 2, value_names = ["CALL_KEY", "FILE"], action = ArgAction::Append)]
-        answer: Vec<String>,
+        #[command(flatten)]
+        answer: AnswerFlags,
         /// Replay the rolling success baseline of this service from Repro It Cloud instead of
         /// the kept checks.
         #[arg(long)]
@@ -127,9 +130,8 @@ pub enum Command {
         id: String,
         #[arg(long = "service")]
         services: Vec<String>,
-        /// Give the call with this key the reply in this JSON file.
-        #[arg(long, num_args = 2, value_names = ["CALL_KEY", "FILE"], action = ArgAction::Append)]
-        answer: Vec<String>,
+        #[command(flatten)]
+        answer: AnswerFlags,
         /// Replay with this JSON as every `record_value` read of NAME (e.g. a flipped flag).
         #[arg(long = "value", value_name = "NAME=JSON", value_parser = values::parse)]
         values: Vec<(String, Value)>,
@@ -168,9 +170,8 @@ pub enum Command {
 #[command(name = "reproit")]
 struct ReplayArgs {
     id: String,
-    /// Give the call with this key the reply in this JSON file.
-    #[arg(long, num_args = 2, value_names = ["CALL_KEY", "FILE"], action = ArgAction::Append)]
-    answer: Vec<String>,
+    #[command(flatten)]
+    answer: AnswerFlags,
     /// Replay with this JSON as every `record_value` read of NAME (e.g. a flipped flag).
     #[arg(long = "value", value_name = "NAME=JSON", value_parser = values::parse)]
     values: Vec<(String, Value)>,
@@ -192,7 +193,7 @@ pub enum Invocation {
     Command(Command),
     Replay {
         id: CaptureId,
-        answers: Vec<(String, PathBuf)>,
+        answers: AnswerArgs,
         values: Vec<(String, Value)>,
         json: bool,
         diff: bool,
@@ -208,16 +209,32 @@ pub enum Invocation {
 pub fn parse(args: &[String]) -> Result<Invocation, clap::Error> {
     let id = args.get(1).and_then(|a| CaptureId::try_from(a.clone()).ok());
     let Some(id) = id else {
-        return Cli::try_parse_from(args).map(|cli| Invocation::Command(cli.command));
+        let cli = Cli::try_parse_from(args)?;
+        if let Some(flags) = cli.command.answer_flags() {
+            flags.resolve().map_err(|e| usage_error(&e))?;
+        }
+        return Ok(Invocation::Command(cli.command));
     };
     let parsed = ReplayArgs::try_parse_from(args)?;
-    let (answers, debug) = (answer_pairs(&parsed.answer), parsed.debug.then_some(parsed.argv));
+    let answers = parsed.answer.resolve().map_err(|e| usage_error(&e))?;
+    let debug = parsed.debug.then_some(parsed.argv);
     let (values, json, diff) = (parsed.values, parsed.json, parsed.diff);
     Ok(Invocation::Replay { id, answers, values, json, diff, debug })
 }
 
-fn answer_pairs(flat: &[String]) -> Vec<(String, PathBuf)> {
-    flat.as_chunks::<2>().0.iter().map(|[key, file]| (key.clone(), PathBuf::from(file))).collect()
+fn usage_error(err: &anyhow::Error) -> clap::Error {
+    Cli::command().error(clap::error::ErrorKind::ValueValidation, format!("{err:#}"))
+}
+
+impl Command {
+    fn answer_flags(&self) -> Option<&AnswerFlags> {
+        match self {
+            Self::Keep { answer, .. } | Self::Check { answer, .. } | Self::Trace { answer, .. } => {
+                Some(answer)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Runs a parsed invocation and returns the process exit code.
@@ -307,11 +324,11 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
             let jobs = NonZeroUsize::new(usize::from(jobs)).unwrap_or(NonZeroUsize::MIN);
             let opts = check::CheckOpts { report, diff, markdown, from_cloud, jobs };
             let (project, values) = (Project::open()?, values::collect(values)?);
-            check::check(&project, &services, &values, &answer_pairs(&answer), opts).await?
+            check::check(&project, &services, &values, &answer.resolve()?, opts).await?
         }
         Command::Keep { id, name, services, answer, update } => {
             match (parse_id(&id), TraceId::try_from(id.clone())) {
-                (Err(_), Ok(_)) if update || !answer.is_empty() => {
+                (Err(_), Ok(_)) if update || answer != AnswerFlags::default() => {
                     bail!("--answer and --update are for a capture, not a trace")
                 }
                 (Err(_), Ok(trace)) => {
@@ -319,7 +336,7 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
                 }
                 (id, _) => {
                     let mode = if update { KeepMode::Update } else { KeepMode::New };
-                    let (project, answers) = (Project::open()?, answer_pairs(&answer));
+                    let (project, answers) = (Project::open()?, answer.resolve()?);
                     commands::keep(&project, &id?, name.as_deref(), &answers, mode).await?
                 }
             }
@@ -327,7 +344,7 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::Trace { id, services, answer, values, .. } => {
             let trace = TraceId::try_from(id).map_err(|e| anyhow::anyhow!("{e}"))?;
             let values = values::collect(values)?;
-            commands::trace(&trace, &services, &answer_pairs(&answer), &values).await?
+            commands::trace(&trace, &services, &answer.resolve()?, &values).await?
         }
         Command::Create { spec, name, success, .. } => {
             create::create(&Project::open()?, &create::read_spec(&spec)?, name, success).await?

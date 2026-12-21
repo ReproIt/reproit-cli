@@ -200,3 +200,14 @@ fn error_message_answers_become_protocol_errors() {
     let Answer::Mongo(doc) = parse(Protocol::Mongo) else { panic!("not a mongo answer") };
     assert_eq!(json!(doc), json!({"ok": 0, "errmsg": "disk on fire", "code": 1}));
 }
+
+/// Every protocol has a read and a write template, and each is a valid answer for it.
+#[test]
+fn answer_templates_parse_for_their_protocol() {
+    for (protocol, write) in Protocol::ALL.into_iter().flat_map(|p| [(p, false), (p, true)]) {
+        let template = reproit_record::answer_template(protocol, write);
+        let value: serde_json::Value = serde_json::from_str(template).unwrap();
+        Answer::parse(protocol, &value).unwrap_or_else(|e| panic!("{protocol:?}: {e}"));
+        assert!(!template.contains('\''), "{protocol:?} template must be shell-safe");
+    }
+}

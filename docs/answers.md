@@ -1,8 +1,50 @@
 # Answer files
 
-An answer is the reply replay sends for one call. Use one when replay reports `diverged`, or to change a recorded reply. `reproit create` specs use the same shapes in `calls`. Pass one with `reproit <id> --answer <call_key> answer.json`.
+An answer is the reply replay sends for one call. Use one when replay reports `diverged`, or to change a recorded reply. `reproit create` specs use the same shapes in `calls`.
 
-A call key is `<protocol>:<verb>:<12 hex>` (protocol `http`, `pg`, `mysql`, `mongo`, `redis`, `nats`, `amqp`, or `kafka`), for example `redis:incr:0b1c2d3e4f5a`. The `diverged` output prints the key, the call (for SQL, the statement), and the `--answer` command to give it a reply. A file with the wrong shape for its protocol is refused with the reason. `reproit keep` warns on stderr about an `--answer` key that no replayed call used, because that key is probably a typo or stale.
+## Give an answer
+
+The `diverged` output prints a reply template for the protocol of the call. Copy it, edit the reply, and run it:
+
+```
+reproit f-1797166490000-00000001 diverged: a call had no recorded reply
+  expected: (no unused call of this protocol)
+  actual:   pg:query:abc123abc123  SELECT id FROM users WHERE id = $1
+  give it a reply: reproit f-1797166490000-00000001 --answer pg:query:abc123abc123 answer.json
+  answer: reproit f-1797166490000-00000001 --answer 'pg:query:abc123abc123={"columns":["id"],"rows":[[1]]}'
+```
+
+With `--json`, `diverged.answer_template` holds the same command.
+
+| Form | Meaning |
+|---|---|
+| `--answer <call_key> <file.json>` | The file holds the answer |
+| `--answer <call_key> '<json>'` | The second argument is the answer |
+| `--answer '<call_key>=<json>'` | One argument, split at the first `=` |
+| `--answers <map.json>` | A file `{"<call_key>": <answer>, ...}` with many answers |
+
+Templates, one per protocol, with a second one for a write (an SQL `INSERT`, `UPDATE`, or `DELETE`, a Redis `SET`, or a MongoDB `insert`, `update`, or `delete`):
+
+| Protocol | Read template | Write template |
+|---|---|---|
+| `http` | `{"status":200,"headers":{"content-type":"application/json"},"body":{}}` | The same |
+| `pg` | `{"columns":["id"],"rows":[[1]]}` | `{"columns":[],"rows":[],"command":"INSERT 0 1"}` |
+| `mysql` | `{"columns":["id"],"rows":[[1]]}` | `{"affected_rows":1}` |
+| `redis` | `"value"` | `{"status":"OK"}` |
+| `mongo` | `{"cursor":{"id":{"$numberLong":"0"},"ns":"db.collection","firstBatch":[]}}` | `{"n":1}` |
+| `nats`, `amqp`, `kafka` | `{"ack":true}` | The same |
+
+The flags work for `reproit <id>`, `keep`, `keep --update`, `check`, and `trace`. `--answer` and `--answers` can repeat and combine. Put `--answer` after the ID, because it takes the next one or two arguments. The MCP tools `replay`, `keep`, `check`, and `trace` take `answers` as an object of call key to answer, or as an array of `{key, file}` or `{key, answer}`.
+
+The rule for the second argument of `--answer <call_key> <x>` has no overlap:
+
+1. If `<x>` is an existing path, it is a file.
+2. Else, if `<x>` starts with `{`, `[`, `"`, a digit, `-`, `true`, `false`, or `null`, it is inline JSON. A shell passes `-` values only for numbers such as `-1`.
+3. Else it is a file, and replay fails with "cannot read answer file".
+
+In the one-argument form, the text before the first `=` must be a valid call key (a call key has no `=`). A file, an inline answer, or a map is at most 4 MiB. A call key given twice, in any mix of sources, is an error that names the key. A value with the wrong shape for its protocol is refused with the protocol-specific reason.
+
+A call key is `<protocol>:<verb>:<12 hex>` (protocol `http`, `pg`, `mysql`, `mongo`, `redis`, `nats`, `amqp`, or `kafka`), for example `redis:incr:0b1c2d3e4f5a`. The `diverged` output prints the key, the call (for SQL, the statement), and the `--answer` commands to give it a reply. A file with the wrong shape for its protocol is refused with the reason. `reproit keep` warns on stderr about an `--answer` key that no replayed call used, because that key is probably a typo or stale.
 
 An answer replaces every call with its key, recorded ones included. If an answer has the key of the recorded failing call, the kept check gets the answer on reverted code too, so `check` cannot find the regression. Answer each call as the real database would, so that the fixed code makes calls with new keys.
 

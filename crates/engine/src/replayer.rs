@@ -23,6 +23,9 @@ pub struct Divergence {
     pub expected: Option<KeyedCall>,
     /// The command that supplies the missing reply: `reproit <id> --answer <key> answer.json`.
     pub answer: String,
+    /// The same with a minimal reply for the protocol of the call, to edit and run:
+    /// `reproit <id> --answer '<key>=<json>'`.
+    pub answer_template: String,
 }
 
 impl Divergence {
@@ -123,6 +126,7 @@ impl Hub for Replayer {
                     let key = call.key();
                     state.divergence = Some(Divergence {
                         answer: state.matcher.answer_command(&key),
+                        answer_template: state.matcher.answer_template_command(call),
                         actual: KeyedCall { key, call: call.clone() },
                         expected: expected.map(|boxed| *boxed),
                     });

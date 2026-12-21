@@ -5,6 +5,7 @@ use reproit_engine::{Control, Replayer};
 use reproit_proxy::{Hub, Replayed};
 use reproit_record::{
     Answer, Body, Call, Effect, EngineMsg, Protocol, RedisValue, Reply, Ticks, TraceLink,
+    answer_template,
 };
 use serde_json::{Value, json};
 
@@ -132,10 +133,12 @@ fn matching_and_divergence() {
         let got = serde_json::to_value(replayer.divergence()).unwrap();
         let want = case.divergence.map_or(Value::Null, |(actual, expected)| {
             let key = redis_call(actual).key();
+            let template = answer_template(Protocol::Redis, redis_call(actual).is_write());
             json!({
                 "actual": {"key": key, "call": redis_call(actual)},
                 "expected": expected.map(|e| json!({"key": redis_call(e).key(), "call": redis_call(e)})),
                 "answer": format!("reproit {id} --answer {key} answer.json"),
+                "answer_template": format!("reproit {id} --answer '{key}={template}'"),
             })
         });
         assert_eq!(got, want, "{}", case.name);

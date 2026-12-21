@@ -317,6 +317,43 @@ async fn divergence_that_kills_the_app_keeps_its_call_key() {
         let key = json["diverged"]["actual"]["key"].as_str().unwrap();
         assert!(key.starts_with("http:get:"), "{json}");
         assert!(json["diverged"]["answer"].as_str().unwrap().contains(key), "{json}");
+        let template = format!("reproit {id} --answer '{key}={HTTP_TEMPLATE}'");
+        assert_eq!(json["diverged"]["answer_template"], template, "{json}");
+        assert!(shown.contains(&format!("\n  answer: {template}")), "{shown}");
+    }
+}
+
+const HTTP_TEMPLATE: &str =
+    r#"{"status":200,"headers":{"content-type":"application/json"},"body":{}}"#;
+
+/// The printed template is pasteable: `keep` takes it as it is, and `--answers` and the
+/// two-argument inline form give the same kept check.
+#[tokio::test]
+async fn printed_template_and_inline_forms_keep_the_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (project, id) = project(dir, &["/charge"]).await;
+    let id_text = id.to_string();
+    let fixed = "/charge,/idempotency";
+    let out = reproit(dir, fixed, &[&id_text, "--json"]);
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let key = json["diverged"]["actual"]["key"].as_str().unwrap().to_owned();
+    let pasted = format!("{key}={HTTP_TEMPLATE}");
+    let map = dir.join("map.json");
+    std::fs::write(&map, json!({ &key: {"status": 200} }).to_string()).unwrap();
+    let map = map.display().to_string();
+    let forms: [Vec<&str>; 3] = [
+        vec!["--answer", &pasted],
+        vec!["--answer", &key, r#"{"status": 200}"#],
+        vec!["--answers", &map],
+    ];
+    for form in forms {
+        let args = [&["keep", id_text.as_str()][..], &form].concat();
+        let out = reproit(dir, fixed, &args);
+        assert_eq!(out.status.code(), Some(0), "{form:?}: {out:?}");
+        let kept = project.load_check(&id).unwrap();
+        assert_eq!(kept.answers.len(), 1, "{form:?}");
+        std::fs::remove_file(project.check_path(&id)).unwrap();
     }
 }
 

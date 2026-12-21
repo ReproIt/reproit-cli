@@ -121,6 +121,28 @@ pub enum RedisValue {
     Array(Vec<RedisValue>),
 }
 
+/// The smallest valid reply for a call of `protocol`, as inline JSON that a developer edits. A
+/// write (`Call::is_write`) gets a write reply: an affected-row count, a Redis `OK`, or a
+/// MongoDB `n`. One exhaustive `match`, so a new protocol cannot ship without a template.
+#[must_use]
+pub fn answer_template(protocol: Protocol, write: bool) -> &'static str {
+    match (protocol, write) {
+        (Protocol::Http, _) => {
+            r#"{"status":200,"headers":{"content-type":"application/json"},"body":{}}"#
+        }
+        (Protocol::Postgres | Protocol::Mysql, false) => r#"{"columns":["id"],"rows":[[1]]}"#,
+        (Protocol::Postgres, true) => r#"{"columns":[],"rows":[],"command":"INSERT 0 1"}"#,
+        (Protocol::Mysql, true) => r#"{"affected_rows":1}"#,
+        (Protocol::Redis, false) => r#""value""#,
+        (Protocol::Redis, true) => r#"{"status":"OK"}"#,
+        (Protocol::Mongo, false) => {
+            r#"{"cursor":{"id":{"$numberLong":"0"},"ns":"db.collection","firstBatch":[]}}"#
+        }
+        (Protocol::Mongo, true) => r#"{"n":1}"#,
+        (Protocol::Nats | Protocol::Amqp | Protocol::Kafka, _) => r#"{"ack":true}"#,
+    }
+}
+
 impl Answer {
     /// # Errors
     /// The value does not have the shape of an answer for `protocol`.

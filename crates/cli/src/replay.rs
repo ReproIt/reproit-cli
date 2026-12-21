@@ -2,7 +2,6 @@
 //! recorded request, and a verdict from the shim's outcome.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::Duration;
@@ -89,39 +88,6 @@ pub struct Report {
     /// Answers that no call of the replay matched. `keep` warns about the ones it was given.
     #[serde(skip)]
     pub unmatched_answers: Vec<CallKey>,
-}
-
-/// Reads `--answer <key> <file>` pairs as parsed answers. The key decides how the file is read.
-///
-/// # Errors
-/// As for [`read_answers`].
-pub fn load_answers(pairs: &[(String, PathBuf)]) -> Result<BTreeMap<CallKey, Answer>> {
-    let parse = |(key, value): (CallKey, Value)| {
-        Answer::parse(key.protocol(), &value).ok().map(|answer| (key, answer))
-    };
-    Ok(read_answers(pairs)?.into_iter().filter_map(parse).collect())
-}
-
-/// Reads `--answer <key> <file>` pairs as the JSON that a capture stores in `answers`. Each
-/// value is checked to parse as an answer for its key.
-///
-/// # Errors
-/// A key is not valid, a file cannot be read, or its JSON is not an answer for the key.
-pub fn read_answers(pairs: &[(String, PathBuf)]) -> Result<BTreeMap<CallKey, Value>> {
-    let mut answers = BTreeMap::new();
-    for (key, file) in pairs {
-        let key = CallKey::try_from(key.clone()).map_err(|_| {
-            anyhow!("{key:?} is not a call key (<pg|redis|http|mysql|mongo|nats|amqp|kafka>:<verb>:<12 hex>)")
-        })?;
-        let text = std::fs::read_to_string(file)
-            .with_context(|| format!("cannot read answer file {}", file.display()))?;
-        let value: Value = serde_json::from_str(&text)
-            .with_context(|| format!("{} is not JSON", file.display()))?;
-        Answer::parse(key.protocol(), &value)
-            .with_context(|| format!("{} is not an answer for {key}", file.display()))?;
-        answers.insert(key, value);
-    }
-    Ok(answers)
 }
 
 /// Runs the app against `capture` and reports the verdict. With `diff`, a bug capture gets its

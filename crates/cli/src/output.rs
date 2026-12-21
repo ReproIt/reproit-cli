@@ -45,9 +45,10 @@ pub fn report_text(report: &Report) -> String {
 
 fn divergence_text(id: &str, div: &Value) -> String {
     let answer = div["answer"].as_str().unwrap_or_default();
+    let template = div["answer_template"].as_str().unwrap_or_default();
     format!(
         "{id} diverged: a call had no recorded reply\n  expected: {}\n  actual:   {}\n  \
-         give it a reply: {answer}",
+         give it a reply: {answer}\n  answer: {template}",
         keyed_call_line(&div["expected"]),
         keyed_call_line(&div["actual"]),
     )

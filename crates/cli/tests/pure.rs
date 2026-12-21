@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use reproit_cli::answers::{AnswerArgs, AnswerFlags, Source};
 use reproit_cli::appenv::replay_argv;
 use reproit_cli::cli::{Command, Invocation, parse};
 use reproit_cli::config::{CLOUD_URL, find_root};
@@ -139,7 +140,7 @@ fn upstream_tls_and_plaintext_app_url() {
 
 fn check_json() -> Command {
     let (report, diff, markdown, from_cloud) = (false, false, false, false);
-    let (services, values, answer) = (vec![], vec![], vec![]);
+    let (services, values, answer) = (vec![], vec![], AnswerFlags::default());
     let (limit, jobs) = (None, 1);
     Command::Check {
         json: true,
@@ -163,7 +164,10 @@ fn check_bounds_limit_and_jobs() {
     else {
         panic!("check flags")
     };
-    assert_eq!((from_cloud, limit, jobs, answer.len()), (true, Some(200), 16, 2));
+    assert_eq!(
+        (from_cloud, limit, jobs, answer.answer),
+        (true, Some(200), 16, vec![vec!["k".to_owned(), "a.json".to_owned()]])
+    );
     for bad in [
         &["--limit", "5"][..],
         &["--from-cloud", "--limit", "0"],
@@ -175,22 +179,32 @@ fn check_bounds_limit_and_jobs() {
     }
 }
 
-#[test]
-fn id_versus_subcommand_dispatch() {
-    let id = "f-1797166492921-18bb0d50";
-    let keep = |name: Option<&str>, answer: &[&str], update| Command::Keep {
+fn keep_command(id: &str, name: Option<&str>, answer: &[&str], update: bool) -> Command {
+    let groups = if answer.is_empty() {
+        vec![]
+    } else {
+        vec![answer.iter().map(|a| (*a).to_owned()).collect()]
+    };
+    Command::Keep {
         id: id.into(),
         name: name.map(Into::into),
         services: vec![],
-        answer: answer.iter().map(|a| (*a).to_owned()).collect(),
+        answer: AnswerFlags { answer: groups, answer_maps: vec![] },
         update,
-    };
+    }
+}
+
+#[test]
+fn id_versus_subcommand_dispatch() {
+    let id = "f-1797166492921-18bb0d50";
+    let keep = |name, answer: &[&str], update| keep_command(id, name, answer, update);
     let replay = parse(&args(&[id, "--answer", "pg:select:3fa2c4e1b0d9", "a.json", "--json"]));
     match replay.unwrap() {
         Invocation::Replay { id: got, answers, json, .. } => {
             assert_eq!(got.as_str(), id);
-            let want = vec![("pg:select:3fa2c4e1b0d9".to_owned(), PathBuf::from("a.json"))];
-            assert_eq!(answers, want);
+            let want =
+                vec![("pg:select:3fa2c4e1b0d9".to_owned(), Source::File(PathBuf::from("a.json")))];
+            assert_eq!(answers, AnswerArgs { pairs: want, maps: vec![] });
             assert!(json);
         }
         other @ Invocation::Command(_) => panic!("{other:?}"),
@@ -258,7 +272,7 @@ fn id_versus_subcommand_dispatch() {
             Command::Trace {
                 id: "t1".into(),
                 services: vec!["a=.".into()],
-                answer: vec![],
+                answer: AnswerFlags::default(),
                 values: vec![],
                 json: true,
             },

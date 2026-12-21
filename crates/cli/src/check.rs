@@ -11,6 +11,7 @@ use reproit_engine::CheckReport;
 use reproit_record::{Answer, CallKey, CaptureId, TraceId, label};
 use serde_json::{Value, json};
 
+use crate::answers::{self, AnswerArgs};
 use crate::commands::{Done, kept_traces, tagged, with_values};
 use crate::config::SinkKind;
 use crate::project::Project;
@@ -119,10 +120,10 @@ pub async fn check(
     project: &Project,
     services: &[String],
     values: &Overrides,
-    answers: &[(String, PathBuf)],
+    answers: &AnswerArgs,
     opts: CheckOpts,
 ) -> Result<Done> {
-    let answers = replay::load_answers(answers)?;
+    let answers = answers::load_answers(answers)?;
     let mut jobs: Vec<Job> = match opts.from_cloud {
         Some(limit) => baseline(project, limit).await?,
         None => project.check_ids()?,

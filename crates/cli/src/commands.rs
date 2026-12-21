@@ -9,6 +9,7 @@ use reproit_engine::EngineError;
 use reproit_record::{CallKey, CaptureId, Kind, TraceId, clean_name, label};
 use serde_json::{Value, json};
 
+use crate::answers::{self, AnswerArgs};
 use crate::config::SinkKind;
 use crate::output::{self, BugRow};
 use crate::project::{Project, dir_entries};
@@ -106,11 +107,11 @@ pub async fn list(project: &Project, scope: Scope, success: bool) -> Result<Done
 pub async fn replay_id(
     project: &Project,
     id: &CaptureId,
-    answers: &[(String, PathBuf)],
+    answers: &AnswerArgs,
     values: &Overrides,
     diff: bool,
 ) -> Result<Done> {
-    let answers = replay::load_answers(answers)?;
+    let answers = answers::load_answers(answers)?;
     let mut capture = project.load_capture(id).await?;
     values::apply(&mut capture.ticks, values)?;
     let report = replay::replay(project, capture, answers, diff).await?;
@@ -145,11 +146,11 @@ pub async fn keep(
     project: &Project,
     id: &CaptureId,
     name: Option<&str>,
-    answers: &[(String, PathBuf)],
+    answers: &AnswerArgs,
     mode: KeepMode,
 ) -> Result<Done> {
     let name = name.map(clean_name).transpose()?;
-    let answers = replay::read_answers(answers)?;
+    let answers = answers::read_answers(answers)?;
     let supplied: Vec<CallKey> = answers.keys().cloned().collect();
     let mut capture = match mode {
         KeepMode::New => project.load_capture(id).await?,
@@ -219,10 +220,10 @@ pub(crate) fn kept_traces(project: &Project) -> Result<Vec<(TraceId, PathBuf)>> 
 pub async fn trace(
     trace: &TraceId,
     services: &[String],
-    answers: &[(String, PathBuf)],
+    answers: &AnswerArgs,
     values: &Overrides,
 ) -> Result<Done> {
-    let answers = replay::load_answers(answers)?;
+    let answers = answers::load_answers(answers)?;
     let system = system::load(&std::env::current_dir()?, services)?;
     let members = with_values(trace::find(&system, trace).await?, values)?;
     Ok(trace::replay(trace, &members, &answers).await?.into())

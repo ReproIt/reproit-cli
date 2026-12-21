@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reproit_proxy::Replayed;
-use reproit_record::{Answer, Call, CallKey, Capture, Effect};
+use reproit_record::{Answer, Call, CallKey, Capture, Effect, answer_template};
 use serde::Serialize;
 
 /// Where replay is relative to the replayed request.
@@ -126,6 +126,13 @@ impl Matcher {
     #[must_use]
     pub fn answer_command(&self, key: &CallKey) -> String {
         format!("reproit {} --answer {key} answer.json", self.capture.id)
+    }
+
+    /// The one-step `reproit` command with a minimal reply for `call` in its protocol.
+    #[must_use]
+    pub fn answer_template_command(&self, call: &Call) -> String {
+        let (key, template) = (call.key(), answer_template(call.protocol(), call.is_write()));
+        format!("reproit {} --answer '{key}={template}'", self.capture.id)
     }
 }
 

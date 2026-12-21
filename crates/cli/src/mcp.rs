@@ -5,10 +5,10 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use reproit_record::TraceId;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+use crate::answers::{AnswerArgs, Source};
 use crate::commands::{self, Done, KeepMode, Scope};
 use crate::project::{Project, parse_id};
 use crate::values::{self, Overrides};
@@ -86,11 +86,13 @@ fn initialize(params: &Value) -> Value {
 fn tools() -> Value {
     let id = json!({"type": "string", "description": "capture id, f-<13 digits>-<8 hex>"});
     let answers = json!({
-        "type": "array",
-        "description": "replies for calls the capture does not hold",
-        "items": {"type": "object", "required": ["key", "file"], "properties": {
+        "type": ["array", "object"],
+        "description": "replies for calls the capture does not hold: an object of call key to \
+            answer JSON, or an array of {key, file} or {key, answer}",
+        "items": {"type": "object", "required": ["key"], "properties": {
             "key": {"type": "string", "description": "call key, e.g. pg:select:3fa2c4e1b0d9"},
             "file": {"type": "string", "description": "path to the answer JSON file"},
+            "answer": {"description": "the answer JSON itself"},
         }},
     });
     let diff = json!({"type": "boolean", "description": "also diff a bug capture"});
@@ -156,7 +158,8 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
         "check" => {
             let opts = check::CheckOpts { diff: flag("diff"), ..Default::default() };
             let values = value_args(&args["values"])?;
-            check::check(&Project::open()?, &[], &values, &[], opts).await
+            let answers = answer_args(&args["answers"])?;
+            check::check(&Project::open()?, &[], &values, &answers, opts).await
         }
         "create" => create::create(&Project::open()?, &args["spec"], None, flag("success")).await,
         "trace" => {
@@ -193,14 +196,26 @@ fn value_args(value: &Value) -> Result<Overrides> {
     }
 }
 
-#[derive(Deserialize)]
-struct AnswerArg {
-    key: String,
-    file: PathBuf,
-}
-
-fn answer_args(value: &Value) -> Result<Vec<(String, PathBuf)>> {
-    let answers: Option<Vec<AnswerArg>> = serde_json::from_value(value.clone())
-        .context("answers must be an array of {key, file} objects")?;
-    Ok(answers.unwrap_or_default().into_iter().map(|a| (a.key, a.file)).collect())
+/// `answers` is an array of `{key, file}` or `{key, answer}` objects, or an object of call key
+/// to answer. An inline answer is any JSON value.
+fn answer_args(value: &Value) -> Result<AnswerArgs> {
+    let mut args = AnswerArgs::default();
+    let mut push = |key: &str, source: Source| args.pairs.push((key.to_owned(), source));
+    let inline = |answer: &Value| Source::Inline(answer.to_string());
+    match value {
+        Value::Null => {}
+        Value::Object(map) => map.iter().for_each(|(key, answer)| push(key, inline(answer))),
+        Value::Array(items) => {
+            for item in items {
+                let key = item["key"].as_str().context("each answer needs a string key")?;
+                match (item.get("file").and_then(Value::as_str), item.get("answer")) {
+                    (Some(file), None) => push(key, Source::File(PathBuf::from(file))),
+                    (None, Some(answer)) => push(key, inline(answer)),
+                    _ => bail!("answer {key:?} needs exactly one of file and answer"),
+                }
+            }
+        }
+        _ => bail!("answers must be an array of {{key, file|answer}} or an object of key: answer"),
+    }
+    Ok(args)
 }
