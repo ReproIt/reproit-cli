@@ -43,7 +43,8 @@ async fn project(dir: &Path, recorded: &[&str]) -> (Project, CaptureId) {
             headers: vec![("authorization".into(), "Bearer tok_0123456789abcdef".into())],
             body: Body::default(),
         };
-        let reply = Reply::Http { status: 200, headers: vec![], body: Body::default() };
+        let reply =
+            Reply::Http { status: 200, headers: vec![], body: Body::default(), trailers: vec![] };
         capture.effects.push(Effect::new(call, reply));
     }
     let project = Project::at(dir.to_path_buf()).unwrap();

@@ -15,7 +15,7 @@ fn capture(token: &str) -> Capture {
     };
     // The secret is found in the reply, then spread into the call that carries it.
     let body = Body::Text(format!(r#"{{"token":"{token}"}}"#));
-    let reply = Reply::Http { status: 200, headers: Vec::new(), body };
+    let reply = Reply::Http { status: 200, headers: Vec::new(), body, trailers: Vec::new() };
     Capture {
         format: FORMAT,
         id: CaptureId::new(1_700_000_000_000, 7),
@@ -65,4 +65,17 @@ fn a_fixed_key_gives_the_same_placeholder_and_a_valid_effect_key() {
     let Call::Http { url, .. } = &a.effects[0].call else { unreachable!() };
     assert!(!url.contains("s3cr3t") && url.contains("tok_"));
     a.effects[0].validate().unwrap();
+}
+
+#[test]
+fn http2_trailers_are_redacted_like_headers() {
+    let mut cap = capture("s3cr3t-value-123");
+    let Reply::Http { trailers, .. } = &mut cap.effects[0].reply else { unreachable!() };
+    trailers.push(("x-session".to_owned(), "trailer-secret-456".to_owned()));
+    trailers.push(("grpc-message".to_owned(), "bad token s3cr3t-value-123".to_owned()));
+    let redactor = Redactor::new(&["x-session".to_owned()], &[]);
+    redactor.redact_with_key(&mut cap, try_random().unwrap());
+    let Reply::Http { trailers, .. } = &cap.effects[0].reply else { unreachable!() };
+    let text = format!("{trailers:?}");
+    assert!(!text.contains("trailer-secret") && !text.contains("s3cr3t"), "{text}");
 }

@@ -10,7 +10,15 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, Self
 
-from psycopg import AsyncConnection, AsyncCursor, Connection, Cursor, sql
+from psycopg import (
+    AsyncConnection,
+    AsyncCursor,
+    AsyncServerCursor,
+    Connection,
+    Cursor,
+    ServerCursor,
+    sql,
+)
 from psycopg.abc import Params, Query
 from psycopg.rows import Row
 
@@ -44,13 +52,26 @@ class PgAsyncCursor(AsyncCursor[Row]):
         await super().executemany(tag_query(query), params_seq, **kw)
 
 
+class PgServerCursor(ServerCursor[Row]):
+    """A named cursor sends DECLARE from `execute`. FETCH and CLOSE go through the connection."""
+
+    def execute(self, query: Query, params: Params | None = None, **kw: Any) -> Self:
+        return super().execute(tag_query(query), params, **kw)
+
+
+class PgAsyncServerCursor(AsyncServerCursor[Row]):
+    async def execute(self, query: Query, params: Params | None = None, **kw: Any) -> Self:
+        return await super().execute(tag_query(query), params, **kw)
+
+
 class _Tagged:
     """psycopg sets `cursor_factory` in `__init__`, so a class attribute is not enough. It sends
     BEGIN, COMMIT, and ROLLBACK itself with the private `_exec_command`. Untagged, they would
     make the proxy drop overlapping operations."""
 
-    def _exec_command(self, command: Any, *args: Any) -> Any:
-        return super()._exec_command(tag_query(command), *args)  # type: ignore[misc]
+    def _exec_command(self, command: Any, *args: Any, **kw: Any) -> Any:
+        # Server-side cursors pass `result_format` and send DECLARE, FETCH, and CLOSE here too.
+        return super()._exec_command(tag_query(command), *args, **kw)  # type: ignore[misc]
 
 
 class PgConnection(_Tagged, Connection[Row]):
@@ -59,9 +80,11 @@ class PgConnection(_Tagged, Connection[Row]):
     def __init__(self, *args: Any, **kw: Any) -> None:
         super().__init__(*args, **kw)
         self.cursor_factory = PgCursor
+        self.server_cursor_factory = PgServerCursor
 
 
 class PgAsyncConnection(_Tagged, AsyncConnection[Row]):
     def __init__(self, *args: Any, **kw: Any) -> None:
         super().__init__(*args, **kw)
         self.cursor_factory = PgAsyncCursor
+        self.server_cursor_factory = PgAsyncServerCursor

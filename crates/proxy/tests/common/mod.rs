@@ -194,14 +194,20 @@ impl TestCa {
 
     /// A TLS server that presents the leaf.
     pub fn acceptor(&self) -> TlsAcceptor {
+        self.acceptor_alpn(&[])
+    }
+
+    /// A TLS server that presents the leaf and offers the ALPN protocols `alpn`.
+    pub fn acceptor_alpn(&self, alpn: &[&[u8]]) -> TlsAcceptor {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key.serialize_der()));
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let config = ServerConfig::builder_with_provider(provider)
+        let mut config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(vec![self.leaf.der().clone()], key)
             .unwrap();
+        config.alpn_protocols = alpn.iter().map(|name| name.to_vec()).collect();
         TlsAcceptor::from(Arc::new(config))
     }
 }

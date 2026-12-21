@@ -1,5 +1,6 @@
 """Repro It shim. Call `install()` before the app imports `from datetime import datetime`
-(that binds the class at import time), and add `ReproItMiddleware` to an ASGI app.
+(that binds the class at import time), and add `ReproItMiddleware` to an ASGI app
+(`ReproItWsgiMiddleware` for WSGI).
 With `REPROIT_CONTROL` unset everything here is a passthrough."""
 
 from __future__ import annotations
@@ -24,16 +25,39 @@ from ._op import (
     unreachable,
     verify_auth,
 )
+from ._wsgi import ReproItWsgiMiddleware
 
 if TYPE_CHECKING:
     from ._asyncpg import AsyncpgConnection  # noqa: F401
-    from ._psycopg import PgAsyncConnection, PgAsyncCursor, PgConnection, PgCursor  # noqa: F401
+    from ._psycopg import (  # noqa: F401
+        PgAsyncConnection,
+        PgAsyncCursor,
+        PgAsyncServerCursor,
+        PgConnection,
+        PgCursor,
+        PgServerCursor,
+    )
     from ._redis import instrument_redis  # noqa: F401
 
-_PSYCOPG = ("PgAsyncConnection", "PgAsyncCursor", "PgConnection", "PgCursor")
+_PSYCOPG = (
+    "PgAsyncConnection",
+    "PgAsyncCursor",
+    "PgAsyncServerCursor",
+    "PgConnection",
+    "PgCursor",
+    "PgServerCursor",
+)
 _LAZY = {**dict.fromkeys(_PSYCOPG, "_psycopg"), "AsyncpgConnection": "_asyncpg"}
 _LAZY["instrument_redis"] = "_redis"
-__all__ = ["ReproItMiddleware", "capture_now", "current", "env", "get_client", "install"]
+__all__ = [
+    "ReproItMiddleware",
+    "ReproItWsgiMiddleware",
+    "capture_now",
+    "current",
+    "env",
+    "get_client",
+    "install",
+]
 __all__ += ["AuthReplayError", "run_op", "run_op_async", "tag_sql", "verify_auth", *_LAZY]
 __all__ += ["assert_invariant", "record_value", "unreachable"]
 

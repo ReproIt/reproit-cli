@@ -13,8 +13,8 @@ use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use time::{Duration, OffsetDateTime};
 use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
-use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::{ProxyError, lock};
 
@@ -64,18 +64,32 @@ impl Ca {
         Ok(Self { issuer, leaves: Mutex::new(HashMap::new()) })
     }
 
-    /// A TLS acceptor that presents a leaf for `host`, signed by this CA.
-    pub(crate) fn acceptor(&self, host: &str) -> Result<TlsAcceptor, ProxyError> {
-        let mut leaves = lock(&self.leaves);
-        if let Some(config) = leaves.get(host) {
-            return Ok(TlsAcceptor::from(Arc::clone(config)));
+    /// The TLS configuration that presents a leaf for `host`, signed by this CA. It offers
+    /// ALPN `h2` only when `h2` is set: in record mode, only when the upstream speaks it too.
+    pub(crate) fn server_config(
+        &self,
+        host: &str,
+        h2: bool,
+    ) -> Result<Arc<ServerConfig>, ProxyError> {
+        let base = {
+            let mut leaves = lock(&self.leaves);
+            if let Some(config) = leaves.get(host) {
+                Arc::clone(config)
+            } else {
+                let config = Arc::new(self.leaf_config(host)?);
+                if leaves.len() >= MAX_LEAVES {
+                    leaves.clear();
+                }
+                leaves.insert(host.to_owned(), Arc::clone(&config));
+                config
+            }
+        };
+        if !h2 {
+            return Ok(base);
         }
-        let config = Arc::new(self.leaf_config(host)?);
-        if leaves.len() >= MAX_LEAVES {
-            leaves.clear();
-        }
-        leaves.insert(host.to_owned(), Arc::clone(&config));
-        Ok(TlsAcceptor::from(config))
+        let mut config = (*base).clone();
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Ok(Arc::new(config))
     }
 
     fn leaf_config(&self, host: &str) -> Result<ServerConfig, ProxyError> {
@@ -97,18 +111,20 @@ impl Ca {
             .with_no_client_auth()
             .with_single_cert(vec![cert.der().clone()], key_der)
             .map_err(tls_err)?;
-        // The proxy speaks HTTP/1.1 only, so a client must not pick HTTP/2.
+        // HTTP/1.1 unless `server_config` offers `h2` too.
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(config)
     }
 }
 
 /// Opens TLS to a real server, checked against the Mozilla roots and, when `extra` is set, the
-/// CAs of `[proxy] upstream_ca`.
+/// CAs of `[proxy] upstream_ca`. With `h2` it offers ALPN `h2` only, and the caller checks that
+/// the server picked it.
 pub(crate) async fn connect_tls(
     tcp: TcpStream,
     host: &str,
     extra: Option<&HttpUpstreamTls>,
+    h2: bool,
 ) -> Result<TlsStream<TcpStream>, ProxyError> {
     static CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
     let config = match extra {
@@ -117,6 +133,13 @@ pub(crate) async fn connect_tls(
             .get_or_init(|| client_config(None).map(Arc::new).map_err(|err| err.to_string()))
             .clone()
             .map_err(ProxyError::Tls)?,
+    };
+    let config = if h2 {
+        let mut config = (*config).clone();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        Arc::new(config)
+    } else {
+        config
     };
     let name = ServerName::try_from(host.to_owned()).map_err(tls_err)?;
     Ok(TlsConnector::from(config).connect(name, tcp).await?)

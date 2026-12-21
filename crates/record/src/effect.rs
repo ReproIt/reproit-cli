@@ -68,15 +68,30 @@ pub enum Call {
 }
 
 /// What the dependency sent back. Database and cache replies are the exact backend bytes, so
-/// that replay gives each driver the bytes it got in production.
+/// that replay gives each driver the bytes it got in production. HTTP `trailers` are the HTTP/2
+/// trailers (gRPC sends `grpc-status` there). Captures without them load as before.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
-    Http { status: u16, headers: Vec<(String, String)>, body: Body },
-    Postgres { wire: Body },
-    Redis { wire: Body },
-    Mysql { wire: Body },
-    Mongo { wire: Body },
+    Http {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Body,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        trailers: Vec<(String, String)>,
+    },
+    Postgres {
+        wire: Body,
+    },
+    Redis {
+        wire: Body,
+    },
+    Mysql {
+        wire: Body,
+    },
+    Mongo {
+        wire: Body,
+    },
 }
 
 impl Reply {

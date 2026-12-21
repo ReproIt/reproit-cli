@@ -88,7 +88,11 @@ async fn captures_past_the_upload_queue_stay_in_the_local_cache() {
     for n in 0..100 {
         fail(&recorder, &format!("op-{n}"), 500, None);
     }
-    let cached = || std::fs::read_dir(&cache).map_or(0, Iterator::count);
+    // Dot names are writes and claims in progress, which the store never lists.
+    let cached = || {
+        let listed = |e: &std::fs::DirEntry| !e.file_name().to_string_lossy().starts_with('.');
+        std::fs::read_dir(&cache).map_or(0, |d| d.filter_map(Result::ok).filter(listed).count())
+    };
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while cached() < 100 && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;

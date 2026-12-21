@@ -1,6 +1,7 @@
 //! The HTTP/1.1 forward proxy that apps reach through `HTTP_PROXY`. Each client connection runs
 //! a keep-alive loop of requests. `CONNECT` with a CA terminates TLS with a leaf for the host
-//! and runs the same loop inside the tunnel, so HTTPS calls are recorded and replayed too.
+//! and runs the same loop inside the tunnel, so HTTPS calls are recorded and replayed too. A
+//! connection that starts with the HTTP/2 preface goes to `h2`.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -8,18 +9,22 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use reproit_record::{Answer, Body, Call, Reply};
+use rustls::server::Acceptor;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
+use tokio_rustls::LazyConfigAcceptor;
+
+use crate::h2::{Start, sniff_start};
 
 use crate::http_codec::{
     BodyKind, RequestHead, clean_headers, decode_chunked, encode_response, header, header_has,
     is_bodiless, parse_request_head, request_body_kind,
 };
 use crate::http_hop::{Route, hop};
-use crate::pump::{Activity, read_frame};
+use crate::pump::{Activity, read_frame, within};
 use crate::{
-    Ca, HttpUpstreamTls, Hub, Io, Parsed, ProxyError, Replayed, Stats, WireProxy, check_size,
-    http_record,
+    Ca, HttpUpstreamTls, Hub, Io, Parsed, ProxyError, Replayed, Stats, WireProxy, check_size, h2,
+    h2_record, http_record,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +44,7 @@ pub struct HttpProxy {
     pub upstream_tls: Option<Arc<HttpUpstreamTls>>,
 }
 
-const DIVERGED_BODY: &[u8] = br#"{"reproit":"diverged"}"#;
+pub(crate) const DIVERGED_BODY: &[u8] = br#"{"reproit":"diverged"}"#;
 const DIVERGED_STATUS: u16 = 599;
 
 impl WireProxy for HttpProxy {
@@ -72,17 +77,18 @@ impl WireProxy for HttpProxy {
 }
 
 /// One client connection.
+#[derive(Clone)]
 pub(crate) struct Ctx {
     pub(crate) proxy: Arc<HttpProxy>,
     pub(crate) hub: Arc<dyn Hub>,
     pub(crate) stats: Arc<Stats>,
     /// The connection is over the cap: relay its bytes and record nothing.
-    relay_only: bool,
+    pub(crate) relay_only: bool,
 }
 
 impl Ctx {
     async fn run(&self, client: TcpStream) -> std::io::Result<()> {
-        match serve_conn(self, Conn::new(Box::new(client)), None).await {
+        match serve_conn(self, Conn::new(Box::new(client)), None, None).await {
             Err(ProxyError::Io(err)) => Err(err),
             // A request the proxy cannot follow ends only its own connection.
             _ => Ok(()),
@@ -149,13 +155,18 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    fn new(https: bool, host: String, port: u16, path: &str) -> Self {
+    pub(crate) fn new(https: bool, host: String, port: u16, path: &str) -> Self {
         let scheme = if https { "https" } else { "http" };
         let default = if https { 443 } else { 80 };
         let shown = if host.contains(':') { format!("[{host}]") } else { host.clone() };
         let port_part = if port == default { String::new() } else { format!(":{port}") };
         let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
         Self { url: format!("{scheme}://{shown}{port_part}{path}"), https, host, port, path }
+    }
+
+    /// The same scheme, host, and port with the path `/`.
+    pub(crate) fn origin(&self) -> Self {
+        Self::new(self.https, self.host.clone(), self.port, "/")
     }
 
     /// `host:port` for a socket connect.
@@ -217,14 +228,21 @@ pub(crate) fn split_host_port(
     Ok((host.to_ascii_lowercase(), port))
 }
 
-/// The keep-alive loop of one client connection. `tls` is the origin of an intercepted tunnel.
+/// The keep-alive loop of one client connection, or its HTTP/2 session. `tls` is the origin of
+/// an intercepted tunnel, and `up` an upstream that negotiated `h2` for it.
 fn serve_conn<'a>(
     ctx: &'a Ctx,
     mut conn: Conn,
     tls: Option<&'a Target>,
+    up: Option<Box<dyn Io>>,
 ) -> Pin<Box<dyn Future<Output = Result<(), ProxyError>> + Send + 'a>> {
     // Boxed because CONNECT handling calls back into this loop for the tunnel.
     Box::pin(async move {
+        match read_frame(&mut conn.io, &mut conn.buf, sniff_start).await? {
+            None => return Ok(()),
+            Some(Start::Http1) => {}
+            Some(start) => return h2::serve(ctx, conn, start, tls, up).await,
+        }
         loop {
             let Some((head, raw)) = conn.head(parse_request_head).await? else { return Ok(()) };
             if head.method.eq_ignore_ascii_case("CONNECT") && tls.is_none() {
@@ -325,7 +343,7 @@ async fn replay(ctx: &Ctx, conn: &mut Conn, method: &str, call: &Call) -> Result
             return Ok(false);
         }
         Some(
-            Replayed::Recorded(Reply::Http { status, headers, body })
+            Replayed::Recorded(Reply::Http { status, headers, body, .. })
             | Replayed::Answer(Answer::Http { status, headers, body }),
         ) => body.to_bytes().ok().map(|body| (status, headers, body)),
         _ => None,
@@ -357,7 +375,6 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
         }
         // A client sends nothing before the 200, so leftover bytes mean a protocol error.
         (Some(ca), _) if conn.buf.is_empty() => {
-            let acceptor = ca.acceptor(&origin.host)?;
             conn.io.write_all(http_record::CONNECT_ESTABLISHED).await?;
             let mut first = Vec::with_capacity(1);
             if Activity::default().read(&mut (&mut conn.io).take(1), &mut first).await? == 0 {
@@ -366,10 +383,26 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
             if first[0] != TLS_HANDSHAKE {
                 conn.buf.push(first[0]);
                 let plain = Target::new(false, origin.host, origin.port, "/");
-                return serve_conn(ctx, conn, Some(&plain)).await;
+                return serve_conn(ctx, conn, Some(&plain), None).await;
             }
-            let tls = acceptor.accept(Prefixed { first: Some(first[0]), io: conn.io }).await?;
-            serve_conn(ctx, Conn::new(Box::new(tls)), Some(&origin)).await
+            let io = Prefixed::new(first, conn.io);
+            let start = LazyConfigAcceptor::new(Acceptor::default(), io).await?;
+            let alpn = start.client_hello().alpn();
+            let offers_h2 = alpn.is_some_and(|mut names| names.any(|name| name == b"h2"));
+            // Record mode offers `h2` only when the origin speaks it, so an HTTP/1.1 origin
+            // still gets HTTP/1.1 requests. Its connection then carries the app's streams.
+            let up = if offers_h2 && ctx.proxy.mode == HttpMode::Record {
+                within(h2_record::connect(ctx, &origin)).await.ok()
+            } else {
+                None
+            };
+            // A trace hop goes live over HTTP/1.1 only, so its origin is never offered `h2`.
+            let hop =
+                ctx.proxy.routes.iter().any(|r| r.host == origin.host && r.port == origin.port);
+            let replay = ctx.proxy.mode == HttpMode::Replay && !hop;
+            let h2 = offers_h2 && (replay || up.is_some());
+            let tls = start.into_stream(ca.server_config(&origin.host, h2)?).await?;
+            serve_conn(ctx, Conn::new(Box::new(tls)), Some(&origin), up).await
         }
         (Some(_), _) => conn.write_status(400).await,
         (None, HttpMode::Record) => http_record::tunnel(ctx, &mut conn, &origin, None).await,
@@ -377,10 +410,17 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
     }
 }
 
-/// The tunnel stream with the byte read to tell TLS from plain HTTP put back in front.
-struct Prefixed {
-    first: Option<u8>,
+/// A stream with bytes already read from it put back in front: the byte that tells TLS from
+/// plain HTTP, or the bytes that told HTTP/2 from HTTP/1.1.
+pub(crate) struct Prefixed {
+    first: Vec<u8>,
     io: Box<dyn Io>,
+}
+
+impl Prefixed {
+    pub(crate) fn new(first: Vec<u8>, io: Box<dyn Io>) -> Self {
+        Self { first, io }
+    }
 }
 
 impl AsyncRead for Prefixed {
@@ -390,16 +430,13 @@ impl AsyncRead for Prefixed {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
-        match this.first.take() {
-            Some(byte) if buf.remaining() > 0 => {
-                buf.put_slice(&[byte]);
-                Poll::Ready(Ok(()))
-            }
-            first => {
-                this.first = first;
-                Pin::new(&mut this.io).poll_read(cx, buf)
-            }
+        if this.first.is_empty() || buf.remaining() == 0 {
+            return Pin::new(&mut this.io).poll_read(cx, buf);
         }
+        let used = this.first.len().min(buf.remaining());
+        buf.put_slice(&this.first[..used]);
+        this.first.drain(..used);
+        Poll::Ready(Ok(()))
     }
 }
 

@@ -1,8 +1,9 @@
 //! HTTP/1.1 framing: heads, request and response body kinds, chunked decoding, header cleanup.
+//! Also how a connection tells HTTP/2 from HTTP/1.1.
 
 use reproit_proxy::{
-    BodyKind, clean_headers, decode_chunked, encode_request, encode_response, parse_request_head,
-    parse_response_head, request_body_kind, response_body_kind,
+    BodyKind, Start, clean_headers, decode_chunked, encode_request, encode_response,
+    parse_request_head, parse_response_head, request_body_kind, response_body_kind, sniff_start,
 };
 
 fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -115,5 +116,34 @@ fn header_cleanup_and_encoding() {
     ];
     for (got, want) in cases {
         assert_eq!(String::from_utf8(got).unwrap(), want);
+    }
+}
+
+#[test]
+fn the_http2_preface_and_a_valid_first_settings_frame_start_http2() {
+    const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    // A SETTINGS frame header for a `len`-byte payload with `flags` on `stream`.
+    let settings = |len: u8, flags: u8, stream: u8| [0, 0, len, 4, flags, 0, 0, 0, stream];
+    let start = |bytes: &[u8]| sniff_start(bytes).unwrap();
+    assert_eq!(start(b""), None);
+    assert_eq!(start(b"GET / HTTP/1.1\r\n"), Some((Start::Http1, 0)));
+    assert_eq!(start(b"PO"), Some((Start::Http1, 0)), "POST differs from the preface at once");
+    assert_eq!(start(&PREFACE[..10]), None);
+    assert_eq!(start(PREFACE), None, "the first frame is not complete");
+    let empty = [PREFACE, &settings(0, 0, 0)].concat();
+    assert_eq!(start(&empty), Some((Start::Http2, 0)), "no bytes are used");
+    // MAX_CONCURRENT_STREAMS 100, then the same frame cut short.
+    let full = [PREFACE, &settings(6, 0, 0), &[0, 3, 0, 0, 0, 100]].concat();
+    assert_eq!(start(&full), Some((Start::Http2, 0)));
+    assert_eq!(start(&full[..full.len() - 1]), None);
+    let bad_value = [PREFACE, &settings(6, 0, 0), &[0, 2, 0, 0, 0, 2]].concat();
+    let bad_frames: [&[u8]; 4] = [
+        &[PREFACE, &settings(0, 1, 0)].concat(),
+        &[PREFACE, &settings(0, 0, 1)].concat(),
+        &[PREFACE, &settings(5, 0, 0)].concat(),
+        &bad_value,
+    ];
+    for bad in bad_frames {
+        assert_eq!(start(bad), Some((Start::Malformed, 0)), "{bad:?}");
     }
 }

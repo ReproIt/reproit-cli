@@ -232,8 +232,8 @@ impl EdgeOp {
             headers: clean(req_headers),
             body: Body::from_bytes(req_body),
         };
-        let reply =
-            Reply::Http { status, headers: clean(resp_headers), body: Body::from_bytes(resp_body) };
+        let (headers, body) = (clean(resp_headers), Body::from_bytes(resp_body));
+        let reply = Reply::Http { status, headers, body, trailers: Vec::new() };
         self.effects.push(Effect::new(call, reply));
     }
 

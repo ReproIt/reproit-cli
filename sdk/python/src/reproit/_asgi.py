@@ -65,6 +65,31 @@ async def _read_request(
     return {"method": scope["method"], "target": target, "headers": headers, "body": text}
 
 
+def start_request(request: dict[str, Any], replay: bool) -> tuple[str, str, dict[str, Any]] | None:
+    """The op ID, trace ID, and start frame of a request. None when replay finds no valid op ID.
+    Shared by the ASGI and WSGI middleware."""
+    headers = {k.lower(): v for k, v in request["headers"]}
+    op_id = _op.valid_id(headers.get(HEADER) if replay else os.urandom(8).hex())
+    if op_id is None:
+        return None
+    trace = _op.valid_id(headers.get(_op.TRACE_HEADER)) or os.urandom(16).hex()
+    parent = _op.valid_id(headers.get(_op.PARENT_HEADER))
+    return op_id, trace, _op.start_frame(op_id, request, trace, parent)
+
+
+def started_op(reply: Any, op_id: str, trace: str, replay: bool) -> _op.Op | None:
+    """The op that a reply to `start` begins, or None when the reply does not fit the mode."""
+    if replay and reply.get("t") == "ticks":
+        op = _op.Op(op_id, reply["ticks"], trace)
+        op.resp = bytearray()  # Replay always captures.
+        return op
+    if not replay and reply.get("t") == "ok":
+        op = _op.Op(op_id, None, trace)
+        op.resp = bytearray() if reply.get("capture_response") is True else None
+        return op
+    return None
+
+
 async def _start(
     client: Client, request: dict[str, Any]
 ) -> tuple[_op.Op | None, int, AsyncConn | None]:
@@ -77,24 +102,16 @@ async def _start(
     except OSError:
         replay = os.environ.get("REPROIT_MODE") == "replay"
     refuse = 500 if replay else 0
-    headers = {k.lower(): v for k, v in request["headers"]}
-    op_id = _op.valid_id(headers.get(HEADER) if replay else os.urandom(8).hex())
-    if op_id is None or conn is None:
+    started = start_request(request, replay)
+    if started is None or conn is None:
         return None, refuse, None
-    trace = _op.valid_id(headers.get(_op.TRACE_HEADER)) or os.urandom(16).hex()
-    parent = _op.valid_id(headers.get(_op.PARENT_HEADER))
+    op_id, trace, frame = started
     timeout = REPLAY_START_TIMEOUT_S if replay else RECORD_START_TIMEOUT_S
     try:
-        start = conn.request(_op.start_frame(op_id, request, trace, parent))
+        start = conn.request(frame)
         async with asyncio.timeout(timeout):
             reply = await start
-        if replay and reply.get("t") == "ticks":
-            op = _op.Op(op_id, reply["ticks"], trace)
-            op.resp = bytearray()  # Replay always captures.
-            return op, 0, conn
-        if not replay and reply.get("t") == "ok":
-            op = _op.Op(op_id, None, trace)
-            op.resp = bytearray() if reply.get("capture_response") is True else None
+        if (op := started_op(reply, op_id, trace, replay)) is not None:
             return op, 0, conn
     except (OSError, TimeoutError, ValueError, TypeError, AttributeError):
         pass

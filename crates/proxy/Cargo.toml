@@ -1,6 +1,6 @@
 [package]
 name = "reproit-proxy"
-description = "Repro It wire proxies: Postgres v3, MySQL, MongoDB, Redis RESP2/3, HTTP/1.1 and CONNECT."
+description = "Repro It wire proxies: Postgres v3, MySQL, MongoDB, Redis RESP2/3, HTTP/1.1, HTTP/2 (gRPC) and CONNECT."
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -13,6 +13,9 @@ serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 bson = { version = "3.1", features = ["serde", "serde_json-1"] }
+bytes = "1"
+h2 = "0.4"
+http = "1"
 httparse = "1.10"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem", "x509-parser"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

@@ -3,8 +3,10 @@
 //! proxy never opens an upstream socket: every reply comes from `Hub::replay`.
 //!
 //! `WireProxy` is the extension point for more protocols. Postgres, Redis, MySQL, MongoDB, and
-//! HTTP ship.
+//! HTTP (HTTP/1.1 and HTTP/2 with gRPC) ship.
 
+mod h2;
+mod h2_record;
 mod http;
 mod http_codec;
 mod http_hop;
@@ -36,6 +38,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 
+pub use h2::{Start, sniff_start};
 pub use http::{HttpMode, HttpProxy};
 pub use http_codec::{
     BodyKind, RequestHead, ResponseHead, clean_headers, decode_chunked, encode_request,

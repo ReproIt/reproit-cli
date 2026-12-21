@@ -25,6 +25,8 @@ engine = create_async_engine(url, connect_args={"connection_class": reproit.Asyn
 
 `PgConnection` and `PgAsyncConnection` tag psycopg 3. They need the `psycopg` package. `reproit.instrument_redis()` tags redis-py.
 
+For WSGI apps such as Django, wrap the app: `application = reproit.ReproItWsgiMiddleware(get_wsgi_application())`. Django setup: [docs/sdks.md](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md).
+
 Start the app with the proxy, with your real servers in the environment:
 
 ```sh

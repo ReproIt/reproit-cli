@@ -43,8 +43,16 @@ pub fn set_upstream_timeout_ms(ms: u64) {
 pub(crate) async fn within<T>(
     work: impl Future<Output = Result<T, ProxyError>>,
 ) -> Result<T, ProxyError> {
-    let limit = Duration::from_millis(UPSTREAM_MS.load(Ordering::Relaxed));
-    tokio::time::timeout(limit, work).await.map_err(|_| ProxyError::Timeout)?
+    tokio::time::timeout(upstream_timeout(), work).await.map_err(|_| ProxyError::Timeout)?
+}
+
+pub(crate) fn upstream_timeout() -> Duration {
+    Duration::from_millis(UPSTREAM_MS.load(Ordering::Relaxed))
+}
+
+/// The time a connection may go without a byte, `[proxy] idle_timeout_secs`.
+pub(crate) fn idle() -> Duration {
+    Duration::from_millis(IDLE_MS.load(Ordering::Relaxed))
 }
 
 /// Shared by both directions of a connection, which closes after one to two idle times without a
@@ -58,7 +66,7 @@ impl Activity {
         reader: &mut R,
         buf: &mut Vec<u8>,
     ) -> std::io::Result<usize> {
-        let idle = Duration::from_millis(IDLE_MS.load(Ordering::Relaxed));
+        let idle = idle();
         loop {
             if let Ok(read) = tokio::time::timeout(idle, reader.read_buf(buf)).await {
                 self.0.store(true, Ordering::Relaxed);

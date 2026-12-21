@@ -22,7 +22,7 @@ dotnet add reference ../reproit-cli/sdk/dotnet/Reproit.EfCore/Reproit.EfCore.csp
 | Path | Contents |
 |---|---|
 | `crates/record` | Capture schema, call keys, answers, control messages |
-| `crates/proxy` | Postgres, Redis, MySQL, MongoDB, HTTP/1.1 and CONNECT proxies |
+| `crates/proxy` | Postgres, Redis, MySQL, MongoDB, HTTP/1.1, HTTP/2 (gRPC), and CONNECT proxies |
 | `crates/capsule` | Redaction, sealing (XChaCha20-Poly1305), and Cloud metadata |
 | `crates/engine` | Control server, capture assembly, tail buffer, matcher, sinks, notices |
 | `crates/cli` | The `reproit` binary and MCP server |
@@ -66,6 +66,7 @@ The before percentages use the baseline of their own run (1,455 and 1,378 req/s)
 
 - **Upstream TLS:** system roots, or `[proxy] upstream_ca = "path/to/ca.pem"`. No client certificates.
 - **Connections:** HTTP records up to 512 concurrent connections, then relays up to 4,096 more unrecorded. Idle connections close after `[proxy] idle_timeout_secs` (default 300).
+- **HTTP/2 and gRPC:** h2c with prior knowledge and TLS ALPN `h2`, up to 128 open streams per connection. A stream over 4 MiB, and a stream whose response starts before its request ends (bidirectional gRPC), pass on unrecorded. A bad first frame relays the connection raw. Trace hops and h2c by `Upgrade` stay HTTP/1.1, and an `--answer` file cannot set trailers. Python `grpcio` computes a deadline from `time.time()`, which replay gives as recorded, so a call with `timeout=` fails with `DEADLINE_EXCEEDED` in replay.
 - **Postgres:** pipelined `Parse`/`Flush` (asyncpg) works. `Flush` after `Bind`/`Execute` (`pg-cursor`) is not replayed.
 - **MySQL:** `COM_QUERY` and prepared statements only. `LOAD DATA LOCAL`, cursors, `COM_CHANGE_USER`, and long data relay unrecorded. TLS with `caching_sha2_password` needs server-cached fast auth.
 - **MongoDB:** one host per URL (no `mongodb+srv://`). No compression, exhaust cursors, or X.509/AWS auth in replay.

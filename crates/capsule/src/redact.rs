@@ -155,8 +155,9 @@ impl Redactor {
         let kept = kept_req.map(|r| (inbound_text(&r), pass.found.clone()));
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
         for effect in effects.chain(&mut capture.support) {
-            if let Reply::Http { headers, body, .. } = &mut effect.reply {
+            if let Reply::Http { headers, body, trailers, .. } = &mut effect.reply {
                 pass.http(headers, body);
+                pass.headers(trailers);
             }
         }
         // Replay gives recorded values and auth claims to the app as it gives replies, so they
@@ -438,8 +439,11 @@ impl Pass<'_> {
         if !matches!(effect.call, Call::Mongo { .. }) {
             each_part(&mut effect.call, &mut |t| self.spread(t), &mut |b| self.spread_body(b));
         }
-        if let Reply::Http { headers, body, .. } = &mut effect.reply {
+        if let Reply::Http { headers, body, trailers, .. } = &mut effect.reply {
             self.spread_http(headers, body);
+            for (_, value) in trailers {
+                self.spread(value);
+            }
         }
         effect.key = effect.call.key();
     }

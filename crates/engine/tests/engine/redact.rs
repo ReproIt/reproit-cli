@@ -89,7 +89,7 @@ fn an_inbound_token_gets_one_placeholder_in_every_call_and_keys_follow() {
         redis(&["GET", &format!("session:{token}")], "$1\r\n7\r\n"),
         Effect::new(
             http_call(&format!("http://auth/check?t={token}"), &[], token),
-            Reply::Http { status: 200, headers: vec![], body: Body::default() },
+            Reply::Http { status: 200, headers: vec![], body: Body::default(), trailers: vec![] },
         ),
     ];
     let mut cap = capture(effects.clone(), vec![], vec![]);
@@ -134,7 +134,12 @@ fn config_secrets_in_keyed_fields_and_wire_bytes_stay_exact() {
             "http call body",
             Effect::new(
                 http_call("http://api/login", &[("authorization", "x")], secret),
-                Reply::Http { status: 200, headers: vec![], body: Body::default() },
+                Reply::Http {
+                    status: 200,
+                    headers: vec![],
+                    body: Body::default(),
+                    trailers: vec![],
+                },
             ),
         ),
         ("pg param", pg("SELECT 1 WHERE t = $1", "Bearer abcdef")),

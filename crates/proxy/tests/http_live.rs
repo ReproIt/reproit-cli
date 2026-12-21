@@ -78,6 +78,7 @@ async fn record_then_replay() {
         status: 201,
         headers: headers(&[("content-type", "text/plain")]),
         body: Body::Text("abc".into()),
+        trailers: vec![],
     };
     assert_eq!(effect.reply, reply);
     let snap = stats.snapshot();

@@ -5,7 +5,7 @@ The shims are thin, pure-language, and MIT licensed. They talk to the local `rep
 | Language | Package | Inbound | Outbound header | Deterministic values |
 |---|---|---|---|---|
 | Node.js 24+ | `@reproit/node` | Express, Fastify, `withReproit` (Next.js, Hono) | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `env()` |
-| Python 3.12+ | `reproit` | ASGI (FastAPI, Starlette) | `httpx`, `urllib`, `http.client` | `time`, `datetime`, `random`, `uuid4`, `env()` |
+| Python 3.12+ | `reproit` | ASGI (FastAPI, Starlette), WSGI (Django) | `httpx`, `urllib`, `http.client` | `time`, `datetime`, `random`, `uuid4`, `env()` |
 | Rust | `reproit` | Tower layer (Axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` |
 | .NET 8 | `Reproit` | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` |
 
@@ -76,6 +76,24 @@ options.UseNpgsql(cs).AddInterceptors(new ReproitCommandInterceptor()); // EF Co
 ```
 
 HTTPS through the proxy needs the dev CA. Rust `reqwest` and .NET on macOS ignore `SSL_CERT_FILE`: see [security.md](security.md#tls-notes).
+
+Prisma (Node):
+
+- Prisma 7 needs a driver adapter. Use `@prisma/adapter-pg` over a `pg` Pool, which reaches the proxy through `DATABASE_URL` as plain Postgres.
+- Call `instrumentPg(pg)` once before the first query, then `new PrismaClient({ adapter: new PrismaPg(pool) })`.
+- Model queries and `$queryRaw` are tagged, recorded, and replayed offline. No TLS or SQL comment setup is needed.
+- Without `instrumentPg`, concurrent failing requests are dropped as ambiguous.
+- Prisma 6 with its default Rust engine (no adapter) cannot be tagged, so it records one request at a time.
+- Checked with Prisma 7.10.1: 40 parallel requests gave 13 captures, each with only its own queries.
+
+Django (Python):
+
+- Call `reproit.install()` at the top of `settings.py`, and serve `reproit.ReproItWsgiMiddleware(get_wsgi_application())` under a threaded server such as gunicorn `-k gthread`.
+- Set `OPTIONS = {"cursor_factory": reproit.PgCursor, "server_side_binding": True}`, so ORM queries carry the op tag.
+- Point `ENGINE` at a small backend that subclasses `django.db.backends.postgresql.base.DatabaseWrapper` with a `Database` whose `connect` is `reproit.PgConnection.connect`, so `BEGIN`, `COMMIT`, `FETCH`, and `CLOSE` are tagged too.
+- `QuerySet.iterator()` then works under load, because `PgConnection` tags the `DECLARE` of named cursors.
+- `CONN_MAX_AGE` 0 and 60 both work. `OPTIONS["pool"]` does not, because the pool sends its own queries untagged.
+- Checked with Django 6.1.4, psycopg 3.3.10, and gunicorn: 240 requests at 40 in flight gave 26 captures, each with only its own queries.
 
 ## Attribution
 

@@ -288,3 +288,22 @@ fn writes_are_classified_by_protocol() {
     assert!(writes.iter().all(Call::is_write));
     assert!(!reads.iter().any(Call::is_write));
 }
+
+#[test]
+fn http_trailers_are_optional_in_the_json() {
+    // A reply recorded before trailers existed loads with none, and saves the same JSON again.
+    let old = json!({"http": {"status": 200, "headers": [["a", "b"]], "body": {"text": "ok"}}});
+    let reply: Reply = serde_json::from_value(old.clone()).unwrap();
+    let Reply::Http { trailers, .. } = &reply else { panic!("{reply:?}") };
+    assert_eq!(trailers.as_slice(), []);
+    assert_eq!(serde_json::to_value(&reply).unwrap(), old);
+    let grpc = Reply::Http {
+        status: 200,
+        headers: vec![],
+        body: Body::default(),
+        trailers: vec![("grpc-status".to_owned(), "5".to_owned())],
+    };
+    let text = serde_json::to_value(&grpc).unwrap();
+    assert_eq!(text["http"]["trailers"], json!([["grpc-status", "5"]]));
+    assert_eq!(serde_json::from_value::<Reply>(text).unwrap(), grpc);
+}

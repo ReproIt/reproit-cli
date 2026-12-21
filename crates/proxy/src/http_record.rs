@@ -21,7 +21,9 @@ pub(crate) const CONNECT_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Establis
 async fn open_upstream(ctx: &Ctx, target: &Target) -> Result<Box<dyn Io>, ProxyError> {
     let tcp = connect_upstream(&target.addr(), &ctx.stats).await?;
     if target.https {
-        Ok(Box::new(connect_tls(tcp, &target.host, ctx.proxy.upstream_tls.as_deref()).await?))
+        Ok(Box::new(
+            connect_tls(tcp, &target.host, ctx.proxy.upstream_tls.as_deref(), false).await?,
+        ))
     } else {
         Ok(Box::new(tcp))
     }
@@ -30,20 +32,24 @@ async fn open_upstream(ctx: &Ctx, target: &Target) -> Result<Box<dyn Io>, ProxyE
 /// A call that `attribute` opened in the engine, which waits for open calls at op end. Every
 /// path ends it exactly once: `record` with the reply the app got, or `release` on drop when the
 /// app got none (it closed first, an I/O error, or a raw relay).
-struct OpenCall<'a> {
+pub(crate) struct OpenCall<'a> {
     ctx: &'a Ctx,
     attribution: Option<Attribution>,
 }
 
-impl OpenCall<'_> {
-    fn record(mut self, call: Call, reply: Reply) {
+impl<'a> OpenCall<'a> {
+    pub(crate) fn new(ctx: &'a Ctx, tag: Option<&OpId>) -> Self {
+        Self { ctx, attribution: Some(ctx.hub.attribute(Protocol::Http, tag)) }
+    }
+
+    pub(crate) fn record(mut self, call: Call, reply: Reply) {
         if let Some(attribution) = self.attribution.take() {
             self.ctx.stats.add_call();
             self.ctx.hub.record(attribution, Effect::new(call, reply), false);
         }
     }
 
-    fn release(&mut self) {
+    pub(crate) fn release(&mut self) {
         if let Some(attribution) = self.attribution.take() {
             self.ctx.hub.release(attribution);
         }
@@ -66,7 +72,7 @@ pub(crate) async fn exchange(
     (method, headers, body): (&str, Vec<(String, String)>, Vec<u8>),
     (tag, http10): (Option<&OpId>, bool),
 ) -> Result<bool, ProxyError> {
-    let mut open = OpenCall { ctx, attribution: Some(ctx.hub.attribute(Protocol::Http, tag)) };
+    let mut open = OpenCall::new(ctx, tag);
     let upstream = async {
         let Ok(io) = within(open_upstream(ctx, target)).await else { return None };
         let mut up = Conn::new(io);
@@ -123,7 +129,8 @@ pub(crate) async fn exchange(
         None => (Vec::new(), head),
     };
     let body = Body::from_bytes(&payload);
-    open.record(call, Reply::Http { status, headers: reply_headers, body });
+    let reply = Reply::Http { status, headers: reply_headers, body, trailers: Vec::new() };
+    open.record(call, reply);
     conn.io.write_all(&tail).await?;
     Ok(framing != Framing::Close)
 }

@@ -42,7 +42,7 @@ pub fn http_call(url: &str, headers: &[(&str, &str)], body: &str) -> Call {
 
 pub fn http(url: &str, headers: &[(&str, &str)], reply_body: &str) -> Effect {
     let body = Body::Text(reply_body.to_owned());
-    let reply = Reply::Http { status: 200, headers: pairs(headers), body };
+    let reply = Reply::Http { status: 200, headers: pairs(headers), body, trailers: vec![] };
     Effect::new(http_call(url, headers, ""), reply)
 }
 

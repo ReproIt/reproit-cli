@@ -345,7 +345,8 @@ mod tests {
             headers: vec![],
             body: Body::default(),
         };
-        let reply = Reply::Http { status: 200, headers: vec![], body: Body::default() };
+        let reply =
+            Reply::Http { status: 200, headers: vec![], body: Body::default(), trailers: vec![] };
         Effect::new(call, reply)
     }
 
