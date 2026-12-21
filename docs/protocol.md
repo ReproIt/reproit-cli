@@ -28,6 +28,7 @@ app --NATS_URL, AMQP_URL,->  broker proxies  /
 | `[env] database` (`DATABASE_URL`) | Upstream URL pointed at the Postgres proxy. `sslmode=require`/`verify-ca`/`verify-full` becomes `disable` |
 | `[env] redis` (`REDIS_URL`) | Pointed at the Redis proxy. `rediss://` becomes `redis://` |
 | `[env] mysql` (`MYSQL_URL`) | Pointed at the MySQL proxy. `ssl-mode` becomes `DISABLED`, `sslmode=disable`, `ssl=false` |
+| `[env] mssql` (`MSSQL_URL`) | A URL or an ADO.NET string, pointed at the SQL Server proxy. Only the server host and port change. `Encrypt` becomes `False` (see docs/config.md) |
 | `[env] mongodb` (`MONGODB_URL`) | Pointed at the MongoDB proxy, no `tls*`/`ssl`, `directConnection=true`. Replay also drops user and `auth*` |
 | `[env] nats` (`NATS_URL`) | Pointed at the NATS proxy |
 | `[env] amqp` (`AMQP_URL`) | Pointed at the AMQP proxy. `amqps://` becomes `amqp://` |

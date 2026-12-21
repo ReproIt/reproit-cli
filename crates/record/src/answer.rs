@@ -20,6 +20,10 @@
 //!   "last_insert_id": 7}`, `{"error": {"code": 1062, "message": "duplicate entry"}}`,
 //!   `{"error": "message"}` for code 1105, or for a
 //!   `mysql:prepare:` key `{"params": 2}`.
+//! - `mssql`: `{"columns": ["id", "name"], "rows": [[1, "a"]]}` with an optional `"types": ["int",
+//!   null]` (tinyint, smallint, int, bigint, bit, float, nvarchar, or null to infer from the
+//!   values), `{"affected_rows": 1}`, `{"error": {"number": 2627, "message": "duplicate key"}}`,
+//!   or `{"error": "message"}` for number 50000.
 //! - `mongo`: the reply document in extended JSON, for example `{"cursor": {"id":
 //!   {"$numberLong": "0"}, "ns": "shop.orders", "firstBatch": [{"_id": 7}]}}`. A cursor ID is
 //!   an int64, so it needs `$numberLong`. `"ok": 1` is added when it is missing.
@@ -30,7 +34,7 @@
 use serde_json::Value;
 
 use crate::pg_answer::{PgType, pg_table};
-use crate::{Body, Protocol, RecordError};
+use crate::{Body, MssqlCell, MssqlType, Protocol, RecordError};
 
 /// The keys of a Postgres answer object.
 const PG_KEYS: [&str; 5] = ["columns", "rows", "command", "types", "error"];
@@ -105,6 +109,18 @@ pub enum Answer {
         params: u16,
     },
     Mongo(serde_json::Map<String, Value>),
+    MssqlRows {
+        columns: Vec<String>,
+        types: Vec<MssqlType>,
+        rows: Vec<Vec<MssqlCell>>,
+    },
+    MssqlOk {
+        affected_rows: u64,
+    },
+    MssqlError {
+        number: u32,
+        message: String,
+    },
     /// A broker accepts (`ack`) or refuses a publish.
     Publish {
         ack: bool,
@@ -130,9 +146,11 @@ pub fn answer_template(protocol: Protocol, write: bool) -> &'static str {
         (Protocol::Http, _) => {
             r#"{"status":200,"headers":{"content-type":"application/json"},"body":{}}"#
         }
-        (Protocol::Postgres | Protocol::Mysql, false) => r#"{"columns":["id"],"rows":[[1]]}"#,
+        (Protocol::Postgres | Protocol::Mysql | Protocol::Mssql, false) => {
+            r#"{"columns":["id"],"rows":[[1]]}"#
+        }
         (Protocol::Postgres, true) => r#"{"columns":[],"rows":[],"command":"INSERT 0 1"}"#,
-        (Protocol::Mysql, true) => r#"{"affected_rows":1}"#,
+        (Protocol::Mysql | Protocol::Mssql, true) => r#"{"affected_rows":1}"#,
         (Protocol::Redis, false) => r#""value""#,
         (Protocol::Redis, true) => r#"{"status":"OK"}"#,
         (Protocol::Mongo, false) => {
@@ -155,6 +173,7 @@ impl Answer {
             Protocol::Postgres => parse_pg(value),
             Protocol::Redis => parse_redis(value).map(Self::Redis),
             Protocol::Mysql => parse_mysql(value),
+            Protocol::Mssql => crate::mssql_answer::parse_mssql(value),
             Protocol::Mongo => {
                 let mut doc = object(value)?.clone();
                 if let (1, Some(Value::String(message))) = (doc.len(), doc.get("error")) {

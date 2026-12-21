@@ -13,15 +13,28 @@
 
 ## `[env]`
 
-The names (strings) of the variables that hold the backend URLs: `database` (default `"DATABASE_URL"`), `redis` (`"REDIS_URL"`), `mysql` (`"MYSQL_URL"`), `mongodb` (`"MONGODB_URL"`), `nats` (`"NATS_URL"`), `amqp` (`"AMQP_URL"`), and `kafka` (`"KAFKA_BROKERS"`, one bare `host:port`). Each must be an environment variable name. For RabbitMQ apps that read `RABBITMQ_URL`, set `amqp = "RABBITMQ_URL"`.
+The names (strings) of the variables that hold the backend URLs: `database` (default `"DATABASE_URL"`), `redis` (`"REDIS_URL"`), `mysql` (`"MYSQL_URL"`), `mssql` (`"MSSQL_URL"`), `mongodb` (`"MONGODB_URL"`), `nats` (`"NATS_URL"`), `amqp` (`"AMQP_URL"`), and `kafka` (`"KAFKA_BROKERS"`, one bare `host:port`). Each must be an environment variable name. For RabbitMQ apps that read `RABBITMQ_URL`, set `amqp = "RABBITMQ_URL"`.
+
+### SQL Server values
+
+`[env] mssql` takes a URL (`mssql://user:pass@host:port/db?...` or `sqlserver://...`, default port 1433) or an ADO.NET connection string.
+
+An ADO.NET string is `;`-separated `key=value` pairs. Keys are case-insensitive and spaces in them are ignored (`User ID`, `Initial Catalog`). A value may be quoted with `'` or `"` (a doubled quote is a literal quote) or braced as `{...}` (`}}` is a literal `}`). A quoted value may hold `;` and `=`.
+
+- The server key is `Server`, `Data Source`, `Address`, `Addr`, or `Network Address`. The value is `host`, `host,port`, or `tcp:host,port`. The default port is 1433. `(local)` and `.` mean `127.0.0.1`.
+- A named instance (`host\instance`) is refused, because the SQL Server Browser lookup is not supported. Give `host,port`. The prefixes `np:`, `lpc:`, and `via:` are refused too.
+- The app gets the same string with only the host and port of the server changed, written as `127.0.0.1,<port>`. The key spelling, the order, the `tcp:` prefix, and all other pairs stay byte for byte.
+- The proxy never offers TLS to the app. So the app string always says `Encrypt=False` (an existing `Encrypt` value is replaced, a missing one is appended). A URL gets `encrypt=false` in the same way. `TrustServerCertificate` stays as written.
+- The proxy uses TLS to the real server when `Encrypt` is `true`, `yes`, `mandatory`, or `strict` (URL: query `encrypt`). A missing `Encrypt` counts as off, and the proxy relays plaintext.
+- When `TrustServerCertificate` is `true` or `yes` (URL: `trustServerCertificate=true`), record mode accepts any server certificate, as the app would. Otherwise the certificate is checked against the system roots and `upstream_ca`.
 
 ## `[proxy]`
 
 | Key | Type | Default | Limits |
 |---|---|---|---|
-| `control`, `http`, `postgres`, `redis`, `mysql`, `mongodb`, `nats`, `amqp`, `kafka` | string | `127.0.0.1:7410` to `7418` in that order. `init` writes free ports | `ip:port`. Port 0 picks a free port at each start. A database, cache, or broker proxy runs in record mode only when its `[env]` variable is set |
+| `control`, `http`, `postgres`, `redis`, `mysql`, `mongodb`, `nats`, `amqp`, `kafka`, `mssql` | string | `127.0.0.1:7410` to `7418` in that order, and `7419` for `mssql`. `init` writes free ports | `ip:port`. Port 0 picks a free port at each start. A database, cache, or broker proxy runs in record mode only when its `[env]` variable is set |
 | `no_proxy` | string | `""` | Passed to the app as `NO_PROXY` in record mode |
-| `upstream_ca` | string | none | PEM file of extra CAs for TLS to real Postgres, Redis, MySQL, MongoDB, RabbitMQ (`amqps://`), and HTTPS upstreams. Path relative to the project root. Must exist |
+| `upstream_ca` | string | none | PEM file of extra CAs for TLS to real Postgres, Redis, MySQL, SQL Server, MongoDB, RabbitMQ (`amqps://`), and HTTPS upstreams. Path relative to the project root. Must exist |
 | `idle_timeout_secs` | integer | `300` | 1 to 604800 |
 
 ## `[record]`

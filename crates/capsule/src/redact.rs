@@ -326,6 +326,10 @@ fn each_part(
             text(sql);
             params.iter_mut().flatten().for_each(body);
         }
+        Call::Mssql { sql, params, .. } => {
+            text(sql);
+            params.iter_mut().filter_map(|p| p.value.as_mut()).for_each(body);
+        }
         Call::Nats { subject, payload: b, .. } => {
             text(subject);
             body(b);
@@ -351,9 +355,11 @@ fn call_headers(call: &mut Call) -> Vec<&mut Vec<(String, String)>> {
             vec![headers]
         }
         Call::Kafka { records } => records.iter_mut().map(|r| &mut r.headers).collect(),
-        Call::Postgres { .. } | Call::Redis { .. } | Call::Mysql { .. } | Call::Mongo { .. } => {
-            Vec::new()
-        }
+        Call::Postgres { .. }
+        | Call::Redis { .. }
+        | Call::Mysql { .. }
+        | Call::Mongo { .. }
+        | Call::Mssql { .. } => Vec::new(),
     }
 }
 

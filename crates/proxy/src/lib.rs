@@ -24,6 +24,13 @@ pub mod kafka_produce;
 mod mongo;
 pub mod mongo_bson;
 pub mod mongo_wire;
+mod mssql;
+pub mod mssql_answer;
+pub mod mssql_codec;
+mod mssql_replay;
+pub mod mssql_request;
+mod mssql_tls;
+pub mod mssql_tokens;
 mod mysql;
 mod mysql_answer;
 mod mysql_codec;
@@ -40,6 +47,7 @@ mod redis;
 mod resp;
 mod session;
 mod tls;
+mod tls_trust;
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,6 +69,7 @@ pub use http_hop::Route;
 pub use hub::{Attribution, Hub, Replayed};
 pub use kafka::KafkaProxy;
 pub use mongo::MongoProxy;
+pub use mssql::MssqlProxy;
 pub use mysql::MysqlProxy;
 pub use mysql_codec::{
     Command, Packet, ReplyCut, Statement, encode_packet, execute_params, mysql_command,

@@ -259,6 +259,8 @@ pub fn snippet(key: &CallKey, actual: &Value) -> Value {
             json!({"params": sql.matches('?').count()})
         }
         (Protocol::Mysql, _) => json!({"affected_rows": 1, "last_insert_id": 0}),
+        (Protocol::Mssql, "select") => json!({"columns": ["id"], "rows": [[1]]}),
+        (Protocol::Mssql, _) => json!({"affected_rows": 1}),
         (Protocol::Redis, verb) => redis_snippet(verb),
         (Protocol::Mongo, "find" | "aggregate") => {
             let db = actual["call"]["mongo"]["db"].as_str().unwrap_or("db");

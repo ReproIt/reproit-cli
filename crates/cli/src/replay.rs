@@ -168,6 +168,7 @@ impl Service {
             postgres: any(),
             redis: any(),
             mysql: any(),
+            mssql: any(),
             mongodb: any(),
             nats: any(),
             amqp: any(),

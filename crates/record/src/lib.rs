@@ -9,6 +9,8 @@ mod control;
 mod effect;
 mod error;
 mod id;
+mod mssql;
+mod mssql_answer;
 mod pg_answer;
 mod ticks;
 
@@ -21,5 +23,7 @@ pub use capture::{
 pub use control::{EngineFrame, EngineMsg, Mode, ShimFrame, ShimMsg, TraceLink};
 pub use effect::{Call, CallKey, Effect, KafkaRecord, PgStep, Protocol, Reply, collapse_sql};
 pub use error::RecordError;
+pub use mssql::{MssqlKind, MssqlParam};
+pub use mssql_answer::{MssqlCell, MssqlType};
 pub use pg_answer::{PgType, timestamptz_micros};
 pub use ticks::{MAX_VALUE_NAME_BYTES, Ticks, is_value_name};

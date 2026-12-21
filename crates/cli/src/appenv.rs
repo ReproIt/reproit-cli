@@ -15,6 +15,7 @@ use crate::urls::parse_dep;
 const PG_FALLBACK: &str = "postgresql://reproit:reproit@127.0.0.1:1/reproit";
 const REDIS_FALLBACK: &str = "redis://127.0.0.1:1";
 const MYSQL_FALLBACK: &str = "mysql://reproit:reproit@127.0.0.1:1/reproit";
+const MSSQL_FALLBACK: &str = "Server=127.0.0.1,1;Database=reproit;User Id=reproit;Password=reproit;Encrypt=False;TrustServerCertificate=True";
 const MONGO_FALLBACK: &str = "mongodb://127.0.0.1:1/reproit";
 const NATS_FALLBACK: &str = "nats://127.0.0.1:1";
 const AMQP_FALLBACK: &str = "amqp://127.0.0.1:1";
@@ -28,6 +29,7 @@ pub struct Addrs {
     pub postgres: Option<SocketAddr>,
     pub redis: Option<SocketAddr>,
     pub mysql: Option<SocketAddr>,
+    pub mssql: Option<SocketAddr>,
     pub mongodb: Option<SocketAddr>,
     pub nats: Option<SocketAddr>,
     pub amqp: Option<SocketAddr>,
@@ -91,7 +93,7 @@ struct Dep<'a> {
 }
 
 /// `defaults` is `EnvNames::default()`, the names that the user did not choose.
-fn deps<'a>(names: &'a EnvNames, defaults: &'a EnvNames, addrs: &Addrs) -> [Dep<'a>; 7] {
+fn deps<'a>(names: &'a EnvNames, defaults: &'a EnvNames, addrs: &Addrs) -> [Dep<'a>; 8] {
     let dep = |name: &'a String, default: &'a String, protocol, addr, fallback| Dep {
         name: name.as_str(),
         default: default.as_str(),
@@ -104,6 +106,7 @@ fn deps<'a>(names: &'a EnvNames, defaults: &'a EnvNames, addrs: &Addrs) -> [Dep<
         dep(&n.database, &d.database, Protocol::Postgres, addrs.postgres, PG_FALLBACK),
         dep(&n.redis, &d.redis, Protocol::Redis, addrs.redis, REDIS_FALLBACK),
         dep(&n.mysql, &d.mysql, Protocol::Mysql, addrs.mysql, MYSQL_FALLBACK),
+        dep(&n.mssql, &d.mssql, Protocol::Mssql, addrs.mssql, MSSQL_FALLBACK),
         dep(&n.mongodb, &d.mongodb, Protocol::Mongo, addrs.mongodb, MONGO_FALLBACK),
         dep(&n.nats, &d.nats, Protocol::Nats, addrs.nats, NATS_FALLBACK),
         dep(&n.amqp, &d.amqp, Protocol::Amqp, addrs.amqp, AMQP_FALLBACK),

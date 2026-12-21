@@ -8,6 +8,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 pub use crate::id::CallKey;
+use crate::mssql::{MssqlKind, MssqlParam};
 use crate::{Body, RecordError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -21,10 +22,11 @@ pub enum Protocol {
     Nats,
     Amqp,
     Kafka,
+    Mssql,
 }
 
 impl Protocol {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Postgres,
         Self::Redis,
         Self::Http,
@@ -33,6 +35,7 @@ impl Protocol {
         Self::Nats,
         Self::Amqp,
         Self::Kafka,
+        Self::Mssql,
     ];
 
     /// The prefix of a call key.
@@ -47,6 +50,7 @@ impl Protocol {
             Self::Nats => "nats",
             Self::Amqp => "amqp",
             Self::Kafka => "kafka",
+            Self::Mssql => "mssql",
         }
     }
 
@@ -121,6 +125,14 @@ pub enum Call {
     Kafka {
         records: Vec<KafkaRecord>,
     },
+    Mssql {
+        kind: MssqlKind,
+        sql: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        declared: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        params: Vec<MssqlParam>,
+    },
 }
 
 /// One Kafka record of a `Produce` request. `None` is a null key or value.
@@ -174,6 +186,10 @@ pub enum Reply {
         version: i16,
         wire: Body,
     },
+    /// The token stream of the reply message, without TDS packet headers.
+    Mssql {
+        wire: Body,
+    },
 }
 
 impl Reply {
@@ -188,6 +204,7 @@ impl Reply {
             Self::Nats { .. } => Protocol::Nats,
             Self::Amqp { .. } => Protocol::Amqp,
             Self::Kafka { .. } => Protocol::Kafka,
+            Self::Mssql { .. } => Protocol::Mssql,
         }
     }
 }
@@ -241,6 +258,7 @@ impl Call {
             Self::Nats { .. } => Protocol::Nats,
             Self::Amqp { .. } => Protocol::Amqp,
             Self::Kafka { .. } => Protocol::Kafka,
+            Self::Mssql { .. } => Protocol::Mssql,
         }
     }
 
@@ -264,6 +282,7 @@ impl Call {
             Self::Mongo { command, .. } => {
                 MONGO_WRITES.iter().any(|w| command.eq_ignore_ascii_case(w))
             }
+            Self::Mssql { kind, sql, .. } => crate::mssql::writes(*kind, sql),
             Self::Nats { .. } | Self::Amqp { .. } | Self::Kafka { .. } => true,
         }
     }
@@ -310,6 +329,10 @@ impl Call {
             Self::Amqp { exchange, routing_key, body, .. } => {
                 ("publish".to_owned(), json!(["amqp", exchange, routing_key, digest(&bytes(body))]))
             }
+            Self::Mssql { kind, sql, declared, params } => (
+                crate::mssql::verb(*kind, sql),
+                crate::mssql::identity(*kind, sql, declared, params),
+            ),
             Self::Kafka { records } => {
                 let opt = |b: &Option<Body>| b.as_ref().map(|b| digest(&bytes(b)));
                 let records: Vec<_> =

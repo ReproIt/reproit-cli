@@ -20,6 +20,15 @@ fn config_table() {
         "[record]\nupstream_timeout_secs = 3600",
         NOTIFY,
     ];
+    let custom = Config::parse("[env]\nmssql = \"DB_CONN\"\n[proxy]\nmssql = \"127.0.0.1:0\"");
+    let custom = custom.unwrap();
+    assert_eq!(
+        (custom.env.mssql.as_str(), custom.proxy.mssql.as_str()),
+        ("DB_CONN", "127.0.0.1:0")
+    );
+    let defaults = Config::parse("").unwrap();
+    assert_eq!(defaults.env.mssql, "MSSQL_URL");
+    assert_eq!(defaults.proxy.mssql, "127.0.0.1:7419");
     for text in ok {
         Config::parse(text).unwrap_or_else(|err| panic!("{text:?}: {err:#}"));
     }
@@ -29,6 +38,8 @@ fn config_table() {
         ("[app]\ncommand = [\"\"]", "empty argument"),
         ("[app]\nport_env = \"1PORT\"", "environment variable name"),
         ("[env]\ndatabase = \"DB URL\"", "environment variable name"),
+        ("[env]\nmssql = \"MS SQL\"", "[env] mssql"),
+        ("[proxy]\nmssql = \"localhost:7419\"", "not an ip:port"),
         ("[app]\nready_timeout_ms = 0", "must be 1 to"),
         ("[app]\nrequest_timeout_ms = 600001", "must be 1 to"),
         ("[proxy]\nidle_timeout_secs = 0", "must be 1 to"),

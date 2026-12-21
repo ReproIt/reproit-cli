@@ -119,6 +119,7 @@ pub struct EnvNames {
     pub database: String,
     pub redis: String,
     pub mysql: String,
+    pub mssql: String,
     pub mongodb: String,
     pub nats: String,
     pub amqp: String,
@@ -131,6 +132,7 @@ impl Default for EnvNames {
             database: "DATABASE_URL".into(),
             redis: "REDIS_URL".into(),
             mysql: "MYSQL_URL".into(),
+            mssql: "MSSQL_URL".into(),
             mongodb: "MONGODB_URL".into(),
             nats: "NATS_URL".into(),
             amqp: "AMQP_URL".into(),
@@ -147,6 +149,7 @@ pub struct Proxy {
     pub postgres: String,
     pub redis: String,
     pub mysql: String,
+    pub mssql: String,
     pub mongodb: String,
     pub nats: String,
     pub amqp: String,
@@ -167,6 +170,7 @@ impl Default for Proxy {
             postgres: "127.0.0.1:7412".into(),
             redis: "127.0.0.1:7413".into(),
             mysql: "127.0.0.1:7414".into(),
+            mssql: "127.0.0.1:7419".into(),
             mongodb: "127.0.0.1:7415".into(),
             nats: "127.0.0.1:7416".into(),
             amqp: "127.0.0.1:7417".into(),
@@ -281,6 +285,7 @@ impl Config {
             ("[env] database", &self.env.database),
             ("[env] redis", &self.env.redis),
             ("[env] mysql", &self.env.mysql),
+            ("[env] mssql", &self.env.mssql),
             ("[env] mongodb", &self.env.mongodb),
             ("[env] nats", &self.env.nats),
             ("[env] amqp", &self.env.amqp),
@@ -361,13 +366,14 @@ impl Config {
 
 impl Proxy {
     #[must_use]
-    pub fn addresses(&self) -> [(&'static str, &str); 9] {
+    pub fn addresses(&self) -> [(&'static str, &str); 10] {
         [
             ("control", &self.control),
             ("http", &self.http),
             ("postgres", &self.postgres),
             ("redis", &self.redis),
             ("mysql", &self.mysql),
+            ("mssql", &self.mssql),
             ("mongodb", &self.mongodb),
             ("nats", &self.nats),
             ("amqp", &self.amqp),

@@ -233,8 +233,30 @@ impl UpstreamTls {
         Ok(Self { config: Arc::new(config), name })
     }
 
-    /// Runs the TLS handshake on an open upstream socket.
-    pub(crate) async fn connect(&self, tcp: TcpStream) -> Result<TlsStream<TcpStream>, ProxyError> {
+    /// TLS to `host` that accepts any server certificate. This is the equivalent of
+    /// `TrustServerCertificate=True`: use it only when the app itself skips the check.
+    ///
+    /// # Errors
+    /// `host` is not a valid server name, or the TLS versions do not load.
+    pub fn trust_any(host: &str) -> Result<Self, ProxyError> {
+        let verifier = Arc::new(crate::tls_trust::TrustAny::new(provider()));
+        let config = ClientConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .map_err(tls_err)?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let name = ServerName::try_from(host.to_owned()).map_err(tls_err)?;
+        Ok(Self { config: Arc::new(config), name })
+    }
+
+    /// Runs the TLS handshake on an open upstream stream: a socket, or for SQL Server a socket
+    /// that wraps the handshake in TDS packets.
+    pub(crate) async fn connect<S>(&self, tcp: S) -> Result<TlsStream<S>, ProxyError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
         let connector = TlsConnector::from(Arc::clone(&self.config));
         Ok(connector.connect(self.name.clone(), tcp).await?)
     }

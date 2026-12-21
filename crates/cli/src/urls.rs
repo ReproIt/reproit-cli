@@ -8,12 +8,20 @@ use std::net::SocketAddr;
 use anyhow::{Context, Result, bail, ensure};
 use reproit_record::Protocol;
 
-/// Reads the value of a backend variable: a URL, or for Kafka a bootstrap `host:port`.
+use crate::ado::Ado;
+
+/// Reads the value of a backend variable: a URL, or for Kafka a bootstrap `host:port`, or for
+/// SQL Server also an ADO.NET connection string.
 ///
 /// # Errors
 /// As [`DepUrl::parse`]. A Kafka value with a list of brokers is refused, because the proxy
 /// relays to one broker.
 pub fn parse_dep(protocol: Protocol, value: &str) -> Result<DepUrl> {
+    if protocol == Protocol::Mssql && !value.contains("://") {
+        let (ado, host, port) = Ado::parse(value).context("SQL Server connection string")?;
+        let (head, tail) = (String::new(), String::new());
+        return Ok(DepUrl { head, host, port, tail, ado: Some(ado) });
+    }
     if protocol != Protocol::Kafka || value.contains("://") {
         return DepUrl::parse(value);
     }
@@ -32,6 +40,8 @@ pub struct DepUrl {
     port: u16,
     /// The path, query, and fragment, as they were.
     tail: String,
+    /// Set for an ADO.NET connection string. Then only this field is used.
+    ado: Option<Ado>,
 }
 
 impl DepUrl {
@@ -61,7 +71,7 @@ impl DepUrl {
             Some(user) => format!("{scheme}://{user}@"),
             None => format!("{scheme}://"),
         };
-        Ok(Self { head, host: host.to_owned(), port, tail: tail.to_owned() })
+        Ok(Self { head, host: host.to_owned(), port, tail: tail.to_owned(), ado: None })
     }
 
     /// The upstream `host:port`, with brackets around an IPv6 host.
@@ -73,6 +83,9 @@ impl DepUrl {
     /// The same URL pointed at `addr`.
     #[must_use]
     pub fn with_addr(&self, addr: SocketAddr) -> String {
+        if let Some(ado) = &self.ado {
+            return ado.rewrite(addr, false);
+        }
         format!("{}{addr}{}", self.head, self.tail)
     }
 
@@ -87,10 +100,22 @@ impl DepUrl {
     /// A client with `prefer` or `allow` accepts plaintext, so the proxy uses plaintext too.
     #[must_use]
     pub fn wants_tls(&self) -> bool {
+        if let Some(ado) = &self.ado {
+            return ado.wants_tls();
+        }
         match self.head.split_once("://").map(|(scheme, _)| scheme) {
             Some("rediss" | "amqps") => true,
             Some("mongodb") => {
                 query_pairs(&self.tail).any(|p| matches!(p, ("tls" | "ssl", "true")))
+            }
+            Some("mssql" | "sqlserver") => {
+                // A missing `encrypt` counts as off, and the proxy then relays plaintext.
+                query_pairs(&self.tail)
+                    .filter(|(key, _)| key.eq_ignore_ascii_case("encrypt"))
+                    .last()
+                    .is_some_and(|(_, v)| {
+                        ["true", "yes", "mandatory", "strict"].contains(&&*v.to_ascii_lowercase())
+                    })
             }
             Some(scheme) => {
                 let mode = query_pairs(&self.tail)
@@ -110,6 +135,12 @@ impl DepUrl {
     /// proxy on loopback, and the proxy opens TLS to the real server itself.
     #[must_use]
     pub fn app_url(&self, addr: SocketAddr) -> String {
+        if let Some(ado) = &self.ado {
+            return ado.rewrite(addr, true);
+        }
+        if self.is_mssql_url() {
+            return format!("{}{addr}{}", self.head, plain_encrypt(&self.tail));
+        }
         if self.head.starts_with("mongodb://") {
             return self.mongo_url(addr);
         }
@@ -141,6 +172,47 @@ impl DepUrl {
         format!("{head}{addr}{tail}")
     }
 
+    /// The SQL Server database: `Database` or `Initial Catalog`, or the first path segment of a
+    /// URL. It is the only part of a SQL Server value that a shape may keep.
+    #[must_use]
+    pub fn mssql_database(&self) -> Option<String> {
+        if let Some(ado) = &self.ado {
+            return ado.database().map(str::to_owned);
+        }
+        let path = self.tail.split(['?', '#']).next().unwrap_or_default();
+        let name = path.trim_start_matches('/').split('/').next().unwrap_or_default();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    /// The same value with the database set to `name`. The server stays as it was.
+    #[must_use]
+    pub fn with_mssql_database(&self, name: &str) -> String {
+        if let Some(ado) = &self.ado {
+            return ado.with_database(name);
+        }
+        let rest = self.tail.trim_start_matches('/');
+        let after = rest.find(['/', '?', '#']).map_or("", |i| &rest[i..]);
+        format!("{}{}:{}/{name}{after}", self.head, bracket(&self.host), self.port)
+    }
+
+    fn is_mssql_url(&self) -> bool {
+        self.head.starts_with("mssql://") || self.head.starts_with("sqlserver://")
+    }
+
+    /// The app itself would accept any server certificate: `TrustServerCertificate=True`, or
+    /// `trustServerCertificate=true` in a URL. Record mode then does not check it either.
+    #[must_use]
+    pub fn trusts_server_certificate(&self) -> bool {
+        if let Some(ado) = &self.ado {
+            return ado.trusts_server_certificate();
+        }
+        self.is_mssql_url()
+            && query_pairs(&self.tail)
+                .filter(|(key, _)| key.eq_ignore_ascii_case("trustservercertificate"))
+                .last()
+                .is_some_and(|(_, v)| ["true", "yes"].contains(&&*v.to_ascii_lowercase()))
+    }
+
     /// MongoDB: no TLS options, no `auth*` options without a user, and `directConnection=true`,
     /// so that a driver never follows a replica set member list around the proxy.
     fn mongo_url(&self, addr: SocketAddr) -> String {
@@ -165,19 +237,33 @@ impl DepUrl {
     /// `@` is left out.
     #[must_use]
     pub fn shape(&self) -> String {
-        let Some((scheme, _)) = self.head.split_once("://") else { return String::new() };
-        let path = self.tail.split(['?', '#']).next().unwrap_or_default().trim_start_matches('/');
+        let (scheme, path) = match (&self.ado, self.head.split_once("://")) {
+            (Some(_), _) => ("mssql", self.mssql_database().unwrap_or_default()),
+            (None, Some((scheme, _))) => {
+                let path = self.tail.split(['?', '#']).next().unwrap_or_default();
+                (scheme, path.trim_start_matches('/').to_owned())
+            }
+            (None, None) => return String::new(),
+        };
         // A capture refuses a shape that might hold a login, so such a path is not kept.
         let path =
-            if path.contains([':', '@']) || path.contains(char::is_control) { "" } else { path };
+            if path.contains([':', '@']) || path.contains(char::is_control) { "" } else { &path };
         format!("{scheme}:///{path}")
     }
 
     /// The URL with the scheme and path of a recorded `shape` (see [`Self::shape`]). The user,
-    /// host, port, and query stay. An empty shape changes nothing.
+    /// host, port, and query stay. An empty shape changes nothing. An ADO.NET connection string
+    /// takes only the database.
     #[must_use]
     pub fn with_shape(mut self, shape: &str) -> Self {
         let Some((scheme, path)) = shape.split_once(":///") else { return self };
+        if self.ado.is_some() {
+            let with_db = self.with_mssql_database(path);
+            return match (path.is_empty(), parse_dep(Protocol::Mssql, &with_db)) {
+                (false, Ok(url)) => url,
+                _ => self,
+            };
+        }
         let user = self.head.split_once("://").map_or("", |(_, user)| user);
         self.head = format!("{scheme}://{user}");
         let rest = self.tail.find(['?', '#']).map_or("", |at| &self.tail[at..]);
@@ -204,6 +290,30 @@ fn plaintext_pair(scheme: &str, key: &str) -> Option<&'static str> {
         ("mysql", "ssl") => Some("ssl=false"),
         _ => None,
     }
+}
+
+/// `tail` with its `encrypt` query pair set to `false`, or added. The user's key spelling stays.
+fn plain_encrypt(tail: &str) -> String {
+    let (rest, fragment) = tail.split_once('#').map_or((tail, ""), |(r, _)| (r, &tail[r.len()..]));
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let mut found = false;
+    let mut pairs: Vec<String> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+            if key.eq_ignore_ascii_case("encrypt") {
+                found = true;
+                format!("{key}=false")
+            } else {
+                pair.to_owned()
+            }
+        })
+        .collect();
+    if !found {
+        pairs.push("encrypt=false".to_owned());
+    }
+    format!("{path}?{}{fragment}", pairs.join("&"))
 }
 
 /// The `key=value` pairs of the query in `tail`, before any fragment.
@@ -252,6 +362,7 @@ fn default_port(scheme: &str) -> Option<u16> {
         "amqp" => Some(5672),
         "amqps" => Some(5671),
         "kafka" => Some(9092),
+        "mssql" | "sqlserver" => Some(1433),
         _ => None,
     }
 }

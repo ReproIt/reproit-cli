@@ -361,6 +361,25 @@ impl Recorder {
         Ok(())
     }
 
+    /// The reply to the oldest pending call is not recorded: the app cancelled the call.
+    pub(crate) fn discard(&self) {
+        let pending = lock(&self.queue).pop_front();
+        if let Some(Pending::Call { call: Some((_, attribution)), .. }) = pending {
+            self.hub.release(attribution);
+        }
+    }
+
+    /// Ends every pending call without a reply. The connection is over or relayed raw, so the
+    /// hub must not wait for them.
+    pub(crate) fn release_pending(&self) {
+        let queue = std::mem::take(&mut *lock(&self.queue));
+        for pending in queue {
+            if let Pending::Call { call: Some((_, attribution)), .. } = pending {
+                self.hub.release(attribution);
+            }
+        }
+    }
+
     /// A call from `attribute` ended with no reply to record, for example a broker publish that
     /// was still waiting for its confirm when the connection closed.
     pub(crate) fn release(&self, attribution: Attribution) {

@@ -77,7 +77,7 @@ pub fn call_line(call: &Call) -> String {
             sql.join("; ")
         }
         Call::Redis { args } => args.iter().map(arg_text).collect::<Vec<_>>().join(" "),
-        Call::Mysql { sql, .. } => collapse_sql(sql),
+        Call::Mysql { sql, .. } | Call::Mssql { sql, .. } => collapse_sql(sql),
         Call::Mongo { db, command, .. } => format!("{db}.{command}"),
         Call::Nats { subject, request, .. } => {
             format!("{} {subject}", if *request { "request" } else { "publish" })

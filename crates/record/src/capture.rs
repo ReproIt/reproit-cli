@@ -348,6 +348,9 @@ fn effect_bodies(effect: &Effect) -> Vec<&Body> {
         }
         Call::Redis { args } => out.extend(args),
         Call::Mysql { params, .. } => out.extend(params.iter().flatten()),
+        Call::Mssql { params, .. } => {
+            out.extend(params.iter().flat_map(|p| p.value.iter().chain([&p.type_info])));
+        }
         Call::Mongo { doc, .. } => out.push(doc),
         Call::Nats { payload, .. } => out.push(payload),
         Call::Kafka { records } => {
@@ -359,6 +362,7 @@ fn effect_bodies(effect: &Effect) -> Vec<&Body> {
         Reply::Postgres { wire }
         | Reply::Redis { wire }
         | Reply::Mysql { wire }
+        | Reply::Mssql { wire }
         | Reply::Mongo { wire }
         | Reply::Nats { wire }
         | Reply::Amqp { wire }

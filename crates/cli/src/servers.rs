@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use reproit_engine::{Control, serve_control};
 use reproit_proxy::{
     AmqpProxy, Ca, HttpMode, HttpProxy, HttpUpstreamTls, Hub, KafkaProxy, Mode, MongoProxy,
-    MysqlProxy, NatsProxy, PostgresProxy, RedisProxy, Route, Stats, WireProxy, serve,
+    MssqlProxy, MysqlProxy, NatsProxy, PostgresProxy, RedisProxy, Route, Stats, WireProxy, serve,
 };
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -27,6 +27,7 @@ pub struct Spec<'a> {
     pub postgres: Option<(&'a str, Mode)>,
     pub redis: Option<(&'a str, Mode)>,
     pub mysql: Option<(&'a str, Mode)>,
+    pub mssql: Option<(&'a str, Mode)>,
     pub mongodb: Option<(&'a str, Mode)>,
     pub nats: Option<(&'a str, Mode)>,
     pub amqp: Option<(&'a str, Mode)>,
@@ -89,6 +90,7 @@ pub async fn start(
             postgres: None,
             redis: None,
             mysql: None,
+            mssql: None,
             mongodb: None,
             nats: None,
             amqp: None,
@@ -122,6 +124,11 @@ pub async fn start(
         let listener = bind("mysql", addr).await?;
         running.addrs.mysql = Some(listener.local_addr()?);
         running.add("mysql", listener, MysqlProxy { mode }, &hub);
+    }
+    if let Some((addr, mode)) = spec.mssql {
+        let listener = bind("mssql", addr).await?;
+        running.addrs.mssql = Some(listener.local_addr()?);
+        running.add("mssql", listener, MssqlProxy { mode }, &hub);
     }
     if let Some((addr, mode)) = spec.mongodb {
         let listener = bind("mongodb", addr).await?;

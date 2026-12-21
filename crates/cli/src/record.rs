@@ -42,17 +42,11 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let inherited = |name: &str| std::env::var(name).ok();
     let (ca, bundle) = project.interception()?.map_or((None, None), |(ca, b)| (Some(ca), b));
     let recorder = recorder(project)?;
-    let ca_pem = (config.proxy.upstream_ca.as_ref())
-        .map(|path| std::fs::read(project.root.join(path)).context("[proxy] upstream_ca"))
-        .transpose()?;
-    let upstream_tls = ca_pem
-        .as_deref()
-        .map(|pem| HttpUpstreamTls::new(pem).context("[proxy] upstream_ca"))
-        .transpose()?
-        .map(Arc::new);
+    let (ca_pem, upstream_tls) = upstream_ca(project)?;
     let pg = tls_mode(Protocol::Postgres, &config.env.database, &inherited, ca_pem.as_deref())?;
     let redis = tls_mode(Protocol::Redis, &config.env.redis, &inherited, ca_pem.as_deref())?;
     let mysql = tls_mode(Protocol::Mysql, &config.env.mysql, &inherited, ca_pem.as_deref())?;
+    let tds = tls_mode(Protocol::Mssql, &config.env.mssql, &inherited, ca_pem.as_deref())?;
     let mongodb = tls_mode(Protocol::Mongo, &config.env.mongodb, &inherited, ca_pem.as_deref())?;
     let nats = tls_mode(Protocol::Nats, &config.env.nats, &inherited, ca_pem.as_deref())?;
     let amqp = tls_mode(Protocol::Amqp, &config.env.amqp, &inherited, ca_pem.as_deref())?;
@@ -75,6 +69,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         postgres: pg.map(|mode| (config.proxy.postgres.as_str(), mode)),
         redis: redis.map(|mode| (config.proxy.redis.as_str(), mode)),
         mysql: mysql.map(|mode| (config.proxy.mysql.as_str(), mode)),
+        mssql: tds.map(|mode| (config.proxy.mssql.as_str(), mode)),
         mongodb: mongodb.map(|mode| (config.proxy.mongodb.as_str(), mode)),
         nats: nats.map(|mode| (config.proxy.nats.as_str(), mode)),
         amqp: amqp.map(|mode| (config.proxy.amqp.as_str(), mode)),
@@ -142,6 +137,21 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
 
 /// Record mode for the proxy behind the URL in `name`, with TLS upstream when the URL asks for it.
 /// One `UpstreamTls` per upstream host, so the server name matches the URL.
+/// The `[proxy] upstream_ca` PEM and the HTTP proxy trust built from it.
+type UpstreamCa = (Option<Vec<u8>>, Option<Arc<HttpUpstreamTls>>);
+
+fn upstream_ca(project: &Project) -> Result<UpstreamCa> {
+    let ca_pem = (project.config.proxy.upstream_ca.as_ref())
+        .map(|path| std::fs::read(project.root.join(path)).context("[proxy] upstream_ca"))
+        .transpose()?;
+    let tls = ca_pem
+        .as_deref()
+        .map(|pem| HttpUpstreamTls::new(pem).context("[proxy] upstream_ca"))
+        .transpose()?
+        .map(Arc::new);
+    Ok((ca_pem, tls))
+}
+
 fn tls_mode(
     protocol: Protocol,
     name: &str,
@@ -150,9 +160,18 @@ fn tls_mode(
 ) -> Result<Option<Mode>> {
     let Some(url) = inherited(name) else { return Ok(None) };
     let url = parse_dep(protocol, &url).with_context(|| format!("${name}"))?;
+    // `TrustServerCertificate=True` means the app skips the check, so the proxy skips it too.
+    let trust_any = protocol == Protocol::Mssql && url.trusts_server_certificate();
     let tls = url
         .wants_tls()
-        .then(|| UpstreamTls::new(url.host(), ca_pem).with_context(|| format!("TLS for ${name}")))
+        .then(|| {
+            let tls = if trust_any {
+                UpstreamTls::trust_any(url.host())
+            } else {
+                UpstreamTls::new(url.host(), ca_pem)
+            };
+            tls.with_context(|| format!("TLS for ${name}"))
+        })
         .transpose()?
         .map(Arc::new);
     Ok(Some(Mode::Record { upstream: url.upstream(), tls }))

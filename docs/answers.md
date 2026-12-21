@@ -29,7 +29,7 @@ Templates, one per protocol, with a second one for a write (an SQL `INSERT`, `UP
 |---|---|---|
 | `http` | `{"status":200,"headers":{"content-type":"application/json"},"body":{}}` | The same |
 | `pg` | `{"columns":["id"],"rows":[[1]]}` | `{"columns":[],"rows":[],"command":"INSERT 0 1"}` |
-| `mysql` | `{"columns":["id"],"rows":[[1]]}` | `{"affected_rows":1}` |
+| `mysql`, `mssql` | `{"columns":["id"],"rows":[[1]]}` | `{"affected_rows":1}` |
 | `redis` | `"value"` | `{"status":"OK"}` |
 | `mongo` | `{"cursor":{"id":{"$numberLong":"0"},"ns":"db.collection","firstBatch":[]}}` | `{"n":1}` |
 | `nats`, `amqp`, `kafka` | `{"ack":true}` | The same |
@@ -44,7 +44,7 @@ The rule for the second argument of `--answer <call_key> <x>` has no overlap:
 
 In the one-argument form, the text before the first `=` must be a valid call key (a call key has no `=`). A file, an inline answer, or a map is at most 4 MiB. A call key given twice, in any mix of sources, is an error that names the key. A value with the wrong shape for its protocol is refused with the protocol-specific reason.
 
-A call key is `<protocol>:<verb>:<12 hex>` (protocol `http`, `pg`, `mysql`, `mongo`, `redis`, `nats`, `amqp`, or `kafka`), for example `redis:incr:0b1c2d3e4f5a`. The `diverged` output prints the key, the call (for SQL, the statement), and the `--answer` commands to give it a reply. A file with the wrong shape for its protocol is refused with the reason. `reproit keep` warns on stderr about an `--answer` key that no replayed call used, because that key is probably a typo or stale.
+A call key is `<protocol>:<verb>:<12 hex>` (protocol `http`, `pg`, `mysql`, `mssql`, `mongo`, `redis`, `nats`, `amqp`, or `kafka`), for example `redis:incr:0b1c2d3e4f5a`. The `diverged` output prints the key, the call (for SQL, the statement), and the `--answer` commands to give it a reply. A file with the wrong shape for its protocol is refused with the reason. `reproit keep` warns on stderr about an `--answer` key that no replayed call used, because that key is probably a typo or stale.
 
 An answer replaces every call with its key, recorded ones included. If an answer has the key of the recorded failing call, the kept check gets the answer on reverted code too, so `check` cannot find the regression. Answer each call as the real database would, so that the fixed code makes calls with new keys.
 
@@ -104,6 +104,18 @@ Other keys are refused. Without `types`, the type comes from the values. `null` 
 
 The first match wins, in this order: `error` (`code` 0 to 65535, default 0), `params` (`?` count for a `mysql:prepare:` key), rows, then no rows (both default 0). Values go as text. A boolean goes as `t` or `f`, so use `1` or `0` for a `tinyint(1)` column.
 
+## SQL Server
+
+```json
+{"columns": ["id", "name"], "rows": [[1, "desk lamp"], [2, null]]}
+{"columns": ["id", "total"], "types": ["int", "float"], "rows": [[1, 4.5]]}
+{"affected_rows": 1}
+{"error": {"number": 2627, "message": "Violation of PRIMARY KEY constraint"}}
+{"error": "no such table"}
+```
+
+The first match wins, in this order: `error`, rows (`columns`, with `rows` and `types` optional), then `affected_rows` (default 0). A bare `{"error": "message"}` that is not a fault name is error 50000. `number` is 0 to 2147483647. Every column is nullable. A column type is `tinyint`, `smallint`, `int`, `bigint`, `bit`, `float`, or `nvarchar`, and without `types` it comes from the values (booleans `bit`, integers `int` or `bigint`, other numbers `float`, the rest `nvarchar`). A column with no rows is `nvarchar`. Dates, decimals, and GUIDs are not supported: a client that reads them with a typed getter gets a conversion error, so answer them with `nvarchar` only when the app reads text. The reply to an RPC ends the way SQL Server ends it, so `SqlClient` and EF Core accept it. Use `diverged` output for the key, for example `mssql:select:3f9a1c7d2b40`.
+
 ## MongoDB
 
 Extended JSON. `"ok": 1` is added if missing. Cursor IDs need `$numberLong`. A write reply is the command reply, for example `{"n": 1}`.
@@ -155,4 +167,5 @@ Same shapes for every protocol. Replay sends no reply and closes the connection.
 | Postgres | `ErrorResponse`, SQLSTATE `XX000` |
 | MySQL | `ERR` packet, code 1105 |
 | Redis | `-message` |
+| SQL Server | `ERROR` token, number 50000, class 16 |
 | MongoDB | `{"ok": 0, "errmsg": "message", "code": 1}` |

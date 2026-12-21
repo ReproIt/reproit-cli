@@ -23,6 +23,7 @@ fn addrs() -> Addrs {
         postgres: addr(3),
         redis: addr(4),
         mysql: addr(5),
+        mssql: addr(11),
         mongodb: addr(6),
         nats: addr(7),
         amqp: addr(8),
@@ -45,6 +46,7 @@ fn replay_env_falls_back_to_a_url_per_dependency() {
         postgres: addr(3),
         redis: addr(4),
         mysql: addr(5),
+        mssql: addr(11),
         mongodb: addr(6),
         nats: addr(7),
         amqp: addr(8),
@@ -57,6 +59,9 @@ fn replay_env_falls_back_to_a_url_per_dependency() {
     assert_eq!(url("DATABASE_URL"), Some("postgresql://reproit:reproit@127.0.0.1:3/reproit"));
     assert_eq!(url("REDIS_URL"), Some("redis://127.0.0.1:4"));
     assert_eq!(url("MYSQL_URL"), Some("mysql://reproit:reproit@127.0.0.1:5/reproit"));
+    let mssql = "Server=127.0.0.1,11;Database=reproit;User Id=reproit;Password=reproit;\
+        Encrypt=False;TrustServerCertificate=True";
+    assert_eq!(url("MSSQL_URL"), Some(mssql));
     assert_eq!(url("MONGODB_URL"), Some("mongodb://127.0.0.1:6/reproit?directConnection=true"));
     assert_eq!(url("NATS_URL"), Some("nats://127.0.0.1:7"));
     assert_eq!(url("AMQP_URL"), Some("amqp://127.0.0.1:8"));
@@ -79,6 +84,7 @@ fn replay_env_skips_backends_the_capture_did_not_use() {
         postgres: addr(3),
         redis: addr(4),
         mysql: addr(5),
+        mssql: addr(11),
         mongodb: addr(6),
         nats: addr(7),
         amqp: addr(8),
@@ -177,4 +183,26 @@ fn record_keeps_backend_shapes_without_logins() {
     let want: BTreeMap<String, String> =
         want.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
     assert_eq!(shapes, want);
+}
+
+/// SQL Server: record keeps only the database of an ADO.NET string, and replay sets it back.
+#[test]
+fn replay_keeps_the_recorded_sql_server_database() {
+    let value = "Server=tcp:db.internal,1433;Database=shop;User Id=sa;Password=Secret1!";
+    let shapes = backend_env(&addrs(), &EnvNames::default(), &|name: &str| {
+        (name == "MSSQL_URL").then(|| value.to_owned())
+    });
+    let shapes = shapes.unwrap();
+    assert_eq!(shapes.get("MSSQL_URL").map(String::as_str), Some("mssql:///shop"));
+    let used = [Protocol::Mssql];
+    let env = app_env(
+        &replay(&used, Some(&shapes), None),
+        &addrs(),
+        &EnvNames::default(),
+        &|_| None,
+        None,
+    );
+    let got = get(&env.unwrap(), "MSSQL_URL").unwrap().to_owned();
+    assert!(got.contains("Database=shop") && got.contains("127.0.0.1,11"), "{got}");
+    assert!(!got.contains("Secret1!"), "{got}");
 }
