@@ -106,11 +106,15 @@ pub async fn find(services: &[ServiceSpec], trace: &TraceId) -> Result<Vec<Membe
             _ => project.store.list().await,
         };
         let ids = ids.map_err(|e| anyhow!("{}: {e}", spec.name))?;
+        // Services that share one key and one sink, or Cloud, list each other's captures. A
+        // capture with no service name predates the field and keeps matching every service.
+        let service = project.config.service_name(&project.root);
         let mut found = Vec::new();
         for id in ids.iter().rev().take(MAX_SCAN) {
             // A capture this key cannot open belongs to no trace that this command can replay.
             if let Ok(capture) = project.load_capture(id).await
                 && capture.trace_id.as_ref() == Some(trace)
+                && (capture.service.is_none() || capture.service == service)
             {
                 found.push(capture);
             }
