@@ -4,6 +4,7 @@ description = "Repro It record-time redaction, RPIT1 sealing, and capture metada
 edition.workspace = true
 license = "MIT"
 publish = true
+readme = "README.md"
 repository = "https://github.com/ReproIt/reproit-cli"
 rust-version.workspace = true
 version.workspace = true

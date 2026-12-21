@@ -3,7 +3,7 @@ name = "reproit"
 description = "Repro It shim for Rust: tower layer, op context, clock, random, and UUID helpers, plus in-process edge capture for Cloudflare Workers."
 edition.workspace = true
 license = "MIT"
-# The MIT shim is the one crate of this workspace that goes to crates.io.
+readme = "README.md"
 publish = true
 repository = "https://github.com/ReproIt/reproit-cli"
 rust-version.workspace = true

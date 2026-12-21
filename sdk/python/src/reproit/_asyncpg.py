@@ -21,7 +21,7 @@ class OpStatement:
     """A prepared statement that is prepared again, with the new op's tag, when a later op uses
     it. The proxy gives a Bind of a named statement the tag of its Parse, and SQLAlchemy keeps
     one statement per connection and query for all requests. Without this, every request after
-    the first went to the op that prepared the statement."""
+    the first would go to the op that prepared the statement."""
 
     def __init__(self, conn: asyncpg.Connection, query: str, kw: dict[str, Any]) -> None:
         self._conn, self._query, self._kw = conn, query, kw

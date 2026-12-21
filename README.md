@@ -46,6 +46,14 @@ reproit check
 
 Use your normal start command, for example `uvicorn app:app --port 8000`. Replay gives the app a free port: it sets `PORT` and changes the port in `--port`, `-p`, `--bind`, `-b`, and `--urls`.
 
+Start the proxy with `DATABASE_URL` and `REDIS_URL` set to your real servers. The proxy swaps them for its own ports in the app's environment:
+
+```sh
+DATABASE_URL=postgres://... REDIS_URL=redis://... reproit proxy -- node server.js
+```
+
+Repeats of the same failure within 60 s are captured once (`[record] cooldown_secs`, 0 for load tests). When the proxy exits, it prints its health counters as one JSON line on stderr. SDK wiring snippets are in [docs/sdks.md](docs/sdks.md).
+
 ## What it does
 
 - **Safe for production:** Redacts secrets, encrypts captures locally, and fails open so recording never breaks live traffic.

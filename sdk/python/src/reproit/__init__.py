@@ -38,10 +38,23 @@ __all__ += ["AuthReplayError", "run_op", "run_op_async", "tag_sql", "verify_auth
 __all__ += ["assert_invariant", "record_value", "unreachable"]
 
 
+# Driver package behind each lazy module. A missing one means the extra is not installed.
+_DRIVER = {"_psycopg": "psycopg", "_asyncpg": "asyncpg"}
+
+
 def __getattr__(name: str) -> Any:
     if name not in _LAZY:
-        raise AttributeError(name)
-    return getattr(importlib.import_module(f".{_LAZY[name]}", __package__), name)
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = _LAZY[name]
+    try:
+        return getattr(importlib.import_module(f".{module}", __package__), name)
+    except ImportError as err:
+        driver = _DRIVER.get(module)
+        if driver is None or err.name != driver:
+            raise
+        # AttributeError makes hasattr() return False when the optional driver is missing.
+        msg = f"reproit.{name} needs the {driver} package. Install it with: uv add {driver}"
+        raise AttributeError(msg) from err
 
 
 _lock = threading.Lock()

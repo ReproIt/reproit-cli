@@ -9,7 +9,55 @@ The shims are thin, pure-language, and MIT licensed. They talk to the local `rep
 | Rust | `reproit` | Tower layer (Axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` |
 | .NET 8 | `Reproit` | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` |
 
-Wiring for each language is in [examples/](../examples). Rust and .NET details:
+## Setup
+
+Start the proxy with `DATABASE_URL` and `REDIS_URL` set to your real servers. The proxy swaps them for its own ports in the app's environment:
+
+```sh
+DATABASE_URL=postgres://... REDIS_URL=redis://... reproit proxy -- node server.js
+```
+
+Repeats of the same failure within 60 s are captured once (`[record] cooldown_secs`, set 0 for load tests). When the proxy exits, it prints its health counters as one JSON line on stderr: `captures`, `ops_started`, `suppressed_duplicates`, `dropped_ambiguous`, `dropped_unattributed`, `dropped_too_large`, `sink_errors`, and others.
+
+Express and pg:
+
+```js
+import { expressMiddleware, expressErrors, instrumentPg } from '@reproit/node';
+instrumentPg(pg);                  // once, before the first query
+app.use(expressMiddleware());      // first
+// ... routes ...
+app.use(expressErrors());          // last
+```
+
+FastAPI and SQLAlchemy async (asyncpg):
+
+```python
+import reproit
+reproit.install()                  # before the app imports datetime, uuid, or an HTTP client
+app.add_middleware(reproit.ReproItMiddleware)
+engine = create_async_engine(url, connect_args={"connection_class": reproit.AsyncpgConnection})
+```
+
+`PgConnection` and `PgAsyncConnection` (psycopg 3) need the `psycopg` package. Without it, `reproit.PgConnection` raises `AttributeError` that names it.
+
+Axum:
+
+```rust
+let app = axum::Router::new()
+    .route("/orders/{id}", axum::routing::get(order))
+    .layer(reproit::ReproitLayer::from_env());
+// in a handler: let sql = reproit::tag_sql("SELECT ...");
+```
+
+ASP.NET Core:
+
+```csharp
+builder.Services.AddReproit();
+var app = builder.Build();
+app.UseReproit();                  // first, before other middleware
+```
+
+Full apps for each language are in [examples/](../examples). Rust and .NET details:
 
 ```rust
 use reproit::{Mode, OutboundLayer, ReproitLayer};
