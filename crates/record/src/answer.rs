@@ -24,6 +24,8 @@
 //!   {"$numberLong": "0"}, "ns": "shop.orders", "firstBatch": [{"_id": 7}]}}`. A cursor ID is
 //!   an int64, so it needs `$numberLong`. `"ok": 1` is added when it is missing.
 //!   `{"error": "message"}` is `{"ok": 0, "errmsg": "message", "code": 1}`.
+//! - `nats`, `amqp`, `kafka`: `{"ack": true}` accepts the publish and `{"ack": false}` refuses
+//!   it: a NATS `-ERR` or a reply with status 503, an AMQP `Basic.Nack`, or a Kafka error code.
 
 use serde_json::Value;
 
@@ -103,6 +105,10 @@ pub enum Answer {
         params: u16,
     },
     Mongo(serde_json::Map<String, Value>),
+    /// A broker accepts (`ack`) or refuses a publish.
+    Publish {
+        ack: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,7 +143,16 @@ impl Answer {
                 doc.entry("ok").or_insert(1.into());
                 Ok(Self::Mongo(doc))
             }
+            Protocol::Nats | Protocol::Amqp | Protocol::Kafka => parse_publish(value),
         }
+    }
+}
+
+fn parse_publish(value: &Value) -> Result<Answer, RecordError> {
+    let obj = object(value)?;
+    match (obj.len(), obj.get("ack")) {
+        (1, Some(Value::Bool(ack))) => Ok(Answer::Publish { ack: *ack }),
+        _ => Err(RecordError::invalid("answer", "a publish answer is {\"ack\": true} or false")),
     }
 }
 

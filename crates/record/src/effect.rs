@@ -18,10 +18,22 @@ pub enum Protocol {
     Http,
     Mysql,
     Mongo,
+    Nats,
+    Amqp,
+    Kafka,
 }
 
 impl Protocol {
-    pub const ALL: [Self; 5] = [Self::Postgres, Self::Redis, Self::Http, Self::Mysql, Self::Mongo];
+    pub const ALL: [Self; 8] = [
+        Self::Postgres,
+        Self::Redis,
+        Self::Http,
+        Self::Mysql,
+        Self::Mongo,
+        Self::Nats,
+        Self::Amqp,
+        Self::Kafka,
+    ];
 
     /// The prefix of a call key.
     #[must_use]
@@ -32,6 +44,9 @@ impl Protocol {
             Self::Http => "http",
             Self::Mysql => "mysql",
             Self::Mongo => "mongo",
+            Self::Nats => "nats",
+            Self::Amqp => "amqp",
+            Self::Kafka => "kafka",
         }
     }
 
@@ -57,14 +72,66 @@ pub struct PgStep {
 /// binary protocol (`null` is SQL NULL), and `execute` is false for a prepare. A MongoDB call is
 /// one `OP_MSG` command: `db` is its `$db`, `command` its first key, and `doc` the command
 /// document as BSON without the fields that change per process (session and cluster time).
+///
+/// A broker call is one outbound publish. NATS: one `PUB` or `HPUB`, with `request` set when it
+/// names a reply subject (a `JetStream` publish or a request). AMQP: one `Basic.Publish` with its
+/// content. Kafka: one `Produce` request, which can hold records for several partitions.
+/// Headers and partitions never enter a broker key: headers hold trace IDs and credentials, and
+/// a round-robin partitioner picks another partition in each process.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Call {
-    Http { method: String, url: String, headers: Vec<(String, String)>, body: Body },
-    Postgres { steps: Vec<PgStep> },
-    Redis { args: Vec<Body> },
-    Mysql { sql: String, params: Vec<Option<Body>>, execute: bool },
-    Mongo { db: String, command: String, doc: Body },
+    Http {
+        method: String,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Body,
+    },
+    Postgres {
+        steps: Vec<PgStep>,
+    },
+    Redis {
+        args: Vec<Body>,
+    },
+    Mysql {
+        sql: String,
+        params: Vec<Option<Body>>,
+        execute: bool,
+    },
+    Mongo {
+        db: String,
+        command: String,
+        doc: Body,
+    },
+    Nats {
+        subject: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        headers: Vec<(String, String)>,
+        payload: Body,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        request: bool,
+    },
+    Amqp {
+        exchange: String,
+        routing_key: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        headers: Vec<(String, String)>,
+        body: Body,
+    },
+    Kafka {
+        records: Vec<KafkaRecord>,
+    },
+}
+
+/// One Kafka record of a `Produce` request. `None` is a null key or value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KafkaRecord {
+    pub topic: String,
+    pub partition: i32,
+    pub key: Option<Body>,
+    pub value: Option<Body>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<(String, String)>,
 }
 
 /// What the dependency sent back. Database and cache replies are the exact backend bytes, so
@@ -92,6 +159,21 @@ pub enum Reply {
     Mongo {
         wire: Body,
     },
+    /// Empty for a publish that gets no reply. With a reply subject, the `MSG` or `HMSG` frame
+    /// that the server sent to it.
+    Nats {
+        wire: Body,
+    },
+    /// Empty without publisher confirms. With them, the `Basic.Ack` or `Basic.Nack` frame.
+    Amqp {
+        wire: Body,
+    },
+    /// The `Produce` response frame, empty for `acks=0`. `version` is the request version, which
+    /// replay needs to read the frame.
+    Kafka {
+        version: i16,
+        wire: Body,
+    },
 }
 
 impl Reply {
@@ -103,6 +185,9 @@ impl Reply {
             Self::Redis { .. } => Protocol::Redis,
             Self::Mysql { .. } => Protocol::Mysql,
             Self::Mongo { .. } => Protocol::Mongo,
+            Self::Nats { .. } => Protocol::Nats,
+            Self::Amqp { .. } => Protocol::Amqp,
+            Self::Kafka { .. } => Protocol::Kafka,
         }
     }
 }
@@ -153,11 +238,15 @@ impl Call {
             Self::Redis { .. } => Protocol::Redis,
             Self::Mysql { .. } => Protocol::Mysql,
             Self::Mongo { .. } => Protocol::Mongo,
+            Self::Nats { .. } => Protocol::Nats,
+            Self::Amqp { .. } => Protocol::Amqp,
+            Self::Kafka { .. } => Protocol::Kafka,
         }
     }
 
     /// True when the call changes state in its dependency: SQL that inserts, updates, or deletes,
-    /// a mutating Redis command, an HTTP POST, PUT, PATCH, or DELETE, or a MongoDB write.
+    /// a mutating Redis command, an HTTP POST, PUT, PATCH, or DELETE, a MongoDB write, or a
+    /// broker publish.
     /// Behavioral diffing reports a recorded write that replay never made.
     #[must_use]
     pub fn is_write(&self) -> bool {
@@ -175,6 +264,7 @@ impl Call {
             Self::Mongo { command, .. } => {
                 MONGO_WRITES.iter().any(|w| command.eq_ignore_ascii_case(w))
             }
+            Self::Nats { .. } | Self::Amqp { .. } | Self::Kafka { .. } => true,
         }
     }
 
@@ -212,6 +302,19 @@ impl Call {
             }
             Self::Mongo { db, command, doc } => {
                 (command.clone(), json!(["mongo", db, command, digest(&bytes(doc))]))
+            }
+            Self::Nats { subject, payload, request, .. } => {
+                let verb = if *request { "request" } else { "pub" };
+                (verb.to_owned(), json!(["nats", subject, digest(&bytes(payload)), request]))
+            }
+            Self::Amqp { exchange, routing_key, body, .. } => {
+                ("publish".to_owned(), json!(["amqp", exchange, routing_key, digest(&bytes(body))]))
+            }
+            Self::Kafka { records } => {
+                let opt = |b: &Option<Body>| b.as_ref().map(|b| digest(&bytes(b)));
+                let records: Vec<_> =
+                    records.iter().map(|r| json!([r.topic, opt(&r.key), opt(&r.value)])).collect();
+                ("produce".to_owned(), json!(["kafka", records]))
             }
         };
         let hash = digest(identity.to_string().as_bytes());

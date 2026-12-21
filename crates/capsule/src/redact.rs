@@ -9,8 +9,11 @@
 //! lookup that the app makes with the token it got then replays with the placeholder it gets.
 //! Secrets that the app reads from its own config stay exact in keyed fields, because replay
 //! sends them again.
-//! Blocked headers of outbound HTTP calls are never in a key and always get a placeholder.
-//! Database, cache, and MongoDB wire bytes and `b64` bodies stay exact: encryption covers them.
+//! Blocked headers of outbound HTTP calls and broker publishes (NATS, AMQP, Kafka) are never in
+//! a key and always get a placeholder. Publish payloads are treated as HTTP call bodies.
+//! Database, cache, MongoDB, and broker reply wire bytes and `b64` bodies stay exact: encryption
+//! covers them. Broker handshakes (NATS `CONNECT`, AMQP `Connection.StartOk`, Kafka SASL) are
+//! never recorded, so their credentials never reach a capture.
 //!
 //! A placeholder cannot pass real verification. An app that checks a JWT or token in process
 //! wraps the check in the shim's verify-auth hook, which records only the claims. Without it the
@@ -198,7 +201,7 @@ impl Redactor {
     /// redacted at record time, so this is the last step before a person or a log sees one.
     /// The key stays as it is, so the output still names the call.
     pub fn mask_call(&self, call: &mut Call) {
-        if let Call::Http { url, headers, .. } = call {
+        for headers in call_headers(call) {
             for (name, value) in headers.iter_mut() {
                 let name = name.to_ascii_lowercase();
                 if self.headers.contains(&name) {
@@ -207,6 +210,8 @@ impl Redactor {
                     self.text(value);
                 }
             }
+        }
+        if let Call::Http { url, .. } = call {
             if let Some((path, query)) = url.split_once('?') {
                 *url = format!("{path}?{}", self.mask_pairs(query));
             }
@@ -321,6 +326,34 @@ fn each_part(
             text(sql);
             params.iter_mut().flatten().for_each(body);
         }
+        Call::Nats { subject, payload: b, .. } => {
+            text(subject);
+            body(b);
+        }
+        Call::Amqp { exchange, routing_key, body: b, .. } => {
+            text(exchange);
+            text(routing_key);
+            body(b);
+        }
+        Call::Kafka { records } => {
+            for record in records {
+                text(&mut record.topic);
+                record.key.iter_mut().chain(&mut record.value).for_each(&mut *body);
+            }
+        }
+    }
+}
+
+/// The header lists of a call: one for HTTP, NATS, and AMQP, one per record for Kafka.
+fn call_headers(call: &mut Call) -> Vec<&mut Vec<(String, String)>> {
+    match call {
+        Call::Http { headers, .. } | Call::Nats { headers, .. } | Call::Amqp { headers, .. } => {
+            vec![headers]
+        }
+        Call::Kafka { records } => records.iter_mut().map(|r| &mut r.headers).collect(),
+        Call::Postgres { .. } | Call::Redis { .. } | Call::Mysql { .. } | Call::Mongo { .. } => {
+            Vec::new()
+        }
     }
 }
 
@@ -428,11 +461,13 @@ impl Pass<'_> {
     /// Spreads into every text field of the effect, places blocked outbound HTTP headers, and
     /// computes the key again, since a keyed field may now hold a placeholder.
     fn effect(&mut self, effect: &mut Effect) {
-        if let Call::Http { url, headers, .. } = &mut effect.call {
+        for headers in call_headers(&mut effect.call) {
             self.headers(headers);
-            for (_, value) in headers {
+            for (_, value) in headers.iter_mut() {
                 self.spread(value);
             }
+        }
+        if let Call::Http { url, .. } = &mut effect.call {
             self.spread(url);
         }
         // Mongo wire bytes stay exact: encryption covers them.

@@ -44,6 +44,9 @@ postgres = "127.0.0.1:__PORT__"
 redis = "127.0.0.1:__PORT__"
 mysql = "127.0.0.1:__PORT__"
 mongodb = "127.0.0.1:__PORT__"
+nats = "127.0.0.1:__PORT__"
+amqp = "127.0.0.1:__PORT__"
+kafka = "127.0.0.1:__PORT__"
 no_proxy = ""
 
 [sink]

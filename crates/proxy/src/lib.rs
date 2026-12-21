@@ -2,9 +2,11 @@
 //! call upstream and gives the engine each call with its reply through `Hub`. In replay mode a
 //! proxy never opens an upstream socket: every reply comes from `Hub::replay`.
 //!
-//! `WireProxy` is the extension point for more protocols. Postgres, Redis, MySQL, MongoDB, and
-//! HTTP (HTTP/1.1 and HTTP/2 with gRPC) ship.
+//! `WireProxy` is the extension point for more protocols. Postgres, Redis, MySQL, MongoDB, HTTP
+//! (HTTP/1.1 and HTTP/2 with gRPC), and the outbound publishes of NATS, AMQP 0-9-1, and Kafka
+//! ship.
 
+mod amqp;
 mod h2;
 mod h2_record;
 mod http;
@@ -12,6 +14,7 @@ mod http_codec;
 mod http_hop;
 mod http_record;
 mod hub;
+mod kafka;
 mod mongo;
 pub mod mongo_bson;
 pub mod mongo_wire;
@@ -19,6 +22,7 @@ mod mysql;
 mod mysql_answer;
 mod mysql_codec;
 mod mysql_replay;
+mod nats;
 mod pg;
 mod pg_codec;
 mod pg_replay;
@@ -38,6 +42,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 
+pub use amqp::AmqpProxy;
 pub use h2::{Start, sniff_start};
 pub use http::{HttpMode, HttpProxy};
 pub use http_codec::{
@@ -47,12 +52,14 @@ pub use http_codec::{
 };
 pub use http_hop::Route;
 pub use hub::{Attribution, Hub, Replayed};
+pub use kafka::KafkaProxy;
 pub use mongo::MongoProxy;
 pub use mysql::MysqlProxy;
 pub use mysql_codec::{
     Command, Packet, ReplyCut, Statement, encode_packet, execute_params, mysql_command,
     mysql_packet, rewrite_greeting, strip_tag,
 };
+pub use nats::NatsProxy;
 pub use pg::PostgresProxy;
 pub use pg_codec::{
     Backend, FrontendMsg, PgFrame, Startup, encode_msg, error_response, parse_frontend, pg_frame,

@@ -312,20 +312,27 @@ fn effect_bodies(effect: &Effect) -> Vec<&Body> {
     use crate::{Call, Reply};
     let mut out = Vec::new();
     match &effect.call {
-        Call::Http { body, .. } => out.push(body),
+        Call::Http { body, .. } | Call::Amqp { body, .. } => out.push(body),
         Call::Postgres { steps } => {
             out.extend(steps.iter().flat_map(|s| s.params.iter().flatten()));
         }
         Call::Redis { args } => out.extend(args),
         Call::Mysql { params, .. } => out.extend(params.iter().flatten()),
         Call::Mongo { doc, .. } => out.push(doc),
+        Call::Nats { payload, .. } => out.push(payload),
+        Call::Kafka { records } => {
+            out.extend(records.iter().flat_map(|r| r.key.iter().chain(&r.value)));
+        }
     }
     match &effect.reply {
         Reply::Http { body, .. } => out.push(body),
         Reply::Postgres { wire }
         | Reply::Redis { wire }
         | Reply::Mysql { wire }
-        | Reply::Mongo { wire } => out.push(wire),
+        | Reply::Mongo { wire }
+        | Reply::Nats { wire }
+        | Reply::Amqp { wire }
+        | Reply::Kafka { wire, .. } => out.push(wire),
     }
     out
 }

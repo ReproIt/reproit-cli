@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use reproit_engine::{DEFAULT_COOLDOWN, Notifier, RecordStats, Recorder, Store};
 use reproit_proxy::{HttpMode, HttpUpstreamTls, Mode, UpstreamTls};
-use reproit_record::Limits;
+use reproit_record::{Limits, Protocol};
 use serde_json::json;
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
@@ -20,7 +20,7 @@ use crate::output;
 use crate::project::Project;
 use crate::servers::{self, Spec};
 use crate::tail;
-use crate::urls::DepUrl;
+use crate::urls::parse_dep;
 
 /// How long a stopped app may leave ops in flight before their crash captures are given up.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -59,10 +59,13 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         .map(|pem| HttpUpstreamTls::new(pem).context("[proxy] upstream_ca"))
         .transpose()?
         .map(Arc::new);
-    let pg = tls_mode(&config.env.database, &inherited, ca_pem.as_deref())?;
-    let redis = tls_mode(&config.env.redis, &inherited, ca_pem.as_deref())?;
-    let mysql = tls_mode(&config.env.mysql, &inherited, ca_pem.as_deref())?;
-    let mongodb = tls_mode(&config.env.mongodb, &inherited, ca_pem.as_deref())?;
+    let pg = tls_mode(Protocol::Postgres, &config.env.database, &inherited, ca_pem.as_deref())?;
+    let redis = tls_mode(Protocol::Redis, &config.env.redis, &inherited, ca_pem.as_deref())?;
+    let mysql = tls_mode(Protocol::Mysql, &config.env.mysql, &inherited, ca_pem.as_deref())?;
+    let mongodb = tls_mode(Protocol::Mongo, &config.env.mongodb, &inherited, ca_pem.as_deref())?;
+    let nats = tls_mode(Protocol::Nats, &config.env.nats, &inherited, ca_pem.as_deref())?;
+    let amqp = tls_mode(Protocol::Amqp, &config.env.amqp, &inherited, ca_pem.as_deref())?;
+    let kafka = tls_mode(Protocol::Kafka, &config.env.kafka, &inherited, ca_pem.as_deref())?;
     let targets = config.notify.targets(inherited)?;
     let cooldown = config.notify.cooldown_secs.map_or(DEFAULT_COOLDOWN, Duration::from_secs);
     let notifier = Notifier::attach(&recorder, targets, cooldown)?;
@@ -82,6 +85,9 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         redis: redis.map(|mode| (config.proxy.redis.as_str(), mode)),
         mysql: mysql.map(|mode| (config.proxy.mysql.as_str(), mode)),
         mongodb: mongodb.map(|mode| (config.proxy.mongodb.as_str(), mode)),
+        nats: nats.map(|mode| (config.proxy.nats.as_str(), mode)),
+        amqp: amqp.map(|mode| (config.proxy.amqp.as_str(), mode)),
+        kafka: kafka.map(|mode| (config.proxy.kafka.as_str(), mode)),
     };
     let running = servers::start(spec, recorder.clone(), recorder.clone()).await?;
     let mode = EnvMode::Record { no_proxy: &config.proxy.no_proxy };
@@ -140,12 +146,13 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
 /// Record mode for the proxy behind the URL in `name`, with TLS upstream when the URL asks for it.
 /// One `UpstreamTls` per upstream host, so the server name matches the URL.
 fn tls_mode(
+    protocol: Protocol,
     name: &str,
     inherited: &dyn Fn(&str) -> Option<String>,
     ca_pem: Option<&[u8]>,
 ) -> Result<Option<Mode>> {
     let Some(url) = inherited(name) else { return Ok(None) };
-    let url = DepUrl::parse(&url).with_context(|| format!("${name}"))?;
+    let url = parse_dep(protocol, &url).with_context(|| format!("${name}"))?;
     let tls = url
         .wants_tls()
         .then(|| UpstreamTls::new(url.host(), ca_pem).with_context(|| format!("TLS for ${name}")))

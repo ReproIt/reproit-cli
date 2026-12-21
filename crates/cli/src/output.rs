@@ -78,6 +78,15 @@ pub fn call_line(call: &Call) -> String {
         Call::Redis { args } => args.iter().map(arg_text).collect::<Vec<_>>().join(" "),
         Call::Mysql { sql, .. } => collapse_sql(sql),
         Call::Mongo { db, command, .. } => format!("{db}.{command}"),
+        Call::Nats { subject, request, .. } => {
+            format!("{} {subject}", if *request { "request" } else { "publish" })
+        }
+        Call::Amqp { exchange, routing_key, .. } => format!("publish {exchange}/{routing_key}"),
+        Call::Kafka { records } => {
+            let mut topics: Vec<&str> = records.iter().map(|r| r.topic.as_str()).collect();
+            topics.dedup();
+            format!("produce {}", topics.join(","))
+        }
     };
     cut(&text, MAX_CALL_CHARS)
 }

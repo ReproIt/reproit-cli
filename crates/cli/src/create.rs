@@ -265,6 +265,7 @@ pub fn snippet(key: &CallKey, actual: &Value) -> Value {
                 "firstBatch": []}})
         }
         (Protocol::Mongo, _) => json!({"ok": 1, "n": 1}),
+        (Protocol::Nats | Protocol::Amqp | Protocol::Kafka, _) => json!({"ack": true}),
     }
 }
 

@@ -1,11 +1,27 @@
-//! Database and cache URLs. Record mode reads the upstream address from them, and both modes
-//! give the app the same URL with only the host and port changed, so the user, password,
+//! Database, cache, and broker URLs. Record mode reads the upstream address from them, and both
+//! modes give the app the same URL with only the host and port changed, so the user, password,
 //! database, and query reach the real server unchanged. When the proxy opens TLS to the real
-//! server, the app URL also asks for plaintext to the proxy.
+//! server, the app URL also asks for plaintext to the proxy. Kafka takes a bare `host:port`.
 
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result, bail, ensure};
+use reproit_record::Protocol;
+
+/// Reads the value of a backend variable: a URL, or for Kafka a bootstrap `host:port`.
+///
+/// # Errors
+/// As [`DepUrl::parse`]. A Kafka value with a list of brokers is refused, because the proxy
+/// relays to one broker.
+pub fn parse_dep(protocol: Protocol, value: &str) -> Result<DepUrl> {
+    if protocol != Protocol::Kafka || value.contains("://") {
+        return DepUrl::parse(value);
+    }
+    ensure!(!value.contains(','), "{value:?}: give one Kafka broker host:port, not a list");
+    let mut url = DepUrl::parse(&format!("kafka://{value}"))?;
+    url.head = String::new();
+    Ok(url)
+}
 
 /// A URL split around its host and port.
 #[derive(Debug, PartialEq, Eq)]
@@ -65,14 +81,14 @@ impl DepUrl {
         &self.host
     }
 
-    /// The real server needs TLS: `rediss://`, MongoDB `tls=true` or `ssl=true`, a Postgres
+    /// The real server needs TLS: `rediss://`, `amqps://`, MongoDB `tls=true` or `ssl=true`, a Postgres
     /// `sslmode` of `require`, `verify-ca`, or `verify-full`, or a MySQL `ssl-mode` of
     /// `REQUIRED`, `VERIFY_CA`, or `VERIFY_IDENTITY` (also `sslmode=require` or `ssl=true`).
     /// A client with `prefer` or `allow` accepts plaintext, so the proxy uses plaintext too.
     #[must_use]
     pub fn wants_tls(&self) -> bool {
         match self.head.split_once("://").map(|(scheme, _)| scheme) {
-            Some("rediss") => true,
+            Some("rediss" | "amqps") => true,
             Some("mongodb") => {
                 query_pairs(&self.tail).any(|p| matches!(p, ("tls" | "ssl", "true")))
             }
@@ -101,9 +117,10 @@ impl DepUrl {
             return self.with_addr(addr);
         }
         let scheme = self.head.split_once("://").map_or("", |(scheme, _)| scheme);
-        let head = match self.head.strip_prefix("rediss://") {
-            Some(rest) => format!("redis://{rest}"),
-            None => self.head.clone(),
+        let head = match (self.head.strip_prefix("rediss://"), self.head.strip_prefix("amqps://")) {
+            (Some(rest), _) => format!("redis://{rest}"),
+            (_, Some(rest)) => format!("amqp://{rest}"),
+            _ => self.head.clone(),
         };
         let tail = match self.tail.split_once('?') {
             Some((path, rest)) => {
@@ -206,6 +223,10 @@ fn default_port(scheme: &str) -> Option<u16> {
         "redis" | "rediss" => Some(6379),
         "mysql" => Some(3306),
         "mongodb" => Some(27017),
+        "nats" => Some(4222),
+        "amqp" => Some(5672),
+        "amqps" => Some(5671),
+        "kafka" => Some(9092),
         _ => None,
     }
 }

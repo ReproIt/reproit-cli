@@ -120,6 +120,9 @@ pub struct EnvNames {
     pub redis: String,
     pub mysql: String,
     pub mongodb: String,
+    pub nats: String,
+    pub amqp: String,
+    pub kafka: String,
 }
 
 impl Default for EnvNames {
@@ -129,6 +132,9 @@ impl Default for EnvNames {
             redis: "REDIS_URL".into(),
             mysql: "MYSQL_URL".into(),
             mongodb: "MONGODB_URL".into(),
+            nats: "NATS_URL".into(),
+            amqp: "AMQP_URL".into(),
+            kafka: "KAFKA_BROKERS".into(),
         }
     }
 }
@@ -142,6 +148,9 @@ pub struct Proxy {
     pub redis: String,
     pub mysql: String,
     pub mongodb: String,
+    pub nats: String,
+    pub amqp: String,
+    pub kafka: String,
     pub no_proxy: String,
     /// A PEM file of extra CA certificates for TLS to the real Postgres, Redis, and MySQL servers,
     /// relative to the project root. For a private CA. The system roots are always trusted.
@@ -159,6 +168,9 @@ impl Default for Proxy {
             redis: "127.0.0.1:7413".into(),
             mysql: "127.0.0.1:7414".into(),
             mongodb: "127.0.0.1:7415".into(),
+            nats: "127.0.0.1:7416".into(),
+            amqp: "127.0.0.1:7417".into(),
+            kafka: "127.0.0.1:7418".into(),
             no_proxy: String::new(),
             upstream_ca: None,
             idle_timeout_secs: 300,
@@ -270,6 +282,9 @@ impl Config {
             ("[env] redis", &self.env.redis),
             ("[env] mysql", &self.env.mysql),
             ("[env] mongodb", &self.env.mongodb),
+            ("[env] nats", &self.env.nats),
+            ("[env] amqp", &self.env.amqp),
+            ("[env] kafka", &self.env.kafka),
             ("[sink] api_key_env", &self.sink.api_key_env),
         ] {
             ensure!(is_env_name(value), "{name} = {value:?} is not an environment variable name");
@@ -346,7 +361,7 @@ impl Config {
 
 impl Proxy {
     #[must_use]
-    pub fn addresses(&self) -> [(&'static str, &str); 6] {
+    pub fn addresses(&self) -> [(&'static str, &str); 9] {
         [
             ("control", &self.control),
             ("http", &self.http),
@@ -354,6 +369,9 @@ impl Proxy {
             ("redis", &self.redis),
             ("mysql", &self.mysql),
             ("mongodb", &self.mongodb),
+            ("nats", &self.nats),
+            ("amqp", &self.amqp),
+            ("kafka", &self.kafka),
         ]
     }
 }

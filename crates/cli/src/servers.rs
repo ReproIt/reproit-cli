@@ -5,8 +5,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use reproit_engine::{Control, serve_control};
 use reproit_proxy::{
-    Ca, HttpMode, HttpProxy, HttpUpstreamTls, Hub, Mode, MongoProxy, MysqlProxy, PostgresProxy,
-    RedisProxy, Route, Stats, WireProxy, serve,
+    AmqpProxy, Ca, HttpMode, HttpProxy, HttpUpstreamTls, Hub, KafkaProxy, Mode, MongoProxy,
+    MysqlProxy, NatsProxy, PostgresProxy, RedisProxy, Route, Stats, WireProxy, serve,
 };
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 
 use crate::appenv::Addrs;
 
-/// What to start. A database or cache proxy with no entry does not run.
+/// What to start. A database, cache, or broker proxy with no entry does not run.
 pub struct Spec<'a> {
     pub control: &'a str,
     pub http: &'a str,
@@ -28,6 +28,9 @@ pub struct Spec<'a> {
     pub redis: Option<(&'a str, Mode)>,
     pub mysql: Option<(&'a str, Mode)>,
     pub mongodb: Option<(&'a str, Mode)>,
+    pub nats: Option<(&'a str, Mode)>,
+    pub amqp: Option<(&'a str, Mode)>,
+    pub kafka: Option<(&'a str, Mode)>,
 }
 
 pub struct Running {
@@ -87,6 +90,9 @@ pub async fn start(
             redis: None,
             mysql: None,
             mongodb: None,
+            nats: None,
+            amqp: None,
+            kafka: None,
         },
         stats: Vec::new(),
         tasks: vec![tokio::spawn(async move {
@@ -121,6 +127,21 @@ pub async fn start(
         let listener = bind("mongodb", addr).await?;
         running.addrs.mongodb = Some(listener.local_addr()?);
         running.add("mongodb", listener, MongoProxy { mode }, &hub);
+    }
+    if let Some((addr, mode)) = spec.nats {
+        let listener = bind("nats", addr).await?;
+        running.addrs.nats = Some(listener.local_addr()?);
+        running.add("nats", listener, NatsProxy { mode }, &hub);
+    }
+    if let Some((addr, mode)) = spec.amqp {
+        let listener = bind("amqp", addr).await?;
+        running.addrs.amqp = Some(listener.local_addr()?);
+        running.add("amqp", listener, AmqpProxy { mode }, &hub);
+    }
+    if let Some((addr, mode)) = spec.kafka {
+        let listener = bind("kafka", addr).await?;
+        running.addrs.kafka = Some(listener.local_addr()?);
+        running.add("kafka", listener, KafkaProxy { mode }, &hub);
     }
     Ok(running)
 }

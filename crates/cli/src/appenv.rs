@@ -8,12 +8,15 @@ use anyhow::Result;
 use reproit_record::{Capture, Protocol};
 
 use crate::config::{EnvNames, Trace};
-use crate::urls::DepUrl;
+use crate::urls::parse_dep;
 
 const PG_FALLBACK: &str = "postgres://reproit:reproit@127.0.0.1:1/reproit";
 const REDIS_FALLBACK: &str = "redis://127.0.0.1:1";
 const MYSQL_FALLBACK: &str = "mysql://reproit:reproit@127.0.0.1:1/reproit";
 const MONGO_FALLBACK: &str = "mongodb://127.0.0.1:1/reproit";
+const NATS_FALLBACK: &str = "nats://127.0.0.1:1";
+const AMQP_FALLBACK: &str = "amqp://127.0.0.1:1";
+const KAFKA_FALLBACK: &str = "127.0.0.1:1";
 
 /// Where the engine and proxies listen. A proxy that is not running has no address.
 #[derive(Clone, Copy, Debug)]
@@ -24,6 +27,9 @@ pub struct Addrs {
     pub redis: Option<SocketAddr>,
     pub mysql: Option<SocketAddr>,
     pub mongodb: Option<SocketAddr>,
+    pub nats: Option<SocketAddr>,
+    pub amqp: Option<SocketAddr>,
+    pub kafka: Option<SocketAddr>,
 }
 
 #[derive(Debug)]
@@ -83,6 +89,9 @@ pub fn app_env(
         (&names.redis, &defaults.redis, Protocol::Redis, addrs.redis, REDIS_FALLBACK),
         (&names.mysql, &defaults.mysql, Protocol::Mysql, addrs.mysql, MYSQL_FALLBACK),
         (&names.mongodb, &defaults.mongodb, Protocol::Mongo, addrs.mongodb, MONGO_FALLBACK),
+        (&names.nats, &defaults.nats, Protocol::Nats, addrs.nats, NATS_FALLBACK),
+        (&names.amqp, &defaults.amqp, Protocol::Amqp, addrs.amqp, AMQP_FALLBACK),
+        (&names.kafka, &defaults.kafka, Protocol::Kafka, addrs.kafka, KAFKA_FALLBACK),
     ];
     let (replay, used) = match mode {
         EnvMode::Replay { used, .. } => (true, *used),
@@ -92,9 +101,9 @@ pub fn app_env(
         let Some(addr) = addr else { continue };
         let wanted = used.contains(&protocol) || name != default;
         let url = match inherited(name) {
-            Some(url) if replay => DepUrl::parse(&url)?.without_mongo_login(),
-            Some(url) => DepUrl::parse(&url)?,
-            None if replay && wanted => DepUrl::parse(fallback)?,
+            Some(url) if replay => parse_dep(protocol, &url)?.without_mongo_login(),
+            Some(url) => parse_dep(protocol, &url)?,
+            None if replay && wanted => parse_dep(protocol, fallback)?,
             None => continue,
         };
         env.push((name.clone(), url.app_url(addr)));

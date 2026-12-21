@@ -112,7 +112,7 @@ pub fn read_answers(pairs: &[(String, PathBuf)]) -> Result<BTreeMap<CallKey, Val
     let mut answers = BTreeMap::new();
     for (key, file) in pairs {
         let key = CallKey::try_from(key.clone()).map_err(|_| {
-            anyhow!("{key:?} is not a call key (<pg|redis|http|mysql|mongo>:<verb>:<12 hex>)")
+            anyhow!("{key:?} is not a call key (<pg|redis|http|mysql|mongo|nats|amqp|kafka>:<verb>:<12 hex>)")
         })?;
         let text = std::fs::read_to_string(file)
             .with_context(|| format!("cannot read answer file {}", file.display()))?;
@@ -204,6 +204,9 @@ impl Service {
             redis: any(),
             mysql: any(),
             mongodb: any(),
+            nats: any(),
+            amqp: any(),
+            kafka: any(),
         };
         let running = servers::start(spec, replayer.clone(), replayer.clone()).await?;
         let cfg = &project.config;
