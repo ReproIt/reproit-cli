@@ -1,0 +1,127 @@
+"""The `reproit.django_db.postgresql` backend: wiring without a server, then a real Postgres."""
+
+from __future__ import annotations
+
+import contextlib
+import re
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import django
+import psycopg
+import pytest
+from django.conf import settings
+from django.db import connections, transaction
+
+import reproit
+from reproit import _op
+
+OP = "0123456789abcdef"
+SERVICES = Path(__file__).resolve().parents[3] / "scripts/e2e-services.sh"
+
+
+def configure(url: str = "postgres://app:secret@127.0.0.1:1/shop", **options: Any) -> None:
+    info = psycopg.conninfo.conninfo_to_dict(url)
+    if not settings.configured:
+        settings.configure(USE_TZ=True, DATABASES={})
+        django.setup()
+    connections.settings["default"] = {
+        **connections.settings.get("default", {}),
+        "ENGINE": "reproit.django_db.postgresql",
+        "NAME": info["dbname"], "USER": info["user"], "PASSWORD": info["password"],
+        "HOST": info["host"], "PORT": info["port"], "OPTIONS": options,
+        "ATOMIC_REQUESTS": False, "AUTOCOMMIT": True, "CONN_MAX_AGE": 0,
+        "CONN_HEALTH_CHECKS": False, "TIME_ZONE": None, "TEST": {},
+    }  # fmt: skip
+    connections.close_all()
+    with contextlib.suppress(AttributeError):
+        del connections["default"]  # Drop the cached wrapper, so the new settings apply.
+
+
+def test_wiring_uses_the_tagging_classes() -> None:
+    configure()
+    db = connections["default"]
+    assert db.Database.connect.__func__ is reproit.PgConnection.connect.__func__
+    assert db.Database.Error is psycopg.Error
+    assert issubclass(db.get_connection_params()["cursor_factory"], reproit.PgCursor)
+    configure(server_side_binding=True)
+    assert issubclass(
+        connections["default"].get_connection_params()["cursor_factory"], reproit.PgCursor
+    )
+
+
+@pytest.fixture
+def server() -> Iterator[tuple[str, Path]]:
+    """A real Postgres that logs every statement. Yields its URL and its log file."""
+    if not shutil.which("initdb"):
+        pytest.skip("postgres binaries are not installed")
+    # Short path: Postgres puts its Unix socket here, and macOS caps that at 103 bytes.
+    svc = Path(tempfile.mkdtemp(prefix="rpdj", dir="/tmp")) / "svc"
+    out = subprocess.run([SERVICES, "start", str(svc)], text=True, capture_output=True, check=True)
+    url = next(x.split("=", 1)[1] for x in out.stdout.splitlines() if x.startswith("DATABASE_URL"))
+    try:
+        with psycopg.connect(url, autocommit=True) as pg:
+            pg.execute("ALTER SYSTEM SET log_statement = 'all'")
+            pg.execute("SELECT pg_reload_conf()")
+            pg.execute("CREATE TABLE t (id int primary key)")
+        yield url, svc / "pg.log"
+    finally:
+        connections.close_all()
+        subprocess.run([SERVICES, "stop", str(svc)], check=False)
+        shutil.rmtree(svc.parent, ignore_errors=True)
+
+
+STATEMENT = re.compile(r"LOG:  (?:statement|execute [^:]*): (.*)")
+
+
+def logged(log: Path) -> list[str]:
+    """Simple and extended protocol statements, as the server logged them."""
+    return [m[1] for line in log.read_text().splitlines() if (m := STATEMENT.search(line))]
+
+
+def workload() -> None:
+    db = connections["default"]
+    with transaction.atomic():
+        with db.cursor() as cur:
+            cur.execute("INSERT INTO t VALUES (%s)", [1])
+        with transaction.atomic(), db.cursor() as cur:  # A savepoint.
+            cur.execute("INSERT INTO t VALUES (%s)", [2])
+    with db.chunked_cursor() as cur:  # A named cursor: DECLARE, FETCH, CLOSE.
+        cur.execute("SELECT id FROM t ORDER BY id")
+        assert [r[0] for r in cur.fetchall()] == [1, 2]
+
+
+@pytest.mark.parametrize("server_side_binding", [False, True])
+def test_server_sees_tagged_statements_only_inside_an_op(
+    server: tuple[str, Path], server_side_binding: bool
+) -> None:
+    url, log = server
+    configure(url, server_side_binding=server_side_binding)
+    connections["default"].ensure_connection()  # Connection setup SQL is outside the op.
+    start = len(logged(log))
+    with psycopg.connect(url, autocommit=True) as pg:
+        pg.execute("TRUNCATE t")
+    token = _op.context.set(_op.Op(OP, None, "t" * 32))
+    try:
+        workload()
+    finally:
+        _op.context.reset(token)
+    inside = logged(log)[start + 1 :]
+    tag = f"/*reproit:{OP}*/"
+    keywords = ("BEGIN", "COMMIT", "SAVEPOINT", "RELEASE", "DECLARE", "FETCH", "CLOSE", "INSERT")
+    # Postgres logs a named cursor as DECLARE ... FOR <tag> <query>, so the tag is inside.
+    for word in keywords:
+        assert any(tag in s and word in s for s in inside), (word, inside)
+    assert all(tag in s for s in inside), inside
+
+    mark = len(logged(log))
+    with psycopg.connect(url, autocommit=True) as pg:
+        pg.execute("TRUNCATE t")
+    workload()
+    outside = logged(log)[mark + 1 :]
+    assert outside
+    assert not any("reproit:" in s for s in outside), outside

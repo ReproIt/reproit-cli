@@ -88,11 +88,14 @@ Prisma (Node):
 
 Django (Python):
 
+```python
+DATABASES = {"default": {"ENGINE": "reproit.django_db.postgresql", "NAME": "shop"}}
+```
+
 - Call `reproit.install()` at the top of `settings.py`, and serve `reproit.ReproItWsgiMiddleware(get_wsgi_application())` under a threaded server such as gunicorn `-k gthread`.
-- Set `OPTIONS = {"cursor_factory": reproit.PgCursor, "server_side_binding": True}`, so ORM queries carry the op tag.
-- Point `ENGINE` at a small backend that subclasses `django.db.backends.postgresql.base.DatabaseWrapper` with a `Database` whose `connect` is `reproit.PgConnection.connect`, so `BEGIN`, `COMMIT`, `FETCH`, and `CLOSE` are tagged too.
-- `QuerySet.iterator()` then works under load, because `PgConnection` tags the `DECLARE` of named cursors.
-- `CONN_MAX_AGE` 0 and 60 both work. `OPTIONS["pool"]` does not, because the pool sends its own queries untagged.
+- Set `ENGINE` to `reproit.django_db.postgresql` in `DATABASES`. That one line tags ORM queries, `BEGIN`, `COMMIT`, savepoints, and the `DECLARE`, `FETCH`, and `CLOSE` of named cursors. Outside an operation the SQL is unchanged.
+- `QuerySet.iterator()` works under load.
+- `CONN_MAX_AGE` 0 and 60 both work. `OPTIONS["pool"]` and psycopg2 do not work with this backend, because they bypass `PgConnection`. With psycopg2 the import fails with `ImproperlyConfigured`.
 - Checked with Django 6.1.4, psycopg 3.3.10, and gunicorn: 240 requests at 40 in flight gave 26 captures, each with only its own queries.
 
 ## Attribution

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import sys
 
 import pytest
@@ -26,3 +27,8 @@ def test_missing_driver_is_attribute_error(
 
 def test_unknown_name_is_attribute_error() -> None:
     assert not hasattr(reproit, "NoSuchThing")
+
+
+def test_importing_reproit_does_not_import_django() -> None:
+    code = "import sys, reproit; assert 'django' not in sys.modules, 'django imported'"
+    subprocess.run([sys.executable, "-c", code], check=True)

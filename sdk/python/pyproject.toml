@@ -26,6 +26,7 @@ dev = [
   "asyncpg>=0.32.0",
   "pynacl>=1.6.2",
   "sqlalchemy[asyncio]>=2.0",
+  "django>=6.1.4",
 ]
 
 [build-system]
@@ -49,6 +50,11 @@ files = ["src"]
 [[tool.mypy.overrides]]
 module = "asyncpg"
 # asyncpg ships no type hints and its stubs overload every method. The tagger needs neither.
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "django.*"
+# Django ships no type hints. The backend subclasses its classes, so they are Any.
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
