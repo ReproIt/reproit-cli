@@ -370,3 +370,78 @@ fn an_acknowledged_column_encryption_adds_a_key_table_count() {
     assert_eq!(&after[3..5], &[0, 0], "the count of keys");
     assert_eq!(after[5..], before[3..]);
 }
+
+/// The exact TDS bytes of the GUID, decimal, and `datetime2` columns, and of their NULLs.
+#[test]
+fn guid_decimal_and_datetime2_answers_encode_to_exact_tds_bytes() {
+    let guid = [
+        0x3f, 0x25, 0x04, 0xe0, 0x4f, 0x89, 0x11, 0xd3, 0x9a, 0x0c, 0x03, 0x05, 0xe8, 0x2c, 0x33,
+        0x01,
+    ];
+    let types = vec![
+        MssqlType::Uniqueidentifier,
+        MssqlType::Decimal { precision: 38, scale: 2 },
+        MssqlType::Decimal { precision: 9, scale: 1 },
+        MssqlType::Datetime2,
+    ];
+    let answer = Answer::MssqlRows {
+        columns: ["g", "d", "s", "t"].map(String::from).to_vec(),
+        types,
+        rows: vec![
+            vec![
+                MssqlCell::Guid(guid),
+                MssqlCell::Decimal { negative: true, magnitude: 1250 },
+                MssqlCell::Decimal { negative: false, magnitude: 255 },
+                // 2024-05-01 is 739_006 days after 0001-01-01, and 12:34:56.1234567 is these ticks.
+                MssqlCell::Datetime2 { days: 739_006, ticks: 452_961_234_567 },
+            ],
+            vec![MssqlCell::Null, MssqlCell::Null, MssqlCell::Null, MssqlCell::Null],
+        ],
+    };
+    let context = Context { verb: None, txn: 0, rpc: false, column_encryption: false };
+    let tokens = encode_answer(&answer, &context).unwrap();
+    let name = |c: u8| [1, c, 0];
+    let head: Vec<u8> = [
+        &[0x81, 4, 0][..],
+        &[0, 0, 0, 0, 9, 0, 0x24, 16][..],
+        &name(b'g'),
+        &[0, 0, 0, 0, 9, 0, 0x6A, 17, 38, 2][..],
+        &name(b'd'),
+        &[0, 0, 0, 0, 9, 0, 0x6A, 5, 9, 1][..],
+        &name(b's'),
+        &[0, 0, 0, 0, 9, 0, 0x2A, 7][..],
+        &name(b't'),
+    ]
+    .concat();
+    assert_eq!(&tokens[..head.len()], &head[..]);
+    let mut row = vec![0xD1, 16];
+    row.extend([0xe0, 0x04, 0x25, 0x3f, 0x89, 0x4f, 0xd3, 0x11]);
+    row.extend([0x9a, 0x0c, 0x03, 0x05, 0xe8, 0x2c, 0x33, 0x01]);
+    row.extend([17, 0, 0xE2, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    row.extend([5, 1, 0xFF, 0, 0, 0]);
+    // Ticks 452_961_234_567 = 0x0A_5C71_D... are checked below as 5 LE bytes, then 3 day bytes.
+    let ticks = 452_961_234_567u64.to_le_bytes();
+    row.push(8);
+    row.extend(&ticks[..5]);
+    row.extend(&739_006u32.to_le_bytes()[..3]);
+    row.extend([0xD1, 0, 0, 0, 0]);
+    let at = head.len();
+    assert_eq!(&tokens[at..at + row.len()], &row[..]);
+}
+
+/// A `date` column is DATENTYPE with no scale, and a value is 3 bytes of days since 0001-01-01.
+#[test]
+fn date_answers_encode_to_exact_tds_bytes() {
+    let answer = Answer::MssqlRows {
+        columns: vec!["d".to_owned()],
+        types: vec![MssqlType::Date],
+        rows: vec![vec![MssqlCell::Date { days: 739_006 }], vec![MssqlCell::Null]],
+    };
+    let context = Context { verb: None, txn: 0, rpc: false, column_encryption: false };
+    let tokens = encode_answer(&answer, &context).unwrap();
+    let head = [0x81, 1, 0, 0, 0, 0, 0, 9, 0, 0x28, 1, b'd', 0];
+    assert_eq!(&tokens[..head.len()], &head[..]);
+    let days = 739_006u32.to_le_bytes();
+    let rows = [0xD1, 3, days[0], days[1], days[2], 0xD1, 0];
+    assert_eq!(&tokens[head.len()..head.len() + rows.len()], &rows[..]);
+}

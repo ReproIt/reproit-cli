@@ -139,6 +139,23 @@ impl App {
         tokio::time::timeout(timeout, poll).await.map_err(|_| late())?
     }
 
+    /// The stderr read so far, without waiting for more and without ending the reader.
+    pub fn output_so_far(&self) -> String {
+        let tail = self.tail.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&tail).into_owned()
+    }
+
+    /// The exit status if the app exits in `grace`, or `None` when it still runs.
+    ///
+    /// # Errors
+    /// The status cannot be read.
+    pub async fn exit_within(&mut self, grace: Duration) -> Result<Option<ExitStatus>> {
+        match tokio::time::timeout(grace, self.child.wait()).await {
+            Ok(status) => Ok(Some(status?)),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// Passes `stop` on to the app.
     pub fn signal(&mut self, stop: Stop) {
         #[cfg(unix)]

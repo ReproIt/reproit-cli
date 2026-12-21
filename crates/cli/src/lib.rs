@@ -16,6 +16,7 @@ pub mod key;
 pub mod markdown;
 pub mod mcp;
 pub mod output;
+mod portclash;
 pub mod project;
 pub mod record;
 pub mod replay;

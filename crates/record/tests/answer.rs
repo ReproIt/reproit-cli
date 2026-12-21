@@ -11,6 +11,7 @@ fn answers_parse_per_protocol() {
                 status: 201,
                 headers: vec![("a".to_owned(), "b".to_owned())],
                 body: Body::Text("{\"ok\":true}".to_owned()),
+                trailers: vec![],
             },
         ),
         (
@@ -209,5 +210,52 @@ fn answer_templates_parse_for_their_protocol() {
         let value: serde_json::Value = serde_json::from_str(template).unwrap();
         Answer::parse(protocol, &value).unwrap_or_else(|e| panic!("{protocol:?}: {e}"));
         assert!(!template.contains('\''), "{protocol:?} template must be shell-safe");
+    }
+}
+
+#[test]
+fn http_trailers_parse_and_bad_ones_are_refused_at_the_boundary() {
+    let parse = |v: serde_json::Value| Answer::parse(Protocol::Http, &v);
+    let Answer::Http { trailers, .. } = parse(
+        json!({"status": 200, "trailers": {"Grpc-Status": "5", "grpc-message": "not found"}}),
+    )
+    .unwrap() else {
+        panic!("not http")
+    };
+    let mut trailers = trailers;
+    trailers.sort();
+    assert_eq!(
+        trailers,
+        [
+            ("grpc-message".to_owned(), "not found".to_owned()),
+            ("grpc-status".to_owned(), "5".to_owned())
+        ]
+    );
+    let Answer::Http { trailers, .. } = parse(json!({"status": 200})).unwrap() else {
+        panic!("not http")
+    };
+    assert!(trailers.is_empty(), "no key, no trailers");
+    let too_many: serde_json::Map<_, _> = (0..65).map(|i| (format!("x-{i}"), json!("v"))).collect();
+    let at_limit: serde_json::Map<_, _> =
+        too_many.iter().take(64).map(|(k, v)| (k.clone(), v.clone())).collect();
+    parse(json!({"status": 200, "trailers": at_limit})).unwrap();
+    let bad = [
+        json!("grpc-status: 0"),
+        json!(["a"]),
+        json!({"grpc-status": 0}),
+        json!({"grpc-status": null}),
+        json!({"grpc-status": "0\r\nx: y"}),
+        json!({":status": "200"}),
+        json!({"bad name": "x"}),
+        json!({"": "x"}),
+        json!({"Connection": "close"}),
+        json!({"transfer-encoding": "chunked"}),
+        json!({"content-length": "1"}),
+        json!({"X-A": "1", "x-a": "2"}),
+        json!(too_many),
+    ];
+    for trailers in bad {
+        let err = parse(json!({"status": 200, "trailers": trailers})).unwrap_err().to_string();
+        assert!(err.contains("answer.trailers"), "{trailers}: {err}");
     }
 }

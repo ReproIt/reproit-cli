@@ -25,6 +25,9 @@ const STDERR_ENV: &str = "REPROIT_TEST_STDERR_LEAK";
 const SLEEP_ENV: &str = "REPROIT_TEST_SLEEP_MS";
 /// A marker file. Missing: the app creates it and exits as if another process took its port.
 const COLLIDE_ONCE_ENV: &str = "REPROIT_TEST_COLLIDE_ONCE";
+/// A marker file. Missing: the app creates it, holds its port, answers one request with 200 as
+/// the process that took the port would, then exits as if its own bind had failed.
+const DECOY_ONCE_ENV: &str = "REPROIT_TEST_DECOY_ONCE";
 const MAX_CONNECTIONS: usize = 16;
 
 /// A project whose app is `leak_app`, with a failed capture of `GET /x` in the sink.
@@ -200,6 +203,24 @@ async fn trace_replay_retries_a_port_that_another_process_took() {
     assert!(shown.contains("### still_fails: `trace t-leak`"), "{shown}");
 }
 
+/// Readiness sees the process that took the port listen, and that process answers the request
+/// with 200, which alone would give the verdict `fixed`. The app's exit on `AddrInUse` shows the
+/// race, so replay starts again on a new port and reaches the real verdict.
+#[tokio::test]
+async fn replay_retries_when_another_process_answered_on_the_taken_port() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let id = project(dir).await.1.id.to_string();
+    let marker = dir.join("decoyed").display().to_string();
+    let env = [(LEAK_ENV, "boom"), (DECOY_ONCE_ENV, marker.as_str())];
+    let out = reproit(dir, &env, &[&id, "--json"]);
+    let shown = text(&out);
+    assert!(Path::new(&marker).exists(), "the first start did not collide: {shown}");
+    let report: Value = serde_json::from_slice(&out.stdout).expect(&shown);
+    assert_eq!(report["result"], "still_fails", "{shown}");
+    assert_eq!(report["status"], 500, "{shown}");
+}
+
 #[test]
 fn cooldown_warning_names_the_configured_cooldown() {
     let stats = RecordStats { suppressed_duplicates: 3, ..RecordStats::default() };
@@ -227,11 +248,16 @@ fn init_cloud_does_not_say_kept_when_it_rewrites_sink() {
 /// The app under replay. It runs only when `reproit` starts this binary with `LEAK_ENV` set.
 #[test]
 fn leak_app() {
+    if let Ok(marker) = std::env::var(DECOY_ONCE_ENV)
+        && std::fs::File::create_new(&marker).is_ok()
+    {
+        common::decoy_then_collide();
+    }
     if let Ok(marker) = std::env::var(COLLIDE_ONCE_ENV)
         && std::fs::File::create_new(&marker).is_ok()
     {
-        eprintln!("Error: Os {{ code: 98, kind: AddrInUse, message: \"Address already in use\" }}");
-        std::process::exit(101);
+        eprint!("{}", common::NODE_BIND_ERROR);
+        std::process::exit(1);
     }
     if let Ok(leak) = std::env::var(STDERR_ENV) {
         eprintln!("{leak}");

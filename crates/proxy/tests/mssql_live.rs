@@ -12,9 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{Container, FakeHub, docker_available, start};
-use reproit_proxy::{Attribution, Mode, MssqlProxy, UpstreamTls};
-use reproit_record::{Call, MssqlKind};
-use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
+use reproit_proxy::{Attribution, Mode, MssqlProxy, Replayed, UpstreamTls};
+use reproit_record::{Answer, Call, MssqlKind, Protocol};
+use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
@@ -54,7 +54,10 @@ async fn connect(addr: &str) -> Client<Compat<TcpStream>> {
 }
 
 async fn start_server() -> Container {
-    let name = format!("reproit-mssql-live-{}", std::process::id());
+    // Tests of one process run at the same time, so the name needs more than the PID.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let name = format!("reproit-mssql-live-{}-{n}", std::process::id());
     let env = ["--name", &name, "-e", "ACCEPT_EULA=Y", "-e"];
     let password = format!("MSSQL_SA_PASSWORD={PASSWORD}");
     let container = Container::run(1433, &[&env[..], &[&password, IMAGE]].concat());
@@ -162,4 +165,84 @@ async fn mssql_record_replay_and_upstream_tls() {
     assert_eq!(row.get::<&str, _>(0), Some("TRUE"), "the server session uses TLS");
     assert_eq!(stats.snapshot().fail_open, 0);
     eprintln!("RAN mssql_live against {IMAGE}");
+}
+
+/// An `--answer` with a GUID, two decimals, a `datetime2`, and a `date` reaches a real TDS client with the
+/// right values, for a batch and for a parameterized query (an RPC), NULLs included.
+#[tokio::test]
+async fn mssql_answers_with_guid_decimal_and_datetime2_reach_the_client() {
+    if !available() {
+        return;
+    }
+    let container = start_server().await;
+    // Record a login and one query of each kind, so that replay has the support calls.
+    let hub = Arc::new(FakeHub::default());
+    let mode = Mode::Record { upstream: container.addr.clone(), tls: None };
+    let (addr, _) = start(MssqlProxy { mode }, &hub).await;
+    let mut client = connect(&addr.to_string()).await;
+    client.simple_query("SELECT 1").await.unwrap().into_results().await.unwrap();
+    client.query("SELECT @P1", &[&1i32]).await.unwrap().into_results().await.unwrap();
+    drop(client);
+
+    let answer = Answer::parse(
+        Protocol::Mssql,
+        &serde_json::json!({
+            "columns": ["g", "d", "n", "t", "day"],
+            "types": ["uniqueidentifier", "decimal(18,2)", "numeric", "datetime2", "date"],
+            "rows": [
+                ["3F2504E0-4f89-11d3-9a0c-0305e82c3301", "-12.50", "123456789012345678901234567890.12345", "2024-05-01T12:34:56.1234567", "2024-05-01"],
+                [null, null, null, null, null]
+            ],
+        }),
+    )
+    .unwrap();
+    let replay = FakeHub::replaying(&hub);
+    for (_, effect, _) in hub.effects() {
+        if matches!(&effect.call, Call::Mssql { kind, .. } if *kind != MssqlKind::Login) {
+            replay.answer(&effect.call, Replayed::Answer(answer.clone()));
+        }
+    }
+    let (addr, stats) = start(MssqlProxy { mode: Mode::Replay }, &replay).await;
+    let mut client = connect(&addr.to_string()).await;
+    let batch = client.simple_query("SELECT 1").await.unwrap();
+    let mut found = vec![batch.into_first_result().await.unwrap()];
+    let rpc = client.query("SELECT @P1", &[&1i32]).await.unwrap();
+    found.push(rpc.into_first_result().await.unwrap());
+    for rows in found {
+        assert_eq!(rows.len(), 2);
+        let mut rows = rows.into_iter();
+        let cells: Vec<ColumnData> = rows.next().unwrap().into_iter().collect();
+        let [
+            ColumnData::Guid(g),
+            ColumnData::Numeric(d),
+            ColumnData::Numeric(n),
+            ColumnData::DateTime2(t),
+            ColumnData::Date(day),
+        ] = &cells[..]
+        else {
+            panic!("{cells:?}")
+        };
+        assert_eq!(g.unwrap().to_string(), "3f2504e0-4f89-11d3-9a0c-0305e82c3301");
+        let d = d.unwrap();
+        assert_eq!((d.value(), d.scale()), (-1250, 2));
+        let n = n.unwrap();
+        assert_eq!((n.value(), n.scale()), (12_345_678_901_234_567_890_123_456_789_012_345, 5));
+        let t = t.unwrap();
+        assert_eq!(t.date().days(), 739_006);
+        assert_eq!((t.time().increments(), t.time().scale()), (452_961_234_567, 7));
+        assert_eq!(day.unwrap().days(), 739_006);
+        let nulls: Vec<ColumnData> = rows.next().unwrap().into_iter().collect();
+        assert!(matches!(
+            &nulls[..],
+            [
+                ColumnData::Guid(None),
+                ColumnData::Numeric(None),
+                ColumnData::Numeric(None),
+                ColumnData::DateTime2(None),
+                ColumnData::Date(None)
+            ]
+        ));
+    }
+    assert_eq!(stats.snapshot().divergent_replies, 0);
+    eprintln!("RAN mssql_live answers against {IMAGE}");
 }

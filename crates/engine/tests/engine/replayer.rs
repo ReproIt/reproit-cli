@@ -190,6 +190,7 @@ fn answer_files_parse_and_serve_by_protocol() {
                 status: 402,
                 headers: vec![],
                 body: Body::Text("{\"ok\":false}".into()),
+                trailers: vec![],
             }),
         ),
         ("http status out of range", http, json!({"status": 700}), None),

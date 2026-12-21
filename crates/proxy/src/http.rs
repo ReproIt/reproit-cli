@@ -344,7 +344,7 @@ async fn replay(ctx: &Ctx, conn: &mut Conn, method: &str, call: &Call) -> Result
         }
         Some(
             Replayed::Recorded(Reply::Http { status, headers, body, .. })
-            | Replayed::Answer(Answer::Http { status, headers, body }),
+            | Replayed::Answer(Answer::Http { status, headers, body, .. }),
         ) => body.to_bytes().ok().map(|body| (status, headers, body)),
         _ => None,
     };

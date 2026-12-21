@@ -116,7 +116,12 @@ async fn tunnel(url: &str, authority: &str) -> (TcpStream, Arc<Stats>, String) {
         headers: vec![],
         body: Body::default(),
     };
-    let answer = Answer::Http { status: 200, headers: vec![], body: Body::Text("hi".into()) };
+    let answer = Answer::Http {
+        status: 200,
+        headers: vec![],
+        body: Body::Text("hi".into()),
+        trailers: vec![],
+    };
     hub.answer(&call, Replayed::Answer(answer));
     let (addr, stats) = start(http_proxy(HttpMode::Replay, Some(ca)), &hub).await;
     let mut tcp = TcpStream::connect(addr).await.unwrap();

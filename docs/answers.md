@@ -56,6 +56,14 @@ An answer replaces every call with its key, recorded ones included. If an answer
 
 `status` (100 to 599) is required. A string `body` is sent as is, other JSON as JSON text, `null` or none as empty.
 
+`trailers` is an optional object of string values (at most 64). Replay sends it as HTTP/2 trailers, a last `HEADERS` frame that ends the stream. A gRPC client reads its status there:
+
+```json
+{"status": 200, "headers": {"content-type": "application/grpc"}, "trailers": {"grpc-status": "5", "grpc-message": "not found"}}
+```
+
+Names are lowercased. Pseudo-headers and connection or framing fields (`connection`, `transfer-encoding`, `content-length`, `host`, `te`, `trailer`, and similar) are refused, as are duplicate names and non-string values. Over HTTP/1.1 the trailers are dropped, as they are for recorded replies.
+
 ## Postgres
 
 ```json
@@ -114,7 +122,7 @@ The first match wins, in this order: `error` (`code` 0 to 65535, default 0), `pa
 {"error": "no such table"}
 ```
 
-The first match wins, in this order: `error`, rows (`columns`, with `rows` and `types` optional), then `affected_rows` (default 0). A bare `{"error": "message"}` that is not a fault name is error 50000. `number` is 0 to 2147483647. Every column is nullable. A column type is `tinyint`, `smallint`, `int`, `bigint`, `bit`, `float`, or `nvarchar`, and without `types` it comes from the values (booleans `bit`, integers `int` or `bigint`, other numbers `float`, the rest `nvarchar`). A column with no rows is `nvarchar`. Dates, decimals, and GUIDs are not supported: a client that reads them with a typed getter gets a conversion error, so answer them with `nvarchar` only when the app reads text. The reply to an RPC ends the way SQL Server ends it, so `SqlClient` and EF Core accept it. Use `diverged` output for the key, for example `mssql:select:3f9a1c7d2b40`.
+The first match wins, in this order: `error`, rows (`columns`, with `rows` and `types` optional), then `affected_rows` (default 0). A bare `{"error": "message"}` that is not a fault name is error 50000. `number` is 0 to 2147483647. Every column is nullable. A column type is `tinyint`, `smallint`, `int`, `bigint`, `bit`, `float`, `nvarchar`, `uniqueidentifier`, `decimal` (or `numeric`), `datetime2`, or `date`, and without `types` it comes from the values (booleans `bit`, integers `int` or `bigint`, other numbers `float`, the rest `nvarchar`). The last four are never inferred, so name them in `types`. A column with no rows is `nvarchar`. A `uniqueidentifier` value is a string such as `"3f2504e0-4f89-11d3-9a0c-0305e82c3301"` (hex in either case, no braces). A `decimal` value is a JSON number or a numeric string, with no exponent. The type is `decimal(38, s)` where `s` is the most fraction digits that a value writes, or you can set `"decimal(18,2)"` (or `"numeric(p,s)"`) and a value with more fraction digits or more than `p` digits is refused, never rounded. A JSON number goes through 64-bit float parsing, so write a string for a value of more than 15 digits or for trailing zeros such as `"12.50"`. A `datetime2` value is an ISO-8601 string with no zone, such as `"2024-05-01T12:34:56.1234567"` (a space may replace the `T`, the fraction has up to 7 digits), as `datetime2(7)`. A `date` value is a string such as `"2024-05-01"`. `SqlClient` reads a `DateOnly` only from a `date` column. Other dates and money types are not supported: a client that reads them with a typed getter gets a conversion error, so answer them with `nvarchar` only when the app reads text. The reply to an RPC ends the way SQL Server ends it, so `SqlClient` and EF Core accept it. Use `diverged` output for the key, for example `mssql:select:3f9a1c7d2b40`.
 
 ## MongoDB
 

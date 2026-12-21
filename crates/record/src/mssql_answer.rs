@@ -3,6 +3,9 @@
 
 use serde_json::{Map, Value};
 
+use crate::mssql_value::{
+    MAX_PRECISION, decimal_scale, parse_date, parse_datetime2, parse_decimal, parse_guid,
+};
 use crate::{Answer, RecordError};
 
 /// The column types an answer can name. Every column is nullable.
@@ -15,6 +18,17 @@ pub enum MssqlType {
     Bit,
     Float,
     Nvarchar,
+    /// `uniqueidentifier`, a GUID.
+    Uniqueidentifier,
+    /// `decimal(precision, scale)`, also named `numeric`.
+    Decimal {
+        precision: u8,
+        scale: u8,
+    },
+    /// `datetime2(7)`, with no time zone.
+    Datetime2,
+    /// `date`, which `SqlClient` needs for a `DateOnly`.
+    Date,
 }
 
 /// One cell. The parser makes it fit the column type.
@@ -25,6 +39,22 @@ pub enum MssqlCell {
     Float(f64),
     Bool(bool),
     Text(String),
+    /// A GUID in text order, the way `3f2504e0-4f89-11d3-9a0c-0305e82c3301` reads.
+    Guid([u8; 16]),
+    /// A decimal as its sign and its digits without the point, at the scale of the column.
+    Decimal {
+        negative: bool,
+        magnitude: u128,
+    },
+    /// A `datetime2(7)`: days since 0001-01-01 and 100 ns ticks since midnight.
+    Datetime2 {
+        days: u32,
+        ticks: u64,
+    },
+    /// A `date`: days since 0001-01-01.
+    Date {
+        days: u32,
+    },
 }
 
 const KEYS: [&str; 4] = ["columns", "rows", "types", "affected_rows"];
@@ -107,7 +137,11 @@ fn parse_rows(obj: &Map<String, Value>) -> Result<Answer, RecordError> {
     let mut table: Vec<Vec<MssqlCell>> = vec![Vec::new(); rows.len()];
     for (i, name) in columns.iter().enumerate() {
         let column: Vec<&Value> = rows.iter().map(|row| &row[i]).collect();
-        let kind = named[i].unwrap_or_else(|| infer(&column));
+        let kind = match named[i] {
+            Some(Named::Fixed(kind)) => kind,
+            Some(Named::Decimal) => infer_decimal(&column, name)?,
+            None => infer(&column),
+        };
         for (cells, value) in table.iter_mut().zip(column) {
             cells.push(cell(kind, value).ok_or_else(|| {
                 RecordError::invalid("answer.rows", format!("{value} does not fit column {name:?}"))
@@ -118,10 +152,7 @@ fn parse_rows(obj: &Map<String, Value>) -> Result<Answer, RecordError> {
     Ok(Answer::MssqlRows { columns, types, rows: table })
 }
 
-fn named_types(
-    obj: &Map<String, Value>,
-    count: usize,
-) -> Result<Vec<Option<MssqlType>>, RecordError> {
+fn named_types(obj: &Map<String, Value>, count: usize) -> Result<Vec<Option<Named>>, RecordError> {
     let Some(types) = obj.get("types") else { return Ok(vec![None; count]) };
     let bad = |why: &str| RecordError::invalid("answer.types", why.to_owned());
     let types =
@@ -131,15 +162,27 @@ fn named_types(
         .map(|t| match t {
             Value::Null => Ok(None),
             Value::String(name) => parse_type(name).map(Some).ok_or_else(|| {
-                bad("use tinyint, smallint, int, bigint, bit, float, nvarchar, or null")
+                bad("use tinyint, smallint, int, bigint, bit, float, nvarchar, uniqueidentifier, \
+                    decimal, numeric, decimal(p,s), datetime2, date, or null")
             }),
             _ => Err(bad("expected a type name or null")),
         })
         .collect()
 }
 
-fn parse_type(name: &str) -> Option<MssqlType> {
-    Some(match name.to_ascii_lowercase().as_str() {
+/// A column type from `types`. A decimal with no `(p,s)` takes its scale from the values.
+#[derive(Clone, Copy)]
+enum Named {
+    Fixed(MssqlType),
+    Decimal,
+}
+
+fn parse_type(name: &str) -> Option<Named> {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("decimal") || lower.starts_with("numeric") {
+        return decimal_spec(&lower["decimal".len()..]);
+    }
+    Some(Named::Fixed(match lower.as_str() {
         "tinyint" => MssqlType::Tinyint,
         "smallint" => MssqlType::Smallint,
         "int" => MssqlType::Int,
@@ -147,8 +190,52 @@ fn parse_type(name: &str) -> Option<MssqlType> {
         "bit" => MssqlType::Bit,
         "float" => MssqlType::Float,
         "nvarchar" => MssqlType::Nvarchar,
+        "uniqueidentifier" => MssqlType::Uniqueidentifier,
+        "datetime2" => MssqlType::Datetime2,
+        "date" => MssqlType::Date,
         _ => return None,
-    })
+    }))
+}
+
+/// The part of a decimal type after its name: nothing, `(precision)`, or `(precision,scale)`.
+fn decimal_spec(rest: &str) -> Option<Named> {
+    if rest.is_empty() {
+        return Some(Named::Decimal);
+    }
+    let args = rest.strip_prefix('(')?.strip_suffix(')')?;
+    let mut parts = args.split(',').map(|p| p.trim().parse::<u8>().ok());
+    let precision = parts.next().flatten();
+    let scale = parts.next().unwrap_or(Some(0));
+    let (precision, scale) = precision.zip(scale)?;
+    let valid = (1..=MAX_PRECISION).contains(&precision) && scale <= precision;
+    (valid && parts.next().is_none())
+        .then_some(Named::Fixed(MssqlType::Decimal { precision, scale }))
+}
+
+/// `decimal(38, s)` where `s` is the most fraction digits that any value writes.
+fn infer_decimal(column: &[&Value], name: &str) -> Result<MssqlType, RecordError> {
+    let mut scale = 0;
+    for value in column.iter().filter(|v| !v.is_null()) {
+        let digits = decimal_text(value).and_then(|t| decimal_scale(&t)).ok_or_else(|| {
+            let why = format!("{value} is not a decimal for column {name:?}");
+            RecordError::invalid("answer.rows", why)
+        })?;
+        scale = scale.max(digits);
+    }
+    let scale = u8::try_from(scale).ok().filter(|s| *s <= MAX_PRECISION);
+    let scale =
+        scale.ok_or_else(|| RecordError::invalid("answer.rows", "decimal scale over 38"))?;
+    Ok(MssqlType::Decimal { precision: MAX_PRECISION, scale })
+}
+
+/// The digits of a JSON number or string. A number goes through its own text, never `f64`
+/// math, but `serde_json` has already read it as `f64`, so more than 15 digits need a string.
+fn decimal_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.clone()),
+        _ => None,
+    }
 }
 
 /// The narrowest type that holds every value: integers are `int` or `bigint`, any other number
@@ -187,6 +274,16 @@ fn cell(kind: MssqlType, value: &Value) -> Option<MssqlCell> {
             other => int(0, 1)? == 1 && other.is_number(),
         }),
         MssqlType::Float => MssqlCell::Float(value.as_f64()?),
+        MssqlType::Uniqueidentifier => MssqlCell::Guid(parse_guid(value.as_str()?)?),
+        MssqlType::Decimal { precision, scale } => {
+            let (negative, magnitude) = parse_decimal(&decimal_text(value)?, precision, scale)?;
+            MssqlCell::Decimal { negative, magnitude }
+        }
+        MssqlType::Datetime2 => {
+            let (days, ticks) = parse_datetime2(value.as_str()?)?;
+            MssqlCell::Datetime2 { days, ticks }
+        }
+        MssqlType::Date => MssqlCell::Date { days: parse_date(value.as_str()?)? },
         MssqlType::Nvarchar => MssqlCell::Text(match value {
             Value::String(s) => s.clone(),
             Value::Bool(b) => if *b { "1" } else { "0" }.to_owned(),

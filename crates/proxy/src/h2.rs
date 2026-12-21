@@ -174,12 +174,10 @@ async fn replay(ctx: Ctx, target: Target, req: http::Request<RecvStream>, mut re
             tokio::time::sleep(Duration::from_millis(fault.after_ms())).await;
             return respond.send_reset(Reason::REFUSED_STREAM);
         }
-        Some(Replayed::Recorded(Reply::Http { status, headers, body, trailers })) => {
-            Some((status, headers, body, trailers))
-        }
-        Some(Replayed::Answer(Answer::Http { status, headers, body })) => {
-            Some((status, headers, body, Vec::new()))
-        }
+        Some(
+            Replayed::Recorded(Reply::Http { status, headers, body, trailers })
+            | Replayed::Answer(Answer::Http { status, headers, body, trailers }),
+        ) => Some((status, headers, body, trailers)),
         _ => None,
     };
     let reply = reply.and_then(|(status, headers, body, trailers)| {

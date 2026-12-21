@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { listen } from './fake.ts';
 
 export const root = path.resolve(import.meta.dirname, '..');
 export const repo = path.resolve(root, '../..');
@@ -59,11 +58,38 @@ export function startServices(dir: string): Urls {
 }
 export const stopServices = (dir: string): void => void spawnSync(services, ['stop', dir]);
 
-export async function freePort(): Promise<number> {
+// Test files run in parallel processes. A port that the OS hands out for `listen(0)` and that
+// is then closed can go to a sibling file before its user binds it (a Docker publish or a proxy
+// child takes seconds to start). So ports that are bound later come from a range below the OS
+// ephemeral ranges (Linux 32768+, macOS and Windows 49152+), which `listen(0)` never uses, and
+// each test file owns its own slice of that range. The CLI picks app ports from 20000 up, so the
+// slices stay below it.
+const PORT_BASE = 10_000;
+const SLICE = 500;
+let nextOffset = 0;
+
+function sliceStart(): number {
+  const main = process.argv[1] ?? '';
+  const files = fs.readdirSync(import.meta.dirname).filter((f) => f.endsWith('.test.ts')).sort();
+  const index = files.indexOf(path.basename(main));
+  assert.ok(index >= 0, `${main} is not a test file of ${import.meta.dirname}`);
+  return PORT_BASE + index * SLICE;
+}
+
+const canBind = (port: number): Promise<boolean> => new Promise((resolve) => {
   const s = net.createServer();
-  const port = await listen(s);
-  await new Promise((r) => s.close(r));
-  return port;
+  s.once('error', () => resolve(false));
+  s.listen(port, '127.0.0.1', () => s.close(() => resolve(true)));
+});
+
+/** A port for something that binds later, from this test file's own range. */
+export async function freePort(): Promise<number> {
+  const start = sliceStart();
+  for (let tries = 0; tries < SLICE; tries++) {
+    const port = start + (nextOffset++ % SLICE);
+    if (await canBind(port)) return port;
+  }
+  throw new Error(`no free port in ${start}..${start + SLICE}`);
 }
 
 async function waitPort(port: number, app: ChildProcess): Promise<void> {

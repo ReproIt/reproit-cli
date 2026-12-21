@@ -15,6 +15,8 @@ const DONE_PROC: u8 = 0xFE;
 const RETURN_STATUS: u8 = 0x79;
 const PROC_COMMAND: u16 = 0x00E0;
 const NVARCHAR_UNITS: usize = 4000;
+/// `datetime2(7)`: ticks of 100 ns.
+const DATETIME2_SCALE: u8 = 7;
 const PLP_MARK: u16 = 0xFFFF;
 const NVARCHAR_BYTES: u16 = 8000;
 
@@ -128,6 +130,12 @@ fn type_info(kind: MssqlType, long: bool) -> Vec<u8> {
         MssqlType::Bigint => vec![0x26, 8],
         MssqlType::Bit => vec![0x68, 1],
         MssqlType::Float => vec![0x6D, 8],
+        MssqlType::Uniqueidentifier => vec![0x24, 16],
+        MssqlType::Decimal { precision, scale } => {
+            vec![0x6A, decimal_len(precision), precision, scale]
+        }
+        MssqlType::Datetime2 => vec![0x2A, DATETIME2_SCALE],
+        MssqlType::Date => vec![0x28],
         MssqlType::Nvarchar => {
             let max = if long { PLP_MARK } else { NVARCHAR_BYTES };
             [&[0xE7][..], &max.to_le_bytes(), &DEFAULT_COLLATION].concat()
@@ -150,10 +158,39 @@ fn value(out: &mut Vec<u8>, kind: MssqlType, cell: &MssqlCell, long: bool) {
         (MssqlType::Bigint, MssqlCell::Int(n)) => n.to_le_bytes().to_vec(),
         (MssqlType::Bit, MssqlCell::Bool(b)) => vec![u8::from(*b)],
         (MssqlType::Float, MssqlCell::Float(f)) => f.to_le_bytes().to_vec(),
+        (MssqlType::Uniqueidentifier, MssqlCell::Guid(g)) => guid_wire(g),
+        (MssqlType::Decimal { precision, .. }, MssqlCell::Decimal { negative, magnitude }) => {
+            let len = usize::from(decimal_len(precision)) - 1;
+            let sign = u8::from(!*negative);
+            [&[sign][..], &magnitude.to_le_bytes()[..len]].concat()
+        }
+        (MssqlType::Datetime2, MssqlCell::Datetime2 { days, ticks }) => {
+            [&ticks.to_le_bytes()[..5], &days.to_le_bytes()[..3]].concat()
+        }
+        (MssqlType::Date, MssqlCell::Date { days }) => days.to_le_bytes()[..3].to_vec(),
         _ => vec![],
     };
     out.push(u8::try_from(bytes.len()).unwrap_or(0));
     out.extend(bytes);
+}
+
+/// The bytes of a decimal's magnitude by precision: 4, 8, 12, or 16, after the sign byte.
+fn decimal_len(precision: u8) -> u8 {
+    match precision {
+        0..=9 => 5,
+        10..=19 => 9,
+        20..=28 => 13,
+        _ => 17,
+    }
+}
+
+/// A GUID on the wire: its first three groups are little-endian, the rest as written.
+fn guid_wire(guid: &[u8; 16]) -> Vec<u8> {
+    let mut out = guid.to_vec();
+    out[..4].reverse();
+    out[4..6].reverse();
+    out[6..8].reverse();
+    out
 }
 
 fn text(out: &mut Vec<u8>, cell: &MssqlCell, long: bool) {

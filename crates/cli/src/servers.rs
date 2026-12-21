@@ -172,13 +172,52 @@ impl Running {
     }
 }
 
+/// Ports for an app to bind later. They are below the OS ephemeral ranges (Linux 32768 and up,
+/// macOS and Windows 49152 and up). A port that the OS gives for port 0 and that is closed again
+/// can go to the next port 0 listener of any process, such as the proxy of another replay,
+/// before the app binds it. That proxy then gets the app's requests.
+const APP_PORTS: std::ops::Range<u16> = 20_000..32_768;
+/// Random tries per port before the OS picks one.
+const APP_PORT_TRIES: usize = 64;
+
 /// Picks `count` distinct free loopback ports by keeping all listeners bound until read.
 ///
 /// # Errors
 /// Fewer than `count` loopback ports are free.
 pub fn free_ports(count: usize) -> Result<Vec<u16>> {
-    let held: Vec<_> = (0..count)
-        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").context("no free loopback port"))
-        .collect::<Result<_>>()?;
+    let held: Vec<_> = (0..count).map(|_| hold_port()).collect::<Result<_>>()?;
     held.iter().map(|l| Ok(l.local_addr()?.port())).collect()
+}
+
+/// A listener on a random free port of `APP_PORTS`, or on an OS port when that range is full.
+fn hold_port() -> Result<std::net::TcpListener> {
+    use std::hash::{BuildHasher, RandomState};
+    let random = RandomState::new();
+    let span = u64::from(APP_PORTS.end - APP_PORTS.start);
+    for attempt in 0..APP_PORT_TRIES {
+        let offset = u16::try_from(random.hash_one(attempt) % span).unwrap_or(0);
+        if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", APP_PORTS.start + offset)) {
+            return Ok(listener);
+        }
+    }
+    std::net::TcpListener::bind("127.0.0.1:0").context("no free loopback port")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{APP_PORTS, free_ports};
+
+    /// Regression: replay picked app ports from the ephemeral range, where a proxy of another
+    /// replay that binds port 0 could get the port first and then receive the app's requests.
+    #[test]
+    fn app_ports_are_distinct_and_below_the_ephemeral_ranges() {
+        let ports = free_ports(8).unwrap();
+        for port in &ports {
+            assert!(APP_PORTS.contains(port), "{port}");
+        }
+        let mut unique = ports.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ports.len(), "{ports:?}");
+    }
 }

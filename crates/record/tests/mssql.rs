@@ -136,3 +136,129 @@ fn bad_answers_are_refused() {
         assert!(Answer::parse(Protocol::Mssql, &bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn guid_decimal_and_datetime2_columns_parse_exactly() {
+    let parse = |v| Answer::parse(Protocol::Mssql, &v);
+    let answer = parse(json!({
+        "columns": ["g", "d", "n", "p", "t"],
+        "types": ["uniqueidentifier", "decimal", "NUMERIC", "decimal(18,3)", "datetime2"],
+        "rows": [
+            ["3F2504E0-4f89-11d3-9A0C-0305e82c3301", "-12.50", 7, 1.5, "2024-05-01T12:34:56.1234567"],
+            [null, 0.25, "100", "0", "0001-01-01 00:00:00"],
+        ],
+    }))
+    .unwrap();
+    let Answer::MssqlRows { types, rows, .. } = answer else { panic!() };
+    assert_eq!(
+        types,
+        [
+            MssqlType::Uniqueidentifier,
+            MssqlType::Decimal { precision: 38, scale: 2 },
+            MssqlType::Decimal { precision: 38, scale: 0 },
+            MssqlType::Decimal { precision: 18, scale: 3 },
+            MssqlType::Datetime2
+        ]
+    );
+    let guid = [
+        0x3f, 0x25, 0x04, 0xe0, 0x4f, 0x89, 0x11, 0xd3, 0x9a, 0x0c, 0x03, 0x05, 0xe8, 0x2c, 0x33,
+        0x01,
+    ];
+    let dec = |negative, magnitude| MssqlCell::Decimal { negative, magnitude };
+    assert_eq!(
+        rows[0],
+        [
+            MssqlCell::Guid(guid),
+            dec(true, 1250),
+            dec(false, 7),
+            dec(false, 1500),
+            MssqlCell::Datetime2 { days: 739_006, ticks: 452_961_234_567 },
+        ]
+    );
+    assert_eq!(
+        rows[1],
+        [
+            MssqlCell::Null,
+            dec(false, 25),
+            dec(false, 100),
+            dec(false, 0),
+            MssqlCell::Datetime2 { days: 0, ticks: 0 }
+        ]
+    );
+    // Digits past 15 stay exact in a string and a 38 digit value fits.
+    let wide = "-12345678901234567890123456789012345.678";
+    let answer = parse(json!({"columns": ["d"], "types": ["decimal"], "rows": [[wide]]}));
+    let Answer::MssqlRows { rows, .. } = answer.unwrap() else { panic!() };
+    assert_eq!(rows[0][0], dec(true, 12_345_678_901_234_567_890_123_456_789_012_345_678));
+}
+
+/// farmcentral reads `DateOnly` columns, which `SqlClient` takes only from a `date` column.
+#[test]
+fn date_columns_parse_to_days_and_bad_dates_are_refused() {
+    let one = |value: serde_json::Value| {
+        Answer::parse(
+            Protocol::Mssql,
+            &json!({"columns": ["a"], "rows": [[value]], "types": ["date"]}),
+        )
+    };
+    let Answer::MssqlRows { types, rows, .. } = one(json!("2024-05-01")).unwrap() else { panic!() };
+    assert_eq!(types, [MssqlType::Date]);
+    assert_eq!(rows[0][0], MssqlCell::Date { days: 739_006 });
+    let Answer::MssqlRows { rows, .. } = one(json!("0001-01-01")).unwrap() else { panic!() };
+    assert_eq!(rows[0][0], MssqlCell::Date { days: 0 });
+    let Answer::MssqlRows { rows, .. } = one(json!(null)).unwrap() else { panic!() };
+    assert_eq!(rows[0][0], MssqlCell::Null);
+    for bad in [
+        json!("2024-02-30"),
+        json!("2024-05-01T00:00:00"),
+        json!("2024-5-1"),
+        json!("0000-01-01"),
+        json!("2024-05-01-01"),
+        json!(20_240_501),
+    ] {
+        assert!(one(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn bad_guid_decimal_and_datetime2_values_are_refused() {
+    let one = |kind: &str, value: serde_json::Value| json!({"columns": ["a"], "rows": [[value]], "types": [kind]});
+    for bad in [
+        one("uniqueidentifier", json!("3f2504e0-4f89-11d3-9a0c-0305e82c330")),
+        one("uniqueidentifier", json!("{3f2504e0-4f89-11d3-9a0c-0305e82c3301}")),
+        one("uniqueidentifier", json!("zf2504e0-4f89-11d3-9a0c-0305e82c3301")),
+        one("uniqueidentifier", json!(5)),
+        one("decimal", json!("1e3")),
+        one("decimal", json!("1.")),
+        one("decimal", json!("abc")),
+        one("decimal", json!(true)),
+        one("decimal(5,2)", json!("1.234")),
+        one("decimal(5,2)", json!("1234.5")),
+        one("decimal(0,0)", json!(1)),
+        one("decimal(39,0)", json!(1)),
+        one("decimal(5,6)", json!(1)),
+        one("decimal(5,2,1)", json!(1)),
+        one("decimal(x)", json!(1)),
+        one("decimal", json!("123456789012345678901234567890123456789")),
+        one("datetime2", json!("2024-02-30T00:00:00")),
+        one("datetime2", json!("2024-05-01")),
+        one("datetime2", json!("2024-05-01T24:00:00")),
+        one("datetime2", json!("2024-05-01T12:34:56.12345678")),
+        one("datetime2", json!("2024-05-01T12:34:56.")),
+        one("datetime2", json!("2024-05-01T12:34:56Z")),
+        one("datetime2", json!("0000-01-01T00:00:00")),
+        one("datetime2", json!(20_240_501)),
+    ] {
+        let err = Answer::parse(Protocol::Mssql, &bad);
+        assert!(err.is_err(), "{bad}");
+    }
+    // The type list names the new types.
+    let err = Answer::parse(Protocol::Mssql, &one("money", json!(1))).unwrap_err().to_string();
+    assert!(err.contains("uniqueidentifier") && err.contains("datetime2"), "{err}");
+    // Inference does not turn strings into the new types.
+    let text = json!({"columns": ["a"], "rows": [["3f2504e0-4f89-11d3-9a0c-0305e82c3301"]]});
+    let Answer::MssqlRows { types, .. } = Answer::parse(Protocol::Mssql, &text).unwrap() else {
+        panic!()
+    };
+    assert_eq!(types, [MssqlType::Nvarchar]);
+}

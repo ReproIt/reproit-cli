@@ -15,7 +15,7 @@ use http::{HeaderMap, Request, Response};
 use reproit_proxy::{
     Attribution, Ca, GeneratedCa, HttpMode, HttpProxy, HttpUpstreamTls, Replayed, Route,
 };
-use reproit_record::{Body, Call, Effect, OpId, Reply};
+use reproit_record::{Answer, Body, Call, Effect, OpId, Protocol, Reply};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -393,5 +393,44 @@ async fn a_reply_recorded_over_http1_replays_over_h2_with_its_header_bytes() {
     assert_eq!(parts.headers["content-disposition"].as_bytes(), disposition.as_bytes());
     // The recorded length is dropped: redaction can change the body.
     assert!(!parts.headers.contains_key("content-length"));
+    assert_eq!(stats.snapshot().divergent_replies, 0);
+}
+
+/// A gRPC client reads the status from the trailers of an `--answer`, not from the HTTP status.
+#[tokio::test]
+async fn an_answer_with_trailers_replays_them_as_h2_trailers_for_grpc() {
+    let base = "http://items.test";
+    let cases = [
+        (r#"{"status":200,"trailers":{"grpc-status":"0"}}"#, vec![("grpc-status", "0")]),
+        (
+            r#"{"status":200,"trailers":{"grpc-status":"5","grpc-message":"not found"}}"#,
+            vec![("grpc-status", "5"), ("grpc-message", "not found")],
+        ),
+    ];
+    let hub = Arc::new(FakeHub::default());
+    for (i, (text, _)) in cases.iter().enumerate() {
+        let url = format!("{base}/shop.Items/Get{i}");
+        let call = Call::Http {
+            method: "POST".to_owned(),
+            url,
+            headers: vec![],
+            body: Body::from_bytes(&grpc_frame(b"")),
+        };
+        let json: serde_json::Value = serde_json::from_str(text).unwrap();
+        let answer = Answer::parse(Protocol::Http, &json).unwrap();
+        hub.answer(&call, Replayed::Answer(answer));
+    }
+    let (addr, stats) = start(http_proxy(HttpMode::Replay, None), &hub).await;
+    let send = client(TcpStream::connect(addr).await.unwrap()).await;
+    for (i, (_, expected)) in cases.iter().enumerate() {
+        let got = call(&send, &format!("{base}/shop.Items/Get{i}"), grpc_frame(b"")).await;
+        assert_eq!((got.status, got.body.len()), (200, 0));
+        let mut seen: Vec<_> =
+            got.trailers.iter().map(|(k, v)| (k.as_str(), v.to_str().unwrap())).collect();
+        seen.sort_unstable();
+        let mut expected = expected.clone();
+        expected.sort_unstable();
+        assert_eq!(seen, expected);
+    }
     assert_eq!(stats.snapshot().divergent_replies, 0);
 }

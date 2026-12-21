@@ -18,6 +18,7 @@ use serde_json::Value;
 use crate::app::{App, Output};
 use crate::appenv::{EnvMode, app_env, mongo_db, replay_argv, trace_env, used_protocols};
 use crate::behavior::{self, Behavior};
+use crate::portclash::{is_addr_in_use, output_is_addr_in_use};
 use crate::project::Project;
 use crate::request;
 use crate::servers::{self, Running, Spec};
@@ -112,8 +113,11 @@ pub async fn replay(
             Err(err) => Err(err),
         };
         // Another process can take the free port before the app binds it. Readiness then sees
-        // that process listen, so the collision shows only when the app exits on its bind.
-        if attempt < PORT_ATTEMPTS && outcome.as_ref().is_err_and(is_addr_in_use) {
+        // that process listen, and the request may get its answer, so the collision shows only
+        // in the app's exit and output.
+        if attempt < PORT_ATTEMPTS
+            && (outcome.as_ref().is_err_and(is_addr_in_use) || service.lost_port_race().await)
+        {
             let _ = service.finish(outcome).await;
             continue;
         }
@@ -222,6 +226,29 @@ impl Service {
             return Ok(());
         };
         Err(anyhow!("{err:#}{}", self.last_output().await))
+    }
+
+    /// True when the app exited on a failed bind of its port. Whatever answered the request
+    /// then was another process, so the outcome says nothing about the capture. A crash for any
+    /// other reason stays the verdict. The bind error can print before the exit, so the app gets
+    /// `PORT_RACE_GRACE` to exit once its output names one. Other replays never wait.
+    pub(crate) async fn lost_port_race(&mut self) -> bool {
+        const PORT_RACE_GRACE: Duration = Duration::from_secs(2);
+        if self.capture.is_job() {
+            return false;
+        }
+        let grace = if output_is_addr_in_use(&self.app.output_so_far()) {
+            PORT_RACE_GRACE
+        } else {
+            Duration::ZERO
+        };
+        if !matches!(self.app.exit_within(grace).await, Ok(Some(s)) if !s.success()) {
+            return false;
+        }
+        // The error text keeps only the last lines, and Node ends its bind error with the
+        // fields of the error object, so the whole kept output is searched.
+        let _ = self.app.tail().await;
+        output_is_addr_in_use(&self.app.output_so_far())
     }
 
     /// The redacted tail of the app's output, which often names the cause of a crash.
@@ -420,34 +447,4 @@ fn mask_error(redactor: &Redactor, mut error: ErrorIdentity) -> ErrorIdentity {
 fn failed(kind: &str, message: String) -> Outcome {
     let error = ErrorIdentity { kind: kind.to_owned(), message, frame: None };
     Outcome::new(500, Some(error))
-}
-
-/// True when the child failed to bind the chosen replay port because another process grabbed it.
-/// The texts are those of Unix, Node (`EADDRINUSE`), Rust (`AddrInUse`), and Windows (10048).
-pub(crate) fn is_addr_in_use(err: &anyhow::Error) -> bool {
-    let text = format!("{err:#}").to_ascii_lowercase();
-    ["address already in use", "addrinuse", "os error 10048", "only one usage of each socket"]
-        .iter()
-        .any(|needle| text.contains(needle))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_addr_in_use;
-
-    #[test]
-    fn port_collision_texts_of_every_os_are_seen() {
-        for text in [
-            "Address already in use (os error 48)",
-            "Error: listen EADDRINUSE: address already in use :::3000",
-            "AddrInUse",
-            "Only one usage of each socket address (protocol/network address/port) is normally \
-             permitted. (os error 10048)",
-            "[WinError 10048] Only one usage of each socket address is normally permitted",
-            "bind failed (os error 10048)",
-        ] {
-            assert!(is_addr_in_use(&anyhow::anyhow!("{text}")), "{text}");
-        }
-        assert!(!is_addr_in_use(&anyhow::anyhow!("connection refused (os error 61)")));
-    }
 }

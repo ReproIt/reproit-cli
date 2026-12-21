@@ -3,7 +3,8 @@
 //! the key:
 //!
 //! - `http`: `{"status": 200, "headers": {"content-type": "application/json"}, "body": ...}`.
-//!   A string body is sent as it is. Any other JSON body is sent as JSON text.
+//!   A string body is sent as it is. Any other JSON body is sent as JSON text. An optional
+//!   `"trailers": {"grpc-status": "0"}` (at most 64 string values) is sent as HTTP/2 trailers.
 //! - Every protocol: a fault, `{"error": "timeout"}` or `{"error": "connection_refused"}`. Replay
 //!   sends no reply and closes the connection, so the app's retry or fallback path runs at once.
 //!   `timeout` takes an optional `"after_ms"` (an integer, 0 to 60000, default 0) that it waits
@@ -79,6 +80,8 @@ pub enum Answer {
         status: u16,
         headers: Vec<(String, String)>,
         body: Body,
+        /// HTTP/2 trailers, names in lowercase. HTTP/1.1 replay drops them.
+        trailers: Vec<(String, String)>,
     },
     Rows {
         columns: Vec<String>,
@@ -249,7 +252,59 @@ fn parse_http(value: &Value) -> Result<Answer, RecordError> {
         Some(Value::String(text)) => Body::Text(text.clone()),
         Some(other) => Body::Text(other.to_string()),
     };
-    Ok(Answer::Http { status, headers, body })
+    let trailers = parse_trailers(obj.get("trailers"))?;
+    Ok(Answer::Http { status, headers, body, trailers })
+}
+
+/// The most trailers one answer may carry.
+const MAX_TRAILERS: usize = 64;
+/// Names that cannot be trailers: connection-specific fields (RFC 9113, 8.2.2) and fields that
+/// frame or route the message (RFC 9110, 6.5.1).
+const FORBIDDEN_TRAILERS: [&str; 9] = [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+    "host",
+    "te",
+    "trailer",
+];
+
+fn parse_trailers(value: Option<&Value>) -> Result<Vec<(String, String)>, RecordError> {
+    let Some(value) = value else { return Ok(Vec::new()) };
+    let map = value.as_object().ok_or_else(|| {
+        RecordError::invalid("answer.trailers", "expected an object of string values")
+    })?;
+    if map.len() > MAX_TRAILERS {
+        let why = format!("{} trailers, at most {MAX_TRAILERS}", map.len());
+        return Err(RecordError::invalid("answer.trailers", why));
+    }
+    let mut trailers: Vec<(String, String)> = Vec::with_capacity(map.len());
+    for (name, value) in map {
+        let lower = name.to_ascii_lowercase();
+        let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+        if lower.is_empty() || !lower.chars().all(token) {
+            let why = format!("{name:?} is not a valid header name (pseudo-headers are refused)");
+            return Err(RecordError::invalid("answer.trailers", why));
+        }
+        if FORBIDDEN_TRAILERS.contains(&lower.as_str()) {
+            let why = format!("{name:?} cannot be a trailer");
+            return Err(RecordError::invalid("answer.trailers", why));
+        }
+        let visible = |t: &&str| t.bytes().all(|b| b == b'\t' || (b' '..0x7f).contains(&b));
+        let text = value.as_str().filter(visible).ok_or_else(|| {
+            let why = format!("the value of {name:?} must be a string of visible ASCII");
+            RecordError::invalid("answer.trailers", why)
+        })?;
+        if trailers.iter().any(|(seen, _)| *seen == lower) {
+            let why = format!("{name:?} appears twice");
+            return Err(RecordError::invalid("answer.trailers", why));
+        }
+        trailers.push((lower, text.to_owned()));
+    }
+    Ok(trailers)
 }
 
 fn parse_pg(value: &Value) -> Result<Answer, RecordError> {

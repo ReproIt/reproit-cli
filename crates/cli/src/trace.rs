@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 
 use crate::config::SinkKind;
 use crate::output;
+use crate::portclash::{is_addr_in_use, port_taken};
 use crate::project::Project;
-use crate::replay::{Report, Service, Verdict, is_addr_in_use};
+use crate::replay::{Report, Service, Verdict};
 use crate::servers::free_ports;
 use crate::system::ServiceSpec;
 
@@ -254,8 +255,9 @@ async fn replay_once(
             Err(err) => return Err(stop_all(started, err).await),
         }
     }
-    for service in &mut started {
-        if let Err(err) = service.ready().await {
+    for i in 0..started.len() {
+        if let Err(err) = started[i].ready().await {
+            let err = if started[i].lost_port_race().await { port_taken(err) } else { err };
             return Err(stop_all(started, err).await);
         }
     }
@@ -270,6 +272,13 @@ async fn replay_once(
     for ((service, member), slot) in started.iter_mut().zip(members).zip(&mut outcomes) {
         if is_hop(member) {
             *slot = Some(Ok(service.hop_outcome().await));
+        }
+    }
+    // Another process that took a port can answer for its service, so the outcome says nothing.
+    for i in 0..started.len() {
+        if started[i].lost_port_race().await {
+            let err = port_taken(anyhow::anyhow!("service {} lost its port", members[i].name));
+            return Err(stop_all(started, err).await);
         }
     }
     let mut reports = Vec::new();

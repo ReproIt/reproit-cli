@@ -11,6 +11,7 @@ mod error;
 mod id;
 mod mssql;
 mod mssql_answer;
+mod mssql_value;
 mod pg_answer;
 mod ticks;
 

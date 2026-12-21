@@ -122,3 +122,29 @@ pub fn read_head(stream: &mut TcpStream) -> String {
     }
     String::from_utf8_lossy(&head).to_ascii_lowercase()
 }
+
+/// Holds the replay port like the process that took it, answers the first real request with 200
+/// (readiness only connects and sends nothing), and exits with the text of a failed bind.
+pub fn decoy_then_collide() -> ! {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", app_port())).unwrap();
+    for stream in listener.incoming() {
+        let mut stream = stream.unwrap();
+        if read_head(&mut stream).is_empty() {
+            continue;
+        }
+        let _ =
+            stream.write_all(b"HTTP/1.1 200 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        break;
+    }
+    drop(listener);
+    eprint!("{NODE_BIND_ERROR}");
+    std::process::exit(1)
+}
+
+/// How Node reports a taken port. The bind text is more than 5 lines from the end, past the
+/// tail that error messages keep.
+pub const NODE_BIND_ERROR: &str = "node:events:505\n      throw er; // Unhandled 'error' event\n\
+    Error: listen EADDRINUSE: address already in use 127.0.0.1:33503\n\
+    \x20   at Server.setupListenHandle [as _listen2] (node:net:2390:16)\n\
+    Emitted 'error' event on Server instance at:\n{\n  code: 'EADDRINUSE',\n  errno: -98,\n\
+    \x20 syscall: 'listen',\n  address: '127.0.0.1',\n  port: 33503\n}\n\nNode.js v24.24.0\n";

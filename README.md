@@ -6,7 +6,7 @@ Repro It makes production failures runnable and diagnosable locally, without a d
 
 | Category | Support |
 |---|---|
-| Languages | Node.js 24+, Python 3.12+, Rust, .NET 8 |
+| Languages | Node.js 24+, Python 3.12+ (ASGI, Django/WSGI), Rust, .NET 8 |
 | Protocols | Postgres, MySQL, SQL Server (TDS 7.4), MongoDB, Redis, HTTP/HTTPS, HTTP/2, gRPC |
 | Brokers | NATS (with JetStream), RabbitMQ (AMQP 0-9-1), Kafka: outbound publishes only |
 | Edge | Cloudflare Workers / Vercel Edge (in process, no proxy): [docs/sdks.md](docs/sdks.md#cloudflare-workers-and-vercel-edge) |
