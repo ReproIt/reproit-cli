@@ -39,7 +39,8 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - run: npm ci && npm run typecheck && node --test $(ls test/*.test.ts | grep -v 'e2e\.test\.ts') && npm run build
+      # The e2e and broker tests drive the reproit binary, which this job does not build.
+      - run: npm ci && npm run typecheck && node --test $(ls test/*.test.ts | grep -Ev '(e2e|brokers)\.test\.ts') && npm run build
       # npm accepts OIDC Trusted Publishing from npm 11.5.1. Node 24 may bundle an older npm.
       - if: github.repository == 'ReproIt/reproit-cli'
         run: npm install -g npm@latest && npm publish --access public
