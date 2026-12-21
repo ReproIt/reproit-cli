@@ -36,3 +36,9 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust"] }
 # Live MongoDB tests drive the proxy with the real driver.
 mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls"] }
+# Live NATS tests drive the proxy with the real client.
+async-nats = "0.53"
+# Live RabbitMQ tests drive the proxy with a real client.
+lapin = { version = "4", default-features = false, features = ["tokio"] }
+# Live Kafka tests drive the proxy with a real client.
+rskafka = { version = "0.6", default-features = false }

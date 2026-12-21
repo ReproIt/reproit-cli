@@ -101,7 +101,7 @@ When requests overlap, each database and cache call must carry its request's op 
 
 - An untagged call goes to the only in-flight request.
 - With several requests in flight, all become ambiguous: no capture, counted in `dropped_ambiguous`. `reproit proxy` and `reproit list` warn and name the protocol.
-- Manual tagger: `tagSql` / `tag_sql` / `TagSql` prefixes `/*reproit:<op>*/`. MySQL uses the same comment. MongoDB uses the command `comment` (`"reproit:<op>"` or `tagSql("")`).
+- Manual tagger: `tagSql` / `tag_sql` / `TagSql` prefixes `/*reproit:<op>*/`. MySQL uses the same comment. MongoDB uses the command `comment` (`"reproit:<op>"` or `tagSql("")`). NATS, AMQP, and Kafka publishes take the op ID from a message header `reproit-op` (or `x-reproit-op`), whose value is the op ID or `tagSql("")`. The proxy leaves the header in the message.
 
 Or turn on an auto-tagger once at startup, before the first query:
 

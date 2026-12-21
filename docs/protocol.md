@@ -8,7 +8,9 @@ The contract between the `reproit` binary, its wire proxies, and the four shims.
 app (with shim) --NDJSON--> control server  \
 app --HTTP_PROXY--------->  HTTP proxy       |  one `reproit` process
 app --DATABASE_URL------->  Postgres proxy   |  (engine + proxies)
-app --REDIS_URL---------->  Redis proxy     /
+app --REDIS_URL---------->  Redis proxy      |
+app --NATS_URL, AMQP_URL,->  broker proxies  /
+       KAFKA_BROKERS
 ```
 
 - `reproit proxy [-- <argv>...]` records. It forwards every call upstream and writes a capture per failed inbound request. With `-- <argv>` it starts the app with the environment below, else it prints that environment.
@@ -27,7 +29,10 @@ app --REDIS_URL---------->  Redis proxy     /
 | `[env] redis` (`REDIS_URL`) | Pointed at the Redis proxy. `rediss://` becomes `redis://` |
 | `[env] mysql` (`MYSQL_URL`) | Pointed at the MySQL proxy. `ssl-mode` becomes `DISABLED`, `sslmode=disable`, `ssl=false` |
 | `[env] mongodb` (`MONGODB_URL`) | Pointed at the MongoDB proxy, no `tls*`/`ssl`, `directConnection=true`. Replay also drops user and `auth*` |
-| Backend URLs in replay | Set when `reproit` has the variable, when the capture or an answer calls that backend, or when `[env]` renames it. An authored capture gets all four. Otherwise the variable stays unset, as in record |
+| `[env] nats` (`NATS_URL`) | Pointed at the NATS proxy |
+| `[env] amqp` (`AMQP_URL`) | Pointed at the AMQP proxy. `amqps://` becomes `amqp://` |
+| `[env] kafka` (`KAFKA_BROKERS`) | One bootstrap `host:port`, replaced by the Kafka proxy address. A list is refused |
+| Backend URLs in replay | Set when `reproit` has the variable, when the capture or an answer calls that backend, or when `[env]` renames it. An authored capture gets all of them. Otherwise the variable stays unset, as in record |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` | `.reproit/ca-bundle.pem` when HTTPS interception is on |
 | `PORT` (`[app] port_env`) | Replay only: a free port for the app. Replay also puts it in the app command: `$PORT`, `${PORT}`, and the number in `--port N`, `-p N`, `--bind host:N`, `-b host:N`, and `--urls http://host:N` |
 | `REPROIT_INTERNAL_HOSTS` | Comma-separated `[trace] internal_hosts`. Empty means none |
@@ -95,11 +100,15 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 | MySQL 4.1 | `COM_QUERY`, `COM_STMT_PREPARE`, `COM_STMT_EXECUTE` and full reply | Greeting offers no TLS, compression, optional metadata, or query attributes. Auth relayed. Execute takes its prepare's tag. Ping, init DB, reset, close relayed unrecorded. Replay accepts any credentials |
 | MongoDB `OP_MSG` | One command and reply (`requestID`/`responseTo`) | Tag is `comment` (`reproit:<op>` or starting with `/*reproit:<op>*/`), removed before forwarding. `hello` replies lose `hosts`, `passives`, `arbiters`, `primary`, `me`, `compression`, `topologyVersion`. `OP_COMPRESSED` and exhaust streams fail open. Checksums not verified |
 | HTTP/1.1 | One request | Forward proxy, and `CONNECT` interception when `.reproit/ca.pem` exists. Removes `x-reproit-op` |
+| NATS | One `PUB` or `HPUB`. With a reply subject (JetStream publish, request) also the `MSG`/`HMSG` reply | `CONNECT` credentials are relayed, never recorded. `SUB` to `_INBOX.*` pairs replies. Any other `SUB` (a consumer), `tls_required`, and oversized or bad lines fail open. Header `reproit-op` or `x-reproit-op` tags the publish. Replay sends its own `INFO`, answers `PING`, and sends the recorded reply to the new inbox |
+| AMQP 0-9-1 | One `Basic.Publish` with its content, and its `Basic.Ack`/`Nack` in confirm mode | Handshake, channel, declare, and bind methods are relayed, never recorded (`Connection.StartOk` credentials stay out). Header `reproit-op` or `x-reproit-op` tags the publish. `Basic.Consume`, `Basic.Get`, `Basic.Deliver`, `Basic.Return`, `Tx.Select`, and oversized or bad frames fail open. Replay answers the handshake, declares, and confirms itself |
+| Kafka | One `Produce` request (v3 to v8, uncompressed record batches) and its response. `acks=0` has none | `ApiVersions` replies are capped to the versions the proxy reads. `Metadata` replies point every broker at the proxy, so the client never bypasses it. Record header `reproit-op` or `x-reproit-op` tags the produce. Consumer and SASL APIs (`Fetch`, `JoinGroup`, `SyncGroup`, `Heartbeat`, offsets, `SaslHandshake`), compressed batches, and other versions fail open. Replay answers `ApiVersions`, `Metadata` (one partition per topic), and `InitProducerId` itself |
 | HTTP/2 | One stream and its trailers | h2c with prior knowledge on the proxy port or inside `CONNECT`, or TLS ALPN `h2` (record offers it only when the origin does). Same call key as HTTP/1.1. gRPC binary messages and `grpc-status` trailers replay exactly. Streams share one upstream connection |
 
 - **Upstream TLS (record):** a TLS URL option makes the proxy open TLS upstream while the app talks plaintext on loopback. Certificates are checked against system roots and `[proxy] upstream_ca`, with host name match, also for `sslmode=require`. Postgres fails with `08001` if the server answers `N`. Replay never opens upstream sockets.
 - **Idle:** `[proxy] idle_timeout_secs` (default 300) closes a connection with no bytes either way.
 - **Fail open:** a frame the proxy cannot parse stops recording that connection and relays its bytes.
+- **Broker call keys** cover the subject (NATS), exchange and routing key (AMQP), or topic and record keys (Kafka), and the payload. They leave out headers, partitions, reply inboxes, timestamps, and producer IDs. A changed payload diverges. A publish that replay never makes is a missing write.
 - **MongoDB call keys** leave out `lsid`, `$clusterTime`, `txnNumber`, `$readPreference`, `recoveryToken`, `readConcern.afterClusterTime`, and the tag, and zero every `ObjectId`. Same-key calls replay in recorded order.
 - **`support` list** (reusable in replay): Postgres prepare-only trips, Redis setup (`HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`), MySQL prepares and greeting, MongoDB `hello`, `isMaster`, `ping`, `buildInfo`, `endSessions`, and driver session SQL (`SELECT @@max_allowed_packet`, `SELECT version()`, `SHOW`, `pg_type` lookups, `DISCARD`, `DEALLOCATE`, `RESET`, `UNLISTEN`, `CLOSE ALL`, and untagged `SET`/`set_config`). MongoDB logins are not recorded.
 
@@ -125,7 +134,7 @@ Stats go to the sink as `stats-<host name>.json.sealed` at start, at most every 
 
 1. Before the request, calls match `boot`. During it, the op's `effects`. After it ends, unmatched calls get an error but no divergence.
 2. A call with key `k` takes, in order: an `--answer k` file, the capture's own answer (authored captures), the first unused effect `k`, or a `support` effect `k`. Connection setup calls get a neutral reply. Anything else diverges.
-3. On divergence the app gets a protocol error (Postgres `XX000`, Redis `-ERR reproit replay diverged`, MySQL ERR 1105, MongoDB `{ok: 0, errmsg: "reproit replay diverged", code: 1}`, HTTP 599) and the result is:
+3. On divergence the app gets a protocol error (Postgres `XX000`, Redis `-ERR reproit replay diverged`, MySQL ERR 1105, MongoDB `{ok: 0, errmsg: "reproit replay diverged", code: 1}`, HTTP 599, NATS `-ERR` or a 503 no-responders reply, AMQP `Basic.Nack` in confirm mode, Kafka error 2 per partition) and the result is:
 
 ```json
 {"result":"diverged","id":"f-...","upstream_sockets":0,

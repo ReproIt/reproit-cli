@@ -7,6 +7,9 @@
 //! ship.
 
 mod amqp;
+mod amqp_assemble;
+pub mod amqp_codec;
+mod amqp_replay;
 mod h2;
 mod h2_record;
 mod http;
@@ -15,6 +18,9 @@ mod http_hop;
 mod http_record;
 mod hub;
 mod kafka;
+pub mod kafka_codec;
+pub mod kafka_meta;
+pub mod kafka_produce;
 mod mongo;
 pub mod mongo_bson;
 pub mod mongo_wire;
@@ -23,6 +29,7 @@ mod mysql_answer;
 mod mysql_codec;
 mod mysql_replay;
 mod nats;
+mod nats_codec;
 mod pg;
 mod pg_codec;
 mod pg_replay;
@@ -60,6 +67,10 @@ pub use mysql_codec::{
     mysql_packet, rewrite_greeting, strip_tag,
 };
 pub use nats::NatsProxy;
+pub use nats_codec::{
+    ClientFrame, Delivery, Publish, ServerFrame, encode_delivery, no_responders, parse_client,
+    parse_headers, parse_server, subject_matches,
+};
 pub use pg::PostgresProxy;
 pub use pg_codec::{
     Backend, FrontendMsg, PgFrame, Startup, encode_msg, error_response, parse_frontend, pg_frame,
@@ -291,6 +302,22 @@ pub enum ProxyError {
 /// What a frame parser returns: the frame and the bytes it used, `None` when the bytes do not
 /// yet hold a complete frame, or an error when they are not valid.
 pub type Parsed<T> = Result<Option<(T, usize)>, ProxyError>;
+
+/// The op ID in broker message headers: the first `reproit-op` or `x-reproit-op` header (any
+/// case) whose value is the op ID or the `/*reproit:<op>*/` text that `tagSql("")` gives.
+pub(crate) fn header_op<'a>(
+    headers: impl IntoIterator<Item = &'a (String, String)>,
+) -> Option<reproit_record::OpId> {
+    const NAMES: [&str; 2] = ["reproit-op", "x-reproit-op"];
+    headers
+        .into_iter()
+        .filter(|(name, _)| NAMES.iter().any(|n| name.eq_ignore_ascii_case(n)))
+        .find_map(|(_, value)| {
+            let value = value.trim();
+            let bare = value.strip_prefix("/*reproit:").and_then(|v| v.strip_suffix("*/"));
+            reproit_record::OpId::try_from(bare.unwrap_or(value).to_owned()).ok()
+        })
+}
 
 /// Checks a declared size against the frame limit.
 pub(crate) fn check_size(size: usize) -> Result<(), ProxyError> {

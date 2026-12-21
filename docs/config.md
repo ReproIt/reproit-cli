@@ -13,15 +13,15 @@
 
 ## `[env]`
 
-The names (strings) of the variables that hold the backend URLs: `database` (default `"DATABASE_URL"`), `redis` (`"REDIS_URL"`), `mysql` (`"MYSQL_URL"`), and `mongodb` (`"MONGODB_URL"`). Each must be an environment variable name.
+The names (strings) of the variables that hold the backend URLs: `database` (default `"DATABASE_URL"`), `redis` (`"REDIS_URL"`), `mysql` (`"MYSQL_URL"`), `mongodb` (`"MONGODB_URL"`), `nats` (`"NATS_URL"`), `amqp` (`"AMQP_URL"`), and `kafka` (`"KAFKA_BROKERS"`, one bare `host:port`). Each must be an environment variable name. For RabbitMQ apps that read `RABBITMQ_URL`, set `amqp = "RABBITMQ_URL"`.
 
 ## `[proxy]`
 
 | Key | Type | Default | Limits |
 |---|---|---|---|
-| `control`, `http`, `postgres`, `redis`, `mysql`, `mongodb` | string | `127.0.0.1:7410` to `7415` in that order. `init` writes free ports | `ip:port`. Port 0 picks a free port at each start |
+| `control`, `http`, `postgres`, `redis`, `mysql`, `mongodb`, `nats`, `amqp`, `kafka` | string | `127.0.0.1:7410` to `7418` in that order. `init` writes free ports | `ip:port`. Port 0 picks a free port at each start. A database, cache, or broker proxy runs in record mode only when its `[env]` variable is set |
 | `no_proxy` | string | `""` | Passed to the app as `NO_PROXY` in record mode |
-| `upstream_ca` | string | none | PEM file of extra CAs for TLS to real Postgres, Redis, MySQL, MongoDB, and HTTPS upstreams. Path relative to the project root. Must exist |
+| `upstream_ca` | string | none | PEM file of extra CAs for TLS to real Postgres, Redis, MySQL, MongoDB, RabbitMQ (`amqps://`), and HTTPS upstreams. Path relative to the project root. Must exist |
 | `idle_timeout_secs` | integer | `300` | 1 to 604800 |
 
 ## `[record]`

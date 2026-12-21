@@ -363,7 +363,6 @@ impl Recorder {
 
     /// A call from `attribute` ended with no reply to record, for example a broker publish that
     /// was still waiting for its confirm when the connection closed.
-    #[expect(dead_code, reason = "the broker proxies use it; remove this line when one does")]
     pub(crate) fn release(&self, attribution: Attribution) {
         self.hub.release(attribution);
     }

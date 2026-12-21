@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run every check of this repository: Rust, the four shims, the trace demo, and the size limits.
 # It stops at the first failure. Needs rustup, Node.js 24 or later with npm, uv, the .NET 8 SDK,
-# Postgres (initdb, pg_ctl), redis-server, and Docker (the MySQL and MongoDB live tests).
+# Postgres (initdb, pg_ctl), redis-server, and Docker (the MySQL, MongoDB, and broker live tests).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

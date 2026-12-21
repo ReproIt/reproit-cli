@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use reproit_capsule::{Cipher, CipherError, Redactor, try_random};
 use reproit_record::{
-    Body, Call, Capture, CaptureId, CaptureStatus, Effect, FORMAT, HttpRequest, Kind, OpId, Origin,
-    Outcome, Reply, Ticks,
+    Body, Call, Capture, CaptureId, CaptureStatus, Effect, FORMAT, HttpRequest, KafkaRecord, Kind,
+    OpId, Origin, Outcome, Protocol, Reply, Ticks,
 };
 
 fn capture(token: &str) -> Capture {
@@ -78,4 +78,46 @@ fn http2_trailers_are_redacted_like_headers() {
     let Reply::Http { trailers, .. } = &cap.effects[0].reply else { unreachable!() };
     let text = format!("{trailers:?}");
     assert!(!text.contains("trailer-secret") && !text.contains("s3cr3t"), "{text}");
+}
+
+#[test]
+fn broker_headers_and_payloads_are_redacted_like_http_calls() {
+    let token = "s3cr3t-value-123";
+    let mut cap = capture(token);
+    let headers = vec![("authorization".to_owned(), "Bearer live-key-789".to_owned())];
+    let call = Call::Nats {
+        subject: "orders".to_owned(),
+        headers: headers.clone(),
+        payload: Body::Text(format!(r#"{{"note":"{token}"}}"#)),
+        request: false,
+    };
+    let record = KafkaRecord {
+        topic: "orders".to_owned(),
+        partition: 0,
+        key: None,
+        value: Some(Body::Text(format!("token {token}"))),
+        headers: headers.clone(),
+    };
+    let amqp = Call::Amqp {
+        exchange: String::new(),
+        routing_key: "orders".to_owned(),
+        headers,
+        body: Body::Text(token.to_owned()),
+    };
+    let kafka = Call::Kafka { records: vec![record] };
+    for call in [call, amqp, kafka] {
+        let reply = match call.protocol() {
+            Protocol::Kafka => Reply::Kafka { version: 7, wire: Body::default() },
+            Protocol::Amqp => Reply::Amqp { wire: Body::default() },
+            _ => Reply::Nats { wire: Body::default() },
+        };
+        cap.effects.push(Effect::new(call, reply));
+    }
+    Redactor::new(&[], &[]).redact_with_key(&mut cap, try_random().unwrap());
+    for effect in &cap.effects[1..] {
+        let text = serde_json::to_string(&effect.call).unwrap();
+        assert!(!text.contains("live-key") && !text.contains("s3cr3t"), "{text}");
+        assert!(text.contains("Bearer tok_"), "{text}");
+        effect.validate().unwrap();
+    }
 }

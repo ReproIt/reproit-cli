@@ -2,7 +2,7 @@
 
 An answer is the reply replay sends for one call. Use one when replay reports `diverged`, or to change a recorded reply. `reproit create` specs use the same shapes in `calls`. Pass one with `reproit <id> --answer <call_key> answer.json`.
 
-A call key is `<protocol>:<verb>:<12 hex>` (protocol `http`, `pg`, `mysql`, `mongo`, or `redis`), for example `redis:incr:0b1c2d3e4f5a`. The `diverged` output prints the key, the call (for SQL, the statement), and the `--answer` command to give it a reply. A file with the wrong shape for its protocol is refused with the reason. `reproit keep` warns on stderr about an `--answer` key that no replayed call used, because that key is probably a typo or stale.
+A call key is `<protocol>:<verb>:<12 hex>` (protocol `http`, `pg`, `mysql`, `mongo`, `redis`, `nats`, `amqp`, or `kafka`), for example `redis:incr:0b1c2d3e4f5a`. The `diverged` output prints the key, the call (for SQL, the statement), and the `--answer` command to give it a reply. A file with the wrong shape for its protocol is refused with the reason. `reproit keep` warns on stderr about an `--answer` key that no replayed call used, because that key is probably a typo or stale.
 
 An answer replaces every call with its key, recorded ones included. If an answer has the key of the recorded failing call, the kept check gets the answer on reverted code too, so `check` cannot find the regression. Answer each call as the real database would, so that the fixed code makes calls with new keys.
 
@@ -70,6 +70,17 @@ Extended JSON. `"ok": 1` is added if missing. Cursor IDs need `$numberLong`. A w
 {"cursor": {"id": {"$numberLong": "0"}, "ns": "shop.orders",
   "firstBatch": [{"_id": {"$oid": "65a1b2c3d4e5f60718293a4b"}, "item": "desk lamp", "qty": 2}]}}
 ```
+
+## NATS, AMQP, and Kafka
+
+A publish answer is `{"ack": true}` or `{"ack": false}`, nothing else.
+
+| Protocol | `{"ack": true}` sends | `{"ack": false}` sends |
+|---|---|---|
+| NATS `pub` | Nothing (`+OK` in verbose mode) | `-ERR 'Permissions Violation for Publish to <subject>'` |
+| NATS `request` | `{"stream":"reproit","seq":1}` to the reply inbox | A 503 no-responders reply |
+| AMQP | `Basic.Ack` in confirm mode, else nothing | `Basic.Nack` in confirm mode, else nothing |
+| Kafka | Error 0 for each partition (nothing for `acks=0`) | Error 2 for each partition |
 
 ## Redis
 

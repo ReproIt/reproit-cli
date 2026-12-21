@@ -22,7 +22,7 @@ dotnet add reference ../reproit-cli/sdk/dotnet/Reproit.EfCore/Reproit.EfCore.csp
 | Path | Contents |
 |---|---|
 | `crates/record` | Capture schema, call keys, answers, control messages |
-| `crates/proxy` | Postgres, Redis, MySQL, MongoDB, HTTP/1.1, HTTP/2 (gRPC), and CONNECT proxies |
+| `crates/proxy` | Postgres, Redis, MySQL, MongoDB, NATS, AMQP 0-9-1, Kafka, HTTP/1.1, HTTP/2 (gRPC), and CONNECT proxies |
 | `crates/capsule` | Redaction, sealing (XChaCha20-Poly1305), and Cloud metadata |
 | `crates/engine` | Control server, capture assembly, tail buffer, matcher, sinks, notices |
 | `crates/cli` | The `reproit` binary and MCP server |
@@ -33,7 +33,7 @@ dotnet add reference ../reproit-cli/sdk/dotnet/Reproit.EfCore/Reproit.EfCore.csp
 
 `./scripts/ci.sh` runs `cargo fmt --check`, `clippy -D warnings` (pedantic, no `unsafe`), `cargo test --workspace`, each SDK's lint and tests, `examples/multi-service/demo.sh`, and `scripts/loc.sh --check` (line limits, max 500 lines per file).
 
-Each SDK golden test records a failure against real Postgres, Redis, and HTTP, stops them, and checks `still_fails` (`upstream_sockets: 0`), `fixed`, `keep`, `check PASS`, revert, `REGRESSION`. The Rust suite adds MySQL 8.4, MongoDB 8.0.4, upstream TLS, and `SIGKILL` crash tests.
+Each SDK golden test records a failure against real Postgres, Redis, and HTTP, stops them, and checks `still_fails` (`upstream_sockets: 0`), `fixed`, `keep`, `check PASS`, revert, `REGRESSION`. The Rust suite adds MySQL 8.4, MongoDB 8.0.4, upstream TLS, and `SIGKILL` crash tests. `sdk/node/test/brokers.test.ts` runs the same flow against NATS 2 (JetStream), RabbitMQ 4, and Redpanda in Docker with `@nats-io/transport-node`, `amqplib`, and `kafkajs`, and ends with a kept success check that reports the removed publish as a missing write (`REGRESSION`).
 
 ## Record overhead
 
@@ -70,4 +70,5 @@ The before percentages use the baseline of their own run (1,455 and 1,378 req/s)
 - **Postgres:** pipelined `Parse`/`Flush` (asyncpg) works. `Flush` after `Bind`/`Execute` (`pg-cursor`) is not replayed.
 - **MySQL:** `COM_QUERY` and prepared statements only. `LOAD DATA LOCAL`, cursors, `COM_CHANGE_USER`, and long data relay unrecorded. TLS with `caching_sha2_password` needs server-cached fast auth.
 - **MongoDB:** one host per URL (no `mongodb+srv://`). No compression, exhaust cursors, or X.509/AWS auth in replay.
+- **Brokers:** outbound publishes during a request only. Inbound consumers (a background worker that subscribes) pass through unrecorded, and their connection fails open. NATS: no TLS (`tls_required` fails open). Kafka: one bootstrap broker, which must lead every partition the app writes, Produce v3 to v8, no compression, no SASL. A publish that the client sends after the request ends is not part of the capture: flush or await the publish in the handler.
 - **Jobs:** replay waits up to `[app] request_timeout_ms` for `runOp`. A Rust job panic records only if the process exits.
