@@ -51,7 +51,7 @@ pub enum Command {
         #[arg(last = true)]
         argv: Vec<String>,
     },
-    /// Record mode: run the proxies, and the app when an argv follows `--`.
+    /// Record mode: run the proxies and the app (the argv after `--`, else `[app] command`).
     Proxy {
         #[arg(last = true)]
         argv: Vec<String>,

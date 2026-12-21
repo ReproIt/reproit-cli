@@ -167,6 +167,7 @@ pub struct Recorder {
     shared: Arc<Shared>,
     notifier: OnceLock<Arc<Notifier>>,
     service: OnceLock<String>,
+    backend_env: OnceLock<BTreeMap<String, String>>,
     ignore_paths: OnceLock<Vec<String>>,
     sampler: OnceLock<Sampler>,
     tail: OnceLock<Tail>,
@@ -183,15 +184,11 @@ impl Recorder {
             shared: Arc::default(),
             notifier: OnceLock::new(),
             service: OnceLock::new(),
+            backend_env: OnceLock::new(),
             ignore_paths: OnceLock::new(),
             sampler: OnceLock::new(),
             tail: OnceLock::new(),
         })
-    }
-
-    /// Names the service in every capture, so that `reproit trace` can show it.
-    pub fn set_service(&self, name: String) {
-        let _ = self.service.set(name);
     }
 
     /// Sets the paths (`[record] ignore_paths`) whose requests open no op. Only the first call

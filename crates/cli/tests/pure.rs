@@ -3,14 +3,14 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use reproit_cli::appenv::{Addrs, EnvMode, app_env, replay_argv};
+use reproit_cli::appenv::replay_argv;
 use reproit_cli::cli::{Command, Invocation, parse};
-use reproit_cli::config::{CLOUD_URL, EnvNames, find_root};
+use reproit_cli::config::{CLOUD_URL, find_root};
 use reproit_cli::key::key_hex;
 use reproit_cli::request::encode;
 use reproit_cli::system::{ServiceSpec, load, parse_flag};
 use reproit_cli::urls::DepUrl;
-use reproit_record::{Body, HttpRequest, OpId, Protocol};
+use reproit_record::{Body, HttpRequest, OpId};
 
 mod common;
 use common::args;
@@ -47,75 +47,6 @@ fn replay_argv_sets_the_replay_port() {
         let argv: Vec<String> = argv.iter().map(|a| (*a).to_owned()).collect();
         assert_eq!(replay_argv(&argv, "PORT", 9123), *want, "{argv:?}");
     }
-}
-
-/// Replay gives every running proxy a URL, also with none inherited, in each driver's format.
-#[test]
-fn replay_env_falls_back_to_a_url_per_dependency() {
-    let addr = |port| Some(SocketAddr::from(([127, 0, 0, 1], port)));
-    let (control, http) = (addr(1).unwrap(), addr(2).unwrap());
-    let addrs = Addrs {
-        control,
-        http,
-        postgres: addr(3),
-        redis: addr(4),
-        mysql: addr(5),
-        mongodb: addr(6),
-        nats: addr(7),
-        amqp: addr(8),
-        kafka: addr(10),
-    };
-    let all = Protocol::ALL;
-    let mode = EnvMode::Replay { port_env: "PORT", port: 9, used: &all };
-    let env = app_env(&mode, &addrs, &EnvNames::default(), &|_| None, None).unwrap();
-    let url = |name: &str| env.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
-    assert_eq!(url("DATABASE_URL"), Some("postgres://reproit:reproit@127.0.0.1:3/reproit"));
-    assert_eq!(url("REDIS_URL"), Some("redis://127.0.0.1:4"));
-    assert_eq!(url("MYSQL_URL"), Some("mysql://reproit:reproit@127.0.0.1:5/reproit"));
-    assert_eq!(url("MONGODB_URL"), Some("mongodb://127.0.0.1:6/reproit?directConnection=true"));
-    assert_eq!(url("NATS_URL"), Some("nats://127.0.0.1:7"));
-    assert_eq!(url("AMQP_URL"), Some("amqp://127.0.0.1:8"));
-    assert_eq!(url("KAFKA_BROKERS"), Some("127.0.0.1:10"));
-    let record = EnvMode::Record { no_proxy: "" };
-    let env = app_env(&record, &addrs, &EnvNames::default(), &|_| None, None).unwrap();
-    assert!(!env.iter().any(|(n, _)| n == "DATABASE_URL"), "{env:?}");
-}
-
-/// A replay gives the app no URL for a backend that the capture never used. Such an app may
-/// switch the backend on when the variable is set, which record mode never did. An inherited
-/// URL or an `[env]` name that the user chose still counts as explicit.
-#[test]
-fn replay_env_skips_backends_the_capture_did_not_use() {
-    let addr = |port| Some(SocketAddr::from(([127, 0, 0, 1], port)));
-    let addrs = Addrs {
-        control: addr(1).unwrap(),
-        http: addr(2).unwrap(),
-        postgres: addr(3),
-        redis: addr(4),
-        mysql: addr(5),
-        mongodb: addr(6),
-        nats: addr(7),
-        amqp: addr(8),
-        kafka: addr(10),
-    };
-    let names = |env: &[(String, String)]| env.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-    let mode = EnvMode::Replay { port_env: "PORT", port: 9, used: &[Protocol::Postgres] };
-    let env = app_env(&mode, &addrs, &EnvNames::default(), &|_| None, None).unwrap();
-    let set = names(&env);
-    assert!(set.contains(&"DATABASE_URL".to_owned()), "{set:?}");
-    for unused in ["REDIS_URL", "MYSQL_URL", "MONGODB_URL", "NATS_URL", "AMQP_URL", "KAFKA_BROKERS"]
-    {
-        assert!(!set.contains(&unused.to_owned()), "{unused}: {set:?}");
-    }
-    let inherited = |name: &str| (name == "REDIS_URL").then(|| "redis://cache:6379".to_owned());
-    let env = app_env(&mode, &addrs, &EnvNames::default(), &inherited, None).unwrap();
-    assert!(names(&env).contains(&"REDIS_URL".to_owned()), "an inherited URL stays");
-    let custom = EnvNames { mysql: "DB_DSN".into(), ..EnvNames::default() };
-    let env = app_env(&mode, &addrs, &custom, &|_| None, None).unwrap();
-    assert!(names(&env).contains(&"DB_DSN".to_owned()), "a configured name stays");
-    let custom = EnvNames { amqp: "RABBITMQ_URL".into(), ..EnvNames::default() };
-    let env = app_env(&mode, &addrs, &custom, &|_| None, None).unwrap();
-    assert!(names(&env).contains(&"RABBITMQ_URL".to_owned()), "a configured broker name stays");
 }
 
 #[test]

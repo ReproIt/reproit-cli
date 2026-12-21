@@ -122,6 +122,21 @@ fn proxy_without_ca_key_uses_a_ca_of_its_own() {
     assert!(!bundle.exists(), "the bundle is removed when the run ends");
 }
 
+/// Regression: `reproit proxy` with no `-- <argv>` printed the environment and ran no app.
+/// It now runs `[app] command` from the project root.
+#[cfg(unix)]
+#[test]
+fn proxy_without_argv_runs_the_app_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let app = r#"echo "$REPROIT_MODE" > ran.txt"#;
+    assert!(reproit(dir, &["init", "--", "sh", "-c", app]).status.success());
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    let out = reproit(&dir.join("sub"), &["proxy"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("ran.txt")).unwrap(), "record\n");
+}
+
 #[test]
 fn errors_exit_two() {
     let tmp = tempfile::tempdir().unwrap();

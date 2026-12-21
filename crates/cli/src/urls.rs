@@ -160,6 +160,31 @@ impl DepUrl {
         format!("{}{addr}{path}?{}", self.head, pairs.join("&"))
     }
 
+    /// The `scheme://` and path of the URL, with no login, host, port, or query, as
+    /// `Capture::backend_env` keeps it. Empty for a bare Kafka `host:port`. A path with `:` or
+    /// `@` is left out.
+    #[must_use]
+    pub fn shape(&self) -> String {
+        let Some((scheme, _)) = self.head.split_once("://") else { return String::new() };
+        let path = self.tail.split(['?', '#']).next().unwrap_or_default().trim_start_matches('/');
+        // A capture refuses a shape that might hold a login, so such a path is not kept.
+        let path =
+            if path.contains([':', '@']) || path.contains(char::is_control) { "" } else { path };
+        format!("{scheme}:///{path}")
+    }
+
+    /// The URL with the scheme and path of a recorded `shape` (see [`Self::shape`]). The user,
+    /// host, port, and query stay. An empty shape changes nothing.
+    #[must_use]
+    pub fn with_shape(mut self, shape: &str) -> Self {
+        let Some((scheme, path)) = shape.split_once(":///") else { return self };
+        let user = self.head.split_once("://").map_or("", |(_, user)| user);
+        self.head = format!("{scheme}://{user}");
+        let rest = self.tail.find(['?', '#']).map_or("", |at| &self.tail[at..]);
+        self.tail = if path.is_empty() { rest.to_owned() } else { format!("/{path}{rest}") };
+        self
+    }
+
     /// Replay has no MongoDB login to replay (SCRAM proofs change in every run), so a MongoDB
     /// URL loses its user (and then `mongo_url` drops its `auth*` options).
     #[must_use]

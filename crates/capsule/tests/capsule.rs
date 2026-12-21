@@ -40,6 +40,7 @@ fn capture(token: &str) -> Capture {
         kind: Kind::Failure,
         answers: BTreeMap::new(),
         name: None,
+        backend_env: None,
     }
 }
 

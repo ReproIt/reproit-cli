@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+
+use crate::appenv::AppEnv;
 #[cfg(unix)]
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, killpg, pthread_sigmask};
 #[cfg(unix)]
@@ -60,12 +62,7 @@ pub struct App {
 impl App {
     /// # Errors
     /// `argv` is empty or the program cannot start.
-    pub fn spawn(
-        argv: &[String],
-        dir: &Path,
-        env: &[(String, String)],
-        out: Output,
-    ) -> Result<Self> {
+    pub fn spawn(argv: &[String], dir: &Path, env: &AppEnv, out: Output) -> Result<Self> {
         let Some((program, rest)) = argv.split_first() else {
             bail!("no app command: set [app] command in .reproit/config.toml");
         };
@@ -73,13 +70,16 @@ impl App {
         command
             .args(rest)
             .current_dir(dir)
-            .envs(env.iter().map(|(k, v)| (k, v)))
+            .envs(env.set.iter().map(|(k, v)| (k, v)))
             .stdin(if out == Output::Terminal { Stdio::inherit() } else { Stdio::null() })
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
         if out == Output::Stderr {
             command.stdout(stderr_stdio()?).stderr(Stdio::piped());
+        }
+        for name in &env.unset {
+            command.env_remove(name);
         }
         let mut child =
             command.spawn().with_context(|| format!("cannot start the app {program:?}"))?;

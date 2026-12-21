@@ -113,6 +113,7 @@ pub fn build(spec: &Spec, id: CaptureId, now_ms: u64, service: Option<String>) -
         kind: if spec.success { Kind::Success } else { Kind::Failure },
         answers,
         name: None,
+        backend_env: None,
     };
     capture.validate(Limits::DEFAULT).context("invalid spec")?;
     Ok(capture)

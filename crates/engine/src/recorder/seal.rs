@@ -12,6 +12,17 @@ use super::tail::Held;
 use super::{QUEUE_FULL, Recorder};
 
 impl Recorder {
+    /// Names the service in every capture, so that `reproit trace` can show it.
+    pub fn set_service(&self, name: String) {
+        let _ = self.service.set(name);
+    }
+
+    /// Puts the backend variables that the app got in every capture, as
+    /// [`Capture::backend_env`] describes. Only the first call counts.
+    pub fn set_backend_env(&self, env: BTreeMap<String, String>) {
+        let _ = self.backend_env.set(env);
+    }
+
     /// The capture of `held`, or `None` when it is deduplicated, dropped, or too large.
     pub(super) fn seal(&self, held: Held, status: CaptureStatus) -> Option<Capture> {
         let Held { op, request, outcome, effects, ticks, link } = held;
@@ -34,6 +45,7 @@ impl Recorder {
             trace_id: link.trace,
             parent_op_id: link.parent,
             service: self.service.get().cloned(),
+            backend_env: self.backend_env.get().cloned(),
             origin: Origin::Recorded,
             kind: if failure { Kind::Failure } else { Kind::Success },
             answers: BTreeMap::new(),

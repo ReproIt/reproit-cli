@@ -41,16 +41,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let config = &project.config;
     let inherited = |name: &str| std::env::var(name).ok();
     let (ca, bundle) = project.interception()?.map_or((None, None), |(ca, b)| (Some(ca), b));
-    let recorder = Recorder::new(project.store.clone(), project.redactor(), Limits::DEFAULT);
-    recorder.set_cooldown(Duration::from_secs(config.record.cooldown_secs));
-    recorder.set_ignore_paths(config.record.ignore_paths.clone());
-    recorder.set_sample_success(Duration::from_secs(config.record.sample_success_cooldown_secs));
-    let trace = &config.trace;
-    let tail_bytes = usize::try_from(trace.tail_buffer_mb << 20)?;
-    recorder.set_tail_capture(Duration::from_secs(trace.tail_capture_secs), tail_bytes);
-    if let Some(service) = config.service_name(&project.root) {
-        recorder.set_service(service);
-    }
+    let recorder = recorder(project)?;
     let ca_pem = (config.proxy.upstream_ca.as_ref())
         .map(|path| std::fs::read(project.root.join(path)).context("[proxy] upstream_ca"))
         .transpose()?;
@@ -93,16 +84,22 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let mode = EnvMode::Record { no_proxy: &config.proxy.no_proxy };
     let mut env =
         appenv::app_env(&mode, &running.addrs, &config.env, &inherited, bundle.as_deref())?;
-    env.extend(appenv::trace_env(&config.trace, None));
+    env.set.extend(appenv::trace_env(&config.trace, None));
+    recorder.set_backend_env(appenv::backend_env(&running.addrs, &config.env, &inherited)?);
     // Handlers go in before the spawn: a child inherits an ignored SIGINT (as in a background
     // shell job), and Python, for one, then never stops on the forwarded signal.
     let mut signals = Signals::new()?;
+    // With no argv the `[app] command` runs from the project root, as in replay.
+    let (argv, dir) = match argv {
+        [] => (config.app.command.as_slice(), project.root.clone()),
+        argv => (argv, std::env::current_dir()?),
+    };
     let code = if argv.is_empty() {
-        print_env(&env)?;
+        print_env(&env.set)?;
         signals.next().await;
         0
     } else {
-        let mut app = App::spawn(argv, &std::env::current_dir()?, &env, Output::Inherit)?;
+        let mut app = App::spawn(argv, &dir, &env, Output::Inherit)?;
         let code = supervise(&mut app, &mut signals, &recorder).await?;
         // Requests open when the app ended become crash captures once the control server sees
         // the shim connection close. Wait for that before the flush.
@@ -159,6 +156,22 @@ fn tls_mode(
         .transpose()?
         .map(Arc::new);
     Ok(Some(Mode::Record { upstream: url.upstream(), tls }))
+}
+
+/// The recorder with the `[record]` and `[trace]` settings of the project.
+fn recorder(project: &Project) -> Result<Arc<Recorder>> {
+    let config = &project.config;
+    let recorder = Recorder::new(project.store.clone(), project.redactor(), Limits::DEFAULT);
+    recorder.set_cooldown(Duration::from_secs(config.record.cooldown_secs));
+    recorder.set_ignore_paths(config.record.ignore_paths.clone());
+    recorder.set_sample_success(Duration::from_secs(config.record.sample_success_cooldown_secs));
+    let trace = &config.trace;
+    let tail_bytes = usize::try_from(trace.tail_buffer_mb << 20)?;
+    recorder.set_tail_capture(Duration::from_secs(trace.tail_capture_secs), tail_bytes);
+    if let Some(service) = config.service_name(&project.root) {
+        recorder.set_service(service);
+    }
+    Ok(recorder)
 }
 
 fn print_env(env: &[(String, String)]) -> Result<()> {

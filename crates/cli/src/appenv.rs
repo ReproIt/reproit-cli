@@ -1,16 +1,18 @@
 //! The environment that `reproit` gives the app. See the table in docs/protocol.md.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 
 use anyhow::Result;
 
-use reproit_record::{Capture, Protocol};
+use reproit_record::{Call, CallKey, Capture, Origin, Protocol};
 
 use crate::config::{EnvNames, Trace};
 use crate::urls::parse_dep;
 
-const PG_FALLBACK: &str = "postgres://reproit:reproit@127.0.0.1:1/reproit";
+// `postgresql://`, because SQLAlchemy 2 refuses `postgres://` and every other driver takes both.
+const PG_FALLBACK: &str = "postgresql://reproit:reproit@127.0.0.1:1/reproit";
 const REDIS_FALLBACK: &str = "redis://127.0.0.1:1";
 const MYSQL_FALLBACK: &str = "mysql://reproit:reproit@127.0.0.1:1/reproit";
 const MONGO_FALLBACK: &str = "mongodb://127.0.0.1:1/reproit";
@@ -37,12 +39,85 @@ pub enum EnvMode<'a> {
     Record {
         no_proxy: &'a str,
     },
-    /// `used` are the backends that the capture or an answer calls. Only they get a fallback URL.
     Replay {
         port_env: &'a str,
         port: u16,
+        /// The backends that the capture or an answer calls.
         used: &'a [Protocol],
+        /// The capture's `backend_env`: the variables that the recorded app got.
+        recorded: Option<&'a BTreeMap<String, String>>,
+        /// The database of the capture's MongoDB calls, for a capture with no `backend_env`.
+        mongo_db: Option<&'a str>,
     },
+}
+
+impl EnvMode<'_> {
+    /// Replay gives a backend variable when the capture or an answer calls the backend, or the
+    /// recorded app got the variable. A capture from before `backend_env` counts an `[env]`
+    /// name that the user chose as explicit. An app that records with no URL for a backend must
+    /// replay with none too, because it may switch the backend on when the variable is set. An
+    /// app that connected at record time left calls (such as Redis `HELLO`) in the capture.
+    fn wants(&self, dep: &Dep, inherited: bool) -> bool {
+        match self {
+            Self::Record { .. } => inherited,
+            Self::Replay { used, recorded, .. } => {
+                used.contains(&dep.protocol)
+                    || recorded.map_or(dep.name != dep.default, |r| r.contains_key(dep.name))
+            }
+        }
+    }
+
+    /// The recorded scheme and path for `dep` in replay, so that the app opens the same database
+    /// with a URL scheme that its driver accepts.
+    fn shape(&self, dep: &Dep) -> Option<String> {
+        let Self::Replay { recorded, mongo_db, .. } = self else { return None };
+        match recorded {
+            Some(recorded) => recorded.get(dep.name).cloned(),
+            None if dep.protocol == Protocol::Mongo => {
+                mongo_db.map(|db| format!("mongodb:///{db}"))
+            }
+            None => None,
+        }
+    }
+}
+
+/// One backend variable: its name, the default name, and where its proxy listens.
+struct Dep<'a> {
+    name: &'a str,
+    default: &'a str,
+    protocol: Protocol,
+    addr: Option<SocketAddr>,
+    fallback: &'static str,
+}
+
+/// `defaults` is `EnvNames::default()`, the names that the user did not choose.
+fn deps<'a>(names: &'a EnvNames, defaults: &'a EnvNames, addrs: &Addrs) -> [Dep<'a>; 7] {
+    let dep = |name: &'a String, default: &'a String, protocol, addr, fallback| Dep {
+        name: name.as_str(),
+        default: default.as_str(),
+        protocol,
+        addr,
+        fallback,
+    };
+    let (n, d) = (names, defaults);
+    [
+        dep(&n.database, &d.database, Protocol::Postgres, addrs.postgres, PG_FALLBACK),
+        dep(&n.redis, &d.redis, Protocol::Redis, addrs.redis, REDIS_FALLBACK),
+        dep(&n.mysql, &d.mysql, Protocol::Mysql, addrs.mysql, MYSQL_FALLBACK),
+        dep(&n.mongodb, &d.mongodb, Protocol::Mongo, addrs.mongodb, MONGO_FALLBACK),
+        dep(&n.nats, &d.nats, Protocol::Nats, addrs.nats, NATS_FALLBACK),
+        dep(&n.amqp, &d.amqp, Protocol::Amqp, addrs.amqp, AMQP_FALLBACK),
+        dep(&n.kafka, &d.kafka, Protocol::Kafka, addrs.kafka, KAFKA_FALLBACK),
+    ]
+}
+
+/// The environment changes for the app: variables to set and inherited variables to remove.
+#[derive(Debug, Default)]
+pub struct AppEnv {
+    pub set: Vec<(String, String)>,
+    /// Backend variables of the shell that replay must not pass on: the recorded app did not
+    /// get them, and the real server they name must not see a replay.
+    pub unset: Vec<String>,
 }
 
 /// The variables to set on the app. `inherited` reads the environment of `reproit`.
@@ -55,7 +130,7 @@ pub fn app_env(
     names: &EnvNames,
     inherited: &dyn Fn(&str) -> Option<String>,
     ca_bundle: Option<&Path>,
-) -> Result<Vec<(String, String)>> {
+) -> Result<AppEnv> {
     let proxy = format!("http://{}", addrs.http);
     let (mode_name, no_proxy) = match mode {
         EnvMode::Record { no_proxy } => ("record", *no_proxy),
@@ -79,36 +154,72 @@ pub fn app_env(
     if let EnvMode::Replay { port_env, port, .. } = mode {
         env.push(((*port_env).into(), port.to_string()));
     }
-    // A replay URL needs each driver's format. Port 1 never answers. An app that records with
-    // no URL for a backend must replay with none too, because it may switch the backend on when
-    // the variable is set. So a fallback goes only to a backend that the capture used or that
-    // `[env]` names on purpose.
+    let mut out = AppEnv { set: env, unset: Vec::new() };
+    let replay = matches!(mode, EnvMode::Replay { .. });
+    // A replay URL needs each driver's format. Port 1 never answers.
     let defaults = EnvNames::default();
-    let deps = [
-        (&names.database, &defaults.database, Protocol::Postgres, addrs.postgres, PG_FALLBACK),
-        (&names.redis, &defaults.redis, Protocol::Redis, addrs.redis, REDIS_FALLBACK),
-        (&names.mysql, &defaults.mysql, Protocol::Mysql, addrs.mysql, MYSQL_FALLBACK),
-        (&names.mongodb, &defaults.mongodb, Protocol::Mongo, addrs.mongodb, MONGO_FALLBACK),
-        (&names.nats, &defaults.nats, Protocol::Nats, addrs.nats, NATS_FALLBACK),
-        (&names.amqp, &defaults.amqp, Protocol::Amqp, addrs.amqp, AMQP_FALLBACK),
-        (&names.kafka, &defaults.kafka, Protocol::Kafka, addrs.kafka, KAFKA_FALLBACK),
-    ];
-    let (replay, used) = match mode {
-        EnvMode::Replay { used, .. } => (true, *used),
-        EnvMode::Record { .. } => (false, &[][..]),
-    };
-    for (name, default, protocol, addr, fallback) in deps {
-        let Some(addr) = addr else { continue };
-        let wanted = used.contains(&protocol) || name != default;
-        let url = match inherited(name) {
-            Some(url) if replay => parse_dep(protocol, &url)?.without_mongo_login(),
-            Some(url) => parse_dep(protocol, &url)?,
-            None if replay && wanted => parse_dep(protocol, fallback)?,
-            None => continue,
-        };
-        env.push((name.clone(), url.app_url(addr)));
+    for dep in deps(names, &defaults, addrs) {
+        let Some(addr) = dep.addr else { continue };
+        let value = inherited(dep.name);
+        if !mode.wants(&dep, value.is_some()) {
+            if replay && value.is_some() {
+                out.unset.push(dep.name.to_owned());
+            }
+            continue;
+        }
+        let mut url = parse_dep(dep.protocol, value.as_deref().unwrap_or(dep.fallback))?;
+        if replay {
+            url = url.without_mongo_login();
+        }
+        if let Some(shape) = mode.shape(&dep) {
+            url = url.with_shape(&shape);
+        }
+        out.set.push((dep.name.to_owned(), url.app_url(addr)));
     }
-    Ok(env)
+    Ok(out)
+}
+
+/// The backend variables that record mode gives the app, as `Capture::backend_env` keeps them.
+///
+/// # Errors
+/// An inherited URL cannot be parsed.
+pub fn backend_env(
+    addrs: &Addrs,
+    names: &EnvNames,
+    inherited: &dyn Fn(&str) -> Option<String>,
+) -> Result<BTreeMap<String, String>> {
+    let (mut out, defaults) = (BTreeMap::new(), EnvNames::default());
+    for dep in deps(names, &defaults, addrs).into_iter().filter(|dep| dep.addr.is_some()) {
+        if let Some(value) = inherited(dep.name) {
+            out.insert(dep.name.to_owned(), parse_dep(dep.protocol, &value)?.shape());
+        }
+    }
+    Ok(out)
+}
+
+/// The database of the first MongoDB call outside `admin`, where drivers send `hello`.
+#[must_use]
+pub fn mongo_db(capture: &Capture) -> Option<String> {
+    let mut calls = capture.effects.iter().chain(&capture.boot).chain(&capture.support);
+    calls.find_map(|e| match &e.call {
+        Call::Mongo { db, .. } if db != "admin" => Some(db.clone()),
+        _ => None,
+    })
+}
+
+/// The protocols that a replay can call: those of the capture's calls and of every answer key,
+/// since a fix may add a call that only an answer supplies. An authored spec starts with no
+/// calls and no record run says which backends the app reads, so it gets them all.
+pub fn used_protocols(capture: &Capture, answers: &[CallKey]) -> Vec<Protocol> {
+    if capture.origin == Origin::Authored {
+        return Protocol::ALL.to_vec();
+    }
+    let calls = capture.boot.iter().chain(&capture.effects).chain(&capture.support);
+    let mut used: Vec<Protocol> = calls.map(|e| e.call.protocol()).collect();
+    used.extend(answers.iter().chain(capture.answers.keys()).map(CallKey::protocol));
+    used.sort_unstable();
+    used.dedup();
+    used
 }
 
 /// The app command for a replay on `port`, so that the recorded command runs as written. `$name`

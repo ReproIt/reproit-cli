@@ -122,6 +122,7 @@ fn capture() -> Capture {
         kind: Kind::Failure,
         answers: std::collections::BTreeMap::new(),
         name: None,
+        backend_env: None,
     }
 }
 
@@ -306,4 +307,23 @@ fn http_trailers_are_optional_in_the_json() {
     let text = serde_json::to_value(&grpc).unwrap();
     assert_eq!(text["http"]["trailers"], json!([["grpc-status", "5"]]));
     assert_eq!(serde_json::from_value::<Reply>(text).unwrap(), grpc);
+}
+
+/// `backend_env` keeps a scheme and a path only, so a capture never holds a login or host.
+#[test]
+fn backend_env_refuses_logins_and_hosts() {
+    let mut capture = capture();
+    let shapes = [("DATABASE_URL", "postgresql:///shop"), ("KAFKA_BROKERS", "")];
+    let map = shapes.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    capture.backend_env = Some(map);
+    let json = capture.to_json().unwrap();
+    assert_eq!(Capture::from_json(&json).unwrap(), capture);
+    for bad in ["postgres://u:secret@db/shop", "postgres:///shop?password=x", "redis://cache"] {
+        let entry = [("DATABASE_URL".to_owned(), bad.to_owned())].into();
+        capture.backend_env = Some(entry);
+        assert!(capture.validate(Limits::DEFAULT).is_err(), "{bad}");
+    }
+    capture.backend_env = None;
+    let old = capture.to_json().unwrap();
+    assert!(!String::from_utf8(old).unwrap().contains("backend_env"), "old captures stay alike");
 }

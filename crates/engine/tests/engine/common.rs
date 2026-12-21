@@ -124,6 +124,7 @@ pub fn capture(effects: Vec<Effect>, boot: Vec<Effect>, support: Vec<Effect>) ->
         kind: reproit_record::Kind::Failure,
         answers: std::collections::BTreeMap::new(),
         name: None,
+        backend_env: None,
     }
 }
 

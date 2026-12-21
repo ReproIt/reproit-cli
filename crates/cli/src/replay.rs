@@ -11,14 +11,13 @@ use anyhow::{Context, Result, anyhow, bail};
 use reproit_engine::{Redactor, Replayer, masked_inbound};
 use reproit_proxy::{HttpMode, Mode, Route};
 use reproit_record::{
-    Answer, CallKey, Capture, CaptureId, CaptureStatus, ErrorIdentity, Kind, Origin, Outcome,
-    Protocol,
+    Answer, CallKey, Capture, CaptureId, CaptureStatus, ErrorIdentity, Kind, Outcome,
 };
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::app::{App, Output};
-use crate::appenv::{EnvMode, app_env, replay_argv, trace_env};
+use crate::appenv::{EnvMode, app_env, mongo_db, replay_argv, trace_env, used_protocols};
 use crate::behavior::{self, Behavior};
 use crate::project::Project;
 use crate::request;
@@ -211,10 +210,17 @@ impl Service {
         let running = servers::start(spec, replayer.clone(), replayer.clone()).await?;
         let cfg = &project.config;
         let used = used_protocols(&capture, &answers_keys);
-        let mode = EnvMode::Replay { port_env: &cfg.app.port_env, port, used: &used };
+        let mongo_db = mongo_db(&capture);
+        let mode = EnvMode::Replay {
+            port_env: &cfg.app.port_env,
+            port,
+            used: &used,
+            recorded: capture.backend_env.as_ref(),
+            mongo_db: mongo_db.as_deref(),
+        };
         let inherited = |name: &str| std::env::var(name).ok();
         let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle.as_deref())?;
-        env.extend(trace_env(&cfg.trace, capture.is_job().then_some(&capture)));
+        env.set.extend(trace_env(&cfg.trace, capture.is_job().then_some(&capture)));
         let out = if cfg.app.debug { Output::Terminal } else { Output::Stderr };
         let argv = replay_argv(&cfg.app.command, &cfg.app.port_env, port);
         let app = App::spawn(&argv, &project.root, &env, out)?;
@@ -431,21 +437,6 @@ fn refuse_unjudged(
         );
     }
     Ok(())
-}
-
-/// The protocols that a replay can call: those of the capture's calls and of every answer key,
-/// since a fix may add a call that only an answer supplies. An authored spec starts with no
-/// calls and no record run says which backends the app reads, so it gets them all.
-fn used_protocols(capture: &Capture, answers: &[CallKey]) -> Vec<Protocol> {
-    if capture.origin == Origin::Authored {
-        return Protocol::ALL.to_vec();
-    }
-    let calls = capture.boot.iter().chain(&capture.effects).chain(&capture.support);
-    let mut used: Vec<Protocol> = calls.map(|e| e.call.protocol()).collect();
-    used.extend(answers.iter().chain(capture.answers.keys()).map(CallKey::protocol));
-    used.sort_unstable();
-    used.dedup();
-    used
 }
 
 /// The exception text comes from the live app, so it can hold a secret that record-time

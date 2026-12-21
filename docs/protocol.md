@@ -13,7 +13,7 @@ app --NATS_URL, AMQP_URL,->  broker proxies  /
        KAFKA_BROKERS
 ```
 
-- `reproit proxy [-- <argv>...]` records. It forwards every call upstream and writes a capture per failed inbound request. With `-- <argv>` it starts the app with the environment below, else it prints that environment.
+- `reproit proxy [-- <argv>...]` records. It forwards every call upstream and writes a capture per failed inbound request. It starts the app with the environment below: the `-- <argv>` when given, else `[app] command` from the project root. With neither, it prints that environment.
 - `reproit <id>` replays. Proxies listen on ephemeral ports with no upstream. It starts `[app] command`, sends the recorded request, and reports.
 
 ## Environment given to the app
@@ -32,7 +32,8 @@ app --NATS_URL, AMQP_URL,->  broker proxies  /
 | `[env] nats` (`NATS_URL`) | Pointed at the NATS proxy |
 | `[env] amqp` (`AMQP_URL`) | Pointed at the AMQP proxy. `amqps://` becomes `amqp://` |
 | `[env] kafka` (`KAFKA_BROKERS`) | One bootstrap `host:port`, replaced by the Kafka proxy address. A list is refused |
-| Backend URLs in replay | Set when `reproit` has the variable, when the capture or an answer calls that backend, or when `[env]` renames it. An authored capture gets all of them. Otherwise the variable stays unset, as in record |
+| Backend URLs in replay | Set when the recorded app got the variable or when the capture or an answer calls that backend. An older capture does not say which variables the app got, so there `[env]` renaming a variable also sets it. An authored capture gets all of them. Otherwise replay removes the variable, also one in the shell of `reproit`, as in record |
+| Backend URL scheme and database in replay | The recorded ones: the capture keeps the scheme and path of each backend URL, never the user, password, host, or query. With none recorded, Postgres uses `postgresql://` and MongoDB the database of its recorded calls. The fallback login is `reproit:reproit` on port 1 |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` | `.reproit/ca-bundle.pem` when HTTPS interception is on |
 | `PORT` (`[app] port_env`) | Replay only: a free port for the app. Replay also puts it in the app command: `$PORT`, `${PORT}`, and the number in `--port N`, `-p N`, `--bind host:N`, `-b host:N`, and `--urls http://host:N` |
 | `REPROIT_INTERNAL_HOSTS` | Comma-separated `[trace] internal_hosts`. Empty means none |

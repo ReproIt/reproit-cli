@@ -187,6 +187,33 @@ pub struct Capture {
     /// A display name only: every command finds a capture by its ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The backend variables that the recorded app got, by name. A value keeps only the
+    /// `scheme://` and the path of the URL (no user, password, host, port, or query), such as
+    /// `postgresql:///shop` or `mongodb:///orders`, and is empty for a value with no scheme.
+    /// Replay gives the app the same variables with the same scheme and database. `None` in
+    /// captures from before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_env: Option<BTreeMap<String, String>>,
+}
+
+/// The most variables in [`Capture::backend_env`], and the longest name or value.
+const MAX_BACKEND_VARS: usize = 32;
+const MAX_BACKEND_BYTES: usize = 512;
+
+/// A [`Capture::backend_env`] entry holds a variable name and a URL shape with no login,
+/// host, or query, because a capture must never keep a password.
+fn check_backend_var(name: &str, shape: &str) -> Result<(), RecordError> {
+    let bad_name = name.is_empty() || name.len() > MAX_BACKEND_BYTES || name.contains('=');
+    if bad_name || name.chars().any(char::is_control) {
+        return Err(RecordError::invalid("backend_env", format!("variable name {name:?}")));
+    }
+    let path = shape.split_once(":///").map(|(_, path)| path);
+    let ok = shape.is_empty()
+        || path.is_some_and(|p| !p.contains(['@', '?', '#', ':']) && !p.contains(char::is_control));
+    if !ok || shape.len() > MAX_BACKEND_BYTES {
+        return Err(RecordError::invalid("backend_env", format!("{name}: {shape:?}")));
+    }
+    Ok(())
 }
 
 /// The longest capture name, in characters.
@@ -288,6 +315,9 @@ impl Capture {
         {
             return Err(RecordError::invalid("name", name.clone()));
         }
+        let backends = self.backend_env.iter().flatten();
+        RecordError::check_size("backend_env", backends.clone().count(), MAX_BACKEND_VARS)?;
+        backends.into_iter().try_for_each(|(name, shape)| check_backend_var(name, shape))?;
         let count = self.effects.len() + self.boot.len() + self.support.len();
         RecordError::check_size("effects", count, limits.max_effects)?;
         check_body("request.body", &req.body, limits)?;
