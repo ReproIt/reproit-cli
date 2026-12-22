@@ -244,7 +244,9 @@ command = ["npx", "reproit-serverless-run", "lambda", "src/app.handler"]
 - In Python, a capture is also dropped for an HTTP response that the app did not read to its end, a call that got no reply (also when a retry passed), psycopg pipeline mode, `executemany`, `stream`, and server cursors, and asyncpg on uvloop. `aiohttp` and a plain `psycopg.connect` are not recorded. `async def` handlers are not supported.
 - Replay of `boto3` needs the same `AWS_REGION` as production.
 - The cooldown starts before the upload. If that upload fails, the same failure on that instance is not captured again until the cooldown ends.
-- Tested with real Postgres and Redis and a local Cloud, not yet on a deployed AWS or Vercel account.
+- Tested on deployed functions with one HTTPS call, cold and warm: AWS Lambda `nodejs24.x` (x86_64) and `python3.12` (arm64) behind a Function URL, and a Vercel Node.js 24 `(req, res)` function. Postgres, Redis, queue events, and the Vercel Web signature are tested locally only.
+- A cold start on a small Lambda function can use the whole default time limit, and then that capture is lost. A 128 MB `nodejs24.x` function lost its cold failure with `timeoutSecs: 2` and kept it with `timeoutSecs: 5`. The invocation then takes longer, so keep the function timeout above it.
+- `reproit` 0.4.1 for Python has two defects. `wrap_lambda` cannot upload to `cloud.reproit.com` (HTTP 403, error 1010), and `ReproItMiddleware` records nothing on uvloop, which `uvicorn[standard]` uses. The app is not affected. Use a later version.
 - Lambda response streaming (`streamifyResponse`) and callback-style Lambda handlers are not supported.
 - One Vercel instance can run several requests at the same time. Each `pg` query, also a prepared statement with a name, goes to the capture of the request that sent it. Lambda runs one invocation at a time.
 - A crash, a timeout, or an out-of-memory stop of the function ends the process, so there is no capture.

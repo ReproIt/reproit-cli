@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 from . import _event, _http_tap, _op, _tape
 from ._asgi import error_identity
 from ._capture import body_of, dumps, metadata, route_shape, seal, valid
+from ._client import VERSION
 from ._hooks import install_hooks
 from ._redact import Redactor, mask
 
@@ -217,7 +218,11 @@ class _Recorder:
         deadline = time.monotonic() + budget
 
         def call(url: str, method: str, data: bytes, auth: bool) -> bytes:
-            headers = {"content-type": "application/json" if auth else "application/octet-stream"}
+            headers = {
+                "content-type": "application/json" if auth else "application/octet-stream",
+                # The bot filter in front of Cloud answers 403 to the default of urllib.
+                "user-agent": f"reproit-python/{VERSION}",
+            }
             if auth:
                 headers["authorization"] = f"Bearer {self.api_key}"
             left = deadline - time.monotonic()

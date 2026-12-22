@@ -28,6 +28,8 @@ class FakeCloud:
                 reply: dict[str, Any] = {}
                 if cloud.refuse or self.headers["authorization"] != f"Bearer {API_KEY}":
                     return self.reply(503, reply)
+                if self.headers["user-agent"].startswith("Python-urllib"):
+                    return self.reply(403, reply)  # As the bot filter of the real Cloud does.
                 if self.path == "/v1/captures/upload-url":
                     reply["url"] = f"{cloud.url}/blob/{json.loads(body)['id']}"
                 else:

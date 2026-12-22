@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from typing import Any
+from typing import Any, cast
 
 MAX_LINE_BYTES = 8 * 1024 * 1024
 # A server that stops reading must not make the app buffer without bound. A write on top of a
@@ -40,9 +40,9 @@ class AsyncConn(asyncio.Protocol):
         self.closed = False
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        assert isinstance(transport, asyncio.Transport)
-        transport.set_write_buffer_limits(0)  # `pause_writing` then reports any backlog.
-        self._transport = transport
+        # No isinstance check: the transports of uvloop do not inherit from `asyncio.Transport`.
+        self._transport = cast(asyncio.Transport, transport)
+        self._transport.set_write_buffer_limits(0)  # `pause_writing` then reports any backlog.
 
     def connection_lost(self, exc: Exception | None) -> None:
         self.abort()

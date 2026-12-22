@@ -4,6 +4,7 @@ import asyncio
 import datetime
 import http.server
 import random
+import sys
 import threading
 import time
 import urllib.request
@@ -30,13 +31,15 @@ def make_app(handler: Any, path: str = "/x") -> Any:
     return app
 
 
-def call(app: Any, method: str = "GET", url: str = "/x", **kw: Any) -> httpx.Response:
+def call(
+    app: Any, method: str = "GET", url: str = "/x", *, loop_factory: Any = None, **kw: Any
+) -> httpx.Response:
     async def run() -> httpx.Response:
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
             return await client.request(method, url, **kw)
 
-    return asyncio.run(run())
+    return asyncio.run(run(), loop_factory=loop_factory)
 
 
 def boom(request: Request) -> Response:
@@ -60,6 +63,15 @@ def test_hello_and_failed_request_frames(ctl: FakeControl) -> None:
     assert (error["kind"], error["message"]) == ("ValueError", "bad price")
     assert error["frame"].startswith("tests/test_shim.py:")
     assert [f["id"] for f in ctl.frames] == sorted({f["id"] for f in ctl.frames})
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uvloop has no Windows build")
+def test_a_request_is_recorded_on_uvloop(ctl: FakeControl) -> None:
+    """Regression: the transports of uvloop are no `asyncio.Transport`, so nothing was recorded."""
+    import uvloop
+
+    assert call(make_app(boom), loop_factory=uvloop.new_event_loop).status_code == 500
+    assert ctl.wait_for("end")[0]["outcome"]["status"] == 500
 
 
 def test_binary_body_is_base64_and_app_gets_same_bytes(ctl: FakeControl) -> None:
