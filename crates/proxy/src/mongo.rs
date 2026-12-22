@@ -89,7 +89,7 @@ fn read_request(msg: &[u8], head: Header) -> Result<(Command, u32, Option<Vec<u8
             let (db, query) = parse_op_query(msg)?;
             Ok((read_command(Some(db), query, &[])?, 0, None))
         }
-        _ => Err(ProxyError::Unsupported("mongo opcode")),
+        _ => Err(ProxyError::Unsupported("mongo opcode, such as OP_COMPRESSED")),
     }
 }
 

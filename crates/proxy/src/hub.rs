@@ -42,6 +42,10 @@ pub trait Hub: Send + Sync + 'static {
     /// The default is for hubs that do not count open calls.
     fn release(&self, _attribution: Attribution) {}
 
+    /// Record mode. A connection stopped being recorded, or the app sent more over one that
+    /// did. Each op in flight can miss a call, so no capture of it is complete.
+    fn lost(&self) {}
+
     /// Replay mode. The reply for a call, or `None` when there is none. On `None` the proxy
     /// sends a protocol error to the app. The engine has already noted any divergence.
     fn replay(&self, call: &Call) -> Option<Replayed>;

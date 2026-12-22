@@ -81,7 +81,7 @@ pub(crate) async fn relay(
         None => within(connect(ctx, origin)).await?,
     };
     up.write_all(&conn.buf).await?;
-    relay_pair(&mut conn.io, &mut up).await?;
+    relay_pair(&mut conn.io, &mut up, None).await?;
     Ok(())
 }
 

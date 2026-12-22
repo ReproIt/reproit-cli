@@ -47,6 +47,7 @@ impl Control for Recorder {
                     open_calls: 0,
                     ambiguous: false,
                     too_large,
+                    lost: false,
                     bytes,
                 };
                 state.in_flight.insert(op, flight);

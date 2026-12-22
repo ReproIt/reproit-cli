@@ -55,6 +55,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use reproit_record::Protocol;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -106,12 +107,23 @@ pub struct Stats {
     calls: AtomicU64,
     divergent_replies: AtomicU64,
     last_overflow_warning: Mutex<Option<Instant>>,
+    last_stop_warning: Mutex<Option<Instant>>,
     guessed_unbound: AtomicU64,
 }
 
-/// The least time between two overflow warnings. The engine's capture-write warnings use the
+/// The least time between two warnings of one kind. The engine's capture-write warnings use the
 /// same interval, but its throttle lives in a crate that depends on this one.
 const OVERFLOW_WARN_INTERVAL: Duration = Duration::from_secs(10);
+
+/// True when the last warning is old enough, and then notes this one.
+fn warning_due(last: &Mutex<Option<Instant>>) -> bool {
+    let (mut last, now) = (lock(last), Instant::now());
+    let due = last.is_none_or(|at| now.saturating_duration_since(at) >= OVERFLOW_WARN_INTERVAL);
+    if due {
+        *last = Some(now);
+    }
+    due
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct StatsSnapshot {
@@ -144,17 +156,25 @@ impl Stats {
     /// Prints one stderr line, at most once per `OVERFLOW_WARN_INTERVAL`, when a connection
     /// arrives over the cap. `fail_open` counts the connections that were relayed.
     pub(crate) fn warn_overflow(&self, cap: usize) {
-        let mut last = lock(&self.last_overflow_warning);
-        let now = Instant::now();
-        if last.is_some_and(|at| now.saturating_duration_since(at) < OVERFLOW_WARN_INTERVAL) {
+        if !warning_due(&self.last_overflow_warning) {
             return;
         }
-        *last = Some(now);
         let relayed = self.fail_open.load(Ordering::Relaxed);
         eprintln!(
             "reproit: over {cap} open connections, so new ones are relayed without recording \
              ({relayed} relayed so far, see fail_open in the stats)"
         );
+    }
+
+    /// Prints one stderr line, rate limited, when a connection stops being recorded. `why`
+    /// names the kind of failure and holds no payload bytes.
+    pub(crate) fn warn_stopped(&self, protocol: Protocol, why: &str) {
+        if warning_due(&self.last_stop_warning) {
+            eprintln!(
+                "reproit: {protocol:?}: stopped recording a connection ({why}). Captures of \
+                 requests that run while the app uses it are dropped"
+            );
+        }
     }
 
     pub(crate) fn add_call(&self) {

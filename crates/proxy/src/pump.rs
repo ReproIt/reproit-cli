@@ -109,39 +109,31 @@ pub(crate) trait Direction: Send {
     }
 }
 
-/// The one-way switch from recording to raw relay, shared by both directions of a connection.
-#[derive(Default)]
-pub(crate) struct Gate {
-    failed: AtomicBool,
-}
-
-impl Gate {
-    pub(crate) fn trip(&self, stats: &Stats) {
-        if !self.failed.swap(true, Ordering::AcqRel) {
-            stats.add_fail_open();
-        }
-    }
-
-    fn is_failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
-    }
-}
-
 enum Stop {
     Close,
     Hangup(u64),
-    Fail,
+    Fail(&'static str),
+}
+
+/// Why a codec gave up, for the warning. It holds no payload bytes.
+pub(crate) fn reason(err: &ProxyError) -> &'static str {
+    match err {
+        ProxyError::Malformed(why) | ProxyError::Unsupported(why) => why,
+        ProxyError::TooLarge { .. } => "a frame over the size limit",
+        _ => "an error",
+    }
 }
 
 /// Moves frames from `reader` to `writer` through `dir` until end of stream. `relay` is the
-/// record-mode gate: with it, a failed step relays the rest unchanged (fail open). Without it
+/// record-mode recorder, and true for the direction that reads from the app: with it, a failed
+/// step relays the rest unchanged (fail open). Without it
 /// (replay), a failed step closes the connection after the output so far (fail closed).
 pub(crate) async fn pump<R, W, D>(
     mut reader: R,
     mut writer: W,
     mut buf: Vec<u8>,
     dir: &mut D,
-    relay: Option<(&Gate, &Stats)>,
+    relay: Option<(&Recorder, bool)>,
     shared: Option<&Activity>,
 ) -> std::io::Result<()>
 where
@@ -153,14 +145,16 @@ where
     let act = shared.unwrap_or(&own);
     let mut out = Vec::new();
     loop {
-        let (pos, stop) = run_steps(&buf, &mut out, dir, relay.map(|(gate, _)| gate));
+        let (pos, stop) = run_steps(&buf, &mut out, dir, relay.map(|(rec, _)| rec));
         writer.write_all(&out).await?;
         // TLS can keep the end of a large write in its own buffer until a flush.
         writer.flush().await?;
         out.clear();
         buf.drain(..pos);
         let stop = match stop {
-            None if buf.len() > MAX_FRAME_BYTES + BUFFER_SLACK => Some(Stop::Fail),
+            None if buf.len() > MAX_FRAME_BYTES + BUFFER_SLACK => {
+                Some(Stop::Fail("a frame over the size limit"))
+            }
             other => other,
         };
         if let Some(Stop::Hangup(after_ms)) = stop {
@@ -168,9 +162,9 @@ where
         }
         match (stop, relay) {
             (None, _) => {}
-            (Some(Stop::Fail), Some((gate, stats))) => {
-                gate.trip(stats);
-                return raw_relay(&buf, reader, writer, act).await;
+            (Some(Stop::Fail(why)), Some((rec, from_app))) => {
+                rec.stop(why);
+                return raw_relay(&buf, reader, writer, act, from_app.then_some(rec)).await;
             }
             (Some(_), _) => return writer.shutdown().await,
         }
@@ -194,7 +188,7 @@ pub(crate) async fn pump_replay(
     pump(reader, writer, Vec::new(), dir, None, None).await
 }
 
-/// Runs both pumps of a recorded connection. They share the fail-open gate of `rec`.
+/// Runs both pumps of a recorded connection. They share the fail-open switch of `rec`.
 pub(crate) async fn pump_both(
     client: TcpStream,
     server: impl Io,
@@ -214,11 +208,10 @@ pub(crate) async fn pump_halves(
     rec: &Recorder,
 ) -> std::io::Result<()> {
     let (server_read, server_write) = tokio::io::split(server);
-    let relay = Some((&rec.gate, &*rec.stats));
     let act = Activity::default();
     let (a, b) = tokio::join!(
-        pump(client_read, server_write, cbuf, up, relay, Some(&act)),
-        pump(server_read, client_write, sbuf, down, relay, Some(&act)),
+        pump(client_read, server_write, cbuf, up, Some((rec, true)), Some(&act)),
+        pump(server_read, client_write, sbuf, down, Some((rec, false)), Some(&act)),
     );
     a.and(b)
 }
@@ -227,39 +220,49 @@ fn run_steps<D: Direction>(
     buf: &[u8],
     out: &mut Vec<u8>,
     dir: &mut D,
-    gate: Option<&Gate>,
+    rec: Option<&Recorder>,
 ) -> (usize, Option<Stop>) {
     let mut pos = 0;
     while pos < buf.len() {
-        if gate.is_some_and(Gate::is_failed) && dir.settled() {
-            return (pos, Some(Stop::Fail));
+        if rec.is_some_and(Recorder::is_stopped) && dir.settled() {
+            return (pos, Some(Stop::Fail("the other direction stopped")));
         }
         match dir.step(&buf[pos..], out) {
             Ok(Step::Consumed(n)) => pos += n,
             Ok(Step::More) => return (pos, None),
             Ok(Step::Close) => return (pos, Some(Stop::Close)),
             Ok(Step::Hangup { after_ms }) => return (pos, Some(Stop::Hangup(after_ms))),
-            Err(_) => return (pos, Some(Stop::Fail)),
+            Err(err) => return (pos, Some(Stop::Fail(reason(&err)))),
         }
     }
     (pos, None)
 }
 
 /// Writes `pending`, then copies the rest of the stream unchanged, until the idle time ends it.
+/// `lose` is set for the app's side of a connection that stopped recording: what the app sends
+/// there can be a call that an op in flight then misses.
 pub(crate) async fn raw_relay<R, W>(
     pending: &[u8],
     mut reader: R,
     mut writer: W,
     act: &Activity,
+    lose: Option<&Recorder>,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    let report = |sent: &[u8]| {
+        if let Some(rec) = lose.filter(|_| !sent.is_empty()) {
+            rec.hub.lost();
+        }
+    };
+    report(pending);
     writer.write_all(pending).await?;
     writer.flush().await?;
     let mut buf = Vec::new();
     while act.read(&mut reader, &mut buf).await? > 0 {
+        report(&buf);
         writer.write_all(&buf).await?;
         writer.flush().await?;
         buf.clear();
@@ -267,10 +270,16 @@ where
     writer.shutdown().await
 }
 
-/// Copies both ways between two sockets until both sides end or sit idle.
-pub(crate) async fn relay_pair(a: impl Io, b: impl Io) -> std::io::Result<()> {
+/// Copies both ways between two sockets until both sides end or sit idle. `a` is the app's
+/// side, and `lose` is as for `raw_relay`.
+pub(crate) async fn relay_pair(
+    a: impl Io,
+    b: impl Io,
+    lose: Option<&Recorder>,
+) -> std::io::Result<()> {
     let (act, (ar, aw), (br, bw)) = (Activity::default(), tokio::io::split(a), tokio::io::split(b));
-    tokio::try_join!(raw_relay(&[], ar, bw, &act), raw_relay(&[], br, aw, &act)).map(drop)
+    let (up, down) = (raw_relay(&[], ar, bw, &act, lose), raw_relay(&[], br, aw, &act, None));
+    tokio::try_join!(up, down).map(drop)
 }
 
 /// Reads until `parse` finds a complete frame, then removes the frame bytes from `buf`.
@@ -307,19 +316,34 @@ enum Pending {
 }
 
 /// The record side of one connection: attribution, the FIFO of calls that wait for a reply,
-/// and the fail-open gate.
+/// and the fail-open switch.
 pub(crate) struct Recorder {
     protocol: Protocol,
     hub: Arc<dyn Hub>,
     pub(crate) stats: Arc<Stats>,
-    pub(crate) gate: Gate,
+    /// The one-way switch from recording to raw relay, shared by both directions.
+    stopped: AtomicBool,
     queue: Mutex<VecDeque<Pending>>,
 }
 
 impl Recorder {
     pub(crate) fn new(protocol: Protocol, hub: Arc<dyn Hub>, stats: Arc<Stats>) -> Self {
         let queue = Mutex::new(VecDeque::new());
-        Self { protocol, hub, stats, gate: Gate::default(), queue }
+        Self { protocol, hub, stats, stopped: AtomicBool::new(false), queue }
+    }
+
+    /// Stops recording this connection for good. The first time, it warns and tells the hub
+    /// that the ops in flight can miss calls.
+    pub(crate) fn stop(&self, why: &str) {
+        if !self.stopped.swap(true, Ordering::AcqRel) {
+            self.stats.add_fail_open();
+            self.stats.warn_stopped(self.protocol, why);
+            self.hub.lost();
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
     }
 
     /// A call is complete on the client side. It is attributed now, while its operation is

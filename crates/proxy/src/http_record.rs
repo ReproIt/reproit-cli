@@ -105,7 +105,7 @@ pub(crate) async fn exchange(
             drop(open);
             ctx.stats.add_fail_open();
             conn.io.write_all(&up.buf).await?;
-            relay_pair(&mut conn.io, &mut up.io).await?;
+            relay_pair(&mut conn.io, &mut up.io, None).await?;
             return Ok(false);
         }
     };
@@ -269,6 +269,6 @@ pub(crate) async fn tunnel(
         up
     };
     up.write_all(&conn.buf).await?;
-    relay_pair(&mut conn.io, &mut up).await?;
+    relay_pair(&mut conn.io, &mut up, None).await?;
     Ok(())
 }

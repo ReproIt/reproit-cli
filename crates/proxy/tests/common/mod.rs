@@ -30,6 +30,8 @@ pub struct FakeHub {
     /// Calls attributed to an op that have not ended yet, as the engine counts them. Negative
     /// means a call ended twice.
     open_calls: AtomicI64,
+    /// Times a proxy said that it could not record every call.
+    pub lost: AtomicI64,
 }
 
 impl Hub for FakeHub {
@@ -46,6 +48,10 @@ impl Hub for FakeHub {
     fn release(&self, attribution: Attribution) {
         let op = matches!(attribution, Attribution::Op(_));
         self.open_calls.fetch_sub(i64::from(op), Ordering::SeqCst);
+    }
+
+    fn lost(&self) {
+        self.lost.fetch_add(1, Ordering::SeqCst);
     }
 
     fn replay(&self, call: &Call) -> Option<Replayed> {
