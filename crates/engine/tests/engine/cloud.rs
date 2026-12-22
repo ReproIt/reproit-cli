@@ -105,13 +105,23 @@ async fn captures_past_the_upload_queue_stay_in_the_local_cache() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
-/// A Cloud that takes uploads, or answers each upload request with `refuse`. It sends the
-/// request line of every call.
-async fn upload_mock(refuse: Option<u16>) -> (String, mpsc::UnboundedReceiver<String>) {
+/// A Cloud that takes uploads, or answers upload request `n` (from 0) with `refuse(n)`. It sends
+/// the request line of every call. `GET /blob` gives the next of `blobs`.
+async fn upload_mock(
+    refuse: impl Fn(usize) -> Option<u16> + Send + 'static,
+) -> (String, mpsc::UnboundedReceiver<String>) {
+    cloud_mock(refuse, Vec::new()).await
+}
+
+async fn cloud_mock(
+    refuse: impl Fn(usize) -> Option<u16> + Send + 'static,
+    blobs: Vec<Vec<u8>>,
+) -> (String, mpsc::UnboundedReceiver<String>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (url, (tx, rx)) = (base.clone(), mpsc::unbounded_channel());
     tokio::spawn(async move {
+        let (mut uploads, mut blobs) = (0, blobs.into_iter());
         while let Ok((mut conn, _)) = listener.accept().await {
             let mut buf = Vec::new();
             // The blob of a PUT is not text, so only the head is read as text.
@@ -125,14 +135,22 @@ async fn upload_mock(refuse: Option<u16>) -> (String, mpsc::UnboundedReceiver<St
                     break text.lines().next().unwrap().to_owned();
                 }
             };
-            let status = refuse.filter(|_| line.contains("/upload-url")).unwrap_or(200);
-            let reply = format!(r#"{{"url":"{url}/blob"}}"#);
+            let mut status = 200;
+            if line.contains("/upload-url") || line.starts_with("PATCH") {
+                status = refuse(uploads).unwrap_or(200);
+                uploads += 1;
+            }
+            let reply = if line.starts_with("GET /blob") {
+                blobs.next().expect("a blob for each download")
+            } else {
+                format!(r#"{{"url":"{url}/blob"}}"#).into_bytes()
+            };
             let head = format!(
-                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                 reply.len()
             );
             let _ = tx.send(line);
-            conn.write_all(head.as_bytes()).await.unwrap();
+            conn.write_all(&[head.into_bytes(), reply].concat()).await.unwrap();
         }
     });
     (base, rx)
@@ -171,7 +189,7 @@ async fn a_failed_upload_goes_once_at_the_next_retry() {
     let (cache, cipher) = (temp_dir("cloud-retry"), Cipher::generate());
     let pending = two_pending(&cache, &cipher).await;
     assert!(pending.iter().all(|c| marker(&cache, c).is_file()));
-    let (url, mut seen) = upload_mock(None).await;
+    let (url, mut seen) = upload_mock(|_| None).await;
     let store = cloud_store(&url, &cache, &cipher);
     assert_eq!(store.retry_uploads().await.unwrap(), 2);
     let one = [
@@ -198,7 +216,7 @@ async fn a_retry_drops_the_marker_of_an_evicted_blob_only() {
     let (cache, cipher) = (temp_dir("cloud-evicted"), Cipher::generate());
     let [gone, kept] = two_pending(&cache, &cipher).await;
     std::fs::remove_file(cache.join(format!("{}.cap", gone.id))).unwrap();
-    let (url, mut seen) = upload_mock(None).await;
+    let (url, mut seen) = upload_mock(|_| None).await;
     let other_key = cloud_store(&url, &cache, &Cipher::generate());
     assert_eq!(other_key.retry_uploads().await.unwrap(), 0);
     assert!(!marker(&cache, &gone).exists());
@@ -215,12 +233,64 @@ async fn a_retry_stops_at_an_outage_and_passes_a_refused_capture() {
     let (cache, cipher) = (temp_dir("cloud-outage"), Cipher::generate());
     let pending = two_pending(&cache, &cipher).await;
     for (status, requests) in [(503, 1), (401, 1), (429, 1), (400, 2), (404, 2), (422, 2)] {
-        let (url, mut seen) = upload_mock(Some(status)).await;
+        let (url, mut seen) = upload_mock(move |_| Some(status)).await;
         let got = cloud_store(&url, &cache, &cipher).retry_uploads().await;
         assert_eq!(got.is_err(), requests == 1, "{status}: {got:?}");
         assert_eq!(drain(&mut seen).len(), requests, "{status}");
         assert!(pending.iter().all(|c| marker(&cache, c).is_file()), "{status}");
     }
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// Regression: Cloud answers 409 for a capture that it has. That gave "no presigned URL", which
+/// failed the save and stopped every retry.
+#[tokio::test]
+async fn a_capture_that_cloud_has_counts_as_uploaded() {
+    let (cache, cipher) = (temp_dir("cloud-409"), Cipher::generate());
+    let [first, second] = two_pending(&cache, &cipher).await;
+    let (url, mut seen) = upload_mock(|n| (n == 0).then_some(409)).await;
+    let store = cloud_store(&url, &cache, &cipher);
+    assert_eq!(store.retry_uploads().await.unwrap(), 2);
+    let ask = "POST /v1/captures/upload-url HTTP/1.1";
+    let sent = [ask, ask, "PUT /blob HTTP/1.1", "POST /v1/captures HTTP/1.1"];
+    assert_eq!(drain(&mut seen), sent);
+    assert!(!marker(&cache, &first).exists() && !marker(&cache, &second).exists());
+    let (url, mut seen) = upload_mock(|_| Some(409)).await;
+    let store = cloud_store(&url, &cache, &cipher);
+    store.save(&first).await.unwrap();
+    assert_eq!(drain(&mut seen), [ask], "no PUT and no metadata");
+    assert!(!marker(&cache, &first).exists());
+    // Elsewhere a 409 is a failure.
+    let cloud = Cloud::new(&url, "reproit_live_test".to_owned());
+    assert!(cloud.rename(&first.id, Some("x")).await.is_err());
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// Regression: a download was cached before it was opened, so one bad blob broke that capture
+/// until someone cleared the cache.
+#[tokio::test]
+async fn a_bad_blob_does_not_stay_in_the_cache() {
+    let (cache, cipher) = (temp_dir("cloud-bad-blob"), Cipher::generate());
+    let c = capture(Vec::new(), Vec::new(), Vec::new());
+    let good = cipher.seal(&c.to_json().unwrap());
+    let blobs = vec![b"junk".to_vec(), good.clone(), good.clone(), b"junk".to_vec()];
+    let (url, mut seen) = cloud_mock(|_| None, blobs).await;
+    let store = cloud_store(&url, &cache, &cipher);
+    let cached = cache.join(format!("{}.cap", c.id));
+    assert!(store.load(&c.id).await.is_err());
+    assert!(!cached.exists(), "the bad blob was cached");
+    assert_eq!(store.load(&c.id).await.unwrap(), c);
+    // A bad blob that is in the cache already is a miss.
+    std::fs::write(&cached, b"old junk").unwrap();
+    assert_eq!(store.load(&c.id).await.unwrap(), c);
+    assert_eq!(std::fs::read(&cached).unwrap(), good);
+    drain(&mut seen);
+    assert_eq!(store.load(&c.id).await.unwrap(), c);
+    assert!(drain(&mut seen).is_empty(), "a good blob needs no network");
+    // When Cloud has nothing better, the cached copy stays.
+    std::fs::write(&cached, b"other key").unwrap();
+    assert!(store.load(&c.id).await.is_err());
+    assert_eq!(std::fs::read(&cached).unwrap(), b"other key");
     let _ = std::fs::remove_dir_all(&cache);
 }
 

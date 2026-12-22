@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::EngineError;
 use crate::s3::read_bounded;
 use crate::sink::{MAX_FLUSHES, check_name, list_dir, local};
+use crate::store::open_capture;
 
 /// The most results that the Cloud API takes in one check report.
 const MAX_REPORT: usize = 1_000;
@@ -65,8 +66,8 @@ impl Cloud {
         self.client.as_ref().map_err(|e| EngineError::Transport(e.clone()))
     }
 
-    /// Calls the Cloud API and returns the JSON reply. A 409 (the capture exists) is success,
-    /// so a retried upload is not an error. A `timeout` replaces the one of the client.
+    /// Calls the Cloud API and returns the JSON reply. A `timeout` replaces the one of the
+    /// client.
     async fn api(
         &self,
         method: Method,
@@ -86,7 +87,7 @@ impl Cloud {
         let status = response.status().as_u16();
         let bytes = read_bounded(response, MAX_API_BYTES).await?;
         match status {
-            200..=299 | 409 => Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null)),
+            200..=299 => Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null)),
             404 => Err(EngineError::NotFound(path.to_owned())),
             _ => Err(EngineError::Cloud {
                 status,
@@ -120,13 +121,20 @@ impl Cloud {
         Ok(bytes)
     }
 
-    /// Uploads the sealed blob, then posts the redacted metadata.
+    /// Uploads the sealed blob, then posts the redacted metadata. A 409 on either call means
+    /// that Cloud has the capture, so there is nothing left to send.
     async fn upload(&self, meta: &Value, sealed: Vec<u8>) -> Result<(), EngineError> {
         // Cloud signs the size into the URL, so the bucket takes no other body.
         let body = json!({"id": meta["id"], "size": sealed.len()});
-        let reply = self.api(Method::POST, "/v1/captures/upload-url", Some(&body), None).await?;
-        self.transfer(Some(sealed), &Self::presigned(&reply)?).await?;
-        self.api(Method::POST, "/v1/captures", Some(meta), None).await.map(drop)
+        let reply = self.api(Method::POST, "/v1/captures/upload-url", Some(&body), None).await;
+        if let Err(EngineError::Cloud { status: 409, .. }) = reply {
+            return Ok(());
+        }
+        self.transfer(Some(sealed), &Self::presigned(&reply?)?).await?;
+        match self.api(Method::POST, "/v1/captures", Some(meta), None).await {
+            Ok(_) | Err(EngineError::Cloud { status: 409, .. }) => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     /// The capture IDs of a `/v1/captures` list, in its order (the Cloud API returns at most 200).
@@ -325,8 +333,7 @@ impl CloudSink {
                 }
                 // Cloud refused this one capture. The others can still go.
                 Err(
-                    EngineError::NotFound(_)
-                    | EngineError::Cloud { status: 400 | 409 | 413 | 422, .. },
+                    EngineError::NotFound(_) | EngineError::Cloud { status: 400 | 413 | 422, .. },
                 ) => {}
                 // An outage, a bad key, or a rate limit would fail them all, so stop here.
                 Err(err) => return Err(err),
@@ -340,20 +347,41 @@ impl CloudSink {
         crate::sink::write_atomic(self.cache(), name, bytes).await
     }
 
+    /// An object of the local cache. Captures are downloaded by [`Self::load`] only.
     pub(crate) async fn get(&self, name: &str) -> Result<Vec<u8>, EngineError> {
-        match local(name, tokio::fs::read(self.cache().join(name)).await) {
-            Err(EngineError::NotFound(_)) => {}
-            cached => return cached,
-        }
-        let Some(id) = name.strip_suffix(".cap") else {
-            return Err(EngineError::NotFound(name.to_owned()));
+        local(name, tokio::fs::read(self.cache().join(name)).await)
+    }
+
+    /// The capture from the cache, else from Cloud. A download enters the cache only when it
+    /// opens as this capture, so one bad blob cannot stay there. A cached blob that does not
+    /// open counts as a miss, and stays when Cloud has nothing better.
+    pub(crate) async fn load(
+        &self,
+        id: &CaptureId,
+        cipher: &Cipher,
+    ) -> Result<Capture, EngineError> {
+        let name = format!("{id}.cap");
+        let cached = match self.get(&name).await {
+            Ok(sealed) => Some(open_capture(cipher, &sealed, id)),
+            Err(EngineError::NotFound(_)) => None,
+            Err(err) => return Err(err),
         };
-        let bytes = self.inner.0.download(id).await.map_err(|err| match err {
-            EngineError::NotFound(_) => EngineError::NotFound(id.to_owned()),
-            other => other,
-        })?;
-        crate::sink::write_atomic(self.cache(), name, &bytes).await?;
-        Ok(bytes)
+        if let Some(Ok(capture)) = cached {
+            return Ok(capture);
+        }
+        let fresh = async {
+            let sealed = self.inner.0.download(id.as_str()).await.map_err(|err| match err {
+                EngineError::NotFound(_) => EngineError::NotFound(id.to_string()),
+                other => other,
+            })?;
+            let capture = open_capture(cipher, &sealed, id)?;
+            crate::sink::write_atomic(self.cache(), &name, &sealed).await?;
+            Ok(capture)
+        };
+        match (fresh.await, cached) {
+            (Err(_), Some(cached)) => cached,
+            (fresh, _) => fresh,
+        }
     }
 
     /// Deletes the capture in Repro It Cloud (row and blob), then in the local cache. When
