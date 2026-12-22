@@ -16,7 +16,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-use crate::{Io, ProxyError, lock};
+use crate::{ProxyError, lock};
 
 /// Leaf configurations kept per CA. A process that sees more hosts starts the cache again.
 const MAX_LEAVES: usize = 1024;
@@ -92,16 +92,6 @@ impl Ca {
         Ok(Arc::new(config))
     }
 
-    /// TLS for an app that turns TLS on in code and so asks the Postgres proxy on loopback for it.
-    ///
-    /// # Errors
-    /// The leaf certificate cannot be made.
-    pub fn loopback(&self) -> Result<LoopbackTls, ProxyError> {
-        // Node checks the name `localhost` when it connects to an IP address.
-        let config = self.leaf_config(&["127.0.0.1", "localhost"], b"postgresql")?;
-        Ok(LoopbackTls(TlsAcceptor::from(Arc::new(config))))
-    }
-
     /// A new leaf for `hosts`, with the one ALPN protocol `alpn`.
     fn leaf_config(&self, hosts: &[&str], alpn: &[u8]) -> Result<ServerConfig, ProxyError> {
         let key = KeyPair::generate()?;
@@ -128,12 +118,27 @@ impl Ca {
     }
 }
 
-/// The server side of TLS on the app leg of the Postgres proxy.
-pub struct LoopbackTls(TlsAcceptor);
+/// TLS for an app that turns TLS on in code and so asks the Postgres proxy on loopback for it.
+/// The first app that asks makes the leaf, because most apps never do.
+pub struct LoopbackTls {
+    ca: Arc<Ca>,
+    acceptor: Mutex<Option<TlsAcceptor>>,
+}
 
 impl LoopbackTls {
-    pub(crate) async fn accept(&self, client: Box<dyn Io>) -> Result<Box<dyn Io>, ProxyError> {
-        Ok(Box::new(self.0.accept(client).await?))
+    #[must_use]
+    pub fn new(ca: Arc<Ca>) -> Self {
+        Self { ca, acceptor: Mutex::new(None) }
+    }
+
+    pub(crate) fn acceptor(&self) -> Result<TlsAcceptor, ProxyError> {
+        let mut made = lock(&self.acceptor);
+        if let Some(acceptor) = &*made {
+            return Ok(acceptor.clone());
+        }
+        // Node checks the name `localhost` when it connects to an IP address.
+        let config = self.ca.leaf_config(&["127.0.0.1", "localhost"], b"postgresql")?;
+        Ok(made.insert(TlsAcceptor::from(Arc::new(config))).clone())
     }
 }
 

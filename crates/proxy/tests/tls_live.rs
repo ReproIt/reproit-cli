@@ -11,7 +11,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use common::{Container, FakeHub, TestCa, docker_available, encode_command, exchange, start};
-use reproit_proxy::{Ca, Mode, PostgresProxy, RedisProxy, UpstreamTls};
+use reproit_proxy::{Ca, LoopbackTls, Mode, PostgresProxy, RedisProxy, UpstreamTls};
 use reproit_record::{Body, Call, PgStep, Reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
@@ -97,7 +97,7 @@ async fn psql_url(url: &str, sql: &str) -> std::process::Output {
 fn tls_proxy(mode: Mode) -> (PostgresProxy, String) {
     let new = Ca::generate().unwrap();
     let ca = Ca::from_pem(&new.cert_pem, &new.key_pem).unwrap();
-    (PostgresProxy { mode, client_tls: Some(ca.loopback().unwrap()) }, new.cert_pem)
+    (PostgresProxy { mode, client_tls: Some(LoopbackTls::new(Arc::new(ca))) }, new.cert_pem)
 }
 
 fn record(upstream: &str, tls: UpstreamTls) -> Mode {

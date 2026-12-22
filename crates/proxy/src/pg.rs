@@ -98,8 +98,9 @@ pub(crate) async fn answer_ssl(
     if !unread.is_empty() {
         return Err(ProxyError::Malformed("bytes after an SSLRequest"));
     }
+    let acceptor = tls.acceptor()?;
     client.write_all(b"S").await?;
-    within(tls.accept(client)).await
+    Ok(Box::new(within(async { Ok(acceptor.accept(client).await?) }).await?))
 }
 
 async fn record(

@@ -242,3 +242,10 @@ fn an_app_that_cannot_start_is_an_error() {
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(common::text(&out).contains("cannot start the app \"no-such-program\""), "{out:?}");
 }
+
+/// The default random source of aws-lc measures CPU timing and aborts the process when a busy
+/// machine fails its test, which ended `reproit` on Windows. `.cargo/config.toml` turns it off.
+#[test]
+fn the_build_uses_the_random_source_of_the_system() {
+    assert_eq!(option_env!("AWS_LC_SYS_NO_JITTER_ENTROPY"), Some("1"));
+}

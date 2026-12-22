@@ -1,0 +1,4 @@
+# aws-lc seeds from the system and RDRAND. Its default source, CPU timing jitter, aborts the
+# process when a busy machine fails its health test.
+[env]
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"

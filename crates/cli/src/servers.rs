@@ -5,8 +5,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use reproit_engine::{Control, serve_control};
 use reproit_proxy::{
-    AmqpProxy, Ca, HttpMode, HttpProxy, HttpUpstreamTls, Hub, KafkaProxy, Mode, MongoProxy,
-    MssqlProxy, MysqlProxy, NatsProxy, PostgresProxy, RedisProxy, Route, Stats, WireProxy, serve,
+    AmqpProxy, Ca, HttpMode, HttpProxy, HttpUpstreamTls, Hub, KafkaProxy, LoopbackTls, Mode,
+    MongoProxy, MssqlProxy, MysqlProxy, NatsProxy, PostgresProxy, RedisProxy, Route, Stats,
+    WireProxy, serve,
 };
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -75,7 +76,7 @@ async fn bind(name: &str, addr: &str) -> Result<TcpListener> {
 }
 
 /// # Errors
-/// A listener cannot bind, or the CA cannot sign.
+/// A listener cannot bind.
 pub async fn start(
     spec: Spec<'_>,
     hub: Arc<dyn Hub>,
@@ -103,7 +104,7 @@ pub async fn start(
             }
         })],
     };
-    let client_tls = spec.ca.as_deref().map(Ca::loopback).transpose()?;
+    let client_tls = spec.ca.clone().map(LoopbackTls::new);
     let http = HttpProxy {
         mode: spec.http_mode,
         ca: spec.ca,
