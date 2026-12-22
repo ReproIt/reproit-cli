@@ -19,6 +19,9 @@ class FakeCloud:
         self.metas: list[dict[str, Any]] = []
         self.refuse = False
         self.hang_s = 0.0
+        # A step ("upload-url", "PUT", "metadata") that gets this status and these headers.
+        self.answers: dict[str, tuple[int, dict[str, str]]] = {}
+        self.steps: list[str] = []
         cloud = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -26,24 +29,35 @@ class FakeCloud:
                 body = self.rfile.read(int(self.headers["content-length"]))
                 time.sleep(cloud.hang_s)
                 reply: dict[str, Any] = {}
+                step = "upload-url" if self.path.endswith("/upload-url") else "metadata"
+                cloud.steps.append(step)
+                if step in cloud.answers:
+                    return self.reply(*cloud.answers[step])
                 if cloud.refuse or self.headers["authorization"] != f"Bearer {API_KEY}":
-                    return self.reply(503, reply)
+                    return self.reply(503, {}, reply)
                 if self.headers["user-agent"].startswith("Python-urllib"):
-                    return self.reply(403, reply)  # As the bot filter of the real Cloud does.
+                    return self.reply(403, {}, reply)  # As the bot filter of the real Cloud does.
                 if self.path == "/v1/captures/upload-url":
                     reply["url"] = f"{cloud.url}/blob/{json.loads(body)['id']}"
                 else:
                     cloud.metas.append(json.loads(body))
-                self.reply(200, reply)
+                self.reply(200, {}, reply)
 
             def do_PUT(self) -> None:
                 body = self.rfile.read(int(self.headers["content-length"]))
+                cloud.steps.append("PUT")
+                if "PUT" in cloud.answers:
+                    return self.reply(*cloud.answers["PUT"])
                 cloud.blobs[self.path.rsplit("/", 1)[1]] = body
-                self.reply(200, {})
+                self.reply(200, {}, {"ok": True})
 
-            def reply(self, status: int, body: dict[str, Any]) -> None:
-                data = json.dumps(body).encode()
+            def reply(
+                self, status: int, headers: dict[str, str], body: dict[str, Any] | None = None
+            ) -> None:
+                data = json.dumps(body or {"error": "secret-reply-body"}).encode()
                 self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
                 self.send_header("content-length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)

@@ -45,6 +45,16 @@ const realFetch = globalThis.fetch.bind(globalThis);
 /** The unpatched `fetch`, for the upload and for anything that must not be recorded. */
 export const rawFetch = realFetch;
 
+const WARN_EVERY_MS = 60_000;
+const warned = new Map<string, number>();
+/** One line for each kind of problem in each minute. It must hold no URL, key, or body. */
+export function warn(kind: string, line: string): void {
+  const now = performance.now();
+  if (now - (warned.get(kind) ?? -WARN_EVERY_MS) < WARN_EVERY_MS) return;
+  warned.set(kind, now);
+  console.warn(`reproit: ${line}`);
+}
+
 let storage: Storage | undefined;
 const live = new Set<Op>();
 

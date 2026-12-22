@@ -17,29 +17,62 @@ _PATCHED = "_reproit_tapped"
 _DROPPED = "_reproit_no_credentials"
 
 
-def _frame_end(buf: bytes, at: int, depth: int = 0) -> int | None:
-    """Where the RESP2 or RESP3 value at `at` ends, or None when it is not complete."""
-    line = buf.find(b"\r\n", at)
-    if line < 0:
-        return None
-    kind, head, end = buf[at : at + 1], buf[at + 1 : line], line + 2
-    if kind in b"+-:_#,(":
-        return end
-    if head == b"-1" and kind in b"$*":
-        return end
-    count = int(head)  # Streamed values have `?` here and are refused.
-    if count < 0 or count > MAX_FRAME_BYTES or depth > 32:
-        raise ValueError("redis frame")
-    if kind in b"$!=":
-        return end + count + 2 if len(buf) >= end + count + 2 else None
-    if kind not in b"*%~":
-        raise ValueError("redis frame without one reply")  # Push and attribute frames.
-    for _ in range(count * 2 if kind == b"%" else count):
-        item = _frame_end(buf, end, depth + 1)
-        if item is None:
-            return None
-        end = item
-    return end
+class _Resp:
+    """Cuts a stream into RESP2 and RESP3 values. It keeps its place between reads, so the work
+    is linear in the bytes however they arrive. Push messages answer no command and are left out."""
+
+    def __init__(self) -> None:
+        self.buf = bytearray()
+        self.at = 0  # Where the next header starts. A bulk string can put it past the bytes.
+        self.seen = 0  # No line ends before this.
+        self.open: list[int] = []  # The values still to come at each level of nesting.
+        self.push = False
+
+    def feed(self, data: bytes) -> list[bytes]:
+        buf, out = self.buf, []
+        buf += data
+        while True:
+            if self.at and not self.open and self.at <= len(buf):
+                if not self.push:
+                    out.append(bytes(buf[: self.at]))
+                del buf[: self.at]
+                self.at = self.seen = 0
+            elif (line := buf.find(b"\r\n", max(self.at, self.seen))) >= 0:
+                self._header(bytes(buf[self.at : self.at + 1]), buf[self.at + 1 : line], line + 2)
+            else:
+                break
+        self.seen = max(self.at, len(buf) - 1)
+        if len(buf) > MAX_FRAME_BYTES:
+            raise ValueError("redis frame size")
+        return out
+
+    def _header(self, kind: bytes, head: bytearray, end: int) -> None:
+        """Takes the value whose first line ends at `end`."""
+        if not self.at:
+            self.push = kind == b">"
+        if kind not in b"+-:_#,(" and not (head == b"-1" and kind in b"$*"):
+            count = int(head)  # Streamed values have `?` here and are refused.
+            if not 0 <= count <= MAX_FRAME_BYTES:
+                raise ValueError("redis frame")
+            if kind in b"$!=":
+                end += count + 2
+            elif kind in b"*%~>|":
+                # An attribute is a map, and then the value that it describes.
+                items = count * 2 + (kind == b"|") if kind in b"%|" else count
+                if items:
+                    if len(self.open) > 32:
+                        raise ValueError("redis frame depth")
+                    self.open.append(items)
+                    self.at = end
+                    return
+            else:
+                raise ValueError("redis frame type")
+        self.at = end
+        while self.open:
+            self.open[-1] -= 1
+            if self.open[-1]:
+                return
+            self.open.pop()
 
 
 def _args(command: bytes) -> list[bytes]:
@@ -56,7 +89,7 @@ class Tap:
     def __init__(self, conn: Any) -> None:
         self._conn = conn
         self.broken = False
-        self._out, self._in = bytearray(), bytearray()
+        self._out, self._in = _Resp(), _Resp()
         # The effect that each pending reply fills, or None for a command that is not kept.
         self._pending: deque[dict[str, Any] | None] = deque()
 
@@ -65,21 +98,10 @@ class Tap:
         if tape := _tape.current():
             tape.lose()
 
-    def _frames(self, buf: bytearray) -> list[bytes]:
-        data, out, at = bytes(buf), [], 0
-        while at < len(data) and (end := _frame_end(data, at)) is not None:
-            out.append(data[at:end])
-            at = end
-        del buf[:at]
-        if len(buf) > MAX_FRAME_BYTES:
-            raise ValueError("redis frame size")
-        return out
-
     def wrote(self, data: bytes) -> None:
         if not self.broken:
             try:
-                self._out += data
-                for frame in self._frames(self._out):
+                for frame in self._out.feed(data):
                     self._pending.append(self._command(_args(frame)))
             except Exception:  # Bytes that cannot be followed lose the capture only.
                 self._lose()
@@ -89,8 +111,7 @@ class Tap:
     def read(self, data: bytes) -> None:
         if not self.broken:
             try:
-                self._in += data
-                for frame in self._frames(self._in):
+                for frame in self._in.feed(data):
                     if effect := self._pending.popleft():
                         effect["reply"] = {"redis": {"wire": body_of(frame)}}
             except Exception:

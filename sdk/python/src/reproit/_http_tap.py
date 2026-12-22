@@ -4,6 +4,8 @@ botocore) and the `httpx` transports. Bytes are copied as the app reads them, ne
 from __future__ import annotations
 
 import http.client
+import io
+import re
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -13,6 +15,8 @@ from ._op import MAX_BODY_BYTES
 
 _HOP = {"connection", "keep-alive", "proxy-connection", "proxy-authenticate", "te", "trailer"}
 _HOP |= {"proxy-authorization", "transfer-encoding", "upgrade", "content-length"}
+# Only what HTTP allows: int() also takes a sign, `0x`, `_`, and spaces.
+_CHUNK_SIZE = re.compile(rb"([0-9a-fA-F]{1,8})(?:[ \t]*;[^\r\n]*)?\r?")
 
 
 def _kept(headers: Any) -> list[list[str]]:
@@ -39,10 +43,9 @@ def _dechunk(raw: bytes) -> bytes | None:
     """The body of a chunked message, or None when it is not complete."""
     out, at = bytearray(), 0
     while (end := raw.find(b"\n", at)) >= 0:
-        try:
-            size = int(raw[at:end].split(b";")[0].strip(), 16)
-        except ValueError:
+        if not (line := _CHUNK_SIZE.fullmatch(raw, at, end)):
             return None
+        size = int(line[1], 16)
         if size == 0:
             return bytes(out) if raw.endswith((b"\n\r\n", b"\n\n"), at) else None
         start = end + 1
@@ -164,7 +167,7 @@ class _Source:
 
     def read(self, *args: Any) -> Any:
         chunk = self._data.read(*args)
-        self._copy.add(chunk.encode("iso-8859-1") if isinstance(chunk, str) else chunk)
+        self._copy.add(chunk)
         return chunk
 
 
@@ -190,7 +193,10 @@ def _patch_http_client() -> None:
         if request and not (isinstance(data, bytes) and data.startswith(b"CONNECT ")):
             if request.effect is None:
                 request.start(self)
-            if hasattr(data, "read"):
+            if isinstance(data, io.TextIOBase):
+                # http.client encodes its text only when it sees the reader itself.
+                request.tape.lose()
+            elif hasattr(data, "read"):
                 data = _Source(data, request.sent)
             elif isinstance(data, (bytes, bytearray, memoryview)):
                 request.sent.add(data)

@@ -94,6 +94,9 @@ class AsyncpgConnection(asyncpg.Connection):  # type: ignore[misc]
     def __init__(self, protocol: Any, transport: Any, *args: Any, **kw: Any) -> None:
         super().__init__(protocol, transport, *args, **kw)
         self._reproit_tap = _asyncpg_tap.attach(protocol, transport) if _tape.enabled() else None
+        if self._reproit_tap and self._reproit_tap.broken:
+            # The slot is in the base class.
+            self._protocol = _asyncpg_tap.Untapped(protocol)  # type: ignore[misc]
 
     async def execute(self, query: str, *args: Any, **kw: Any) -> Any:
         return await super().execute(tag_sql(query), *args, **kw)

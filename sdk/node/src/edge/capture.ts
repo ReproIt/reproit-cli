@@ -2,7 +2,7 @@
 // the same three calls as the CLI. The edge and the serverless adapters share it.
 import { type Capture, fromHex, metadata, newCaptureId, randomHex, routeShape, sealCapsule, validCapture } from './capsule.ts';
 import { settledValues } from '../hooks.ts';
-import { type Op, initStorage, newOp, rawFetch } from './ops.ts';
+import { type Op, initStorage, newOp, rawFetch, warn } from './ops.ts';
 import { NO_LIMIT, type RedactOptions, Redactor, maskText } from './redact.ts';
 
 const DEFAULT_CLOUD = 'https://cloud.reproit.com';
@@ -67,16 +67,32 @@ function build(op: Op, inbound: Inbound, outcome: Capture['outcome'], o: Capture
 }
 
 async function upload({ config, signal }: Sink, c: Capture, sealed: Uint8Array): Promise<void> {
-  const api = async (path: string, body: unknown): Promise<Response> =>
-    rawFetch(`${config.cloudUrl}${path}`, {
-      method: 'POST', body: JSON.stringify(body), signal: signal(),
+  const failed = (step: string, status?: number): void => {
+    const got = status ? `HTTP ${status}` : 'no HTTP status';
+    warn('upload', `capture upload failed at ${step} (${got})`);
+  };
+  type Sent = Promise<Response | undefined>;
+  const send = async (step: string, url: string, init: RequestInit): Sent => {
+    // A redirect would send the API key to another place, so a 3xx is a failed upload.
+    const sent = rawFetch(url, { ...init, redirect: 'manual', signal: signal() });
+    const res = await sent.catch(() => undefined);
+    // 409: Cloud has this capture already.
+    if (!res?.ok && !(res?.status === 409 && step !== 'PUT')) failed(step, res?.status);
+    return res;
+  };
+  const api = (step: string, path: string, body: unknown): Sent =>
+    send(step, `${config.cloudUrl}${path}`, {
+      method: 'POST', body: JSON.stringify(body),
       headers: { authorization: `Bearer ${config.apiKey}`, 'content-type': 'application/json' },
     });
-  const first = await api('/v1/captures/upload-url', { id: c.id, size: sealed.length });
+  const size = { id: c.id, size: sealed.length };
+  const first = await api('upload-url', '/v1/captures/upload-url', size);
+  if (!first?.ok) return;
   const url = ((await first.json().catch(() => ({}))) as { url?: unknown }).url;
-  if (!first.ok || typeof url !== 'string' || !/^https?:\/\//.test(url)) return;
-  const put = await rawFetch(url, { method: 'PUT', body: sealed, signal: signal() });
-  if (put.ok) await api('/v1/captures', metadata(c, maskText));
+  const presigned = typeof url === 'string' && /^https?:\/\//.test(url);
+  if (!presigned) return failed('upload-url', first.status);
+  const put = await send('PUT', url as string, { method: 'PUT', body: sealed });
+  if (put?.ok) await api('metadata', '/v1/captures', metadata(c, maskText));
 }
 
 /** The shape is made before redaction, whose placeholders differ in every capture. */

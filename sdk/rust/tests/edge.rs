@@ -7,7 +7,8 @@ use std::sync::Mutex;
 
 use regex::Regex;
 use reproit::edge::{EdgeError, EdgeOp, EdgeRecorder, SealedCapture, Transport};
-use reproit_engine::{Cipher, Redactor, metadata};
+use reproit_capsule::metadata;
+use reproit_engine::{Cipher, Redactor};
 use reproit_record::{Body, Call, Capture};
 use serde_json::{Value, json};
 
@@ -180,6 +181,8 @@ type Seen = Vec<(String, String, Vec<(String, String)>, usize)>;
 struct Fake {
     seen: Mutex<Seen>,
     fail_on: Option<&'static str>,
+    /// The request at this place, from 0, gets this status.
+    answer: (usize, u16),
 }
 
 impl Transport for Fake {
@@ -191,11 +194,13 @@ impl Transport for Fake {
         body: Vec<u8>,
     ) -> Result<(u16, Vec<u8>), String> {
         let call = (method.to_owned(), url.to_owned(), headers.to_vec(), body.len());
-        self.seen.lock().unwrap().push(call);
+        let mut seen = self.seen.lock().unwrap();
+        seen.push(call);
+        let status = if seen.len() == self.answer.0 + 1 { self.answer.1 } else { 200 };
         if self.fail_on == Some(method) {
             return Err("network down".into());
         }
-        Ok((200, br#"{"url":"https://bucket.example.com/b?X-Amz-Signature=abc"}"#.to_vec()))
+        Ok((status, br#"{"url":"https://bucket.example.com/b?X-Amz-Signature=abc"}"#.to_vec()))
     }
 }
 
@@ -203,7 +208,7 @@ impl Transport for Fake {
 async fn upload_follows_the_three_step_flow_and_fails_open() {
     let sealed = failed_op().finish(502, Some(error())).unwrap();
     let (len, id) = (sealed.bytes.len(), sealed.id.clone());
-    let fake = Fake { seen: Mutex::new(Vec::new()), fail_on: None };
+    let fake = Fake { seen: Mutex::new(Vec::new()), fail_on: None, answer: (0, 200) };
     recorder().upload(sealed, &fake).await.unwrap();
     let seen = fake.seen.lock().unwrap().clone();
     let steps: Vec<_> = seen.iter().map(|(m, u, _, _)| (m.as_str(), u.as_str())).collect();
@@ -222,8 +227,27 @@ async fn upload_follows_the_three_step_flow_and_fails_open() {
     assert!(seen[0].3 > 0 && id.starts_with("f-"));
     for method in ["POST", "PUT"] {
         let sealed = failed_op().finish(502, Some(error())).unwrap();
-        let fake = Fake { seen: Mutex::new(Vec::new()), fail_on: Some(method) };
+        let fake = Fake { seen: Mutex::new(Vec::new()), fail_on: Some(method), answer: (0, 200) };
         let err = recorder().upload(sealed, &fake).await.unwrap_err();
         assert!(err.contains("network down") && !err.contains("Signature"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn a_409_is_success_and_an_error_names_the_step_and_status_only() {
+    let cases = [
+        (0, 409, 1, None),
+        (2, 409, 3, None),
+        (0, 302, 1, Some("upload-url: HTTP 302")),
+        (0, 401, 1, Some("upload-url: HTTP 401")),
+        (1, 409, 2, Some("PUT: HTTP 409")),
+        (2, 402, 3, Some("metadata: HTTP 402")),
+    ];
+    for (at, status, calls, expected) in cases {
+        let sealed = failed_op().finish(502, Some(error())).unwrap();
+        let fake = Fake { seen: Mutex::new(Vec::new()), fail_on: None, answer: (at, status) };
+        let result = recorder().upload(sealed, &fake).await;
+        assert_eq!(result.err().as_deref(), expected, "{status} at {at}");
+        assert_eq!(fake.seen.lock().unwrap().len(), calls, "{status} at {at}");
     }
 }

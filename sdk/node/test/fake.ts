@@ -12,6 +12,7 @@ export const listen = (s: net.Server): Promise<number> =>
 /**
  * A fake Repro It Cloud: the three upload calls, with the stored blobs and metadata. The upload
  * URL call must carry `Bearer <apiKey>`. While `refuse` is set every call gets a 503.
+ * `answers` gives a step ("upload-url", "PUT", "metadata") its own status and headers.
  */
 export async function fakeCloud(apiKey: string) {
   const server = http.createServer((req, res) => {
@@ -19,6 +20,11 @@ export async function fakeCloud(apiKey: string) {
     req.on('data', (c: Buffer) => chunks.push(c)).on('end', () => {
       const body = Buffer.concat(chunks);
       if (cloud.refuse) return void res.writeHead(503).end();
+      const post = req.url!.endsWith('/upload-url') ? 'upload-url' : 'metadata';
+      const step = req.method === 'PUT' ? 'PUT' : post;
+      cloud.steps.push(step);
+      const answer = cloud.answers[step];
+      if (answer) return void res.writeHead(answer[0], answer[1]).end('secret-reply-body');
       if (req.url === '/v1/captures/upload-url') {
         assert.equal(req.headers.authorization, `Bearer ${apiKey}`);
         const { id, size } = JSON.parse(body.toString()) as Json;
@@ -30,6 +36,7 @@ export async function fakeCloud(apiKey: string) {
     });
   });
   const cloud = { blobs: new Map<string, Buffer>(), metas: [] as Json[], refuse: false,
+    answers: {} as Record<string, [number, Record<string, string>?]>, steps: [] as string[],
     url: `http://127.0.0.1:${await listen(server)}`, close: () => server.close() };
   return cloud;
 }
