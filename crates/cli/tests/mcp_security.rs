@@ -1,6 +1,5 @@
 //! What the MCP server must never do for a model: run a command or read outside the project.
 
-use reproit_cli::project::Project;
 use serde_json::{Value, json};
 
 mod common;
@@ -36,7 +35,7 @@ async fn mcp_trace_takes_only_configured_service_names() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     assert!(reproit(dir, &["init"]).status.success());
-    let project = Project::at(dir.to_path_buf()).unwrap();
+    let project = reproit_cli::project::Project::at(dir.to_path_buf()).unwrap();
     let traced = common::failed_capture(1_797_166_490_000, Some("t1"));
     project.store.save(&traced).await.unwrap();
     let system = "[[service]]\nname = \"a\"\npath = \".\"\ncommand = [\"true\"]\n";
@@ -69,7 +68,7 @@ fn mcp_answer_files_stay_inside_the_project() {
     let outside = tmp.path().join("outside.json");
     std::fs::write(&outside, r#"{"status":"OK"}"#).unwrap();
     std::fs::write(dir.join("inside.json"), r#"{"status":"OK"}"#).unwrap();
-    let mut files = vec![
+    let files = vec![
         (outside.display().to_string(), "outside the project"),
         ("../outside.json".to_owned(), "outside the project"),
         ("missing.json".to_owned(), "cannot resolve"),
@@ -77,10 +76,10 @@ fn mcp_answer_files_stay_inside_the_project() {
         ("inside.json".to_owned(), "no capture"),
     ];
     #[cfg(unix)]
-    {
+    let files = {
         std::os::unix::fs::symlink(&outside, dir.join("link.json")).unwrap();
-        files.push(("link.json".to_owned(), "outside the project"));
-    }
+        [files, vec![("link.json".to_owned(), "outside the project")]].concat()
+    };
     let calls: Vec<(&str, Value)> = files
         .iter()
         .map(|(file, _)| {
