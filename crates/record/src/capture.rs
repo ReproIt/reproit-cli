@@ -214,7 +214,7 @@ fn check_backend_var(name: &str, shape: &str) -> Result<(), RecordError> {
     if bad_name || name.chars().any(char::is_control) {
         return Err(RecordError::invalid("backend_env", format!("variable name {name:?}")));
     }
-    let path = shape.split_once(":///").map(|(_, path)| path);
+    let path = Capture::backend_shape(shape).map(|(_, path)| path);
     let ok = shape.is_empty()
         || path.is_some_and(|p| !p.contains(['@', '?', '#', ':']) && !p.contains(char::is_control));
     if !ok || shape.len() > MAX_BACKEND_BYTES {
@@ -246,6 +246,17 @@ pub fn label(name: Option<&str>, id: &impl std::fmt::Display) -> String {
 }
 
 impl Capture {
+    /// The scheme and path of a [`Capture::backend_env`] shape. The scheme must be
+    /// `[a-z][a-z0-9+.-]*`: any other text there could point a replayed app at a remote host.
+    #[must_use]
+    pub fn backend_shape(shape: &str) -> Option<(&str, &str)> {
+        let (scheme, path) = shape.split_once(":///")?;
+        let mut bytes = scheme.bytes();
+        let ok = bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+            && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+.-".contains(&b));
+        ok.then_some((scheme, path))
+    }
+
     /// The parsed `answers`. A capture is validated when it is read, so every answer parses.
     #[must_use]
     pub fn parsed_answers(&self) -> BTreeMap<CallKey, Answer> {

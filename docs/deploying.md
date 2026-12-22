@@ -21,7 +21,7 @@ Do not set `REPROIT_CONTROL`, and do not add a layer or an extension. Without a 
 web: reproit proxy -- node server.js
 ```
 
-`DATABASE_URL` works as it is, also with `ssl` set in code. The proxy uses TLS when the server offers it. To refuse plaintext, set `[proxy] postgres_tls = "require"`.
+`DATABASE_URL` works as it is, also with `ssl` set in code. The proxy uses TLS when the server offers it, and does not check the certificate, even when the code asks for that check. To refuse plaintext, set `[proxy] postgres_tls = "require"`. To check the certificate, add `sslmode=verify-full` to the URL or set `[proxy] upstream_ca`.
 
 ## AWS RDS
 

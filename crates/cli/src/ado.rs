@@ -4,7 +4,7 @@
 use std::net::{Ipv6Addr, SocketAddr};
 use std::ops::Range;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 const SERVER_KEYS: [&str; 5] = ["server", "datasource", "address", "addr", "networkaddress"];
 
@@ -39,7 +39,7 @@ impl Ado {
         let Some(server) = last(&SERVER_KEYS) else {
             bail!("the connection string has no Server (or Data Source) value");
         };
-        let (prefix, host, port) = parse_server(&server.value)?;
+        let (prefix, host, port) = parse_server(&server.value, server.range.start)?;
         let flag = |pair: Option<&Pair>, on: &[&str]| {
             pair.is_some_and(|p| on.contains(&p.value.trim().to_ascii_lowercase().as_str()))
         };
@@ -52,7 +52,9 @@ impl Ado {
             encrypt_on: flag(encrypt, &["true", "yes", "mandatory", "strict"]),
             database: last(&["database", "initialcatalog"])
                 .map(|p| (p.range.clone(), p.value.trim().to_owned())),
-            trust: flag(last(&["trustservercertificate"]), &["true", "yes"]),
+            // Strict always checks the certificate, whatever the trust flag says.
+            trust: flag(last(&["trustservercertificate"]), &["true", "yes"])
+                && !flag(encrypt, &["strict"]),
         };
         Ok((ado, host, port))
     }
@@ -110,20 +112,21 @@ impl Ado {
     }
 }
 
-/// The `tcp:` prefix as written, the host, and the port (1433 when absent).
-fn parse_server(value: &str) -> Result<(String, String, u16)> {
+/// The `tcp:` prefix as written, the host, and the port (1433 when absent). `at` is where the
+/// value starts: errors give that and never the text, which can hold a mistyped password.
+fn parse_server(value: &str, at: usize) -> Result<(String, String, u16)> {
     let value = value.trim();
     let lower = value.to_ascii_lowercase();
     ensure!(
         !["np:", "lpc:", "via:"].iter().any(|p| lower.starts_with(p)),
-        "{value:?}: only TCP is supported (no np:, lpc:, or via: protocol)"
+        "Server at byte {at}: only TCP is supported (no np:, lpc:, or via: protocol)"
     );
     let skip = if lower.starts_with("tcp:") { 4 } else { 0 };
     let (prefix, rest) = value.split_at(skip);
     ensure!(
         !rest.contains('\\'),
-        "{value:?}: named instances and pipes need the SQL Server Browser, which is not \
-         supported. Give host,port"
+        "Server at byte {at}: named instances and pipes need the SQL Server Browser, which is \
+         not supported. Give host,port"
     );
     let (host, port) = match rest.rsplit_once(',') {
         Some((host, port)) => (host.trim(), Some(port.trim())),
@@ -132,14 +135,14 @@ fn parse_server(value: &str) -> Result<(String, String, u16)> {
     let port = match port {
         None => 1433,
         Some(text) => (text.parse::<u16>().ok().filter(|p| *p != 0))
-            .ok_or_else(|| anyhow::anyhow!("{value:?}: bad port {text:?}"))?,
+            .with_context(|| format!("Server at byte {at}: bad port"))?,
     };
     // `(local)` and `.` mean this machine, and the proxy reaches it over IPv4 loopback.
     let host = if host.eq_ignore_ascii_case("(local)") || host == "." { "127.0.0.1" } else { host };
-    ensure!(!host.is_empty(), "{value:?} has no host");
+    ensure!(!host.is_empty(), "Server at byte {at}: no host");
     ensure!(
         !host.contains(':') || host.parse::<Ipv6Addr>().is_ok(),
-        "{value:?}: write host,port with a comma, not host:port"
+        "Server at byte {at}: write host,port with a comma, not host:port"
     );
     Ok((prefix.to_owned(), host.to_owned(), port))
 }
@@ -153,7 +156,7 @@ fn pairs(text: &str) -> Result<Vec<Pair>> {
     while pos < len {
         let eq = (pos..len).find(|&at| bytes[at] == b'=' || bytes[at] == b';').unwrap_or(len);
         if eq == len || bytes[eq] == b';' {
-            ensure!(text[pos..eq].trim().is_empty(), "{:?} has no =", text[pos..eq].trim());
+            ensure!(text[pos..eq].trim().is_empty(), "the text at byte {pos} has no =");
             pos = eq + 1;
             continue;
         }
@@ -169,10 +172,7 @@ fn pairs(text: &str) -> Result<Vec<Pair>> {
         };
         out.push(Pair { key: key.to_lowercase(), value, range: start..end });
         let next = (end..len).find(|&at| !bytes[at].is_ascii_whitespace()).unwrap_or(len);
-        ensure!(
-            next == len || bytes[next] == b';',
-            "text after a closing quote in the value of {text:?}"
-        );
+        ensure!(next == len || bytes[next] == b';', "text after a closing quote at byte {next}");
         pos = next + 1;
     }
     Ok(out)

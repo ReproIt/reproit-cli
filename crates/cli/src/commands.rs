@@ -14,6 +14,7 @@ use crate::config::SinkKind;
 use crate::output::{self, BugRow};
 use crate::project::{Project, dir_entries};
 use crate::replay::{self, Report, Verdict};
+use crate::system::ServiceSpec;
 use crate::values::{self, Overrides};
 use crate::{system, trace};
 
@@ -219,13 +220,12 @@ pub(crate) fn kept_traces(project: &Project) -> Result<Vec<(TraceId, PathBuf)>> 
 /// The system or a capture does not load, or a service does not start.
 pub async fn trace(
     trace: &TraceId,
-    services: &[String],
+    system: &[ServiceSpec],
     answers: &AnswerArgs,
     values: &Overrides,
 ) -> Result<Done> {
     let answers = answers::load_answers(answers)?;
-    let system = system::load(&std::env::current_dir()?, services)?;
-    let members = with_values(trace::find(&system, trace).await?, values)?;
+    let members = with_values(trace::find(system, trace).await?, values)?;
     Ok(trace::replay(trace, &members, &answers).await?.into())
 }
 

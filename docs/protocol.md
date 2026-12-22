@@ -21,7 +21,7 @@ app --NATS_URL, AMQP_URL,->  broker proxies  /
 | Variable | Value |
 |---|---|
 | `REPROIT_MODE` | `record` or `replay`. A shim without `REPROIT_CONTROL` does nothing |
-| `REPROIT_CONTROL` | `127.0.0.1:<port>` of the control server |
+| `REPROIT_CONTROL` | `127.0.0.1:<port>` of the control server. It has no authentication, so `[proxy] control` must be a loopback address |
 | `HTTP_PROXY`, `HTTPS_PROXY` (and lowercase) | `http://127.0.0.1:<port>` |
 | `NO_PROXY`, `no_proxy` | Replay: empty. Record: `[proxy] no_proxy` (default empty) |
 | `NODE_USE_ENV_PROXY` | `1` |
@@ -109,7 +109,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 | Kafka | One `Produce` request (v3 to v8, uncompressed record batches) and its response. `acks=0` has none | `ApiVersions` replies are capped to the versions the proxy reads. `Metadata` replies point every broker at the proxy, so the client never bypasses it. Record header `reproit-op` or `x-reproit-op` tags the produce. Consumer and SASL APIs (`Fetch`, `JoinGroup`, `SyncGroup`, `Heartbeat`, offsets, `SaslHandshake`), compressed batches, and other versions fail open. Replay answers `ApiVersions`, `Metadata` (one partition per topic), and `InitProducerId` itself |
 | HTTP/2 | One stream and its trailers | h2c with prior knowledge on the proxy port or inside `CONNECT`, or TLS ALPN `h2` (record offers it only when the origin does). Same call key as HTTP/1.1. gRPC binary messages and `grpc-status` trailers replay exactly. Streams share one upstream connection |
 
-- **Upstream TLS (record):** a TLS URL option makes the proxy open TLS upstream while the app talks plaintext on loopback. Certificates are checked against the Mozilla and system roots and `[proxy] upstream_ca`, with host name match. Postgres follows libpq modes (see [config.md](config.md#postgres-tls)): `require` does not check the certificate, and fails with `08001` if the server answers `N`. An app that sends `SSLRequest` gets `S` and a certificate of the local CA, or `N` when TLS is only preferred and the server has none. Replay never opens upstream sockets.
+- **Upstream TLS (record):** a TLS URL option makes the proxy open TLS upstream while the app talks plaintext on loopback. Certificates are checked with host name match: databases, caches, and brokers against the Mozilla and system roots and `[proxy] upstream_ca`, HTTPS upstreams against the Mozilla roots and `upstream_ca` only. Postgres follows libpq modes (see [config.md](config.md#postgres-tls)): `require` does not check the certificate, and fails with `08001` if the server answers `N`. An app that sends `SSLRequest` gets `S` and a certificate of the local CA, or `N` when TLS is only preferred and the server has none. Replay never opens upstream sockets.
 - **Idle:** `[proxy] idle_timeout_secs` (default 300) closes a connection with no bytes either way.
 - **Fail open:** a frame the proxy cannot parse stops recording that connection and relays its bytes.
 - **Broker call keys** cover the subject (NATS), exchange and routing key (AMQP), or topic and record keys (Kafka), and the payload. They leave out headers, partitions, reply inboxes, timestamps, and producer IDs. A changed payload diverges. A publish that replay never makes is a missing write.
@@ -132,7 +132,7 @@ WARNING: 3 failed requests were dropped: untagged concurrent redis traffic made 
 ambiguous. Tag calls with the op ID (see docs/sdks.md#attribution).
 ```
 
-Stats go to the sink as `stats-<host name>.json.sealed` at start, at most every 5 s while ambiguity changes, and at exit. One object per host, so a restart clears its warning. Delete the object of a retired host. `reproit list` sums all stats objects and shows the same warning.
+Stats go to the sink as `stats-<record ID>.json.sealed` at start, at most every 5 s while ambiguity changes, and at exit. The record ID is random and stays in `.reproit/record-source`, so a restart clears its warning. Delete the object of a retired copy. With the Cloud sink, stats stay in the local cache and never reach Cloud. `reproit list` sums all stats objects that it can see and shows the same warning.
 
 ## Replay and matching
 
@@ -186,7 +186,7 @@ Notices: Slack gets `{"text": ...}`, Linear an `issueCreate` mutation, Jira `POS
 
 ## Trace replay
 
-`.reproit/system.toml` or `--service name=path:cmd` lists the services ([traces.md](traces.md)). Each service's captures for the trace load from its own sink and key. A capture whose parent op belongs to another capture in the trace is a hop. Every HTTP proxy sends calls for a hop's recorded `host` live to that service's local app, with `x-reproit-op` set to the hop's op. Everything else replays. The report has one line per service and the sum of `upstream_sockets`.
+`.reproit/system.toml` or `--service name=path:cmd` lists the services ([traces.md](traces.md)). The MCP `trace` tool takes only service names of `system.toml`. Each service's captures for the trace load from its own sink and key. A capture whose parent op belongs to another capture in the trace is a hop. Every HTTP proxy sends calls for a hop's recorded `host` live to that service's local app, with `x-reproit-op` set to the hop's op. Everything else replays. The report has one line per service and the sum of `upstream_sockets`.
 
 ## Tail capture
 
@@ -199,7 +199,7 @@ Notices: Slack gets `{"text": ...}`, Linear an `issueCreate` mutation, Jira `POS
 | Sink | Signal |
 |---|---|
 | local | A traced failure writes `.flush-<trace_id>` in the sink folder. Proxies poll every 250 ms, ignore markers older than 60 s, and prune old ones |
-| cloud | `GET /v1/traces/flushes?since_ms=<u64>&wait_ms=25000`, a long-poll: Cloud answers the moment a failure arrives, else empty after 25 s. At most one poll starts per second, `Authorization: Bearer <org API key>`. Reply `{"now_ms": <u64>, "trace_ids": [...]}`. First call uses now minus `tail_capture_secs`. Max 1,000 IDs, invalid IDs dropped, missing `now_ms` is an error |
+| cloud | `GET /v1/traces/flushes?since_ms=<u64>&wait_ms=25000`, a long-poll: Cloud answers the moment a failure arrives, else empty after at most 25 s (self-hosted) or 6 s (hosted). At most one poll starts per second, `Authorization: Bearer <org API key>`. Reply `{"now_ms": <u64>, "trace_ids": [...]}`. First call uses now minus `tail_capture_secs`. Max 1,000 IDs, invalid IDs dropped, missing `now_ms` is an error |
 | s3 | None |
 
 Each trace is flushed once per 120 s. Signal errors print a throttled warning and never affect the app.

@@ -229,6 +229,8 @@ pub struct UpstreamTls {
     name: ServerName<'static>,
     /// False for Postgres `sslmode=prefer`: a server without TLS gets plaintext.
     pub(crate) required: bool,
+    /// The certificate of the server is checked.
+    pub(crate) verifies: bool,
 }
 
 impl std::fmt::Debug for UpstreamTls {
@@ -251,13 +253,13 @@ impl UpstreamTls {
         if let Some(pem) = extra_ca_pem {
             add_pem_roots(&mut roots, pem)?;
         }
-        Self::with_config(host, trusting(roots)?)
+        Self::with_config(host, trusting(roots)?, true)
     }
 
-    fn with_config(host: &str, config: ClientConfig) -> Result<Self, ProxyError> {
+    fn with_config(host: &str, config: ClientConfig, verifies: bool) -> Result<Self, ProxyError> {
         let host = host.trim_start_matches('[').trim_end_matches(']');
         let name = ServerName::try_from(host.to_owned()).map_err(tls_err)?;
-        Ok(Self { config: Arc::new(config), name, required: true })
+        Ok(Self { config: Arc::new(config), name, required: true, verifies })
     }
 
     /// The same TLS, but a server that offers none gets plaintext, as with `sslmode=prefer`.
@@ -295,7 +297,7 @@ impl UpstreamTls {
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
-        Self::with_config(host, config)
+        Self::with_config(host, config, false)
     }
 
     /// Runs the TLS handshake on an open upstream stream: a socket, or for SQL Server a socket

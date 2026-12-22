@@ -34,7 +34,7 @@ Templates, one per protocol, with a second one for a write (an SQL `INSERT`, `UP
 | `mongo` | `{"cursor":{"id":{"$numberLong":"0"},"ns":"db.collection","firstBatch":[]}}` | `{"n":1}` |
 | `nats`, `amqp`, `kafka` | `{"ack":true}` | The same |
 
-The flags work for `reproit <id>`, `keep`, `keep --update`, `check`, and `trace`. `--answer` and `--answers` can repeat and combine. Put `--answer` after the ID, because it takes the next one or two arguments. The MCP tools `replay`, `keep`, `check`, and `trace` take `answers` as an object of call key to answer, or as an array of `{key, file}` or `{key, answer}`.
+The flags work for `reproit <id>`, `keep`, `keep --update`, `check`, and `trace`. `--answer` and `--answers` can repeat and combine. Put `--answer` after the ID, because it takes the next one or two arguments. The MCP tools `replay`, `keep`, `check`, and `trace` take `answers` as an object of call key to answer, or as an array of `{key, file}` or `{key, answer}`. Over MCP, a `file` must be inside the project folder, also after symlinks are resolved. The command line takes any path.
 
 The rule for the second argument of `--answer <call_key> <x>` has no overlap:
 

@@ -5,13 +5,14 @@ use std::num::NonZeroUsize;
 
 use anyhow::{Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
+use reproit_engine::printable;
 use reproit_record::{CaptureId, TraceId};
 use serde_json::{Value, json};
 
 use crate::answers::{AnswerArgs, AnswerFlags};
 use crate::commands::{self, Done, KeepMode, Scope};
 use crate::project::{Project, parse_id};
-use crate::{check, config, create, init, mcp, record, values};
+use crate::{check, config, create, init, mcp, record, system, values};
 
 /// The exit code for config, key, capture, and app start errors.
 pub const EXIT_ERROR: i32 = 2;
@@ -261,7 +262,7 @@ pub fn run(invocation: Invocation) -> i32 {
             if json {
                 println!("{}", done.json);
             } else if !done.text.is_empty() {
-                println!("{}", done.text);
+                println!("{}", printable(&done.text));
             }
             done.code
         }
@@ -270,7 +271,7 @@ pub fn run(invocation: Invocation) -> i32 {
 }
 
 fn fail(err: &anyhow::Error, json: bool) -> i32 {
-    eprintln!("reproit: error: {err:#}");
+    eprintln!("reproit: error: {}", printable(&format!("{err:#}")));
     if json {
         println!("{}", json!({"result": "error", "message": format!("{err:#}")}));
     }
@@ -344,7 +345,8 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::Trace { id, services, answer, values, .. } => {
             let trace = TraceId::try_from(id).map_err(|e| anyhow::anyhow!("{e}"))?;
             let values = values::collect(values)?;
-            commands::trace(&trace, &services, &answer.resolve()?, &values).await?
+            let system = system::load(&std::env::current_dir()?, &services)?;
+            commands::trace(&trace, &system, &answer.resolve()?, &values).await?
         }
         Command::Create { spec, name, success, .. } => {
             create::create(&Project::open()?, &create::read_spec(&spec)?, name, success).await?

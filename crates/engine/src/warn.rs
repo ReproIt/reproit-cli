@@ -1,9 +1,34 @@
 //! Loud, rate-limited warnings for failed capture writes. The app keeps running, but the
 //! person at the terminal must see that captures are lost while it happens.
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use crate::{EngineError, Redactor};
+
+/// `text` with every control character but the newline, and every bidirectional override, written
+/// as an escape. Captured and Cloud text can otherwise retitle the terminal or hide lines. All
+/// human-readable output of such text goes through here.
+#[must_use]
+pub fn printable(text: &str) -> Cow<'_, str> {
+    let hostile = |c: char| {
+        (c.is_control() && c != '\n')
+            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}')
+            || matches!(c, '\u{2066}'..='\u{2069}')
+    };
+    if !text.contains(hostile) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if hostile(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
 
 /// The least time between two warning lines for one sink.
 pub const WARN_INTERVAL: Duration = Duration::from_secs(10);
@@ -44,7 +69,8 @@ pub(crate) fn line(
         0 => String::new(),
         n => format!(" ({n} more failures since the last warning)"),
     };
-    format!("reproit: could not save capture {id} to {sink}: {reason}{more}")
+    let line = format!("reproit: could not save capture {id} to {sink}: {reason}{more}");
+    printable(&line).into_owned()
 }
 
 #[cfg(test)]

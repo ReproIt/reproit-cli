@@ -21,6 +21,20 @@ fn object_name(id: &CaptureId) -> String {
     format!("{id}.cap")
 }
 
+/// Decrypts and checks one stored capture.
+pub(crate) fn open_capture(
+    cipher: &Cipher,
+    sealed: &[u8],
+    id: &CaptureId,
+) -> Result<Capture, EngineError> {
+    let capture = Capture::from_json(&cipher.open(sealed)?)?;
+    // A renamed object must not pass as another capture.
+    if capture.id != *id {
+        return Err(EngineError::NotFound(id.to_string()));
+    }
+    Ok(capture)
+}
+
 impl Store {
     #[must_use]
     pub fn new(sink: Sink, cipher: Cipher) -> Self {
@@ -150,16 +164,12 @@ impl Store {
     /// The capture does not exist, the key is wrong, or the capture is not valid.
     pub async fn load(&self, id: &CaptureId) -> Result<Capture, EngineError> {
         let name = object_name(id);
-        let sealed = self.sink.get(&name).await?;
-        if matches!(self.sink, Sink::Cloud(_)) {
-            self.enforce(&name).await; // a cache miss downloaded the blob
-        }
-        let capture = Capture::from_json(&self.cipher.open(&sealed)?)?;
-        // A renamed object must not pass as another capture.
-        if capture.id != *id {
-            return Err(EngineError::NotFound(id.to_string()));
-        }
-        Ok(capture)
+        let Sink::Cloud(cloud) = &self.sink else {
+            return open_capture(&self.cipher, &self.sink.get(&name).await?, id);
+        };
+        let loaded = cloud.load(id, &self.cipher).await;
+        self.enforce(&name).await; // a cache miss downloaded the blob
+        loaded
     }
 
     /// The IDs of all stored captures, sorted (oldest first). Other objects are skipped.

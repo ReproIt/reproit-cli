@@ -11,8 +11,8 @@ export REPROIT_API_KEY="reproit_live_..."
 
 | Action | What happens |
 |---|---|
-| Record | Encrypts locally with `REPROIT_KEY`, caches in `.reproit/cache/`, uploads the sealed blob by presigned URL, posts only redacted metadata. Keys, headers, bodies, and calls never reach Cloud |
-| `list`, `<id>`, `trace`, `keep` | Fetch sealed blobs into `.reproit/cache/` and decrypt locally |
+| Record | Encrypts locally with `REPROIT_KEY`, caches in `.reproit/cache/`, uploads the sealed blob by presigned URL, posts only redacted metadata. A capture that Cloud already has is not sent again. Keys, headers, bodies, and calls never reach Cloud |
+| `list`, `<id>`, `trace`, `keep` | Fetch sealed blobs and decrypt locally. A blob enters `.reproit/cache/` only when it opens |
 | `check` (or `check --report`) | Posts results per commit and branch. Network errors fail open |
 | `remove <id>` | Deletes in Cloud and the local cache. `--kept-only` removes only the kept check |
 

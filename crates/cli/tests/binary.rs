@@ -207,6 +207,8 @@ fn mcp_initialize_list_and_call() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     assert!(reproit(dir, &["init"]).status.success());
+    let system = "[[service]]\nname = \"a\"\npath = \".\"\n";
+    std::fs::write(dir.join(".reproit/system.toml"), system).unwrap();
     let requests = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                "params": {"protocolVersion": "2025-03-26", "capabilities": {}}}),
@@ -220,7 +222,7 @@ fn mcp_initialize_list_and_call() {
                "params": {"name": "replay", "arguments": {"id": "bad"}}}),
         json!({"jsonrpc": "2.0", "id": 6, "method": "ping"}),
         json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "trace",
-               "arguments": {"trace_id": "t1", "services": [format!("a={}", dir.display())]}}}),
+               "arguments": {"trace_id": "t1", "services": ["a"]}}}),
         json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "create",
                "arguments": {"spec": {"request": {"method": "GET", "path": "/x"},
                                       "calls": {"pg:select:nothex": {"rows": []}}}}}}),

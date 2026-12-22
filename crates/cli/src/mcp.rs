@@ -1,9 +1,12 @@
 //! `reproit mcp`: the commands as MCP tools over stdio, JSON-RPC 2.0, one message per line.
 //! Only JSON-RPC goes to stdout. The app that replay starts writes to stderr.
+//!
+//! The caller is a model that reads captured production text, so no argument may choose a
+//! command, and no path may leave the project.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use reproit_record::TraceId;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -12,7 +15,7 @@ use crate::answers::{AnswerArgs, Source};
 use crate::commands::{self, Done, KeepMode, Scope};
 use crate::project::{Project, parse_id};
 use crate::values::{self, Overrides};
-use crate::{check, create};
+use crate::{check, config, create, system};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The longest request line. A longer one is refused, not buffered.
@@ -117,13 +120,14 @@ fn tools() -> Value {
              "name": {"type": "string", "description": "display name of the kept check"}}}},
         {"name": "check", "description": "Replay every kept check. A success check that answers \
             or writes differently has result regression and a behavior diff.",
-         "inputSchema": {"type": "object", "properties": {"diff": diff, "values": values}}},
+         "inputSchema": {"type": "object", "properties": {"diff": diff, "values": values,
+             "answers": answers}}},
         {"name": "trace", "description":
             "Replay every capture of one trace across services offline. result as for replay.",
          "inputSchema": {"type": "object", "required": ["trace_id"], "properties": {
              "trace_id": {"type": "string"},
              "services": {"type": "array", "items": {"type": "string"},
-                          "description": "name=path[:command] (default: .reproit/system.toml)"},
+                 "description": "names of services in .reproit/system.toml (default: all)"},
              "answers": answers, "values": values}}},
         {"name": "create", "description": "Author a capture from a spec and verify it offline. \
             result is created (with the f-... id), or diverged (call_key and a snippet to add \
@@ -165,12 +169,13 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
         "trace" => {
             let trace = args["trace_id"].as_str().context("argument trace_id is required")?;
             let trace = TraceId::try_from(trace.to_owned()).map_err(|e| anyhow!("{e}"))?;
-            let services: Vec<String> = match &args["services"] {
+            let names: Vec<String> = match &args["services"] {
                 Value::Null => Vec::new(),
                 list => serde_json::from_value(list.clone()).context("services: strings")?,
             };
+            let system = system::named(&std::env::current_dir()?, &names)?;
             let values = value_args(&args["values"])?;
-            commands::trace(&trace, &services, &answer_args(&args["answers"])?, &values).await
+            commands::trace(&trace, &system, &answer_args(&args["answers"])?, &values).await
         }
         "keep" => {
             let (id, answers) = (id()?, answer_args(&args["answers"])?);
@@ -209,7 +214,7 @@ fn answer_args(value: &Value) -> Result<AnswerArgs> {
             for item in items {
                 let key = item["key"].as_str().context("each answer needs a string key")?;
                 match (item.get("file").and_then(Value::as_str), item.get("answer")) {
-                    (Some(file), None) => push(key, Source::File(PathBuf::from(file))),
+                    (Some(file), None) => push(key, Source::File(project_file(file)?)),
                     (None, Some(answer)) => push(key, inline(answer)),
                     _ => bail!("answer {key:?} needs exactly one of file and answer"),
                 }
@@ -218,4 +223,15 @@ fn answer_args(value: &Value) -> Result<AnswerArgs> {
         _ => bail!("answers must be an array of {{key, file|answer}} or an object of key: answer"),
     }
     Ok(args)
+}
+
+/// The real path of an answer file, which must be inside the project. `keep` stores what it
+/// holds in a check, so any other file of the machine must stay out of reach.
+fn project_file(file: &str) -> Result<PathBuf> {
+    let root = config::root_from_cwd()?.canonicalize().context("cannot resolve the project")?;
+    let path = Path::new(file)
+        .canonicalize()
+        .with_context(|| format!("cannot resolve the answer file {file:?}"))?;
+    ensure!(path.starts_with(&root), "the answer file {file:?} is outside the project");
+    Ok(path)
 }

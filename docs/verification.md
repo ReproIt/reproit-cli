@@ -66,7 +66,7 @@ The job needs `permissions: pull-requests: write`:
 
 ## Coding agents (MCP)
 
-`reproit mcp` exposes `list`, `replay`, `keep`, `check`, `trace`, and `create`. `replay`, `check`, and `trace` take a `values` map.
+`reproit mcp` exposes `list`, `replay`, `keep`, `check`, `trace`, and `create`. `replay`, `check`, and `trace` take a `values` map. Over MCP, `trace` takes only service names of `.reproit/system.toml`, and an answer `file` must be inside the project.
 
 | Agent | MCP setup | Skill ([skill/reproit](../skill/reproit/SKILL.md)) |
 |---|---|---|

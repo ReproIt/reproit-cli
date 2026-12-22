@@ -6,6 +6,7 @@
 //! An app that turns TLS on in code gets TLS on loopback too, from the interception CA.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use reproit_record::{Body, Call, Protocol, Reply};
@@ -53,6 +54,18 @@ impl WireProxy for PostgresProxy {
                 pg_replay::replay(Box::new(client), self.client_tls.as_ref(), hub, stats).await
             }
         }
+    }
+}
+
+/// Says once per process that the TLS of the app ends at the proxy, which checks nothing.
+fn warn_unverified() {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "reproit: the app uses TLS to the proxy, but the proxy does not check the certificate \
+             of the Postgres server. To check it, add sslmode=verify-full to the database URL or \
+             set [proxy] upstream_ca, and do not set [proxy] postgres_tls to \"prefer\" or \"off\"."
+        );
     }
 }
 
@@ -121,6 +134,10 @@ async fn record(
                 let refused = tls.is_some() && matches!(server, Ok((_, false)));
                 opened = Some(server);
                 let client_tls = client_tls.filter(|_| !refused);
+                let checked = tls.is_some_and(|tls| tls.verifies);
+                if client_tls.is_some() && !checked && matches!(opened, Some(Ok(_))) {
+                    warn_unverified();
+                }
                 client =
                     answer_ssl(client, client_tls, &cbuf).await.map_err(std::io::Error::other)?;
             }

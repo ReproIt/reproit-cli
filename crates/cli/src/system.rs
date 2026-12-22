@@ -104,6 +104,24 @@ pub fn load(cwd: &Path, flags: &[String]) -> Result<Vec<ServiceSpec>> {
     Ok(services)
 }
 
+/// The services of `system.toml` with these names, or all of them for none. For callers that
+/// must not choose a folder or a command, such as an AI agent over MCP.
+///
+/// # Errors
+/// There is no system file, or a name is not one of its services.
+pub fn named(cwd: &Path, names: &[String]) -> Result<Vec<ServiceSpec>> {
+    // The `name=path:command` form of the command line would run the command.
+    if let Some(bad) = names.iter().find(|n| n.contains(['=', ':'])) {
+        bail!("service {bad:?}: give only a service name of {DIR}/{SYSTEM_FILE}, no = or :");
+    }
+    let mut services = load(cwd, &[])?;
+    if let Some(bad) = names.iter().find(|n| !services.iter().any(|s| s.name == **n)) {
+        bail!("service {bad:?} is not a service of {DIR}/{SYSTEM_FILE}");
+    }
+    services.retain(|s| names.is_empty() || names.contains(&s.name));
+    Ok(services)
+}
+
 fn validate(services: &[ServiceSpec]) -> Result<()> {
     if services.is_empty() || services.len() > MAX_SERVICES {
         bail!("a system needs 1 to {MAX_SERVICES} services, not {}", services.len());
