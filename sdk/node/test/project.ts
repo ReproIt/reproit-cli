@@ -21,9 +21,27 @@ export function makeProject(dir: string): void {
   fs.symlinkSync(root, path.join(mods, '@reproit/node'));
 }
 
+/** Builds `dist`. Test files run in parallel and each one builds, so `tsc` must not write there: an
+ *  app of another file could import a half-written module. Only changed files are replaced, by an
+ *  atomic rename. */
 export function buildPackage(): void {
-  const build = spawnSync('npx', ['tsc', '-p', 'tsconfig.build.json'], { cwd: root, encoding: 'utf8' });
-  assert.equal(build.status, 0, build.stdout + build.stderr);
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'reproit-dist-'));
+  try {
+    const build = spawnSync('npx', ['tsc', '-p', 'tsconfig.build.json', '--outDir', out], { cwd: root, encoding: 'utf8' });
+    assert.equal(build.status, 0, build.stdout + build.stderr);
+    for (const entry of fs.readdirSync(out, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const from = path.join(entry.parentPath, entry.name);
+      const to = path.join(root, 'dist', path.relative(out, from));
+      const bytes = fs.readFileSync(from);
+      if (fs.existsSync(to) && fs.readFileSync(to).equals(bytes)) continue;
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(`${to}.${process.pid}`, bytes);
+      fs.renameSync(`${to}.${process.pid}`, to);
+    }
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
 }
 
 export type Run = (args: string[], env?: NodeJS.ProcessEnv) => SpawnSyncReturns<string>;
