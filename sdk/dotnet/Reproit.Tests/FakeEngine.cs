@@ -14,10 +14,12 @@ internal sealed class FakeEngine : IDisposable
     private readonly string? _garbage;
     private readonly string? _payload;
     private readonly bool? _capture;
+    private readonly string? _metadata;
 
-    public FakeEngine(string mode = "record", JsonObject? ticks = null, string? garbage = null, string? payload = null, bool? captureResponse = null)
+    public FakeEngine(string mode = "record", JsonObject? ticks = null, string? garbage = null, string? payload = null, bool? captureResponse = null, string? metadata = null)
     {
         (Mode, _ticks, _garbage, _payload, _capture) = (mode, ticks ?? [], garbage, payload, captureResponse);
+        _metadata = metadata;
         _listener.Start();
         _ = Task.Run(AcceptLoop);
     }
@@ -87,5 +89,6 @@ internal sealed class FakeEngine : IDisposable
         ["capture_response"] = _capture,
         ["ticks"] = JsonNode.Parse(_ticks.ToJsonString()),
         ["payload"] = _payload is null ? null : new JsonObject { ["text"] = _payload },
+        ["metadata"] = _metadata is null ? null : JsonNode.Parse(_metadata),
     };
 }

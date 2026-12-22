@@ -107,8 +107,8 @@ async function waitPort(port: number, app: ChildProcess): Promise<void> {
 /** Runs `reproit proxy -- node app.mjs` on a free PORT, calls `drive`, stops the proxy, and
  *  returns its stderr. */
 export async function runProxy(project: string, env: NodeJS.ProcessEnv,
-  drive: (port: number) => Promise<void>): Promise<string> {
-  const port = await freePort();
+  drive: (port: number) => Promise<void>, fixedPort?: number): Promise<string> {
+  const port = fixedPort ?? await freePort();
   const proxy = spawn(bin, ['proxy', '--', 'node', 'app.mjs'],
     { cwd: project, env: { ...env, PORT: String(port) }, stdio: ['ignore', 'inherit', 'pipe'] });
   let log = '';

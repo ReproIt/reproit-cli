@@ -61,3 +61,8 @@ workspace = true
 [[example]]
 name = "e2e_app"
 path = "tests/fixtures/e2e_app.rs"
+
+# The queue worker of tests/e2e_jobs.rs.
+[[example]]
+name = "jobs_app"
+path = "tests/fixtures/jobs_app.rs"

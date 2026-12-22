@@ -9,6 +9,7 @@ Repro It makes production failures runnable and diagnosable locally, without a d
 | Languages | Node.js 24+, Python 3.12+ (ASGI, Django/WSGI), Rust, .NET 8 |
 | Protocols | Postgres, MySQL, SQL Server (TDS 7.4), MongoDB, Redis, HTTP/HTTPS, HTTP/2, gRPC |
 | Brokers | NATS (with JetStream), RabbitMQ (AMQP 0-9-1), Kafka: outbound publishes only |
+| Background jobs | BullMQ, Celery, and other queue consumers and cron scripts, in all four languages: [docs/sdks.md](docs/sdks.md#background-jobs) |
 | Edge | Cloudflare Workers / Vercel Edge (in process, no proxy): [docs/sdks.md](docs/sdks.md#cloudflare-workers-and-vercel-edge) |
 
 ## Install
@@ -53,7 +54,7 @@ Start the proxy with `DATABASE_URL` and `REDIS_URL` set to your real servers. Th
 DATABASE_URL=postgres://... REDIS_URL=redis://... reproit proxy -- node server.js
 ```
 
-For brokers, also set `NATS_URL`, `AMQP_URL`, or `KAFKA_BROKERS` (one `host:port`). The proxy records the messages that a request publishes and replays their acks offline. Consumer subscriptions pass through unrecorded.
+For brokers, also set `NATS_URL`, `AMQP_URL`, or `KAFKA_BROKERS` (one `host:port`). The proxy records the messages that a request publishes and replays their acks offline. For a queue worker, wrap the handler as a [background job](docs/sdks.md#background-jobs): replay then runs it with no queue.
 
 Repeats of the same failure within 60 s are captured once (`[record] cooldown_secs`, 0 for load tests). When the proxy exits, it prints its health counters as one JSON line on stderr. SDK wiring snippets are in [docs/sdks.md](docs/sdks.md).
 

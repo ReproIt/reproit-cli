@@ -11,6 +11,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Reproit.EfCore", "Reproit.E
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "E2eApp", "Reproit.Tests\Fixtures\E2eApp\E2eApp.csproj", "{459B7118-BD0B-4EB1-B669-40693CFB74BD}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "E2eWorker", "Reproit.Tests\Fixtures\E2eWorker\E2eWorker.csproj", "{C0265738-8C28-4876-9E02-657DFE2AE263}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -36,5 +38,9 @@ Global
 		{459B7118-BD0B-4EB1-B669-40693CFB74BD}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{459B7118-BD0B-4EB1-B669-40693CFB74BD}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{459B7118-BD0B-4EB1-B669-40693CFB74BD}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C0265738-8C28-4876-9E02-657DFE2AE263}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C0265738-8C28-4876-9E02-657DFE2AE263}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C0265738-8C28-4876-9E02-657DFE2AE263}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C0265738-8C28-4876-9E02-657DFE2AE263}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

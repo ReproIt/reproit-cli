@@ -107,6 +107,7 @@ pub fn capture(effects: Vec<Effect>, boot: Vec<Effect>, support: Vec<Effect>) ->
         op_id: op("op1"),
         status: CaptureStatus::Failed,
         request: request(),
+        job: None,
         outcome: outcome(500),
         effects,
         boot,

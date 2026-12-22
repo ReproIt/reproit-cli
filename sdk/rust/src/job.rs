@@ -1,22 +1,31 @@
 //! Jobs (ops without an inbound HTTP request) and forced captures.
 
+use std::collections::BTreeMap;
+use std::marker::PhantomData;
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, OnceLock};
 
-use serde::{Serialize, de::DeserializeOwned};
+use futures::FutureExt as _;
+use serde::{Deserialize as _, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::client::Client;
-use crate::layer::{MAX_BODY, begin, finish};
+use crate::layer::{MAX_BODY, begin, finish, panic_identity};
 use crate::op::{Mode, OP, Op, new_id};
+
+/// What the queue says about a message, such as its ID and attempt.
+pub type JobMeta = BTreeMap<String, String>;
 
 /// Runs `f(payload)` as the op of a job, for example a queue message or a cron run. An `Err`
 /// ends the op with status 500, the type name of `E` as `kind`, and its `Display` as `message`.
+/// The result is not sent to the engine, because `R` need not serialize. Use [`job`] for that.
 ///
 /// # Errors
 /// The error of `f`, unchanged.
 /// # Panics
-/// In the replay of this job, when the engine sends no ticks or no payload of type `T`.
+/// The panic of `f`, unchanged. In the replay of this job, also when the engine sends no ticks
+/// or no payload of type `T`.
 pub async fn run_op<T, R, E, F, Fut>(name: &str, payload: T, f: F) -> Result<R, E>
 where
     T: Serialize + DeserializeOwned,
@@ -24,39 +33,202 @@ where
     Fut: Future<Output = Result<R, E>>,
     E: std::fmt::Display,
 {
+    let text = serde_json::to_string(&payload).ok();
+    let run = open(name, text, &JobMeta::new()).await.unwrap_or_else(|why| fail(name, &why));
+    let Some(run) = run else { return f(payload).await };
+    let payload = match run.mode {
+        Mode::Record => payload,
+        Mode::Replay => run.recorded().unwrap_or_else(|why| fail(name, &why)).0,
+    };
+    let (out, _) = run.close(async move { f(payload).await }, |_| None).await;
+    out.unwrap_or_else(|panic| resume_unwind(panic))
+}
+
+/// A named job handler. [`job`] makes it. Share it between tasks with an `Arc`.
+pub struct Job<T, F> {
+    name: String,
+    handler: F,
+    payload: PhantomData<fn(T)>,
+}
+
+/// Registers `handler` as the job `name`. Keep the returned [`Job`]: it is the registration.
+pub fn job<T, R, E, F, Fut>(name: impl Into<String>, handler: F) -> Job<T, F>
+where
+    T: Serialize + DeserializeOwned,
+    R: Serialize,
+    E: std::fmt::Display,
+    F: Fn(T, JobMeta) -> Fut,
+    Fut: Future<Output = Result<R, E>>,
+{
+    Job { name: name.into(), handler, payload: PhantomData }
+}
+
+impl<T, F, R, E, Fut> Job<T, F>
+where
+    T: Serialize + DeserializeOwned,
+    R: Serialize,
+    E: std::fmt::Display,
+    F: Fn(T, JobMeta) -> Fut,
+    Fut: Future<Output = Result<R, E>>,
+{
+    /// Runs the handler as one op with `payload` and `metadata`, for example
+    /// `job.run(order, [("id", "7")])`. An `Err` ends the op as in [`run_op`].
+    ///
+    /// # Errors
+    /// The error of the handler, unchanged, so the queue can retry.
+    /// # Panics
+    /// As [`run_op`].
+    pub async fn run<'m>(
+        &self,
+        payload: T,
+        metadata: impl AsRef<[(&'m str, &'m str)]>,
+    ) -> Result<R, E> {
+        let pairs = metadata.as_ref().iter();
+        let meta: JobMeta = pairs.map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
+        let text = serde_json::to_string(&payload).ok();
+        let run = open(&self.name, text, &meta).await;
+        let run = run.unwrap_or_else(|why| fail(&self.name, &why));
+        let Some(run) = run else { return (self.handler)(payload, meta).await };
+        let (payload, meta) = match run.mode {
+            Mode::Record => (payload, meta),
+            Mode::Replay => run.recorded().unwrap_or_else(|why| fail(&self.name, &why)),
+        };
+        let work = async move { (self.handler)(payload, meta).await };
+        let (out, _) = run.close(work, encode).await;
+        out.unwrap_or_else(|panic| resume_unwind(panic))
+    }
+
+    /// Call it once per job, after the registration and before the queue consumer starts.
+    /// In the replay of this job it runs the handler with the recorded payload and metadata,
+    /// then exits the process: code 0 when the engine has the outcome, also a failed one, and
+    /// code 1 when the replay cannot run. In every other case it does nothing. A queue has
+    /// nothing to deliver offline, so the replay cannot wait for the consumer.
+    pub async fn replay(&self) {
+        let replay = matches!(active(), Some((_, Mode::Replay)));
+        if !replay || !is_replayed(&self.name) {
+            return;
+        }
+        let why = match open(&self.name, None, &JobMeta::new()).await {
+            // An earlier `run` of this job was the replay.
+            Ok(None) => return,
+            Ok(Some(run)) => match run.recorded() {
+                Ok((payload, meta)) => {
+                    let work = async move { (self.handler)(payload, meta).await };
+                    if run.close(work, encode).await.1 {
+                        std::process::exit(0);
+                    }
+                    "the engine did not acknowledge the end".to_owned()
+                }
+                Err(why) => why,
+            },
+            Err(why) => why,
+        };
+        eprintln!("reproit: replay of job {}: {why}", self.name);
+        std::process::exit(1);
+    }
+}
+
+/// A result that does not serialize, or is too large, is left out. The job does not fail.
+fn encode<R: Serialize>(result: &R) -> Option<String> {
+    serde_json::to_string(result).ok().filter(|text| text.len() <= MAX_BODY)
+}
+
+/// Replay fails closed: a live payload would give a verdict about something else.
+fn fail(name: &str, why: &str) -> ! {
+    panic!("reproit: replay of job {name}: {why}")
+}
+
+fn active() -> Option<(Arc<Client>, Mode)> {
     static ACTIVE: OnceLock<Option<(Arc<Client>, Mode)>> = OnceLock::new();
+    ACTIVE.get_or_init(|| crate::ReproitLayer::from_env().active).clone()
+}
+
+fn is_replayed(name: &str) -> bool {
+    std::env::var("REPROIT_REPLAY_JOB").is_ok_and(|job| job == name)
+}
+
+/// A job that has sent `start`.
+struct Run {
+    client: Arc<Client>,
+    mode: Mode,
+    op: Arc<Op>,
+    reply: Value,
+}
+
+/// Sends `start`. `Ok(None)` means that the handler runs without Repro It. `Err` says why the
+/// replayed job cannot run.
+async fn open(name: &str, text: Option<String>, meta: &JobMeta) -> Result<Option<Run>, String> {
     // Replay runs only the first call of the recorded job as the op.
     static CLAIMED: AtomicBool = AtomicBool::new(false);
-    let active = ACTIVE.get_or_init(|| crate::ReproitLayer::from_env().active).clone();
-    let var = |key| std::env::var(key).ok();
-    let this = var("REPROIT_REPLAY_JOB").as_deref() == Some(name) && !CLAIMED.swap(true, SeqCst);
-    let id = active.as_ref().and_then(|(_, mode)| match mode {
-        Mode::Record => new_id(16),
-        Mode::Replay => var("REPROIT_REPLAY_OP").filter(|_| this),
-    });
-    let text = serde_json::to_string(&payload).ok().filter(|t| t.len() <= MAX_BODY);
+    let Some((client, mode)) = active() else { return Ok(None) };
+    let (id, text) = match mode {
+        Mode::Record => {
+            let meta_bytes: usize = meta.iter().map(|(k, v)| k.len() + v.len()).sum();
+            (new_id(16), text.filter(|t| t.len() + meta_bytes <= MAX_BODY))
+        }
+        Mode::Replay => {
+            if !is_replayed(name) || CLAIMED.swap(true, SeqCst) {
+                return Ok(None);
+            }
+            // The engine does not read this request: it has the recorded one.
+            (std::env::var("REPROIT_REPLAY_OP").ok(), Some("null".to_owned()))
+        }
+    };
     let link = Op::with(|op| (op.trace.clone(), Some(op.id.clone())));
     let link = link.or_else(|| Some((new_id(32)?, None)));
-    let (Some((client, mode)), Some(id), Some(text), Some(link)) = (active, id, text, link) else {
-        return f(payload).await;
+    let started = match (id, text, link) {
+        (Some(id), Some(text), Some((trace, parent))) => {
+            let headers: Vec<_> = meta.iter().collect();
+            let req = json!({"method": "JOB", "target": format!("/{name}"), "headers": headers,
+                             "body": {"text": text}});
+            begin(&client, mode, (id, trace, parent), req).await
+        }
+        _ => None,
     };
-    let req = json!({"method": "JOB", "target": format!("/{name}"), "headers": [],
-                     "body": {"text": text}});
-    let Some((op, reply)) = begin(&client, mode, (id, link.0, link.1), req).await else {
-        assert!(mode == Mode::Record, "reproit: no ticks for the replay of job {name}");
-        return f(payload).await;
-    };
-    let payload = match mode {
-        Mode::Record => payload,
-        Mode::Replay => serde_json::from_str(reply["payload"]["text"].as_str().unwrap_or_default())
-            .unwrap_or_else(|e| panic!("reproit: bad recorded payload for job {name}: {e}")),
-    };
-    let out = OP.scope(op.clone(), async move { f(payload).await }).await;
-    let (kind, status) = (std::any::type_name::<E>(), if out.is_ok() { 200 } else { 500 });
-    let error = |e: &E| json!({"kind": kind, "message": e.to_string(), "frame": null});
-    let error = out.as_ref().err().map_or(Value::Null, error);
-    finish(&client, &op, (status, error, None)).await;
-    out
+    match started {
+        Some((op, reply)) => Ok(Some(Run { client, mode, op, reply })),
+        None if mode == Mode::Record => Ok(None),
+        None => Err("no ticks from the engine".to_owned()),
+    }
+}
+
+impl Run {
+    /// The recorded payload and metadata from the `ticks` reply.
+    fn recorded<T: DeserializeOwned>(&self) -> Result<(T, JobMeta), String> {
+        let text = self.reply["payload"]["text"].as_str().unwrap_or_default();
+        let payload = serde_json::from_str(text).map_err(|e| format!("bad payload: {e}"))?;
+        let pairs = Option::<Vec<(String, String)>>::deserialize(&self.reply["metadata"]);
+        let pairs = pairs.map_err(|e| format!("bad metadata: {e}"))?;
+        Ok((payload, pairs.unwrap_or_default().into_iter().collect()))
+    }
+
+    /// Runs `work` as the op and sends `end`. Returns the result or the panic of `work`, and
+    /// whether the engine has the outcome, which only replay waits for.
+    async fn close<R, E: std::fmt::Display>(
+        self,
+        work: impl Future<Output = Result<R, E>>,
+        encode: fn(&R) -> Option<String>,
+    ) -> (std::thread::Result<Result<R, E>>, bool) {
+        let replay = self.mode == Mode::Replay;
+        let guarded = AssertUnwindSafe(work).catch_unwind();
+        let out = OP.scope(self.op.clone(), guarded).await;
+        let want = replay || self.reply["capture_response"] == true;
+        let (status, error, response) = match &out {
+            Ok(Ok(result)) => {
+                let text = want.then(|| encode(result)).flatten();
+                let response =
+                    text.map(|t| json!({"status": 200, "headers": [], "body": {"text": t}}));
+                (200, Value::Null, response)
+            }
+            Ok(Err(e)) => {
+                let kind = std::any::type_name::<E>();
+                (500, json!({"kind": kind, "message": e.to_string(), "frame": null}), None)
+            }
+            Err(_) => (500, panic_identity(), None),
+        };
+        let acked = finish(&self.client, &self.op, (status, error, response), replay).await;
+        (out, acked)
+    }
 }
 
 /// Marks the current op for a capture with `reason`, also when its status is 2xx. The first

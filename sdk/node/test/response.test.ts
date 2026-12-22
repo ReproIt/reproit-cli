@@ -49,12 +49,12 @@ test('capture flag off: no response in end', async () => {
   assert.equal((await ended(() => web(new Request('http://a.local/j')))).response, undefined);
 });
 
-test('capture flag on: a body over 4 MiB sends no response, a job sends none', async () => {
+test('capture flag on: a body over 4 MiB sends no response, a job sends its result', async () => {
   fake.opts.capture = true;
   const o = await ended(() => fetch(`${base}/big`).then((r) => r.text()));
   assert.deepEqual([o.status, o.response], [200, undefined]);
   const job = await ended(() => shim.runOp('nightly', { n: 1 }, () => 1));
-  assert.equal(job.response, undefined);
+  assert.deepEqual(job.response, { status: 200, headers: [], body: { text: '1' } });
 });
 
 after(() => { server.close(); void fast.close(); fake.close(); });

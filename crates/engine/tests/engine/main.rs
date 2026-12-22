@@ -4,6 +4,7 @@ mod cloud;
 mod common;
 mod control;
 mod dedup;
+mod job;
 mod notify;
 mod recorder;
 mod redact;

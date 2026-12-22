@@ -131,6 +131,7 @@ pub async fn find(services: &[ServiceSpec], trace: &TraceId) -> Result<Vec<Membe
         let names: Vec<_> = services.iter().map(|s| s.name.as_str()).collect();
         bail!("no capture has trace {trace} in the sinks of {}", names.join(", "));
     }
+    jobs_last(&mut members);
     Ok(members)
 }
 
@@ -154,7 +155,13 @@ pub fn load_kept(dir: &Path, services: &[ServiceSpec]) -> Result<Vec<Member>> {
         members.push(Member { name: name.to_owned(), project, capture });
     }
     members.sort_by(|a, b| a.name.cmp(&b.name));
+    jobs_last(&mut members);
     Ok(members)
+}
+
+/// A job runs when its app starts, not on a request, so the services it calls start first.
+fn jobs_last(members: &mut [Member]) {
+    members.sort_by_key(|member| member.capture.is_job());
 }
 
 /// Splits `host[:port]` and `[v6][:port]`. The host keeps no brackets.
@@ -248,18 +255,23 @@ async fn replay_once(
         .filter_map(|(member, port)| parent(member).map(|p| route_of(member, p, *port)))
         .collect::<Result<_>>()?;
     let mut started = Vec::new();
-    for (member, port) in members.iter().zip(&ports) {
+    let first_job = members.iter().position(|m| m.capture.is_job());
+    for (i, (member, port)) in members.iter().zip(&ports).enumerate() {
+        if first_job == Some(i)
+            && let Err(err) = all_ready(&mut started).await
+        {
+            return Err(stop_all(started, err).await);
+        }
         let (project, capture) = (&member.project, member.capture.clone());
         match Service::start(project, capture, answers.clone(), Arc::clone(&routes), *port).await {
             Ok(service) => started.push(service),
             Err(err) => return Err(stop_all(started, err).await),
         }
     }
-    for i in 0..started.len() {
-        if let Err(err) = started[i].ready().await {
-            let err = if started[i].lost_port_race().await { port_taken(err) } else { err };
-            return Err(stop_all(started, err).await);
-        }
+    if first_job.is_none()
+        && let Err(err) = all_ready(&mut started).await
+    {
+        return Err(stop_all(started, err).await);
     }
     // Roots first: a hop gets its request only while a root runs.
     let is_hop = |m: &Member| routes.iter().any(|r| r.op == m.capture.op_id);
@@ -298,6 +310,16 @@ async fn replay_once(
         reports.push(report);
     }
     Ok(summary(trace, members, &reports, caller))
+}
+
+/// Waits until every service listens.
+async fn all_ready(started: &mut [Service]) -> Result<()> {
+    for service in started {
+        if let Err(err) = service.ready().await {
+            return Err(if service.lost_port_race().await { port_taken(err) } else { err });
+        }
+    }
+    Ok(())
 }
 
 /// Stops the services that started, so that no app outlives the command, and keeps `err`.

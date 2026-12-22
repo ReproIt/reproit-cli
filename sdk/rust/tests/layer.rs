@@ -1,7 +1,8 @@
 //! Unit tests: the shim against an in-test fake control server that speaks the NDJSON protocol.
 
+mod common;
+
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use axum::body::{Body, to_bytes};
@@ -9,46 +10,11 @@ use axum::extract::Query;
 use axum::http::{Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use common::{child, fake, frames_of, in_child, record_ok};
 use reproit::{Mode, OutboundLayer, ReproitLayer};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tower::{Layer, ServiceExt, service_fn};
-
-type Frames = Arc<Mutex<Vec<Value>>>;
-
-/// Listens on loopback, keeps every frame, answers hello itself and the rest with `reply`.
-async fn fake(reply: impl Fn(&Value) -> Option<Value> + Send + Sync + 'static) -> (String, Frames) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let (frames, reply) = (Frames::default(), Arc::new(reply));
-    let seen = frames.clone();
-    tokio::spawn(async move {
-        loop {
-            let (rd, mut wr) = listener.accept().await.unwrap().0.into_split();
-            let (seen, reply) = (seen.clone(), reply.clone());
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(rd).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let frame: Value = serde_json::from_str(&line).unwrap();
-                    seen.lock().unwrap().push(frame.clone());
-                    let hello = (frame["t"] == "hello").then(|| json!({"t": "hello"}));
-                    if let Some(mut out) = hello.or_else(|| reply(&frame)) {
-                        if out.is_object() {
-                            out["id"] = frame["id"].clone();
-                        }
-                        wr.write_all(format!("{out}\n").as_bytes()).await.unwrap();
-                    }
-                }
-            });
-        }
-    });
-    (addr, frames)
-}
-
-fn record_ok(frame: &Value) -> Option<Value> {
-    (frame["t"] != "hello").then(|| json!({"t": "ok"}))
-}
 
 /// The header an outbound request carries after the layer, empty when it adds none.
 async fn outbound() -> String {
@@ -105,19 +71,6 @@ async fn call(app: &Router, req: Request<Body>) -> (StatusCode, Vec<u8>) {
 fn get_req(target: &str, op: Option<&str>) -> Request<Body> {
     let op = op.unwrap_or("none");
     Request::get(target).header("x-reproit-op", op).body(Body::empty()).unwrap()
-}
-
-/// The `end` frame arrives after the response, so wait for it.
-async fn frames_of(frames: &Frames, kind: &str, want: usize) -> Vec<Value> {
-    for _ in 0..200 {
-        let all = frames.lock().unwrap().clone();
-        let found: Vec<Value> = all.into_iter().filter(|f| f["t"] == kind).collect();
-        if found.len() >= want {
-            return found;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("no {kind} frame");
 }
 
 async fn json_call(app: &Router, req: Request<Body>) -> Value {
@@ -287,18 +240,6 @@ async fn assert_and_unreachable_set_capture_reason_only_on_failure() {
     let ends = frames_of(&frames, "end", 3).await;
     let reasons: Vec<&Value> = ends.iter().map(|e| &e["outcome"]["capture_reason"]).collect();
     assert_eq!(reasons, [&Value::Null, &json!("negative balance"), &json!("unknown state")]);
-}
-
-/// Runs one `child_*` test in a new process, so the env that `run_op` reads once is fresh.
-async fn child(test: &str, addr: &str, envs: &[(&str, &str)]) {
-    let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
-    cmd.args(["--exact", test]).env("REPROIT_TEST_CHILD", "1").env("REPROIT_CONTROL", addr);
-    let out = cmd.envs(envs.iter().copied()).output().await.unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-}
-
-fn in_child() -> bool {
-    std::env::var_os("REPROIT_TEST_CHILD").is_some()
 }
 
 #[tokio::test]

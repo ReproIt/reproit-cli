@@ -152,9 +152,8 @@ impl Notifier {
 /// The title and text of a notice: method, path without the query, status, error, and
 /// the replay command. It holds no body and no header, and the redactor masks secret patterns.
 fn message(redactor: &Redactor, capture: &Capture) -> (String, String) {
-    let (request, outcome) = (&capture.request, &capture.outcome);
-    let path = crate::dedup::path_of(&request.target);
-    let mut title = format!("{} {path} failed with status {}", request.method, outcome.status);
+    let outcome = &capture.outcome;
+    let mut title = format!("{} failed with status {}", capture.route(), outcome.status);
     let mut error = match (&outcome.error, &outcome.capture_reason) {
         (Some(e), _) => {
             let frame = e.frame.as_deref().unwrap_or("unknown frame");

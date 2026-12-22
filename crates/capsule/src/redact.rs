@@ -23,9 +23,10 @@
 use std::collections::BTreeSet;
 
 use regex::{Captures, Regex};
-use reproit_record::{Body, Call, Capture, Effect, Reply};
+use reproit_record::{Body, Call, Capture, Effect, JOB_METHOD, Reply};
 use serde_json::Value;
 
+mod job;
 mod placeholder;
 
 use placeholder::placeholder;
@@ -145,10 +146,15 @@ impl Redactor {
 
     /// Like [`Self::redact`] under a key the caller drew, for a caller that must not panic.
     pub fn redact_with_key(&self, capture: &mut Capture, key: [u8; 32]) {
+        // A job goes through the rules of a request.
+        capture.merge_job();
         let mut pass = Pass { redactor: self, key, found: BTreeSet::new(), spread: Vec::new() };
         // A kept inbound request is still searched, so that its secrets leave the outcome.
         let mut kept_req = (!self.inbound).then(|| capture.request.clone());
         let req = kept_req.as_mut().unwrap_or(&mut capture.request);
+        if req.method == JOB_METHOD {
+            pass.metadata(&mut req.headers);
+        }
         pass.http(&mut req.headers, &mut req.body);
         pass.free(&mut req.target);
         if let Some(response) = &mut capture.outcome.response {
@@ -189,6 +195,7 @@ impl Redactor {
             pass.spread(text);
             pass.free(text);
         }
+        capture.split_job();
     }
 
     /// Masks the secret patterns in free text, for example in a failure notice.

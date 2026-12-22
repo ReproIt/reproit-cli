@@ -120,19 +120,62 @@ Or turn on an auto-tagger once at startup, before the first query:
 
 Redis taggers send `REPROIT.OP <op>` before each command. The proxy answers it and never forwards it. Not tagged: pipelines, `MULTI`, pub/sub, ioredis commands sent before `ready`.
 
+## Background jobs
+
+A queue worker or a cron script is recorded like a request: the job name, payload, metadata, result, and every database, cache, HTTP, and broker call it makes. Secrets in the payload and metadata are redacted, and both together are at most 4 MiB.
+
+Register the handler, call the replay function, then start the consumer:
+
+```js
+import { withReproitJob, replayJobs } from '@reproit/node';
+const charge = withReproitJob('charge', async (order, metadata) => { /* ... */ });
+await replayJobs();                // before the consumer starts
+new Worker('payments', (job) => charge(job.data, { id: job.id }),
+  { connection: { url: process.env.QUEUE_URL } });   // BullMQ
+```
+
+```python
+@app.task                          # Celery
+@reproit.job("charge", metadata=lambda: {"id": current_task.request.id})
+def charge(order_id): ...
+reproit.replay_jobs()              # last line of the tasks module
+```
+
+```rust
+let charge = reproit::job("charge", |order: Order, meta: reproit::JobMeta| async move { /* ... */ });
+charge.replay().await;             // once per job, before the consumer loop
+charge.run(order, [("id", message_id)]).await?;
+```
+
+```csharp
+ReproitJob.Register<Order, Receipt>("charge", async (order, metadata) => { /* ... */ });
+await ReproitJob.ReplayAsync();    // before app.Run() or the consumer loop
+await ReproitJob.RunAsync("charge", order, new Dictionary<string, string> { ["id"] = messageId });
+```
+
+- **Replay:** `reproit <id>` starts `[app] command`. The replay function runs the recorded job once, with no queue, and exits. In all other cases it does nothing. Without it, `reproit` says that the job never ran (exit 2). A cron script that calls its job at once does not need it.
+- **Queue connection:** give the queue its own variable, such as `QUEUE_URL` or `CELERY_BROKER_URL`, and point it at the real server. If the queue shares `REDIS_URL` with the app, the consumer's own polling makes concurrent jobs ambiguous. BullMQ with 5 jobs at once kept 10 of 10 failures with its own variable and 4 of 10 with a shared one.
+- **Concurrent jobs** need the tags in [Attribution](#attribution), as requests do.
+- **Results:** with `[record] sample_success_cooldown_secs`, one passing job per name is kept with its return value as JSON. `reproit check` then reports a changed value or a missing write.
+- **Errors** reach the queue unchanged, so it retries as before. Each attempt is one job.
+- **Celery:** replay does not go through Celery, so `current_task` and `self.request` are not set. Read `reproit.job_metadata()` in the task. A `bind=True` task passes `self`, which is not JSON, so it runs unrecorded: put `@reproit.job` on a function that the task calls.
+- **RQ and Dramatiq:** the decorator goes under `@dramatiq.actor` or on the RQ function. `rq worker` imports a task only when a message arrives, so use a worker script that imports the tasks, calls `reproit.replay_jobs()`, and then `Worker(...).work()`. Checked with Celery 5.7 (solo and prefork), RQ, Dramatiq, and BullMQ 6.9.
+- Do not run a job inside a request handler. Two operations are then in flight, so untagged calls make both ambiguous.
+- `runOp(name, payload, fn)` runs a job with no registration and no metadata.
+
 ## Hooks
 
 | Hook | Node.js | Python | Rust | .NET |
 |---|---|---|---|---|
 | Auth | `verifyAuth(t, fn)` | `verify_auth(t, fn)` | `verify_auth(t, fn)` | `Reproit.VerifyAuth(t, fn)` |
 | Value | `recordValue(name, fn)` | `record_value(name, fn)` | `record_value(name, fn)` | `Reproit.RecordValue(name, fn)` |
-| Job | `runOp(name, payload, fn)` | `run_op`, `run_op_async` | `run_op(...).await` | `Reproit.RunOp` |
+| Job | `withReproitJob`, `runJob`, `replayJobs`, `runOp` | `job`, `wrap_job`, `replay_jobs`, `run_op`, `run_op_async` | `job`, `run_op` | `ReproitJob`, `Reproit.RunOp` |
 | Forced capture | `captureNow(reason)` | `capture_now` | `capture_now` | `Reproit.CaptureNow` |
 | Assertions | `assert`, `unreachable` | `assert_invariant`, `unreachable` | `assert`, `unreachable` | `Reproit.Assert`, `Reproit.Unreachable` |
 
 - **Auth:** redaction turns tokens into `tok_<16 hex>` placeholders, which fail real verification. `verifyAuth` records only the returned claims (`null` on failure) and replays them without the signing key. Without it, a 401/403 on replay makes `reproit` refuse a verdict (exit 2). Rust returns `Result<T, AuthError<E>>`, claims must be `Serialize + DeserializeOwned`.
 - **Value:** records in-memory reads (caches, feature flags) in order. Replay returns them in order, then falls back to live. Override with `--value` ([verification.md](verification.md#feature-flags---value)).
-- **Job:** wraps a queue consumer or cron job. Replay runs `[app] command` and feeds the recorded payload to the first matching `runOp`.
+- **Job:** see [Background jobs](#background-jobs).
 - **Forced capture:** captures a silent failure, even on a `2xx`. Replay gives `still_fails` while the op still calls it.
 - **Assertions:** call `captureNow` when false (`unreachable` always). They never throw.
 

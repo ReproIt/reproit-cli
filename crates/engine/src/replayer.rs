@@ -52,6 +52,7 @@ pub struct Replayer {
     ticks: Ticks,
     /// The recorded payload of a job capture, for `runOp` in replay.
     payload: Option<Body>,
+    metadata: Vec<(String, String)>,
     state: Mutex<State>,
     outcome: watch::Sender<Option<Outcome>>,
 }
@@ -62,7 +63,8 @@ impl Replayer {
         Arc::new(Self {
             op_id: capture.op_id.clone(),
             ticks: capture.ticks.clone(),
-            payload: capture.is_job().then(|| capture.request.body.clone()),
+            payload: capture.is_job().then(|| capture.inbound().1.clone()),
+            metadata: capture.job.as_ref().map(|job| job.metadata.clone()).unwrap_or_default(),
             state: Mutex::new(State {
                 matcher: Matcher::new(capture, answers),
                 phase: Phase::Boot,
@@ -83,6 +85,12 @@ impl Replayer {
         let outcome =
             tokio::time::timeout(timeout, rx.wait_for(Option::is_some)).await.ok()?.ok()?;
         outcome.clone()
+    }
+
+    /// True once the shim started the replayed request or job.
+    #[must_use]
+    pub fn started(&self) -> bool {
+        self.state().phase != Phase::Boot
     }
 
     #[must_use]
@@ -152,13 +160,21 @@ impl Control for Replayer {
     fn start(&self, op: OpId, _req: HttpRequest, _link: TraceLink) -> EngineMsg {
         if op != self.op_id {
             // Health checks and other requests run with the real clock and random source.
-            return EngineMsg::Ticks { ticks: Ticks::default(), payload: None };
+            return EngineMsg::Ticks { ticks: Ticks::default(), payload: None, metadata: vec![] };
         }
         let mut state = self.state();
         if state.phase == Phase::Boot {
             state.phase = Phase::Op;
+        } else if self.payload.is_some() {
+            // Worker processes that each import the jobs would share one set of replies.
+            let message = "another process already runs the replayed job".to_owned();
+            return EngineMsg::Error { message };
         }
-        EngineMsg::Ticks { ticks: self.ticks.clone(), payload: self.payload.clone() }
+        EngineMsg::Ticks {
+            ticks: self.ticks.clone(),
+            payload: self.payload.clone(),
+            metadata: self.metadata.clone(),
+        }
     }
 
     fn end(&self, op: OpId, outcome: Outcome, _ticks: Ticks) -> EngineMsg {

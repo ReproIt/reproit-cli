@@ -30,6 +30,18 @@ DATABASE_URL=postgres://... reproit proxy -- node server.js
 
 Without `REPROIT_CONTROL` set, the SDK does nothing. Fastify, Next.js, Hono, Redis, and Cloudflare Workers are covered in the docs.
 
+## Background jobs
+
+```js
+import { withReproitJob, replayJobs } from '@reproit/node';
+
+const charge = withReproitJob('charge', async (order, metadata) => { /* ... */ });
+await replayJobs(); // before the queue consumer starts
+new Worker('payments', (job) => charge(job.data, { id: job.id }), { connection }); // BullMQ
+```
+
+A failed job is captured with its payload, and `reproit <id>` runs it again with no queue. Give the queue its own URL variable, not `REDIS_URL`.
+
 ## Needs the CLI
 
 This package needs the `reproit` CLI:

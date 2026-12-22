@@ -66,6 +66,9 @@ pub enum EngineMsg {
         /// The recorded payload of a job capture, which `runOp` gives to the job in replay.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<Body>,
+        /// The recorded metadata of a job capture, in order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        metadata: Vec<(String, String)>,
     },
     /// The engine refused the frame. A shim in record mode goes on without Repro It.
     Error { message: String },

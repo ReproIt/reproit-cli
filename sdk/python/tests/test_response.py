@@ -45,9 +45,10 @@ def test_replay_always_sends_response(ctl: FakeControl) -> None:
     assert response["body"] == {"text": '{"n":7}'}  # type: ignore[index]
 
 
-def test_job_sends_no_response(ctl: FakeControl) -> None:
+def test_job_sends_its_return_value_when_asked(ctl: FakeControl) -> None:
     import reproit
 
     ctl.capture = True
-    reproit.run_op("charge", {"n": 1}, lambda p: 2)
-    assert "response" not in end_outcome(ctl)
+    reproit.run_op("charge", {"n": 1}, lambda p: {"total": 2})
+    body = {"text": '{"total": 2}'}
+    assert end_outcome(ctl)["response"] == {"status": 200, "headers": [], "body": body}

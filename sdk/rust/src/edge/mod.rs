@@ -276,6 +276,7 @@ impl EdgeOp {
             op_id,
             status: CaptureStatus::Failed,
             request: self.request,
+            job: None,
             outcome,
             effects: self.effects,
             boot: Vec::new(),

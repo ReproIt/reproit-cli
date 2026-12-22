@@ -18,7 +18,7 @@ pub mod edge;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use job::{assert, capture_now, run_op, unreachable};
+pub use job::{Job, JobMeta, assert, capture_now, job, run_op, unreachable};
 #[cfg(not(target_arch = "wasm32"))]
 pub use layer::{OutboundLayer, OutboundService, ReproitLayer, ReproitService};
 #[cfg(not(target_arch = "wasm32"))]

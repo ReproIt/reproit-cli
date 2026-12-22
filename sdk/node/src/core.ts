@@ -15,7 +15,7 @@ const SHIM_DIR = path.dirname(fileURLToPath(import.meta.url));
 export type Begin =
   | { kind: 'pass' }
   | { kind: 'fail' }
-  | { kind: 'run'; ctx: OpCtx; payload?: string };
+  | { kind: 'run'; ctx: OpCtx; payload?: string; metadata?: [string, string][] };
 export const PASS: Begin = { kind: 'pass' };
 const FAIL: Begin = { kind: 'fail' };
 
@@ -140,7 +140,7 @@ function inboundIds(headers: [string, string][]): Ids {
 
 /**
  * Starts an operation: asks the engine and decides to run, pass through, or fail the request.
- * A job replay also gets the recorded payload JSON text.
+ * A job replay also gets the recorded payload JSON text and metadata.
  */
 export async function begin(req: StartReq, ids = inboundIds(req.headers)): Promise<Begin> {
   const ctl = control;
@@ -158,20 +158,20 @@ export async function begin(req: StartReq, ids = inboundIds(req.headers)): Promi
   const start: Frame = { t: 'start', op, trace, parent,
     req: { method, target, headers, body: bodyJson(body) } };
   const reply = await ctl.call(start, Math.max(1, deadline - performance.now()));
-  // A job has no HTTP response to capture.
-  const wantResp = method !== 'JOB';
   if (mode === 'record') {
     if (reply?.t !== 'ok') return PASS;
     const ctx = newCtx(op, trace);
-    if (wantResp && reply.capture_response === true) ctx.resp = { chunks: [], size: 0, over: false };
+    if (reply.capture_response === true) ctx.resp = { chunks: [], size: 0, over: false };
     return { kind: 'run', ctx };
   }
   const ticks = reply?.t === 'ticks' ? cleanTicks(reply.ticks) : undefined;
   if (!ticks) return FAIL;
   const text = (reply?.payload as { text?: unknown } | null | undefined)?.text;
   const ctx = newCtx(op, trace, ticks);
-  if (wantResp) ctx.resp = { chunks: [], size: 0, over: false };
-  return typeof text === 'string' ? { kind: 'run', ctx, payload: text } : { kind: 'run', ctx };
+  ctx.resp = { chunks: [], size: 0, over: false };
+  if (typeof text !== 'string') return { kind: 'run', ctx };
+  const metadata = (reply?.metadata ?? []) as [string, string][];
+  return { kind: 'run', ctx, payload: text, metadata };
 }
 
 /** Adds response bytes. Past the cap the buffer is dropped, so no `response` is ever truncated. */
@@ -217,8 +217,9 @@ export function nodeHeaders(res: ServerResponse): [string, string][] {
 }
 
 /** Sends `end` for an operation. Never throws and never waits. `headers` go with a captured
- *  response. */
-export function finish(ctx: OpCtx, status: number, err: unknown, headers: [string, string][] = []): void {
+ *  response. The result settles when the engine answered. */
+export function finish(ctx: OpCtx, status: number, err: unknown,
+  headers: [string, string][] = []): Promise<unknown> | undefined {
   try {
     const failed = status >= 500 && err !== undefined;
     const code = status >= 100 && status <= 599 ? status : 500;
@@ -232,9 +233,10 @@ export function finish(ctx: OpCtx, status: number, err: unknown, headers: [strin
     const { values: recorded, ...rest } = ctx.rec;
     const values = settledValues(recorded);
     const ticks = ctx.src ? {} : Object.keys(values).length ? { ...rest, values } : rest;
-    void control?.call({ t: 'end', op: ctx.op, outcome, ticks }, RECORD_WAIT_MS);
+    return control?.call({ t: 'end', op: ctx.op, outcome, ticks }, RECORD_WAIT_MS);
   } catch {
     // Fail open: a shim error must never reach the app.
+    return undefined;
   }
 }
 

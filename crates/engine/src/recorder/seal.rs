@@ -37,6 +37,7 @@ impl Recorder {
             op_id: op,
             status,
             request,
+            job: None,
             outcome,
             effects,
             boot: Vec::new(),
@@ -51,6 +52,7 @@ impl Recorder {
             answers: BTreeMap::new(),
             name: None,
         };
+        capture.split_job();
         // The dedup looks before boot and support are copied, so a storm copies nothing.
         if failure && self.shared.dedup.get().is_some_and(|d| !d.admit(&capture, Instant::now())) {
             self.count(|s| s.suppressed_duplicates += 1);

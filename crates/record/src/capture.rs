@@ -1,11 +1,12 @@
-//! A capture: one failed inbound request with everything replay needs to run it again offline.
+//! A capture: one failed inbound request or job with everything replay needs to run it again
+//! offline.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 pub use crate::id::{CaptureId, OpId, TraceId};
-use crate::{Answer, Body, CallKey, Effect, RecordError, Ticks};
+use crate::{Answer, Body, CallKey, Effect, JobTrigger, RecordError, Ticks};
 
 /// The capture format this build writes and reads.
 pub const FORMAT: u32 = 1;
@@ -40,7 +41,8 @@ pub struct ErrorIdentity {
     pub frame: Option<String>,
 }
 
-/// The response that the app sent. Recorded for sampled successes and compared on replay.
+/// The response that the app sent, or the result of a job as its JSON body. Recorded for sampled
+/// successes and compared on replay.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpResponse {
     pub status: u16,
@@ -162,7 +164,12 @@ pub struct Capture {
     pub op_id: OpId,
     #[serde(default)]
     pub status: CaptureStatus,
+    /// The inbound request. For a job it is only `JOB /<name>`, with the rest in `job`.
     pub request: HttpRequest,
+    /// The queue message or cron run, for a job. Job captures from before this field hold the
+    /// payload in `request.body`. Read both with [`Capture::inbound`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<JobTrigger>,
     pub outcome: Outcome,
     pub effects: Vec<Effect>,
     pub boot: Vec<Effect>,
@@ -238,22 +245,7 @@ pub fn label(name: Option<&str>, id: &impl std::fmt::Display) -> String {
     name.map_or_else(|| id.to_string(), |name| format!("{name} ({id})"))
 }
 
-/// The method of a job capture, which `runOp` records in place of an inbound request.
-pub const JOB_METHOD: &str = "JOB";
-
 impl Capture {
-    /// True for a job capture: replay starts the app and waits for the job, with no request.
-    #[must_use]
-    pub fn is_job(&self) -> bool {
-        self.request.method == JOB_METHOD
-    }
-
-    /// The job name, for a job capture.
-    #[must_use]
-    pub fn job_name(&self) -> Option<&str> {
-        self.is_job().then(|| self.request.target.trim_start_matches('/'))
-    }
-
     /// The parsed `answers`. A capture is validated when it is read, so every answer parses.
     #[must_use]
     pub fn parsed_answers(&self) -> BTreeMap<CallKey, Answer> {
@@ -321,6 +313,7 @@ impl Capture {
         let count = self.effects.len() + self.boot.len() + self.support.len();
         RecordError::check_size("effects", count, limits.max_effects)?;
         check_body("request.body", &req.body, limits)?;
+        self.validate_job(limits.max_body_bytes)?;
         if let Some(response) = &self.outcome.response {
             check_body("outcome.response.body", &response.body, limits)?;
         }

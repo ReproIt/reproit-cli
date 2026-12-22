@@ -92,55 +92,11 @@ public static class Reproit
 
     /// <summary>Runs <paramref name="fn"/> as a job operation (a queue message or a cron run) and returns its result.
     /// In replay of a job capture, the first call with the recorded name gets the recorded payload.</summary>
-    public static Task RunOp<T>(string name, T payload, Func<T, Task> fn) =>
-        RunOp(name, payload, async p => { await fn(p); return true; });
+    public static Task RunOp<T>(string name, T payload, Func<T, Task> fn) => ReproitJob.RunAsync(name, payload, fn);
 
     /// <inheritdoc cref="RunOp{T}(string, T, Func{T, Task})"/>
-    public static async Task<TResult> RunOp<T, TResult>(string name, T payload, Func<T, Task<TResult>> fn)
-    {
-        var control = Control.Instance;
-        var replay = control.IsReplay;
-        if (!control.Enabled || (replay && (Environment.GetEnvironmentVariable("REPROIT_REPLAY_JOB") != name
-            || Interlocked.Exchange(ref _replayedJob, 1) == 1)))
-            return await fn(payload);
-        var outer = OpContext.Current;
-        OpContext op;
-        try
-        {
-            var text = JsonSerializer.Serialize(payload);
-            if (Encoding.UTF8.GetByteCount(text) > ReproitMiddleware.MaxBodyBytes)
-                throw new InvalidOperationException("payload over the 4 MiB capture limit");
-            var req = new JsonObject { ["method"] = "JOB", ["target"] = "/" + name, ["headers"] = new JsonArray(), ["body"] = new JsonObject { ["text"] = text } };
-            (op, var reply) = await ReproitMiddleware.StartAsync(control,
-                r => r ? Environment.GetEnvironmentVariable("REPROIT_REPLAY_OP") ?? "" : OpContext.NewId(8),
-                outer?.Trace ?? OpContext.NewId(16), outer?.Op, req);
-            if (replay)
-                payload = JsonSerializer.Deserialize<T>((string?)reply["payload"]?["text"] ?? throw new InvalidOperationException("no job payload"))!;
-        }
-        catch (Exception) when (!replay)
-        {
-            // Record mode fails open, as for inbound requests. Replay fails closed and throws.
-            return await fn(payload);
-        }
-        OpContext.Current = op;
-        JsonObject? error = null;
-        try
-        {
-            return await fn(payload);
-        }
-        catch (Exception ex)
-        {
-            error = ReproitMiddleware.ErrorIdentity(ex);
-            throw;
-        }
-        finally
-        {
-            await ReproitMiddleware.EndAsync(control, op, error is null ? 200 : 500, error);
-        }
-    }
-
-    // Only the first call with the replayed job name runs as the replayed op.
-    private static int _replayedJob;
+    public static Task<TResult> RunOp<T, TResult>(string name, T payload, Func<T, Task<TResult>> fn) =>
+        ReproitJob.RunAsync(name, payload, fn);
 }
 
 /// <summary>The recorded auth check failed, or replay has no recorded claims for it.</summary>

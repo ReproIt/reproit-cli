@@ -24,6 +24,11 @@ internal sealed class Control(string? address, string? modeHint)
     public bool IsReplay { get; private set; } = modeHint == "replay";
     public TimeSpan RecordTimeout { get; init; } = TimeSpan.FromSeconds(2);
 
+    // A job replay runs one call as the replayed op. It is one per engine connection.
+    private int _jobReplayed;
+    public bool JobReplayed => Volatile.Read(ref _jobReplayed) == 1;
+    public bool TakeJobReplay() => Interlocked.Exchange(ref _jobReplayed, 1) == 0;
+
     public async Task ConnectAsync(CancellationToken ct) => await EnsureLink().WaitAsync(ct);
     public async Task<JsonObject> RequestAsync(JsonObject frame, CancellationToken ct) =>
         await SendAsync(await EnsureLink().WaitAsync(ct), frame, ct);

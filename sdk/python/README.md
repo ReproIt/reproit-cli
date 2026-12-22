@@ -35,6 +35,23 @@ DATABASE_URL=postgres://... reproit proxy -- uvicorn app:app
 
 Without `REPROIT_CONTROL` set, the SDK does nothing.
 
+## Background jobs
+
+```python
+@app.task  # Celery. The same order works with a Dramatiq actor or an RQ function.
+@reproit.job("invoice", metadata=lambda: {"id": current_task.request.id})
+def invoice(order_id): ...
+
+
+reproit.replay_jobs()  # last line of the tasks module, or just before Worker(...).work()
+```
+
+A failed job is captured with its arguments, and `reproit <id>` runs it again with no queue. `wrap_job(name, fn, metadata)` is the function form. A cron script that calls its job directly needs no `replay_jobs()`.
+
+- Keep the queue URL in a variable that `reproit proxy` does not rewrite, such as `CELERY_BROKER_URL`.
+- A replay does not go through the queue library, so `current_task` and `self.request` are not set in the job. Read `reproit.job_metadata()` there.
+- Arguments must be JSON, or the job runs unrecorded. A Celery task with `bind=True` passes `self`, so put `@reproit.job` on a function that the task calls.
+
 ## Needs the CLI
 
 This package needs the `reproit` CLI:

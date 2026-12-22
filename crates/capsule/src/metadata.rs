@@ -8,7 +8,8 @@ use crate::Redactor;
 const MAX_FINGERPRINT: usize = 128;
 const MAX_TEXT: usize = 500;
 
-/// The redacted metadata of a capture: method and path without the query, status, error kind,
+/// The redacted metadata of a capture: method and path without the query
+/// (`job:<name>` for a job), status, error kind,
 /// message, and frame. No header, body, call, or key. The redactor masks secret patterns before
 /// each cut, so that a cut cannot break a secret out of its pattern.
 #[must_use]
@@ -17,9 +18,8 @@ pub fn metadata(redactor: &Redactor, capture: &Capture) -> Value {
         redactor.text(&mut text);
         text.chars().take(max).collect::<String>()
     };
-    let (request, outcome) = (&capture.request, &capture.outcome);
-    let path = request.target.split('?').next().unwrap_or_default();
-    let route = clean(format!("{} {path}", request.method), MAX_TEXT);
+    let outcome = &capture.outcome;
+    let route = clean(capture.route(), MAX_TEXT);
     let error = outcome.error.as_ref();
     // A failed assert with no exception is an `assertion` error. Its reason is the message.
     let reason =

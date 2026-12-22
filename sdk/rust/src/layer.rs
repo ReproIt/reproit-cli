@@ -23,6 +23,7 @@ use crate::{OP_HEADER, PARENT_HEADER, TRACE_HEADER};
 
 /// Record never waits long for the engine. Replay waits, and its cap only ends a hung engine.
 const RECORD_SECS: u64 = 2;
+const REPLAY_SECS: u64 = 3600;
 /// The capture limit. A larger body runs unrecorded.
 pub(crate) const MAX_BODY: usize = 4 * 1024 * 1024;
 
@@ -117,7 +118,7 @@ pub(crate) async fn begin(
     (id, trace, parent): (String, String, Option<String>),
     req: Value,
 ) -> Option<(Arc<Op>, Value)> {
-    let wait = Duration::from_secs(if mode == Mode::Replay { 3600 } else { RECORD_SECS });
+    let wait = Duration::from_secs(if mode == Mode::Replay { REPLAY_SECS } else { RECORD_SECS });
     let mut start = json!({"t": "start", "op": id, "trace": trace, "req": req});
     if let Some(parent) = parent {
         start["parent"] = parent.into();
@@ -133,12 +134,22 @@ pub(crate) async fn begin(
     Some((Arc::new(Op::new(id, trace, ticks)), reply))
 }
 
+/// The identity of the panic that this thread just caught. It stays in place, because a job
+/// resumes its panic without the hook, and an outer op must report the same one.
+pub(crate) fn panic_identity() -> Value {
+    let identity = PANIC.take();
+    PANIC.set(identity.clone());
+    identity.unwrap_or_default()
+}
+
 /// Sends `end`. Replay reads nothing new, so its seen ticks are empty, as the protocol wants.
+/// With `ack`, it waits for the reply and returns false when the engine gave none.
 pub(crate) async fn finish(
     client: &Client,
     op: &Op,
     (status, error, response): (u16, Value, Option<Value>),
-) {
+    ack: bool,
+) -> bool {
     let outcome = json!({"status": status, "error": error});
     let mut end = json!({"t": "end", "op": op.id, "outcome": outcome, "ticks": op.state().seen});
     if let Some(reason) = op.state().reason.clone() {
@@ -147,7 +158,12 @@ pub(crate) async fn finish(
     if let Some(response) = response {
         end["outcome"]["response"] = response;
     }
+    if ack {
+        let reply = client.request(end, Duration::from_secs(REPLAY_SECS)).await;
+        return reply.is_some_and(|r| r["t"] == "ok");
+    }
     client.notify(end, Duration::from_secs(RECORD_SECS)).await;
+    true
 }
 
 fn plain<R: From<String>>(status: StatusCode, msg: &str) -> Response<R> {
@@ -249,7 +265,7 @@ where
             (500, PANIC.take().unwrap_or(Value::Null), None, Ok(resp))
         }
     };
-    finish(&client, &op, (status, error, response)).await;
+    finish(&client, &op, (status, error, response), false).await;
     out
 }
 

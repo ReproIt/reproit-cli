@@ -58,7 +58,7 @@ export function withReproit<Q extends Request, A extends unknown[]>(
     const ctx = b.ctx;
     try {
       const res = await als.run(ctx, () => handler(req, ...rest));
-      const done = (): void => finish(ctx, res.status, undefined, [...res.headers]);
+      const done = (): void => void finish(ctx, res.status, undefined, [...res.headers]);
       if (ctx.resp) void readResponse(ctx, res).then(done, () => { ctx.resp = undefined; done(); });
       else done();
       return res;

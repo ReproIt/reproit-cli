@@ -13,6 +13,7 @@ export interface Reply {
   mode?: unknown;
   ticks?: unknown;
   payload?: unknown;
+  metadata?: unknown;
   message?: unknown;
   capture_response?: unknown;
 }
@@ -53,11 +54,10 @@ export class Control {
     const sock = this.#sock;
     if (!sock || sock.destroyed) return Promise.resolve(null);
     const id = this.#nextId++;
+    // Node must not exit while a reply is due: a script may have nothing else to wait for.
+    sock.ref();
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.#pending.delete(id);
-        resolve(null);
-      }, timeoutMs);
+      const timer = setTimeout(() => this.#settle(id, null), timeoutMs);
       timer.unref();
       this.#pending.set(id, (reply) => {
         clearTimeout(timer);
@@ -72,6 +72,7 @@ export class Control {
   #settle(id: number, reply: Reply | null): void {
     this.#pending.get(id)?.(reply);
     this.#pending.delete(id);
+    if (!this.#pending.size) this.#sock?.unref();
   }
 
   #open(timeoutMs: number): Promise<boolean> {
@@ -80,7 +81,6 @@ export class Control {
       let buf = '';
       sock.setEncoding('utf8');
       sock.setNoDelay(true);
-      sock.unref();
       sock.on('data', (chunk: string) => {
         buf += chunk;
         let nl = buf.indexOf('\n');

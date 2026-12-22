@@ -221,7 +221,7 @@ async fn ticks_go_to_the_capture_op_and_wait_end_sees_the_outcome() {
     for (id, want) in [("health", Ticks::default()), ("op1", ticks)] {
         assert_eq!(
             replayer.start(op(id), request(), TraceLink::default()),
-            EngineMsg::Ticks { ticks: want, payload: None },
+            EngineMsg::Ticks { ticks: want, payload: None, metadata: vec![] },
             "{id}"
         );
     }

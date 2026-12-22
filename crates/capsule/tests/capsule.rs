@@ -28,6 +28,7 @@ fn capture(token: &str) -> Capture {
             headers: Vec::new(),
             body: Body::default(),
         },
+        job: None,
         outcome: Outcome::new(500, None),
         effects: vec![Effect::new(call, reply)],
         boot: Vec::new(),

@@ -100,6 +100,7 @@ fn capture() -> Capture {
             headers: vec![("host".to_owned(), "app".to_owned())],
             body: Body::default(),
         },
+        job: None,
         outcome: Outcome::new(500, None),
         effects: vec![Effect::new(
             pg("SELECT 1", &[]),
@@ -241,8 +242,11 @@ fn control_frames_use_the_documented_json() {
     };
     assert_eq!((link.trace.unwrap().as_str(), link.parent.unwrap().as_str()), ("t1", "p1"));
     assert_eq!(req.method, JOB_METHOD);
-    let reply =
-        EngineMsg::Ticks { ticks: Ticks::default(), payload: Some(Body::from_bytes(b"{}")) };
+    let reply = EngineMsg::Ticks {
+        ticks: Ticks::default(),
+        payload: Some(Body::from_bytes(b"{}")),
+        metadata: vec![],
+    };
     let reply = serde_json::to_value(EngineFrame { id: 5, msg: reply }).unwrap();
     assert_eq!(reply["payload"], json!({"text": "{}"}));
 }

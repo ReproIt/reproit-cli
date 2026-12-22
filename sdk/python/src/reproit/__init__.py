@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from ._asgi import ReproItMiddleware
 from ._client import Client
 from ._job import run_op, run_op_async
+from ._jobs import job, job_metadata, replay_jobs, wrap_job
 from ._op import (
     AuthReplayError,
     assert_invariant,
@@ -60,6 +61,7 @@ __all__ = [
 ]
 __all__ += ["AuthReplayError", "run_op", "run_op_async", "tag_sql", "verify_auth", *_LAZY]
 __all__ += ["assert_invariant", "record_value", "unreachable"]
+__all__ += ["job", "job_metadata", "replay_jobs", "wrap_job"]
 
 
 # Driver package behind each lazy module. A missing one means the extra is not installed.

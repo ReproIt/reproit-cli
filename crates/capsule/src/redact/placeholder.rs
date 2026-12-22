@@ -13,10 +13,10 @@ const PLACEHOLDER: &str = "tok_";
 /// that differs from the one that failed.
 #[must_use]
 pub fn masked_inbound(capture: &Capture) -> bool {
-    let req = &capture.request;
-    req.headers.iter().any(|(_, v)| is_redacted(v))
-        || is_redacted(&req.target)
-        || req.body.as_text().is_some_and(is_redacted)
+    let (headers, body) = capture.inbound();
+    headers.iter().any(|(_, v)| is_redacted(v))
+        || is_redacted(&capture.request.target)
+        || body.as_text().is_some_and(is_redacted)
 }
 
 /// True when record-time redaction (`tok_<16 hex>`) or masking changed the text. Its exact

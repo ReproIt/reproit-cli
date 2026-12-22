@@ -9,6 +9,7 @@ mod control;
 mod effect;
 mod error;
 mod id;
+mod job;
 mod mssql;
 mod mssql_answer;
 mod mssql_value;
@@ -18,12 +19,13 @@ mod ticks;
 pub use answer::{Answer, Fault, RedisValue, answer_template};
 pub use body::Body;
 pub use capture::{
-    Capture, CaptureId, CaptureStatus, ErrorIdentity, FORMAT, HttpRequest, HttpResponse,
-    JOB_METHOD, Kind, Limits, MAX_NAME_CHARS, OpId, Origin, Outcome, TraceId, clean_name, label,
+    Capture, CaptureId, CaptureStatus, ErrorIdentity, FORMAT, HttpRequest, HttpResponse, Kind,
+    Limits, MAX_NAME_CHARS, OpId, Origin, Outcome, TraceId, clean_name, label,
 };
 pub use control::{EngineFrame, EngineMsg, Mode, ShimFrame, ShimMsg, TraceLink};
 pub use effect::{Call, CallKey, Effect, KafkaRecord, PgStep, Protocol, Reply, collapse_sql};
 pub use error::RecordError;
+pub use job::{JOB_METHOD, JobTrigger};
 pub use mssql::{MssqlKind, MssqlParam};
 pub use mssql_answer::{MssqlCell, MssqlType};
 pub use pg_answer::{PgType, timestamptz_micros};

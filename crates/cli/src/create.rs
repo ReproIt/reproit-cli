@@ -96,6 +96,7 @@ pub fn build(spec: &Spec, id: CaptureId, now_ms: u64, service: Option<String>) -
             headers: req.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
             body,
         },
+        job: None,
         outcome: Outcome::new(500, None),
         effects: Vec::new(),
         boot: Vec::new(),

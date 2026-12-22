@@ -310,13 +310,24 @@ impl Service {
         let name = self.capture.job_name().unwrap_or_default().to_owned();
         tokio::select! {
             biased;
-            outcome = self.replayer.wait_end(self.request_timeout) => Ok(Some(outcome.unwrap_or_else(
-                || failed("no_response", format!("the app did not run job {name:?} in time")),
-            ))),
+            outcome = self.replayer.wait_end(self.request_timeout) => match outcome {
+                None if !self.replayer.started() => Err(never_ran(&name, "in time")),
+                None => {
+                    let message = format!("job {name:?} did not end in time");
+                    Ok(Some(failed("no_response", message)))
+                }
+                ended => Ok(ended),
+            },
             status = self.app.wait() => {
                 let status = status?;
                 match self.replayer.wait_end(END_WAIT).await {
                     Some(outcome) => Ok(Some(outcome)),
+                    // An exit before the job says nothing about the job, also for a crash capture.
+                    None if !self.replayer.started() => {
+                        let output = self.last_output().await;
+                        let why = format!("before it exited ({status}){output}");
+                        Err(never_ran(&name, &why))
+                    }
                     None => self.exited(status).await.map(Some),
                 }
             }
@@ -442,6 +453,15 @@ fn mask_error(redactor: &Redactor, mut error: ErrorIdentity) -> ErrorIdentity {
         redactor.text(frame);
     }
     error
+}
+
+/// The app never started the recorded job, so replay has no verdict on it.
+fn never_ran(name: &str, why: &str) -> anyhow::Error {
+    anyhow!(
+        "the app did not run job {name:?} {why}. No queue delivers it in replay: register the \
+         job, then call the SDK's replay-jobs function before the consumer starts \
+         (see docs/sdks.md#background-jobs)"
+    )
 }
 
 fn failed(kind: &str, message: String) -> Outcome {

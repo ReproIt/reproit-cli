@@ -1,15 +1,29 @@
 import { als } from './context.ts';
-import { begin, finish, install, newId, PASS, validId, type Begin, type Ids } from './core.ts';
+import { addChunk, begin, finish, install, MAX_BODY_BYTES, newId, PASS, validId, type Begin,
+  type Ids } from './core.ts';
 
+/** What the queue says about a message, such as its ID and attempt. */
+export type JobMetadata = Record<string, string>;
+export type JobHandler<P, R> = (payload: P, metadata: JobMetadata) => R | Promise<R>;
+/** Runs one job. Metadata values become strings, and `null` or `undefined` ones are left out. */
+export type ReproitJob<P, R> =
+  (payload: P, metadata?: Record<string, unknown>) => Promise<Awaited<R>>;
+
+const handlers = new Map<string, JobHandler<unknown, unknown>>();
 let replayClaimed = false;
 
-function jobBegin(name: string, payload: unknown): Promise<Begin> {
-  // A payload that is not JSON runs without Repro It. A throw here does that in `runOp`.
+const replayName = (): string | undefined =>
+  process.env['REPROIT_MODE'] === 'replay' ? process.env['REPROIT_REPLAY_JOB'] : undefined;
+
+function jobBegin(name: string, payload: unknown, metadata: JobMetadata): Promise<Begin> {
+  // A payload that is not JSON runs without Repro It. A throw here does that in `run`.
   const text = JSON.stringify(payload) as string | undefined;
-  if (typeof text !== 'string') return Promise.resolve(PASS);
+  const headers = Object.entries(metadata);
+  const size = Buffer.byteLength(text ?? '') + Buffer.byteLength(headers.flat().join(''));
+  if (typeof text !== 'string' || size > MAX_BODY_BYTES) return Promise.resolve(PASS);
   if (process.env['REPROIT_MODE'] === 'replay') {
     // Only the first call with the replayed job name is the replayed op.
-    if (replayClaimed || process.env['REPROIT_REPLAY_JOB'] !== name) return Promise.resolve(PASS);
+    if (replayClaimed || replayName() !== name) return Promise.resolve(PASS);
     replayClaimed = true;
   }
   const outer = als.getStore();
@@ -17,8 +31,49 @@ function jobBegin(name: string, payload: unknown): Promise<Begin> {
     const op = mode === 'replay' ? validId(process.env['REPROIT_REPLAY_OP']) : newId(8);
     return op === undefined ? null : { op, trace: outer?.trace ?? newId(16), parent: outer?.op };
   };
-  const req = { method: 'JOB', target: `/${name}`, headers: [], body: Buffer.from(text) };
-  return begin(req, ids);
+  return begin({ method: 'JOB', target: `/${name}`, headers, body: Buffer.from(text) }, ids);
+}
+
+function strings(metadata: Record<string, unknown>): JobMetadata {
+  const kept = Object.entries(metadata).filter(([, v]) => v !== undefined && v !== null);
+  return Object.fromEntries(kept.map(([k, v]) => [k, String(v)]));
+}
+
+/** `result` returns or throws what the job did. `ended` settles when the engine has the outcome. */
+interface Run<R> { result: () => Awaited<R>; ended?: Promise<unknown> | undefined }
+
+async function run<P, R>(name: string, payload: P, metadata: Record<string, unknown>,
+  fn: JobHandler<P, R>): Promise<Run<R>> {
+  let b: Begin = PASS;
+  let meta: JobMetadata = {};
+  try {
+    meta = strings(metadata);
+    if (install()) b = await jobBegin(name, payload, meta);
+  } catch {
+    // Fail open: run the job as if Repro It were absent.
+  }
+  if (b.kind === 'fail') throw new Error('reproit: replay ticks unavailable');
+  const settle = async (): Promise<Awaited<R>> => await fn(payload, meta);
+  if (b.kind === 'pass') {
+    const out = await settle();
+    return { result: () => out };
+  }
+  const { ctx, payload: recorded, metadata: pairs } = b;
+  try {
+    // A recorded payload that is not JSON fails the replayed job, as a throw from `fn` does.
+    if (recorded !== undefined) payload = JSON.parse(recorded) as P;
+    if (pairs) meta = Object.fromEntries(pairs);
+    const out = await als.run(ctx, settle);
+    try {
+      if (ctx.resp) addChunk(ctx, Buffer.from(JSON.stringify(out) as string | undefined ?? 'null'));
+    } catch {
+      ctx.resp = undefined; // A result that is not JSON is not recorded.
+    }
+    return { result: () => out, ended: finish(ctx, 200, undefined) };
+  } catch (err) {
+    ctx.resp = undefined;
+    return { result: () => { throw err; }, ended: finish(ctx, 500, err) };
+  }
 }
 
 /**
@@ -30,23 +85,42 @@ export async function runOp<P, R>(
   payload: P,
   fn: (payload: P) => R | Promise<R>,
 ): Promise<Awaited<R>> {
-  let b: Begin = PASS;
+  return (await run(name, payload, {}, fn)).result();
+}
+
+/**
+ * Registers `handler` under `name` and returns the function that runs it as one operation. Give
+ * that function to the queue library. The last handler of a name wins.
+ */
+export function withReproitJob<P, R>(name: string, handler: JobHandler<P, R>): ReproitJob<P, R> {
+  handlers.set(name, handler as JobHandler<unknown, unknown>);
+  return async (payload: P, metadata: Record<string, unknown> = {}): Promise<Awaited<R>> =>
+    (await run<P, R>(name, payload, metadata, handler)).result();
+}
+
+/** Runs the job registered under `name`. */
+export async function runJob(name: string, payload: unknown,
+  metadata: Record<string, unknown> = {}): Promise<unknown> {
+  const handler = handlers.get(name);
+  if (!handler) throw new Error(`reproit: no job is registered as ${JSON.stringify(name)}`);
+  return (await run(name, payload, metadata, handler)).result();
+}
+
+/**
+ * In the replay of a registered job, runs it once with the recorded payload and ends the process.
+ * Otherwise it does nothing. Await it after the jobs are registered and before the consumer
+ * starts, because a queue has nothing to deliver offline.
+ */
+export async function replayJobs(): Promise<void> {
+  const name = replayName();
+  const handler = name === undefined ? undefined : handlers.get(name);
+  if (name === undefined || !handler || replayClaimed || !install()) return;
   try {
-    if (install()) b = await jobBegin(name, payload);
-  } catch {
-    // Fail open: run the job as if Repro It were absent.
-  }
-  if (b.kind === 'fail') throw new Error('reproit: replay ticks unavailable');
-  if (b.kind === 'pass') return await fn(payload);
-  const { ctx, payload: recorded } = b;
-  try {
-    // A recorded payload that is not JSON fails the replayed job, as a throw from `fn` does.
-    const input = recorded === undefined ? payload : (JSON.parse(recorded) as P);
-    const out = await als.run(ctx, () => fn(input));
-    finish(ctx, 200, undefined);
-    return out;
+    // The engine judges the outcome, so a job that fails is a finished replay too.
+    await (await run(name, null, {}, handler)).ended;
   } catch (err) {
-    finish(ctx, 500, err);
-    throw err;
+    console.error(err);
+    process.exit(1);
   }
+  process.exit(0);
 }

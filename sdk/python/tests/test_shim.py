@@ -269,7 +269,9 @@ def test_run_op_replay(ctl: FakeControl, monkeypatch: pytest.MonkeyPatch) -> Non
     assert reproit.run_op("other", {"n": 2}, lambda p: p["n"]) == 2
     assert [f["op"] for f in ctl.wait_for("start")] == [OP]
     end = ctl.wait_for("end")[0]
-    assert end["outcome"] == {"status": 200, "error": None} and end["ticks"] == {}
+    response = {"status": 200, "headers": [], "body": {"text": "[41, 0.25]"}}
+    assert end["outcome"] == {"status": 200, "error": None, "response": response}
+    assert end["ticks"] == {}
 
 
 def test_capture_now_marks_a_2xx_request(ctl: FakeControl) -> None:

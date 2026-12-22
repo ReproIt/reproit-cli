@@ -53,4 +53,5 @@ B keeps traced `2xx` ops in memory (no encryption, no I/O). When A writes a fail
 - Hops match the callee's recorded `host` over HTTP/1.1. gRPC, HTTP/2, and queues replay from the caller's capture.
 - Without tail capture, a service that succeeded replays from the caller's recorded reply.
 - Lookup scans the newest 10,000 captures (local, S3) or 200 (Cloud, cached).
+- A job can be the first service of a trace. It starts after the services it calls listen.
 - All services run on one machine and each needs its key (`.reproit/local.key` or a shared `REPROIT_KEY`).

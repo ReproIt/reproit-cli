@@ -130,7 +130,8 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         }
     }
 
-    internal static async Task EndAsync(Control control, OpContext op, int status, JsonObject? error, JsonObject? response = null)
+    internal static async Task EndAsync(Control control, OpContext op, int status, JsonObject? error, JsonObject? response = null,
+        bool acknowledged = false)
     {
         var outcome = new JsonObject { ["status"] = status, ["error"] = error };
         if (response is not null) outcome["response"] = response;
@@ -138,12 +139,15 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         var end = new JsonObject { ["t"] = "end", ["op"] = op.Op, ["outcome"] = outcome, ["ticks"] = op.TicksJson() };
         try
         {
-            using var cts = new CancellationTokenSource(control.RecordTimeout);
-            await control.NotifyAsync(end, cts.Token);
+            using var cts = new CancellationTokenSource(acknowledged ? TimeSpan.FromSeconds(30) : control.RecordTimeout);
+            if (acknowledged)
+                await control.RequestAsync(end, cts.Token);
+            else
+                await control.NotifyAsync(end, cts.Token);
         }
         catch (Exception)
         {
-            // end is fire-and-forget: a lost frame loses one capture and never changes the response.
+            // A lost end frame loses one capture and never changes the response.
         }
     }
 

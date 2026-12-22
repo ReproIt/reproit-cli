@@ -61,6 +61,8 @@ class Op:
         # The response body, only when the engine wants it. None again once it passes the cap.
         self.resp: bytearray | None = None
         self.resp_headers: list[list[str]] = []
+        self.metadata: dict[str, str] = {}  # What the queue says about a job.
+        self.wants_result = False
         self._lock = threading.Lock()
         self._prng_cache: random.Random | None = None
 
@@ -149,6 +151,18 @@ class Op:
             self.resp += chunk
             if len(self.resp) > MAX_BODY_BYTES:
                 self.resp = None  # Never send a cut body.
+
+    def set_result(self, result: object) -> None:
+        """Keep the return value of a job as its response. One that is not JSON or is too
+        large is left out, and the job does not fail."""
+        if not self.wants_result:
+            return
+        try:
+            body = json.dumps(result, allow_nan=False).encode()
+        except (TypeError, ValueError, RecursionError):
+            return
+        if len(body) <= MAX_BODY_BYTES:
+            self.resp = bytearray(body)
 
     def end_frame(self, status: int, error: dict[str, Any] | None) -> dict[str, Any]:
         reason = {} if self.reason is None else {"capture_reason": self.reason}

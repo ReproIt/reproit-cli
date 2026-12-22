@@ -19,6 +19,7 @@ class FakeControl:
         self.garbage = False
         self.capture = False  # The `capture_response` flag of the `ok` reply to `start`.
         self.payload: dict[str, str] | None = None
+        self.metadata: list[list[str]] = []  # Of the replay `start` answer.
         self.frames: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._srv = socket.socket()
@@ -72,4 +73,6 @@ class FakeControl:
             reply = {"id": frame["id"], "t": "ticks", "ticks": self.ticks}
             if self.payload is not None:
                 reply["payload"] = self.payload
+            if self.metadata:
+                reply["metadata"] = self.metadata
         return json.dumps(reply).encode() + b"\n"

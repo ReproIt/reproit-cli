@@ -25,6 +25,23 @@ Start the app with the proxy, with your real servers in the environment:
 DATABASE_URL=postgres://... reproit proxy -- ./target/release/app
 ```
 
+## Jobs
+
+Register each queue or cron handler, then call `replay` before the consumer starts. In a job
+replay, `replay` runs the recorded job and exits. In all other cases it does nothing.
+
+```rust
+let charge = reproit::job("charge", |order: Order, meta: reproit::JobMeta| async move {
+    charge_order(order, meta).await
+});
+charge.replay().await;
+// In the consumer loop:
+charge.run(order, [("id", message_id)]).await?;
+```
+
+A queue connection needs its own variable, for example `QUEUE_URL`, which `reproit proxy` does
+not rewrite.
+
 For Cloudflare Workers, enable the `edge` feature to record in process.
 
 ## Needs the CLI

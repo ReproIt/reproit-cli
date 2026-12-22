@@ -8,12 +8,12 @@ namespace ReproitSdk.Tests;
 // The golden flow against the real `reproit` binary, a real Postgres and Redis, and the example app.
 public sealed class E2eTests(Xunit.Abstractions.ITestOutputHelper output)
 {
-    private static readonly string Repo = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Src())!, "..", "..", ".."));
-    private static readonly string Dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
-    private static readonly string[] Tools = ["initdb", "pg_ctl", "psql", "redis-server", "redis-cli"];
+    internal static readonly string Repo = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Src())!, "..", "..", ".."));
+    internal static readonly string Dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+    internal static readonly string[] Tools = ["initdb", "pg_ctl", "psql", "redis-server", "redis-cli"];
     private static string Src([CallerFilePath] string path = "") => path;
 
-    private Process Start(string file, string[] args, string cwd, Dictionary<string, string?>? env, out Func<string> stdout)
+    internal Process Start(string file, string[] args, string cwd, Dictionary<string, string?>? env, out Func<string> stdout)
     {
         var psi = new ProcessStartInfo(file) { WorkingDirectory = cwd, RedirectStandardOutput = true, RedirectStandardError = true };
         args.ToList().ForEach(psi.ArgumentList.Add);
@@ -29,7 +29,7 @@ public sealed class E2eTests(Xunit.Abstractions.ITestOutputHelper output)
         return process;
     }
 
-    private (int Code, string Out) Run(string file, string[] args, string cwd, Dictionary<string, string?>? env = null)
+    internal (int Code, string Out) Run(string file, string[] args, string cwd, Dictionary<string, string?>? env = null)
     {
         using var process = Start(file, args, cwd, env, out var stdout);
         Assert.True(process.WaitForExit(600_000), $"{file} {string.Join(' ', args)} timed out");
