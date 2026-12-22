@@ -10,7 +10,7 @@ namespace ReproitSdk;
 // and a pending map hands each reply to the caller that waits for it.
 internal sealed class Control(string? address, string? modeHint)
 {
-    public const string SdkVersion = "0.4.1";
+    public const string SdkVersion = "0.4.2";
 
     // The default encoder escapes all text outside ASCII, which makes a Cyrillic body three times as
     // large, and the engine refuses a line over 8 MiB. No browser reads a frame, so this is safe.

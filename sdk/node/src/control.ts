@@ -3,7 +3,7 @@ import net from 'node:net';
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const RETRY_AFTER_MS = 5_000;
 // The package version. scripts/bump-version.sh and scripts/check-versions.sh edit and read it.
-const SDK_VERSION = '0.4.1';
+const SDK_VERSION = '0.4.2';
 
 export type Mode = 'record' | 'replay';
 export type Frame = { t: string } & Record<string, unknown>;
