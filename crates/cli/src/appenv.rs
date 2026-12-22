@@ -126,7 +126,7 @@ pub struct AppEnv {
 /// The variables to set on the app. `inherited` reads the environment of `reproit`.
 ///
 /// # Errors
-/// An inherited database or cache URL cannot be parsed.
+/// A backend URL cannot be parsed. Replay uses its fallback for a bad inherited one.
 pub fn app_env(
     mode: &EnvMode,
     addrs: &Addrs,
@@ -170,7 +170,11 @@ pub fn app_env(
             }
             continue;
         }
-        let mut url = parse_dep(dep.protocol, value.as_deref().unwrap_or(dep.fallback))?;
+        // Replay needs only the format, so a URL that record cannot proxy must not stop it.
+        let mut url = match parse_dep(dep.protocol, value.as_deref().unwrap_or(dep.fallback)) {
+            Err(_) if replay => parse_dep(dep.protocol, dep.fallback)?,
+            url => url?,
+        };
         if replay {
             url = url.without_mongo_login();
         }
@@ -178,8 +182,26 @@ pub fn app_env(
             url = url.with_shape(&shape);
         }
         out.set.push((dep.name.to_owned(), url.app_url(addr)));
+        if dep.protocol == Protocol::Postgres {
+            out.set.extend(postgres_env(inherited, ca_bundle.is_some()));
+        }
     }
     Ok(out)
+}
+
+/// libpq variables that would break the leg from the app to the proxy.
+fn postgres_env(
+    inherited: &dyn Fn(&str) -> Option<String>,
+    has_ca: bool,
+) -> impl Iterator<Item = (String, String)> {
+    // libpq must not claim that the server lacks channel binding: the server knows better and
+    // ends the login (see `says_no_binding_offered` in the Postgres proxy).
+    let binding = Some(("PGCHANNELBINDING", "disable"));
+    // `verify-full` would refuse the certificate of the proxy. `disable` would also take TLS from
+    // a second database that the app reaches directly, so it is only for a run with no CA.
+    let mode = inherited("PGSSLMODE").filter(|mode| mode != "disable");
+    let mode = mode.map(|_| ("PGSSLMODE", if has_ca { "prefer" } else { "disable" }));
+    binding.into_iter().chain(mode).map(|(name, value)| (name.to_owned(), value.to_owned()))
 }
 
 /// The backend variables that record mode gives the app, as `Capture::backend_env` keeps them.

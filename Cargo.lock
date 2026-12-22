@@ -2907,8 +2907,10 @@ name = "reproit-cli"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "bson",
  "clap",
  "futures-util",
+ "hickory-resolver",
  "nix",
  "reproit-engine",
  "reproit-proxy",

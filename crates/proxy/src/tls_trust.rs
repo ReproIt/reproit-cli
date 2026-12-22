@@ -1,4 +1,5 @@
-//! A certificate verifier that accepts any server certificate, for `TrustServerCertificate=True`.
+//! A certificate verifier that accepts any server certificate, for `TrustServerCertificate=True`
+//! and Postgres `sslmode=require`.
 
 use std::sync::Arc;
 

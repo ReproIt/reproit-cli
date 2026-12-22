@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use reproit_capsule::{Redactor, metadata};
+use reproit_capsule::{Cipher, Redactor, metadata};
 use reproit_record::{Capture, CaptureId, TraceId};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -18,6 +18,11 @@ use crate::sink::{MAX_FLUSHES, check_name, list_dir, local};
 const MAX_REPORT: usize = 1_000;
 /// The largest JSON reply the client reads from the Cloud API.
 const MAX_API_BYTES: usize = 8 * 1024 * 1024;
+/// A dot file in the cache that marks a capture whose upload has not succeeded. It starts with a
+/// dot, so `check_name`, `list`, and `prune` never see it.
+const PENDING_PREFIX: &str = ".pending-";
+/// The most pending uploads that one retry takes, so that a long outage cannot make it endless.
+const MAX_RETRIES: usize = 1_000;
 /// A flush poll gets this long past its wait for the reply to arrive.
 const FLUSH_REPLY_SLACK: Duration = Duration::from_secs(10);
 
@@ -258,9 +263,76 @@ impl CloudSink {
     /// Caches the sealed blob, then uploads it with its metadata. The cache write comes first,
     /// so that a Cloud outage still leaves the capture on this host.
     pub(crate) async fn save(&self, capture: &Capture, sealed: Vec<u8>) -> Result<(), EngineError> {
-        let name = format!("{}.cap", capture.id);
-        crate::sink::write_atomic(self.cache(), &name, &sealed).await?;
-        self.inner.0.upload(&metadata(&self.inner.2, capture), sealed).await
+        self.keep_pending(&capture.id, &sealed).await?;
+        self.inner.0.upload(&metadata(&self.inner.2, capture), sealed).await?;
+        self.clear_pending(&capture.id).await
+    }
+
+    /// Caches the sealed blob and marks it for upload. The blob goes first, so that a retry that
+    /// runs at the same time never sees a marker with no blob and drops it.
+    pub(crate) async fn keep_pending(
+        &self,
+        id: &CaptureId,
+        sealed: &[u8],
+    ) -> Result<(), EngineError> {
+        crate::sink::write_atomic(self.cache(), &format!("{id}.cap"), sealed).await?;
+        // The marker is empty, so a plain write is enough. `write_atomic` refuses dot names.
+        tokio::fs::write(self.marker(id), b"").await?;
+        Ok(())
+    }
+
+    fn marker(&self, id: &CaptureId) -> PathBuf {
+        self.cache().join(format!("{PENDING_PREFIX}{id}"))
+    }
+
+    async fn clear_pending(&self, id: &CaptureId) -> Result<(), EngineError> {
+        match tokio::fs::remove_file(self.marker(id)).await {
+            // Another upload of the same capture can remove it first.
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// See [`crate::Store::retry_uploads`].
+    pub(crate) async fn retry_uploads(&self, cipher: &Cipher) -> Result<usize, EngineError> {
+        let names = list_dir(self.cache()).await?;
+        let mut ids: Vec<CaptureId> = names
+            .iter()
+            .filter_map(|n| n.strip_prefix(PENDING_PREFIX))
+            .filter_map(|id| CaptureId::try_from(id.to_owned()).ok())
+            .collect();
+        ids.sort();
+        let mut uploaded = 0;
+        for id in ids.into_iter().take(MAX_RETRIES) {
+            // Read the cache only: `get` would download a missing blob from Cloud.
+            let name = format!("{id}.cap");
+            let sealed = match local(&name, tokio::fs::read(self.cache().join(&name)).await) {
+                Ok(sealed) => sealed,
+                // The quota or `remove` took the blob, so there is nothing left to upload.
+                Err(EngineError::NotFound(_)) => {
+                    self.clear_pending(&id).await?;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            // A blob of another key stays: a run with that key can still upload it.
+            let Ok(plain) = cipher.open(&sealed) else { continue };
+            let Ok(capture) = Capture::from_json(&plain) else { continue };
+            match self.inner.0.upload(&metadata(&self.inner.2, &capture), sealed).await {
+                Ok(()) => {
+                    self.clear_pending(&id).await?;
+                    uploaded += 1;
+                }
+                // Cloud refused this one capture. The others can still go.
+                Err(
+                    EngineError::NotFound(_)
+                    | EngineError::Cloud { status: 400 | 409 | 413 | 422, .. },
+                ) => {}
+                // An outage, a bad key, or a rate limit would fail them all, so stop here.
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(uploaded)
     }
 
     /// Other objects (record stats) stay in the local cache only.

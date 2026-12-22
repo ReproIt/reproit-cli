@@ -3,6 +3,7 @@
 //! trips and removes SQL tags, the server side cuts replies at `ReadyForQuery`. Messages that the
 //! client flushes and waits on before Sync (an asyncpg prepare, a cursor's Execute with a row
 //! limit) are a round trip of their own, and its reply ends with the reply to its last message.
+//! An app that turns TLS on in code gets TLS on loopback too, from the interception CA.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -14,17 +15,26 @@ use tokio::net::TcpStream;
 use crate::pg_codec::{FrontendMsg, PgFrame, Startup, encode_msg, parse_frontend, pg_frame};
 use crate::pg_codec::{error_response, startup_frame};
 use crate::pg_trip::Trip;
-use crate::pump::{Direction, Recorder, Step, pump_both, read_frame, relay_pair};
+use crate::pump::{Direction, Recorder, Step, pump_halves, read_frame, relay_pair, within};
 use crate::{
-    Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size,
+    Attribution, Hub, Io, LoopbackTls, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size,
     connect_upstream, lock, pg_replay,
 };
 
 /// The `SSLRequest` packet: length 8, then the code 80877103.
-const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+pub(crate) const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
 
 pub struct PostgresProxy {
     pub mode: Mode,
+    /// TLS for an app that asks for it. Without it the app gets `N`, as from a server without TLS.
+    pub client_tls: Option<LoopbackTls>,
+}
+
+impl PostgresProxy {
+    #[must_use]
+    pub fn new(mode: Mode) -> Self {
+        Self { mode, client_tls: None }
+    }
 }
 
 impl WireProxy for PostgresProxy {
@@ -36,52 +46,101 @@ impl WireProxy for PostgresProxy {
     ) -> std::io::Result<()> {
         match &self.mode {
             Mode::Record { upstream, tls } => {
-                record(client, upstream, tls.as_deref(), hub, stats).await
+                let tls = (tls.as_deref(), self.client_tls.as_ref());
+                record(Box::new(client), upstream, tls, hub, stats).await
             }
-            Mode::Replay => pg_replay::replay(client, hub, stats).await,
+            Mode::Replay => {
+                pg_replay::replay(Box::new(client), self.client_tls.as_ref(), hub, stats).await
+            }
         }
     }
 }
 
-/// Opens the upstream socket. With `tls`, it asks the server for TLS first and refuses to go on
-/// in plaintext, as a client with `sslmode=require` does.
+/// Opens the upstream socket and says whether it is encrypted. With `tls`, it asks the server for
+/// TLS first. A server without TLS is an error when TLS is required (`sslmode=require`), and gets
+/// plaintext when it is not (`sslmode=prefer`).
 async fn open_upstream(
     upstream: &str,
     tls: Option<&UpstreamTls>,
     stats: &Stats,
-) -> Result<Box<dyn Io>, ProxyError> {
+) -> Result<(Box<dyn Io>, bool), ProxyError> {
     let mut tcp = connect_upstream(upstream, stats).await?;
-    let Some(tls) = tls else { return Ok(Box::new(tcp)) };
-    tcp.write_all(&SSL_REQUEST).await?;
-    match tcp.read_u8().await? {
-        b'S' => Ok(Box::new(tls.connect(tcp).await?)),
-        _ => Err(ProxyError::Tls("the server does not support SSL, but SSL is required".into())),
+    let Some(tls) = tls else { return Ok((Box::new(tcp), false)) };
+    let answer = within(async {
+        tcp.write_all(&SSL_REQUEST).await?;
+        Ok(tcp.read_u8().await?)
+    });
+    let failed = match answer.await {
+        Ok(b'S') => match within(tls.connect(tcp)).await {
+            Ok(stream) => return Ok((Box::new(stream), true)),
+            Err(err) => err,
+        },
+        Ok(b'N') if !tls.required => return Ok((Box::new(tcp), false)),
+        Ok(_) => ProxyError::Tls("the server does not support SSL, but SSL is required".into()),
+        Err(err) => err,
+    };
+    if tls.required {
+        return Err(failed);
     }
+    Ok((Box::new(connect_upstream(upstream, stats).await?), false))
+}
+
+/// Answers the `SSLRequest` of an app: `S` and a handshake with `tls`, or `N` without it.
+pub(crate) async fn answer_ssl(
+    mut client: Box<dyn Io>,
+    tls: Option<&LoopbackTls>,
+    unread: &[u8],
+) -> Result<Box<dyn Io>, ProxyError> {
+    let Some(tls) = tls else {
+        client.write_all(b"N").await?;
+        return Ok(client);
+    };
+    if !unread.is_empty() {
+        return Err(ProxyError::Malformed("bytes after an SSLRequest"));
+    }
+    client.write_all(b"S").await?;
+    within(tls.accept(client)).await
 }
 
 async fn record(
-    mut client: TcpStream,
+    mut client: Box<dyn Io>,
     upstream: &str,
-    tls: Option<&UpstreamTls>,
+    (tls, client_tls): (Option<&UpstreamTls>, Option<&LoopbackTls>),
     hub: Arc<dyn Hub>,
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
     let mut cbuf = Vec::new();
+    let mut opened = None;
     let startup = loop {
         match read_frame(&mut client, &mut cbuf, startup_frame).await {
+            Ok(Some(Startup::Ssl)) if opened.is_none() => {
+                let server = open_upstream(upstream, tls, &stats).await;
+                // The server has no TLS and the URL does not need it. The app gets the same `N`
+                // and decides, so an app that needs TLS never gets a plaintext upstream unseen.
+                let refused = tls.is_some() && matches!(server, Ok((_, false)));
+                opened = Some(server);
+                let client_tls = client_tls.filter(|_| !refused);
+                client =
+                    answer_ssl(client, client_tls, &cbuf).await.map_err(std::io::Error::other)?;
+            }
             Ok(Some(Startup::Ssl | Startup::GssEnc)) => client.write_all(b"N").await?,
             Ok(Some(packet)) => break Some(packet),
             Ok(None) => return Ok(()),
             Err(_) => break None,
         }
     };
-    let mut server = match open_upstream(upstream, tls, &stats).await {
-        Ok(server) => server,
+    let opened = match opened {
+        Some(opened) => opened,
+        None => open_upstream(upstream, tls, &stats).await,
+    };
+    let mut server = match opened {
+        Ok((server, _)) => server,
         Err(err) => {
             // The app waits for an answer to its startup packet, so it gets the reason.
             if tls.is_some() && matches!(startup, Some(Startup::Message(_))) {
-                let text = format!("reproit: upstream TLS failed: {err}");
+                let text = format!("reproit: upstream connection failed: {err}");
                 client.write_all(&error_response("08001", &text)).await?;
+                client.shutdown().await?;
             }
             return Err(std::io::Error::other(err));
         }
@@ -122,7 +181,8 @@ async fn record(
     };
     let reply = Vec::new();
     let mut down = ServerSide { rec: Arc::clone(&rec), reply, ends, done: 0, held: None };
-    let pumped = pump_both(client, server, (cbuf, sbuf), (&mut up, &mut down), &rec).await;
+    let client = tokio::io::split(client);
+    let pumped = pump_halves(client, server, (cbuf, sbuf), (&mut up, &mut down), &rec).await;
     if let Some(held) = down.held.take() {
         rec.finish(Reply::Postgres { wire: Body::from_bytes(&held) })
             .map_err(std::io::Error::other)?;
@@ -133,16 +193,19 @@ async fn record(
 /// Relays authentication until the first `ReadyForQuery`. Returns the `ParameterStatus`,
 /// `BackendKeyData`, and `ReadyForQuery` bytes, or `None` when authentication did not finish.
 async fn relay_auth(
-    client: &mut TcpStream,
+    client: &mut Box<dyn Io>,
     server: &mut Box<dyn Io>,
     cbuf: &mut Vec<u8>,
     sbuf: &mut Vec<u8>,
 ) -> Result<Option<Vec<u8>>, ProxyError> {
     let mut wire = Vec::new();
+    let mut removed_binding = false;
     loop {
         let Some(mut frame) = read_frame(server, sbuf, pg_frame).await? else { return Ok(None) };
         if frame.tag == b'R' {
+            let offered = frame.body.len();
             frame.body = without_channel_binding(frame.body);
+            removed_binding |= frame.body.len() < offered;
         }
         let bytes = encode_msg(frame.tag, &frame.body);
         client.write_all(&bytes).await?;
@@ -151,6 +214,10 @@ async fn relay_auth(
                 let Some(answer) = read_frame(client, cbuf, pg_frame).await? else {
                     return Ok(None);
                 };
+                if removed_binding && says_no_binding_offered(&answer) {
+                    client.write_all(&error_response("08001", BINDING_HELP)).await?;
+                    return Ok(None);
+                }
                 server.write_all(&encode_msg(answer.tag, &answer.body)).await?;
             }
             b'S' | b'K' => wire.extend_from_slice(&bytes),
@@ -183,13 +250,28 @@ fn without_channel_binding(body: Vec<u8>) -> Vec<u8> {
     out
 }
 
+const BINDING_HELP: &str = "reproit: this driver uses TLS to the proxy and checks for SCRAM \
+    channel binding, which cannot pass a proxy. Add sslmode=require to the database URL (the \
+    proxy then keeps TLS to the server), or set channel_binding=disable in the app";
+
+/// A SCRAM first message with the flag `y`: the client could bind the channel, but saw no offer.
+/// The server did offer it and ends such a login as a downgrade attack, with an error that says
+/// nothing of the proxy. The flag is part of the signed exchange, so the proxy cannot change it.
+fn says_no_binding_offered(frame: &PgFrame) -> bool {
+    // `SASLInitialResponse`: the mechanism, a zero byte, the length (4 bytes), then the message.
+    let end = frame.body.iter().position(|b| *b == 0);
+    end.is_some_and(|end| {
+        frame.body[..end] == *b"SCRAM-SHA-256" && frame.body.get(end + 5) == Some(&b'y')
+    })
+}
+
 /// Authentication requests that the client answers: cleartext, MD5, GSS, SSPI, SASL.
 fn auth_needs_reply(frame: &PgFrame) -> bool {
     matches!(frame.body.get(..4), Some([0, 0, 0, 3 | 5 | 7 | 8 | 9 | 10 | 11]))
 }
 
 pub(crate) async fn relay_both(
-    mut client: TcpStream,
+    mut client: impl Io,
     mut server: Box<dyn Io>,
     to_server: &[u8],
     to_client: &[u8],

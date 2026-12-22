@@ -107,8 +107,7 @@ async fn record_then_replay_extended_round_trip() {
     ])
     .await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) =
-        start(PostgresProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
+    let (addr, stats) = start(PostgresProxy::new(Mode::Record { upstream, tls: None }), &hub).await;
 
     let mut client = connect_and_start(addr, &auth(3)).await;
     let wire = [auth(0), session()].concat();
@@ -142,7 +141,7 @@ async fn record_then_replay_extended_round_trip() {
 
     // Replay serves the same bytes and opens no upstream socket.
     let replay_hub = FakeHub::replaying(&hub);
-    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &replay_hub).await;
+    let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &replay_hub).await;
     let mut client = connect_and_start(addr, &[auth(0), session()].concat()).await;
     assert_eq!(exchange(&mut client, &tagged, &select_reply()).await, select_reply());
     let snap = stats.snapshot();
@@ -163,7 +162,7 @@ async fn replay_encodes_answer_rows() {
     let simple_call = Call::Postgres { steps: vec![step(true)] };
     hub.answer(&extended_call, Replayed::Answer(rows.clone()));
     hub.answer(&simple_call, Replayed::Answer(rows));
-    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
+    let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &hub).await;
     let mut client = replay_client(addr).await;
 
     let columns = text_columns(&["id", "price"]);
@@ -219,7 +218,7 @@ async fn typed_round_trip(
     let step = |execute| PgStep { sql: "select typed".into(), params: vec![], execute };
     hub.answer(&Call::Postgres { steps: vec![step(true)] }, Replayed::Answer(answer.clone()));
     hub.answer(&Call::Postgres { steps: vec![step(false), step(true)] }, Replayed::Answer(answer));
-    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
+    let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &hub).await;
     let mut client = replay_client(addr).await;
     let description = |format: u16| {
         let mut body = u16::try_from(fields.len()).unwrap().to_be_bytes().to_vec();
@@ -311,7 +310,7 @@ async fn replay_divergence_is_an_error_response() {
         }],
     };
     hub.answer(&insert, Replayed::Answer(error));
-    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
+    let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &hub).await;
     let mut client = replay_client(addr).await;
     let want = [error_response("XX000", DIVERGED), Backend::ready(b'I')].concat();
     let query = encode_msg(b'Q', b"/*reproit:op1*/ select 1\0");
@@ -361,7 +360,7 @@ async fn flushed_prepare_records_and_replays_before_sync() {
     ])
     .await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, _) = start(PostgresProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
+    let (addr, _) = start(PostgresProxy::new(Mode::Record { upstream, tls: None }), &hub).await;
     let mut client = connect_and_start(addr, &[auth(0), session()].concat()).await;
     assert_eq!(exchange(&mut client, &tagged, &prepare_reply()).await, prepare_reply());
     assert_eq!(exchange(&mut client, &asyncpg_execute(), &execute_reply()).await, execute_reply());
@@ -382,7 +381,7 @@ async fn flushed_prepare_records_and_replays_before_sync() {
     assert_eq!(execute.call, Call::Postgres { steps: vec![step] });
 
     let replay_hub = FakeHub::replaying(&hub);
-    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &replay_hub).await;
+    let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &replay_hub).await;
     let mut client = connect_and_start(addr, &[auth(0), session()].concat()).await;
     let reply = prepare_reply();
     let described = exchange(&mut client, &tagged, &reply);
@@ -431,7 +430,7 @@ async fn cursor_records_and_replays(tx_status: u8) {
     steps.extend(rounds("select n from t"));
     let (upstream, server) = scripted(steps).await;
     let hub = Arc::new(FakeHub::default());
-    let (addr, _) = start(PostgresProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
+    let (addr, _) = start(PostgresProxy::new(Mode::Record { upstream, tls: None }), &hub).await;
     let mut client = connect_and_start(addr, &[auth(0), session()].concat()).await;
     let tagged = rounds("/*reproit:op1*/ select n from t");
     for (send, want) in &tagged {
@@ -445,7 +444,7 @@ async fn cursor_records_and_replays(tx_status: u8) {
     assert_eq!(ops, [(op.clone(), false), (op, false)], "each batch is a call of the op");
 
     let replay_hub = FakeHub::replaying(&hub);
-    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &replay_hub).await;
+    let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &replay_hub).await;
     let mut client = connect_and_start(addr, &[auth(0), session()].concat()).await;
     for (send, want) in &tagged {
         let got = tokio::time::timeout(Duration::from_secs(5), exchange(&mut client, send, want));
@@ -459,7 +458,7 @@ async fn cursor_records_and_replays(tx_status: u8) {
 async fn flushed_prepare_error_waits_for_sync() {
     // A diverged flushed prepare gets its error at once, and ReadyForQuery only after Sync.
     let hub = Arc::new(FakeHub::default());
-    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
+    let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &hub).await;
     let mut client = replay_client(addr).await;
     let error = error_response("XX000", DIVERGED);
     let prepare = asyncpg_prepare("select $1::int");
@@ -481,7 +480,7 @@ async fn answered_prepare_keeps_declared_parameter_types() {
         Answer::Rows { columns: vec![], types: vec![], rows: vec![], command: String::new() };
     let hub = Arc::new(FakeHub::default());
     hub.answer(&Call::Postgres { steps: vec![step] }, Replayed::Answer(none));
-    let (addr, stats) = start(PostgresProxy { mode: Mode::Replay }, &hub).await;
+    let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &hub).await;
     let mut client = replay_client(addr).await;
     // Parse declares uuid (2950) and int8 (20), and leaves $3 to the server (0).
     let mut parse = format!("s1\0{sql}\0").into_bytes();

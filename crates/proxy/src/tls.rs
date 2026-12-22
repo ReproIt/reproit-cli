@@ -13,10 +13,10 @@ use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use time::{Duration, OffsetDateTime};
 use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-use crate::{ProxyError, lock};
+use crate::{Io, ProxyError, lock};
 
 /// Leaf configurations kept per CA. A process that sees more hosts starts the cache again.
 const MAX_LEAVES: usize = 1024;
@@ -76,7 +76,7 @@ impl Ca {
             if let Some(config) = leaves.get(host) {
                 Arc::clone(config)
             } else {
-                let config = Arc::new(self.leaf_config(host)?);
+                let config = Arc::new(self.leaf_config(&[host], b"http/1.1")?);
                 if leaves.len() >= MAX_LEAVES {
                     leaves.clear();
                 }
@@ -92,10 +92,22 @@ impl Ca {
         Ok(Arc::new(config))
     }
 
-    fn leaf_config(&self, host: &str) -> Result<ServerConfig, ProxyError> {
+    /// TLS for an app that turns TLS on in code and so asks the Postgres proxy on loopback for it.
+    ///
+    /// # Errors
+    /// The leaf certificate cannot be made.
+    pub fn loopback(&self) -> Result<LoopbackTls, ProxyError> {
+        // Node checks the name `localhost` when it connects to an IP address.
+        let config = self.leaf_config(&["127.0.0.1", "localhost"], b"postgresql")?;
+        Ok(LoopbackTls(TlsAcceptor::from(Arc::new(config))))
+    }
+
+    /// A new leaf for `hosts`, with the one ALPN protocol `alpn`.
+    fn leaf_config(&self, hosts: &[&str], alpn: &[u8]) -> Result<ServerConfig, ProxyError> {
         let key = KeyPair::generate()?;
-        let mut params = CertificateParams::new(vec![host.to_owned()])?;
-        params.distinguished_name.push(DnType::CommonName, host);
+        let names: Vec<String> = hosts.iter().map(|host| (*host).to_owned()).collect();
+        let mut params = CertificateParams::new(names)?;
+        params.distinguished_name.push(DnType::CommonName, hosts[0]);
         params.key_usages =
             vec![KeyUsagePurpose::DigitalSignature, KeyUsagePurpose::KeyEncipherment];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
@@ -111,9 +123,17 @@ impl Ca {
             .with_no_client_auth()
             .with_single_cert(vec![cert.der().clone()], key_der)
             .map_err(tls_err)?;
-        // HTTP/1.1 unless `server_config` offers `h2` too.
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        config.alpn_protocols = vec![alpn.to_vec()];
         Ok(config)
+    }
+}
+
+/// The server side of TLS on the app leg of the Postgres proxy.
+pub struct LoopbackTls(TlsAcceptor);
+
+impl LoopbackTls {
+    pub(crate) async fn accept(&self, client: Box<dyn Io>) -> Result<Box<dyn Io>, ProxyError> {
+        Ok(Box::new(self.0.accept(client).await?))
     }
 }
 
@@ -198,11 +218,12 @@ fn trusting(roots: RootCertStore) -> Result<ClientConfig, ProxyError> {
         .with_no_client_auth())
 }
 
-/// TLS from a proxy to a real database or cache server, checked against the system roots and an
-/// optional extra CA (a private CA, or a test CA).
+/// TLS from a proxy to a real database or cache server.
 pub struct UpstreamTls {
     config: Arc<ClientConfig>,
     name: ServerName<'static>,
+    /// False for Postgres `sslmode=prefer`: a server without TLS gets plaintext.
+    pub(crate) required: bool,
 }
 
 impl std::fmt::Debug for UpstreamTls {
@@ -212,25 +233,33 @@ impl std::fmt::Debug for UpstreamTls {
 }
 
 impl UpstreamTls {
-    /// TLS to `host`. `extra_ca_pem` holds more trusted CA certificates in PEM.
+    /// TLS to `host`, checked against the Mozilla roots (a slim image has no system roots), the
+    /// system roots, and the CA certificates in `extra_ca_pem`.
     ///
     /// # Errors
-    /// `host` is not a valid server name, the PEM holds no certificate, or no root loads.
+    /// `host` is not a valid server name, or the PEM holds no certificate.
     pub fn new(host: &str, extra_ca_pem: Option<&[u8]>) -> Result<Self, ProxyError> {
-        let mut roots = RootCertStore::empty();
+        let mut roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
         // Unreadable system certificates are skipped: the remaining roots still verify.
         let system = rustls_native_certs::load_native_certs();
         roots.add_parsable_certificates(system.certs);
         if let Some(pem) = extra_ca_pem {
             add_pem_roots(&mut roots, pem)?;
         }
-        if roots.is_empty() {
-            return Err(ProxyError::Tls("no trusted root certificate".into()));
-        }
-        let config = trusting(roots)?;
+        Self::with_config(host, trusting(roots)?)
+    }
+
+    fn with_config(host: &str, config: ClientConfig) -> Result<Self, ProxyError> {
         let host = host.trim_start_matches('[').trim_end_matches(']');
         let name = ServerName::try_from(host.to_owned()).map_err(tls_err)?;
-        Ok(Self { config: Arc::new(config), name })
+        Ok(Self { config: Arc::new(config), name, required: true })
+    }
+
+    /// The same TLS, but a server that offers none gets plaintext, as with `sslmode=prefer`.
+    #[must_use]
+    pub fn optional(mut self) -> Self {
+        self.required = false;
+        self
     }
 
     /// TLS to `host` that accepts any server certificate. This is the equivalent of
@@ -239,16 +268,29 @@ impl UpstreamTls {
     /// # Errors
     /// `host` is not a valid server name, or the TLS versions do not load.
     pub fn trust_any(host: &str) -> Result<Self, ProxyError> {
+        Self::unverified(host, &[&rustls::version::TLS12])
+    }
+
+    /// TLS to `host` that encrypts and does not check the certificate, as `sslmode=require` does.
+    ///
+    /// # Errors
+    /// See [`Self::trust_any`].
+    pub fn encrypt_only(host: &str) -> Result<Self, ProxyError> {
+        Self::unverified(host, rustls::DEFAULT_VERSIONS)
+    }
+
+    fn unverified(
+        host: &str,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+    ) -> Result<Self, ProxyError> {
         let verifier = Arc::new(crate::tls_trust::TrustAny::new(provider()));
         let config = ClientConfig::builder_with_provider(provider())
-            .with_protocol_versions(&[&rustls::version::TLS12])
+            .with_protocol_versions(versions)
             .map_err(tls_err)?
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
-        let host = host.trim_start_matches('[').trim_end_matches(']');
-        let name = ServerName::try_from(host.to_owned()).map_err(tls_err)?;
-        Ok(Self { config: Arc::new(config), name })
+        Self::with_config(host, config)
     }
 
     /// Runs the TLS handshake on an open upstream stream: a socket, or for SQL Server a socket

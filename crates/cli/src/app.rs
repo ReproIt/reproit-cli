@@ -66,7 +66,7 @@ impl App {
         let Some((program, rest)) = argv.split_first() else {
             bail!("no app command: set [app] command in .reproit/config.toml");
         };
-        let mut command = Command::new(program);
+        let mut command = command(program, out);
         command
             .args(rest)
             .current_dir(dir)
@@ -193,6 +193,50 @@ impl App {
             let _ = foreground(getpgrp());
         }
     }
+}
+
+/// Marks the argv of [`exec_tied`]. No user types it.
+#[cfg(target_os = "linux")]
+const TIED: &str = "--exec-tied-to";
+
+/// The command that starts `program`. In record mode on Linux it goes through [`exec_tied`].
+#[cfg(target_os = "linux")]
+fn command(program: &str, out: Output) -> Command {
+    const SELF: &str = "/proc/self/exe";
+    if out != Output::Inherit || !Path::new(SELF).exists() {
+        return Command::new(program);
+    }
+    let mut command = Command::new(SELF);
+    command.args([TIED, &std::process::id().to_string(), program]);
+    command
+}
+
+#[cfg(not(target_os = "linux"))]
+fn command(program: &str, _out: Output) -> Command {
+    Command::new(program)
+}
+
+/// The first step of the app process in record mode: `reproit --exec-tied-to <pid> <argv>...`
+/// asks Linux for a SIGTERM when `reproit` dies, then becomes the app. Without it, an app whose
+/// proxies died with `reproit` keeps running with dead ports, and no supervisor restarts it. It
+/// is a step of its own because a hook between fork and exec needs unsafe code. Returns only
+/// when `args` are other arguments, or with the exit code of a failed start.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn exec_tied(args: &[String]) -> Option<i32> {
+    use std::os::unix::process::CommandExt;
+    let [_, flag, parent, program, rest @ ..] = args else { return None };
+    if flag != TIED {
+        return None;
+    }
+    let tied = nix::sys::prctl::set_pdeathsig(Signal::SIGTERM);
+    // `reproit` can die before the request above, and then no signal comes.
+    if tied.is_ok() && nix::unistd::getppid().to_string() != *parent {
+        return Some(crate::cli::EXIT_ERROR);
+    }
+    let err = std::process::Command::new(program).args(rest).exec();
+    eprintln!("reproit: error: cannot start the app {program:?}: {err}");
+    Some(crate::cli::EXIT_ERROR)
 }
 
 /// The app's process group: the child's pid, since the child leads its own group.

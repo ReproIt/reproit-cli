@@ -25,11 +25,12 @@ app --NATS_URL, AMQP_URL,->  broker proxies  /
 | `HTTP_PROXY`, `HTTPS_PROXY` (and lowercase) | `http://127.0.0.1:<port>` |
 | `NO_PROXY`, `no_proxy` | Replay: empty. Record: `[proxy] no_proxy` (default empty) |
 | `NODE_USE_ENV_PROXY` | `1` |
-| `[env] database` (`DATABASE_URL`) | Upstream URL pointed at the Postgres proxy. `sslmode=require`/`verify-ca`/`verify-full` becomes `disable` |
+| `[env] database` (`DATABASE_URL`) | Upstream URL pointed at the Postgres proxy. `sslmode` and `channel_binding` become `disable`, `ssl` and `sslnegotiation=direct` go |
+| `PGCHANNELBINDING`, `PGSSLMODE` | `disable`, and `prefer` (`disable` with no local CA) when `PGSSLMODE` was set to another mode than `disable`. Only with a Postgres URL |
 | `[env] redis` (`REDIS_URL`) | Pointed at the Redis proxy. `rediss://` becomes `redis://` |
-| `[env] mysql` (`MYSQL_URL`) | Pointed at the MySQL proxy. `ssl-mode` becomes `DISABLED`, `sslmode=disable`, `ssl=false` |
+| `[env] mysql` (`MYSQL_URL`) | Pointed at the MySQL proxy. `ssl-mode` becomes `DISABLED`, `sslmode=disable`, `ssl=false`, and `sslaccept` goes |
 | `[env] mssql` (`MSSQL_URL`) | A URL or an ADO.NET string, pointed at the SQL Server proxy. Only the server host and port change. `Encrypt` becomes `False` (see docs/config.md) |
-| `[env] mongodb` (`MONGODB_URL`) | Pointed at the MongoDB proxy, no `tls*`/`ssl`, `directConnection=true`. Replay also drops user and `auth*` |
+| `[env] mongodb` (`MONGODB_URL`) | Pointed at the MongoDB proxy, no `tls*`/`ssl`/`replicaSet`, `directConnection=true`. `mongodb+srv://` and a host list become one host, the primary at start. Replay also drops user and `auth*` |
 | `[env] nats` (`NATS_URL`) | Pointed at the NATS proxy |
 | `[env] amqp` (`AMQP_URL`) | Pointed at the AMQP proxy. `amqps://` becomes `amqp://` |
 | `[env] kafka` (`KAFKA_BROKERS`) | One bootstrap `host:port`, replaced by the Kafka proxy address. A list is refused |
@@ -107,7 +108,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 | Kafka | One `Produce` request (v3 to v8, uncompressed record batches) and its response. `acks=0` has none | `ApiVersions` replies are capped to the versions the proxy reads. `Metadata` replies point every broker at the proxy, so the client never bypasses it. Record header `reproit-op` or `x-reproit-op` tags the produce. Consumer and SASL APIs (`Fetch`, `JoinGroup`, `SyncGroup`, `Heartbeat`, offsets, `SaslHandshake`), compressed batches, and other versions fail open. Replay answers `ApiVersions`, `Metadata` (one partition per topic), and `InitProducerId` itself |
 | HTTP/2 | One stream and its trailers | h2c with prior knowledge on the proxy port or inside `CONNECT`, or TLS ALPN `h2` (record offers it only when the origin does). Same call key as HTTP/1.1. gRPC binary messages and `grpc-status` trailers replay exactly. Streams share one upstream connection |
 
-- **Upstream TLS (record):** a TLS URL option makes the proxy open TLS upstream while the app talks plaintext on loopback. Certificates are checked against system roots and `[proxy] upstream_ca`, with host name match, also for `sslmode=require`. Postgres fails with `08001` if the server answers `N`. Replay never opens upstream sockets.
+- **Upstream TLS (record):** a TLS URL option makes the proxy open TLS upstream while the app talks plaintext on loopback. Certificates are checked against the Mozilla and system roots and `[proxy] upstream_ca`, with host name match. Postgres follows libpq modes (see [config.md](config.md#postgres-tls)): `require` does not check the certificate, and fails with `08001` if the server answers `N`. An app that sends `SSLRequest` gets `S` and a certificate of the local CA, or `N` when TLS is only preferred and the server has none. Replay never opens upstream sockets.
 - **Idle:** `[proxy] idle_timeout_secs` (default 300) closes a connection with no bytes either way.
 - **Fail open:** a frame the proxy cannot parse stops recording that connection and relays its bytes.
 - **Broker call keys** cover the subject (NATS), exchange and routing key (AMQP), or topic and record keys (Kafka), and the payload. They leave out headers, partitions, reply inboxes, timestamps, and producer IDs. A changed payload diverges. A publish that replay never makes is a missing write.

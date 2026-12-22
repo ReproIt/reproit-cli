@@ -158,6 +158,9 @@ pub struct Proxy {
     /// A PEM file of extra CA certificates for TLS to the real Postgres, Redis, and MySQL servers,
     /// relative to the project root. For a private CA. The system roots are always trusted.
     pub upstream_ca: Option<String>,
+    /// TLS to the real Postgres server. Unset follows the URL, then `PGSSLMODE`. For a platform
+    /// URL that says nothing of TLS and cannot change.
+    pub postgres_tls: Option<PostgresTls>,
     /// Seconds with no byte in either direction before a connection closes. Frees half-open sockets.
     pub idle_timeout_secs: u64,
 }
@@ -177,9 +180,20 @@ impl Default for Proxy {
             kafka: "127.0.0.1:7418".into(),
             no_proxy: String::new(),
             upstream_ca: None,
+            postgres_tls: None,
             idle_timeout_secs: 300,
         }
     }
+}
+
+/// The libpq `sslmode` values that differ on the upstream leg.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PostgresTls {
+    Require,
+    /// TLS when the server offers it, else plaintext.
+    Prefer,
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -224,16 +238,20 @@ impl Default for Sink {
     }
 }
 
-/// `[store]`: the size quota of the local capture folder and the Cloud cache.
+/// `[store]`: the size quota of the local capture folder and the Cloud cache, and where the
+/// cache is.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Quota {
     pub max_bytes: u64,
+    /// The folder of the Cloud cache and the temporary CA bundle, relative to the project root or
+    /// absolute. For a read-only root filesystem. Unset is `.reproit/cache`.
+    pub cache_dir: Option<String>,
 }
 
 impl Default for Quota {
     fn default() -> Self {
-        Self { max_bytes: 512 << 20 }
+        Self { max_bytes: 512 << 20, cache_dir: None }
     }
 }
 
@@ -309,6 +327,7 @@ impl Config {
         }
         self.validate_sink()?;
         ensure!(self.store.max_bytes >= 1 << 20, "[store] max_bytes must be at least 1048576");
+        ensure!(self.store.cache_dir.as_deref() != Some(""), "[store] cache_dir is empty");
         self.trace.validate()?;
         for (name, secs) in [
             ("[notify] cooldown_secs", self.notify.cooldown_secs.unwrap_or(0)),

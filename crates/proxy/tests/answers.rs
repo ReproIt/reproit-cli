@@ -239,7 +239,7 @@ fn pg_fault(call: &Call) -> Option<serde_json::Value> {
 
 #[tokio::test]
 async fn postgres_fault_closes_the_connection_after_the_startup() {
-    let (addr, _hub) = start(PostgresProxy { mode: Mode::Replay }, pg_fault).await;
+    let (addr, _hub) = start(PostgresProxy::new(Mode::Replay), pg_fault).await;
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
     client.write_all(&common::pg_startup_message()).await.unwrap();
     let mut got = Vec::new();
@@ -308,7 +308,7 @@ async fn pg_ready_status(client: &mut tokio::net::TcpStream) -> u8 {
 /// answered `BEGIN` must report `T` and the answered `COMMIT` must report `I`.
 #[tokio::test]
 async fn postgres_answered_begin_opens_a_transaction() {
-    let (addr, hub) = start(PostgresProxy { mode: Mode::Replay }, tx_answer).await;
+    let (addr, hub) = start(PostgresProxy::new(Mode::Replay), tx_answer).await;
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
     client.write_all(&common::pg_startup_message()).await.unwrap();
     assert_eq!(pg_ready_status(&mut client).await, b'I');

@@ -74,6 +74,7 @@ Repeats of the same failure within 60 s are captured once (`[record] cooldown_se
 
 - [SDK setup and concurrent traffic](docs/sdks.md)
 - [Configuration reference](docs/config.md)
+- [Deploying: Heroku, RDS, Neon, Atlas, Cloud Run, Kubernetes, GitLab CI](docs/deploying.md)
 - [Debugging, behavioral checks, CI, and MCP](docs/verification.md)
 - [Multi-service traces](docs/traces.md)
 - [Repro It Cloud and notifications](docs/cloud-and-notifications.md)

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use reproit_engine::{DEFAULT_COOLDOWN, Notifier, RecordStats, Recorder, Store};
-use reproit_proxy::{HttpMode, HttpUpstreamTls, Mode, UpstreamTls};
+use reproit_proxy::HttpMode;
 use reproit_record::{Limits, Protocol};
 use serde_json::json;
 #[cfg(unix)]
@@ -20,7 +20,7 @@ use crate::output;
 use crate::project::Project;
 use crate::servers::{self, Spec};
 use crate::tail;
-use crate::urls::parse_dep;
+use crate::upstream;
 
 /// How long a stopped app may leave ops in flight before their crash captures are given up.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -36,22 +36,22 @@ const POLL: Duration = Duration::from_secs(5);
 /// prints the environment for the app and runs until SIGINT or SIGTERM.
 ///
 /// # Errors
-/// A listener cannot bind, an upstream URL is bad, or the app cannot start.
+/// A listener cannot bind, or the app cannot start.
 pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let config = &project.config;
-    let inherited = |name: &str| std::env::var(name).ok();
+    let shell = |name: &str| std::env::var(name).ok();
     let (ca, bundle) = project.interception()?.map_or((None, None), |(ca, b)| (Some(ca), b));
     let recorder = recorder(project)?;
-    let (ca_pem, upstream_tls) = upstream_ca(project)?;
-    let pg = tls_mode(Protocol::Postgres, &config.env.database, &inherited, ca_pem.as_deref())?;
-    let redis = tls_mode(Protocol::Redis, &config.env.redis, &inherited, ca_pem.as_deref())?;
-    let mysql = tls_mode(Protocol::Mysql, &config.env.mysql, &inherited, ca_pem.as_deref())?;
-    let tds = tls_mode(Protocol::Mssql, &config.env.mssql, &inherited, ca_pem.as_deref())?;
-    let mongodb = tls_mode(Protocol::Mongo, &config.env.mongodb, &inherited, ca_pem.as_deref())?;
-    let nats = tls_mode(Protocol::Nats, &config.env.nats, &inherited, ca_pem.as_deref())?;
-    let amqp = tls_mode(Protocol::Amqp, &config.env.amqp, &inherited, ca_pem.as_deref())?;
-    let kafka = tls_mode(Protocol::Kafka, &config.env.kafka, &inherited, ca_pem.as_deref())?;
-    let targets = config.notify.targets(inherited)?;
+    let (ca_pem, upstream_tls) = upstream::upstream_ca(project)?;
+    let (ca_pem, names) = (ca_pem.as_deref(), &config.env);
+    // Everything below sees the pinned URL, so a MongoDB cluster works as one plain server.
+    let mongo = upstream::pinned_mongo(&names.mongodb, &shell, ca_pem).await;
+    let inherited =
+        |name: &str| mongo.clone().filter(|_| name == names.mongodb).or_else(|| shell(name));
+    let mode = |protocol, name: &str| {
+        upstream::record_mode(protocol, name, &inherited, ca_pem, config.proxy.postgres_tls)
+    };
+    let targets = config.notify.targets(shell)?;
     let cooldown = config.notify.cooldown_secs.map_or(DEFAULT_COOLDOWN, Duration::from_secs);
     let notifier = Notifier::attach(&recorder, targets, cooldown)?;
     // Saving zero counts at start clears the warning of an earlier run of this project.
@@ -59,6 +59,8 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     save(&project.store, &source, &recorder.stats()).await;
     let watcher = tokio::spawn(watch(recorder.clone(), project.store.clone(), source.clone()));
     let tail = tail::spawn(project, recorder.clone());
+    let retry = (project.store.has_local_cache())
+        .then(|| tokio::spawn(retry_uploads(project.store.clone())));
     let spec = Spec {
         control: &config.proxy.control,
         http: &config.proxy.http,
@@ -66,14 +68,16 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         ca,
         routes: Arc::new([]),
         upstream_tls,
-        postgres: pg.map(|mode| (config.proxy.postgres.as_str(), mode)),
-        redis: redis.map(|mode| (config.proxy.redis.as_str(), mode)),
-        mysql: mysql.map(|mode| (config.proxy.mysql.as_str(), mode)),
-        mssql: tds.map(|mode| (config.proxy.mssql.as_str(), mode)),
-        mongodb: mongodb.map(|mode| (config.proxy.mongodb.as_str(), mode)),
-        nats: nats.map(|mode| (config.proxy.nats.as_str(), mode)),
-        amqp: amqp.map(|mode| (config.proxy.amqp.as_str(), mode)),
-        kafka: kafka.map(|mode| (config.proxy.kafka.as_str(), mode)),
+        postgres: mode(Protocol::Postgres, &names.database)
+            .map(|mode| (config.proxy.postgres.as_str(), mode)),
+        redis: mode(Protocol::Redis, &names.redis).map(|mode| (config.proxy.redis.as_str(), mode)),
+        mysql: mode(Protocol::Mysql, &names.mysql).map(|mode| (config.proxy.mysql.as_str(), mode)),
+        mssql: mode(Protocol::Mssql, &names.mssql).map(|mode| (config.proxy.mssql.as_str(), mode)),
+        mongodb: mode(Protocol::Mongo, &names.mongodb)
+            .map(|mode| (config.proxy.mongodb.as_str(), mode)),
+        nats: mode(Protocol::Nats, &names.nats).map(|mode| (config.proxy.nats.as_str(), mode)),
+        amqp: mode(Protocol::Amqp, &names.amqp).map(|mode| (config.proxy.amqp.as_str(), mode)),
+        kafka: mode(Protocol::Kafka, &names.kafka).map(|mode| (config.proxy.kafka.as_str(), mode)),
     };
     let running = servers::start(spec, recorder.clone(), recorder.clone()).await?;
     let mode = EnvMode::Record { no_proxy: &config.proxy.no_proxy };
@@ -111,6 +115,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         eprintln!("reproit: stopped before {unwritten} captures were written to the sink");
     }
     watcher.abort();
+    retry.iter().for_each(JoinHandle::abort);
     tail.iter().for_each(JoinHandle::abort);
     let record = RecordStats { evicted: project.store.evicted(), ..recorder.stats() };
     let saved = tokio::time::timeout(FLUSH_LIMIT, save(&project.store, &source, &record)).await;
@@ -133,48 +138,6 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     }
     drop(running);
     Ok(code)
-}
-
-/// Record mode for the proxy behind the URL in `name`, with TLS upstream when the URL asks for it.
-/// One `UpstreamTls` per upstream host, so the server name matches the URL.
-/// The `[proxy] upstream_ca` PEM and the HTTP proxy trust built from it.
-type UpstreamCa = (Option<Vec<u8>>, Option<Arc<HttpUpstreamTls>>);
-
-fn upstream_ca(project: &Project) -> Result<UpstreamCa> {
-    let ca_pem = (project.config.proxy.upstream_ca.as_ref())
-        .map(|path| std::fs::read(project.root.join(path)).context("[proxy] upstream_ca"))
-        .transpose()?;
-    let tls = ca_pem
-        .as_deref()
-        .map(|pem| HttpUpstreamTls::new(pem).context("[proxy] upstream_ca"))
-        .transpose()?
-        .map(Arc::new);
-    Ok((ca_pem, tls))
-}
-
-fn tls_mode(
-    protocol: Protocol,
-    name: &str,
-    inherited: &dyn Fn(&str) -> Option<String>,
-    ca_pem: Option<&[u8]>,
-) -> Result<Option<Mode>> {
-    let Some(url) = inherited(name) else { return Ok(None) };
-    let url = parse_dep(protocol, &url).with_context(|| format!("${name}"))?;
-    // `TrustServerCertificate=True` means the app skips the check, so the proxy skips it too.
-    let trust_any = protocol == Protocol::Mssql && url.trusts_server_certificate();
-    let tls = url
-        .wants_tls()
-        .then(|| {
-            let tls = if trust_any {
-                UpstreamTls::trust_any(url.host())
-            } else {
-                UpstreamTls::new(url.host(), ca_pem)
-            };
-            tls.with_context(|| format!("TLS for ${name}"))
-        })
-        .transpose()?
-        .map(Arc::new);
-    Ok(Some(Mode::Record { upstream: url.upstream(), tls }))
 }
 
 /// The recorder with the `[record]` and `[trace]` settings of the project.
@@ -261,6 +224,15 @@ async fn supervise(app: &mut App, signals: &mut Signals, recorder: &Recorder) ->
 async fn save(store: &Store, source: &str, stats: &RecordStats) {
     if let Err(err) = store.save_stats(source, stats).await {
         eprintln!("reproit: cannot save record stats to the sink: {err}");
+    }
+}
+
+/// Sends the captures that an earlier run could not. It runs beside the app and fails open.
+async fn retry_uploads(store: Arc<Store>) {
+    match store.retry_uploads().await {
+        Ok(0) => {}
+        Ok(n) => eprintln!("reproit: uploaded {n} captures that an earlier run could not"),
+        Err(err) => eprintln!("reproit: cannot upload the captures of an earlier run: {err}"),
     }
 }
 

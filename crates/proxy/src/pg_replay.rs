@@ -6,16 +6,16 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use reproit_record::{Answer, Call, PgType, Reply};
-use tokio::net::TcpStream;
 
+use crate::pg::{SSL_REQUEST, answer_ssl};
 use crate::pg_codec::{
     Backend, FrontendMsg, Startup, encode_msg, error_response, is_binary, last_ready_status,
     parse_frontend, pg_frame, startup_frame,
 };
 use crate::pg_trip::Trip;
 use crate::pg_tx;
-use crate::pump::{Direction, Step, pump_replay};
-use crate::{Hub, ProxyError, Replayed, Stats};
+use crate::pump::{Direction, Step, pump, read_frame};
+use crate::{Hub, Io, LoopbackTls, ProxyError, Replayed, Stats};
 
 const DIVERGED: &str = "reproit: replay diverged, see the reproit output";
 /// The length of a `ReadyForQuery` message: tag, length, status.
@@ -24,10 +24,22 @@ const READY_LEN: usize = 6;
 const TEXT_OID: u32 = 25;
 
 pub(crate) async fn replay(
-    client: TcpStream,
+    mut client: Box<dyn Io>,
+    client_tls: Option<&LoopbackTls>,
     hub: Arc<dyn Hub>,
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
+    let mut buf = Vec::new();
+    // An app that turns TLS on in code asks for it first. All other bytes stay in `buf`.
+    let is_ssl = |buf: &[u8]| {
+        let ssl = buf.starts_with(&SSL_REQUEST);
+        Ok((buf.len() >= SSL_REQUEST.len())
+            .then_some((ssl, if ssl { SSL_REQUEST.len() } else { 0 })))
+    };
+    let ssl = read_frame(&mut client, &mut buf, is_ssl).await.map_err(std::io::Error::other)?;
+    if ssl == Some(true) {
+        client = answer_ssl(client, client_tls, &buf).await.map_err(std::io::Error::other)?;
+    }
     let mut replayer = Replayer {
         hub,
         stats,
@@ -37,7 +49,8 @@ pub(crate) async fn replay(
         tx_status: b'I',
         guessed: HashSet::new(),
     };
-    pump_replay(client, &mut replayer).await
+    let (reader, writer) = tokio::io::split(client);
+    pump(reader, writer, buf, &mut replayer, None, None).await
 }
 
 struct Replayer {

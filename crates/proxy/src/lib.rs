@@ -23,6 +23,7 @@ pub mod kafka_meta;
 pub mod kafka_produce;
 mod mongo;
 pub mod mongo_bson;
+mod mongo_primary;
 pub mod mongo_wire;
 mod mssql;
 pub mod mssql_answer;
@@ -69,6 +70,7 @@ pub use http_hop::Route;
 pub use hub::{Attribution, Hub, Replayed};
 pub use kafka::KafkaProxy;
 pub use mongo::MongoProxy;
+pub use mongo_primary::{MongoRole, mongo_primary};
 pub use mssql::MssqlProxy;
 pub use mysql::MysqlProxy;
 pub use mysql_codec::{
@@ -90,7 +92,7 @@ pub use pump::{set_idle_timeout_ms, set_upstream_timeout_ms};
 pub use redis::RedisProxy;
 pub use resp::{ReplyFrame, encode_value, parse_command, reply_frame};
 pub use session::is_session_sql;
-pub use tls::{Ca, GeneratedCa, HttpUpstreamTls, UpstreamTls};
+pub use tls::{Ca, GeneratedCa, HttpUpstreamTls, LoopbackTls, UpstreamTls};
 
 /// The largest frame, message, or body a proxy handles. Record mode relays bigger ones without
 /// recording them. Replay mode refuses them.
@@ -216,7 +218,7 @@ pub enum Mode {
         /// `host:port` of the real server.
         upstream: String,
         /// TLS to the real server, when its URL asks for it. The app side stays plaintext on
-        /// loopback.
+        /// loopback, except for a Postgres app that asks for TLS.
         tls: Option<Arc<UpstreamTls>>,
     },
     Replay,

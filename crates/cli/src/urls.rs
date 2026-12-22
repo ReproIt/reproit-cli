@@ -46,10 +46,10 @@ pub struct DepUrl {
 
 impl DepUrl {
     /// # Errors
-    /// The URL has no `scheme://`, no host, a bad port, or an unknown scheme with no port.
+    /// The URL has no `scheme://`, no TCP host, a bad port, or an unknown scheme with no port.
+    /// No error holds the URL, because record mode prints them and a URL holds a password.
     pub fn parse(url: &str) -> Result<Self> {
-        let (scheme, rest) =
-            url.split_once("://").with_context(|| format!("{url:?} has no scheme://"))?;
+        let (scheme, rest) = url.split_once("://").context("the URL has no scheme://")?;
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let (authority, tail) = rest.split_at(end);
         // A password may hold a raw `@`, so the host starts after the last one.
@@ -58,14 +58,20 @@ impl DepUrl {
             None => (None, authority),
         };
         if scheme.ends_with("+srv") || hostport.contains(',') {
-            bail!("{url:?}: give one host and port (no +srv, no host list)");
+            bail!("give one host and port (no +srv, no host list)");
         }
-        let (host, port) = split_host_port(hostport).with_context(|| format!("in {url:?}"))?;
-        ensure!(!host.is_empty(), "{url:?} has no host (Unix sockets are not supported)");
+        let (host, port) = split_host_port(hostport)?;
+        // A driver takes these before the host of the URL, so the app would pass by the proxy.
+        let socket = query_pairs(tail).any(|(key, _)| SOCKET_KEYS.contains(&key));
+        ensure!(
+            !socket && !host.is_empty() && !host.to_ascii_lowercase().starts_with("%2f"),
+            "a Unix socket or a host= option cannot go through the proxy. Use a TCP host and \
+             port, for Cloud SQL those of the Cloud SQL Auth Proxy (see docs/deploying.md)"
+        );
         let port = match port {
             Some(port) => port,
             None => default_port(scheme)
-                .with_context(|| format!("{url:?} has no port and an unknown scheme"))?,
+                .with_context(|| format!("no port and an unknown scheme {scheme:?}"))?,
         };
         let head = match userinfo {
             Some(user) => format!("{scheme}://{user}@"),
@@ -96,19 +102,17 @@ impl DepUrl {
 
     /// The real server needs TLS: `rediss://`, `amqps://`, MongoDB `tls=true` or `ssl=true`, a Postgres
     /// `sslmode` of `require`, `verify-ca`, or `verify-full`, or a MySQL `ssl-mode` of
-    /// `REQUIRED`, `VERIFY_CA`, or `VERIFY_IDENTITY` (also `sslmode=require` or `ssl=true`).
-    /// A client with `prefer` or `allow` accepts plaintext, so the proxy uses plaintext too.
+    /// `REQUIRED`, `VERIFY_CA`, or `VERIFY_IDENTITY` (also `sslmode=require`, `ssl=true`, a JSON
+    /// `ssl={...}`, or a Prisma `sslaccept`). Postgres has more modes, see `upstream::postgres`.
     #[must_use]
     pub fn wants_tls(&self) -> bool {
         if let Some(ado) = &self.ado {
             return ado.wants_tls();
         }
-        match self.head.split_once("://").map(|(scheme, _)| scheme) {
-            Some("rediss" | "amqps") => true,
-            Some("mongodb") => {
-                query_pairs(&self.tail).any(|p| matches!(p, ("tls" | "ssl", "true")))
-            }
-            Some("mssql" | "sqlserver") => {
+        match self.scheme() {
+            "rediss" | "amqps" => true,
+            "mongodb" => query_pairs(&self.tail).any(|p| matches!(p, ("tls" | "ssl", "true"))),
+            "mssql" | "sqlserver" => {
                 // A missing `encrypt` counts as off, and the proxy then relays plaintext.
                 query_pairs(&self.tail)
                     .filter(|(key, _)| key.eq_ignore_ascii_case("encrypt"))
@@ -117,17 +121,13 @@ impl DepUrl {
                         ["true", "yes", "mandatory", "strict"].contains(&&*v.to_ascii_lowercase())
                     })
             }
-            Some(scheme) => {
+            scheme => {
                 let mode = query_pairs(&self.tail)
                     .filter(|(key, _)| plaintext_pair(scheme, key).is_some())
                     .last()
                     .map(|(_, value)| value.to_ascii_lowercase());
-                let tls = ["require", "verify-ca", "verify-full", "required", "verify_ca"];
-                mode.is_some_and(|m| {
-                    tls.contains(&m.as_str()) || m == "verify_identity" || m == "true"
-                })
+                mode.is_some_and(|m| TLS_VALUES.contains(&&*m) || m.starts_with(['{', '%']))
             }
-            None => false,
         }
     }
 
@@ -144,10 +144,11 @@ impl DepUrl {
         if self.head.starts_with("mongodb://") {
             return self.mongo_url(addr);
         }
-        if !self.wants_tls() {
+        // The Postgres proxy settles TLS with the server by itself, also for `prefer`.
+        if !self.wants_tls() && !self.is_postgres() {
             return self.with_addr(addr);
         }
-        let scheme = self.head.split_once("://").map_or("", |(scheme, _)| scheme);
+        let scheme = self.scheme();
         let head = match (self.head.strip_prefix("rediss://"), self.head.strip_prefix("amqps://")) {
             (Some(rest), _) => format!("redis://{rest}"),
             (_, Some(rest)) => format!("amqp://{rest}"),
@@ -159,17 +160,33 @@ impl DepUrl {
                     rest.split_once('#').map_or((rest, None), |(q, f)| (q, Some(f)));
                 let pairs: Vec<&str> = query
                     .split('&')
-                    .map(|pair| {
-                        let key = pair.split_once('=').map_or(pair, |(key, _)| key);
-                        plaintext_pair(scheme, key).unwrap_or(pair)
-                    })
+                    .map(|pair| app_pair(scheme, pair))
+                    .filter(|pair| !pair.is_empty())
                     .collect();
                 let fragment = fragment.map(|f| format!("#{f}")).unwrap_or_default();
-                format!("{path}?{}{fragment}", pairs.join("&"))
+                let mark = if pairs.is_empty() { "" } else { "?" };
+                format!("{path}{mark}{}{fragment}", pairs.join("&"))
             }
             None => self.tail.clone(),
         };
         format!("{head}{addr}{tail}")
+    }
+
+    /// The scheme without a `SQLAlchemy` driver: `postgresql` for `postgresql+psycopg2://`.
+    fn scheme(&self) -> &str {
+        self.head.split(['+', ':']).next().unwrap_or_default()
+    }
+
+    fn is_postgres(&self) -> bool {
+        matches!(self.scheme(), "postgres" | "postgresql")
+    }
+
+    /// The decoded value of the query option `name`.
+    #[must_use]
+    pub fn option(&self, name: &str) -> Option<String> {
+        let raw = query_pairs(&self.tail).filter(|(key, _)| *key == name).last()?.1;
+        let mut decoded = url::form_urlencoded::parse(raw.as_bytes());
+        decoded.next().map(|(value, _)| value.into_owned())
     }
 
     /// The SQL Server database: `Database` or `Initial Catalog`, or the first path segment of a
@@ -199,12 +216,16 @@ impl DepUrl {
         self.head.starts_with("mssql://") || self.head.starts_with("sqlserver://")
     }
 
-    /// The app itself would accept any server certificate: `TrustServerCertificate=True`, or
-    /// `trustServerCertificate=true` in a URL. Record mode then does not check it either.
+    /// The app itself would accept any server certificate: `TrustServerCertificate=True`,
+    /// `trustServerCertificate=true` in a URL, or the Prisma `sslaccept=accept_invalid_certs` for
+    /// MySQL. Record mode then does not check it either.
     #[must_use]
     pub fn trusts_server_certificate(&self) -> bool {
         if let Some(ado) = &self.ado {
             return ado.trusts_server_certificate();
+        }
+        if self.scheme() == "mysql" {
+            return query_pairs(&self.tail).any(|p| p == ("sslaccept", "accept_invalid_certs"));
         }
         self.is_mssql_url()
             && query_pairs(&self.tail)
@@ -214,7 +235,8 @@ impl DepUrl {
     }
 
     /// MongoDB: no TLS options, no `auth*` options without a user, and `directConnection=true`,
-    /// so that a driver never follows a replica set member list around the proxy.
+    /// so that a driver never follows a replica set member list around the proxy. No
+    /// `replicaSet`: a driver marks a server unknown when it cannot confirm the set name.
     fn mongo_url(&self, addr: SocketAddr) -> String {
         let (path, query) = self.tail.split_once('?').unwrap_or((&self.tail, ""));
         let mut pairs: Vec<&str> = query
@@ -223,7 +245,7 @@ impl DepUrl {
                 let key = pair.split('=').next().unwrap_or_default().to_ascii_lowercase();
                 !(pair.is_empty()
                     || key.starts_with("tls")
-                    || ["ssl", "directconnection"].contains(&&*key)
+                    || ["ssl", "directconnection", "replicaset"].contains(&&*key)
                     || (key.starts_with("auth") && !self.head.contains('@')))
             })
             .collect();
@@ -282,13 +304,48 @@ impl DepUrl {
     }
 }
 
-/// The plaintext form of a query pair with `key`, when `key` sets TLS for `scheme`.
+/// Values of a MySQL or Postgres TLS option that ask for TLS.
+const TLS_VALUES: &[&str] = &[
+    "require",
+    "verify-ca",
+    "verify-full",
+    "required",
+    "verify_ca",
+    "verify_identity",
+    "true",
+    "strict",
+    "accept_invalid_certs",
+];
+
+/// Query options that name a Unix socket or another host.
+const SOCKET_KEYS: &[&str] =
+    &["host", "hostaddr", "socket", "unix_socket", "unixSocket", "socketPath"];
+
+/// The plaintext form of a query pair with `key`, when `key` sets TLS for `scheme`. An empty one
+/// means that the pair goes: drivers disagree on how to turn `ssl` off, and Prisma turns TLS on
+/// for every `sslaccept`.
 fn plaintext_pair(scheme: &str, key: &str) -> Option<&'static str> {
     match (scheme, key) {
         ("postgres" | "postgresql" | "mysql", "sslmode") => Some("sslmode=disable"),
         ("mysql", "ssl-mode") => Some("ssl-mode=DISABLED"),
         ("mysql", "ssl") => Some("ssl=false"),
+        ("postgres" | "postgresql", "ssl") | ("mysql", "sslaccept") => Some(""),
         _ => None,
+    }
+}
+
+/// A query pair for the app, which talks to the proxy.
+fn app_pair<'a>(scheme: &str, pair: &'a str) -> &'a str {
+    match pair {
+        // The two legs have two TLS sessions, or none, so nothing can bind to the server's. With
+        // `prefer`, postgres.js on TLS claims that the server lacks it, and the server ends that.
+        "channel_binding=require" | "channel_binding=prefer" => "channel_binding=disable",
+        // libpq refuses direct TLS together with `sslmode=disable`.
+        "sslnegotiation=direct" => "",
+        _ => {
+            let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+            plaintext_pair(scheme, key).unwrap_or(pair)
+        }
     }
 }
 
@@ -346,14 +403,14 @@ fn split_host_port(hostport: &str) -> Result<(&str, Option<u16>)> {
             text.parse::<u16>()
                 .ok()
                 .filter(|p| *p != 0)
-                .with_context(|| format!("bad port {text:?}"))?,
+                .context("bad port: give a number from 1 to 65535")?,
         ),
     };
     Ok((host, port))
 }
 
 fn default_port(scheme: &str) -> Option<u16> {
-    match scheme {
+    match scheme.split('+').next().unwrap_or_default() {
         "postgres" | "postgresql" => Some(5432),
         "redis" | "rediss" => Some(6379),
         "mysql" => Some(3306),

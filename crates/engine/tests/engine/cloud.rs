@@ -1,8 +1,11 @@
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reproit_capsule::metadata;
 use reproit_engine::{CheckReport, Cipher, Cloud, CloudSink, Redactor, Sink, Store};
-use reproit_record::ErrorIdentity;
+use reproit_record::{Capture, CaptureId, ErrorIdentity};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
 
 use crate::common::{capture, fail, recorder_over, temp_dir};
 
@@ -58,7 +61,7 @@ async fn failed_uploads_still_keep_the_cache_under_its_quota() {
     let store = Store::new(sink, Cipher::generate()).with_max_bytes(size * 3);
     for n in 0..10 {
         let mut c = one.clone();
-        c.id = reproit_record::CaptureId::new(1_700_000_000_000 + n, 7);
+        c.id = CaptureId::new(1_700_000_000_000 + n, 7);
         assert!(store.save(&c).await.is_err(), "the upload fails");
     }
     let used: u64 =
@@ -99,6 +102,125 @@ async fn captures_past_the_upload_queue_stay_in_the_local_cache() {
     }
     assert_eq!(cached(), 100, "every capture is on this host: {:?}", recorder.stats());
     hang.abort();
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// A Cloud that takes uploads, or answers each upload request with `refuse`. It sends the
+/// request line of every call.
+async fn upload_mock(refuse: Option<u16>) -> (String, mpsc::UnboundedReceiver<String>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (url, (tx, rx)) = (base.clone(), mpsc::unbounded_channel());
+    tokio::spawn(async move {
+        while let Ok((mut conn, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            // The blob of a PUT is not text, so only the head is read as text.
+            let line = loop {
+                assert!(conn.read_buf(&mut buf).await.unwrap() > 0, "a cut request");
+                let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                let head = String::from_utf8_lossy(&buf[..at]).to_lowercase();
+                let length = head.lines().find_map(|l| l.strip_prefix("content-length: "));
+                if buf.len() >= at + 4 + length.map_or(0, |n| n.parse().unwrap()) {
+                    let text = String::from_utf8_lossy(&buf[..at]);
+                    break text.lines().next().unwrap().to_owned();
+                }
+            };
+            let status = refuse.filter(|_| line.contains("/upload-url")).unwrap_or(200);
+            let reply = format!(r#"{{"url":"{url}/blob"}}"#);
+            let head = format!(
+                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            let _ = tx.send(line);
+            conn.write_all(head.as_bytes()).await.unwrap();
+        }
+    });
+    (base, rx)
+}
+
+fn cloud_store(url: &str, cache: &Path, cipher: &Cipher) -> Store {
+    let cloud = Cloud::new(url, "reproit_live_test".to_owned());
+    let sink = CloudSink::new(cloud, cache.to_path_buf(), Redactor::new(&[], &[]));
+    Store::new(Sink::Cloud(sink), cipher.clone())
+}
+
+/// Saves two captures while Cloud is down, one of them past the upload queue.
+async fn two_pending(cache: &Path, cipher: &Cipher) -> [Capture; 2] {
+    // Nothing listens on port 1, so every Cloud call fails.
+    let store = cloud_store("http://127.0.0.1:1", cache, cipher);
+    let first = capture(Vec::new(), Vec::new(), Vec::new());
+    let mut second = first.clone();
+    second.id = CaptureId::new(1_800_000_000_000, 7);
+    assert!(store.save(&first).await.is_err(), "the upload fails");
+    store.save_cached(&second).await.unwrap();
+    [first, second]
+}
+
+fn marker(cache: &Path, c: &Capture) -> PathBuf {
+    cache.join(format!(".pending-{}", c.id))
+}
+
+fn drain(seen: &mut mpsc::UnboundedReceiver<String>) -> Vec<String> {
+    std::iter::from_fn(|| seen.try_recv().ok()).collect()
+}
+
+/// Regression: a failed upload was never tried again, so a capture of a Cloud outage stayed on
+/// its host for good.
+#[tokio::test]
+async fn a_failed_upload_goes_once_at_the_next_retry() {
+    let (cache, cipher) = (temp_dir("cloud-retry"), Cipher::generate());
+    let pending = two_pending(&cache, &cipher).await;
+    assert!(pending.iter().all(|c| marker(&cache, c).is_file()));
+    let (url, mut seen) = upload_mock(None).await;
+    let store = cloud_store(&url, &cache, &cipher);
+    assert_eq!(store.retry_uploads().await.unwrap(), 2);
+    let one = [
+        "POST /v1/captures/upload-url HTTP/1.1",
+        "PUT /blob HTTP/1.1",
+        "POST /v1/captures HTTP/1.1",
+    ];
+    assert_eq!(drain(&mut seen), [one, one].concat());
+    assert!(!pending.iter().any(|c| marker(&cache, c).exists()));
+    assert_eq!(store.retry_uploads().await.unwrap(), 0);
+    // A save that uploads at once leaves no marker behind.
+    let mut c = pending[0].clone();
+    c.id = CaptureId::new(1_800_000_000_001, 7);
+    store.save(&c).await.unwrap();
+    assert!(!marker(&cache, &c).exists());
+    assert_eq!(drain(&mut seen), one, "the second retry sent nothing");
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// Regression: a retry must not download a blob that the quota evicted, and must not drop one
+/// that another key sealed.
+#[tokio::test]
+async fn a_retry_drops_the_marker_of_an_evicted_blob_only() {
+    let (cache, cipher) = (temp_dir("cloud-evicted"), Cipher::generate());
+    let [gone, kept] = two_pending(&cache, &cipher).await;
+    std::fs::remove_file(cache.join(format!("{}.cap", gone.id))).unwrap();
+    let (url, mut seen) = upload_mock(None).await;
+    let other_key = cloud_store(&url, &cache, &Cipher::generate());
+    assert_eq!(other_key.retry_uploads().await.unwrap(), 0);
+    assert!(!marker(&cache, &gone).exists());
+    assert!(marker(&cache, &kept).is_file());
+    assert!(cache.join(format!("{}.cap", kept.id)).is_file());
+    assert_eq!(drain(&mut seen), Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// Regression: a retry during an outage must cost one request, while a refusal of one capture
+/// must not hold back the others.
+#[tokio::test]
+async fn a_retry_stops_at_an_outage_and_passes_a_refused_capture() {
+    let (cache, cipher) = (temp_dir("cloud-outage"), Cipher::generate());
+    let pending = two_pending(&cache, &cipher).await;
+    for (status, requests) in [(503, 1), (401, 1), (429, 1), (400, 2), (404, 2), (422, 2)] {
+        let (url, mut seen) = upload_mock(Some(status)).await;
+        let got = cloud_store(&url, &cache, &cipher).retry_uploads().await;
+        assert_eq!(got.is_err(), requests == 1, "{status}: {got:?}");
+        assert_eq!(drain(&mut seen).len(), requests, "{status}");
+        assert!(pending.iter().all(|c| marker(&cache, c).is_file()), "{status}");
+    }
     let _ = std::fs::remove_dir_all(&cache);
 }
 
@@ -162,7 +284,6 @@ async fn serve_once(
     reply: &'static str,
     delay: Duration,
 ) -> (String, tokio::task::JoinHandle<String>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen = tokio::spawn(async move {

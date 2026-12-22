@@ -149,6 +149,8 @@ where
     loop {
         let (pos, stop) = run_steps(&buf, &mut out, dir, relay.map(|(gate, _)| gate));
         writer.write_all(&out).await?;
+        // TLS can keep the end of a large write in its own buffer until a flush.
+        writer.flush().await?;
         out.clear();
         buf.drain(..pos);
         let stop = match stop {
@@ -190,11 +192,21 @@ pub(crate) async fn pump_replay(
 pub(crate) async fn pump_both(
     client: TcpStream,
     server: impl Io,
+    bufs: (Vec<u8>, Vec<u8>),
+    dirs: (&mut impl Direction, &mut impl Direction),
+    rec: &Recorder,
+) -> std::io::Result<()> {
+    pump_halves(client.into_split(), server, bufs, dirs, rec).await
+}
+
+/// `pump_both` for a client that is not a plain socket.
+pub(crate) async fn pump_halves(
+    (client_read, client_write): (impl AsyncRead + Unpin, impl AsyncWrite + Unpin),
+    server: impl Io,
     (cbuf, sbuf): (Vec<u8>, Vec<u8>),
     (up, down): (&mut impl Direction, &mut impl Direction),
     rec: &Recorder,
 ) -> std::io::Result<()> {
-    let (client_read, client_write) = client.into_split();
     let (server_read, server_write) = tokio::io::split(server);
     let relay = Some((&rec.gate, &*rec.stats));
     let act = Activity::default();
@@ -239,9 +251,11 @@ where
     W: AsyncWrite + Unpin,
 {
     writer.write_all(pending).await?;
+    writer.flush().await?;
     let mut buf = Vec::new();
     while act.read(&mut reader, &mut buf).await? > 0 {
         writer.write_all(&buf).await?;
+        writer.flush().await?;
         buf.clear();
     }
     writer.shutdown().await

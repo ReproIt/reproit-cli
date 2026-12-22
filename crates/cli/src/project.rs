@@ -14,6 +14,8 @@ use crate::key;
 
 const CHECKS: &str = "checks";
 const RECORD_SOURCE: &str = "record-source";
+/// What to do about a failed write, mostly on a read-only root filesystem.
+const WRITABLE_HINT: &str = "set `[store] cache_dir` to a writable folder";
 
 pub struct Project {
     pub root: PathBuf,
@@ -102,7 +104,7 @@ impl Project {
 
     /// The CA for HTTPS interception and the bundle file for the app, when `reproit init` made a
     /// CA. A checkout or an image has `ca.pem` but not the git-ignored `ca.key`: then this
-    /// process uses a CA of its own, and the app gets it in a bundle under `.reproit/cache/`.
+    /// process uses a CA of its own, and the app gets it in a bundle in the cache folder.
     ///
     /// # Errors
     /// The CA files exist but do not load, or the temporary bundle cannot be written.
@@ -119,11 +121,9 @@ impl Project {
             let made = Ca::generate().map_err(|err| anyhow!("cannot make a CA: {err}"))?;
             let ca = Ca::from_pem(&made.cert_pem, &made.key_pem)
                 .map_err(|err| anyhow!("cannot load the new CA: {err}"))?;
-            let cache = self.dir().join("cache");
-            std::fs::create_dir_all(&cache)?;
+            let cache = cache_dir(&self.root, &self.config);
             let bundle = cache.join(format!("ca-bundle-{}.pem", std::process::id()));
-            std::fs::write(&bundle, bundle_text(&made.cert_pem)?)
-                .with_context(|| format!("cannot write {}", bundle.display()))?;
+            write_new(&bundle, bundle_text(&made.cert_pem)?.as_bytes())?;
             eprintln!(
                 "reproit: {DIR}/{CA_KEY} is missing (git ignores it), so HTTPS interception uses a \
                  CA made for this run. The app trusts it through NODE_EXTRA_CA_CERTS, \
@@ -206,13 +206,16 @@ impl Project {
     }
 
     /// The opaque ID that names this project's record stats in the sink. It is random and kept
-    /// in the project, so a restart replaces the old stats object, and no host name leaves
-    /// the machine.
+    /// in the project (in `[store] cache_dir` when that is set and the project has none yet), so
+    /// a restart replaces the old stats object, and no host name leaves the machine.
     ///
     /// # Errors
     /// The file cannot be read or written, or it holds something other than an ID.
     pub fn record_source(&self) -> Result<String> {
-        let path = self.dir().join(RECORD_SOURCE);
+        let mut path = self.dir().join(RECORD_SOURCE);
+        if self.config.store.cache_dir.is_some() && !path.exists() {
+            path = cache_dir(&self.root, &self.config).join(RECORD_SOURCE);
+        }
         match std::fs::read_to_string(&path) {
             Ok(id) => {
                 let id = id.trim();
@@ -224,8 +227,7 @@ impl Project {
                 let mut bytes = [0u8; 8];
                 reproit_engine::os_random(&mut bytes);
                 let id = format!("{:016x}", u64::from_le_bytes(bytes));
-                std::fs::write(&path, &id)
-                    .with_context(|| format!("cannot write {}", path.display()))?;
+                write_new(&path, id.as_bytes())?;
                 Ok(id)
             }
             Err(err) => Err(err).with_context(|| format!("cannot read {}", path.display())),
@@ -286,15 +288,30 @@ fn cloud(config: &Config) -> Result<Cloud> {
     Ok(Cloud::new(&config.sink.cloud_url, key))
 }
 
-/// Where Cloud blobs are cached. Git ignores it.
+/// Where Cloud blobs are cached by default. Git ignores it.
 const CACHE: &str = "cache";
+
+fn cache_dir(root: &Path, config: &Config) -> PathBuf {
+    match &config.store.cache_dir {
+        Some(dir) => root.join(dir),
+        None => root.join(DIR).join(CACHE),
+    }
+}
+
+/// Writes a file of this process, making its folder.
+fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(path, bytes))
+        .with_context(|| format!("cannot write {} ({WRITABLE_HINT})", path.display()))
+}
 
 fn sink(root: &Path, config: &Config, redactor: &Redactor) -> Result<Sink> {
     let sink = &config.sink;
     match sink.kind {
         SinkKind::Local => return Ok(Sink::Local { dir: root.join(&sink.path) }),
         SinkKind::Cloud => {
-            let cache = root.join(DIR).join(CACHE);
+            let cache = cache_dir(root, config);
             return Ok(Sink::Cloud(CloudSink::new(cloud(config)?, cache, redactor.clone())));
         }
         SinkKind::S3 => {}

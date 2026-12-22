@@ -18,6 +18,7 @@ fn config_table() {
         "[sink]\nkind = \"s3\"\nbucket = \"b\"\nendpoint = \"http://minio:9000\"\nprefix = \"p/\"",
         "[redact]\nheaders = [\"x-secret\"]\nfields = [\"ssn\"]",
         "[record]\nupstream_timeout_secs = 3600",
+        "[store]\ncache_dir = \"/var/cache/reproit\"",
         NOTIFY,
     ];
     let custom = Config::parse("[env]\nmssql = \"DB_CONN\"\n[proxy]\nmssql = \"127.0.0.1:0\"");
@@ -69,6 +70,7 @@ fn config_table() {
         ("[record]\nignore_paths = [\"/a b\"]", "[record] ignore_paths"),
         ("[record]\nignore_paths = [\"a\"]", "[record] ignore_paths"),
         ("[store]\nmax_bytes = 1048575", "[store] max_bytes must be at least"),
+        ("[store]\ncache_dir = \"\"", "[store] cache_dir is empty"),
     ];
     for (text, want) in bad {
         let err = format!("{:#}", Config::parse(text).expect_err(text));
@@ -90,6 +92,9 @@ fn defaults_and_template_agree() {
     assert_eq!((defaults.store.max_bytes, defaults.record.cooldown_secs), (536_870_912, 60));
     let parse = |text: &str| Config::parse(text).unwrap_or_else(|err| panic!("{text}: {err:#}"));
     assert_eq!(parse("[store]\nmax_bytes = 1048576").store.max_bytes, 1 << 20);
+    assert_eq!(defaults.store.cache_dir, None);
+    let cache = parse("[store]\ncache_dir = \"tmp/cache\"").store.cache_dir;
+    assert_eq!(cache.as_deref(), Some("tmp/cache"));
     assert_eq!(parse("[record]\ncooldown_secs = 0").record.cooldown_secs, 0);
     let paths = parse("[record]\ncooldown_secs = 5").record.ignore_paths;
     assert_eq!(paths, ["/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics"]);

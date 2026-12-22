@@ -90,7 +90,7 @@ fn upstream_tls_and_plaintext_app_url() {
     // (inherited URL, needs TLS upstream, URL for the app)
     let table: &[(&str, bool, &str)] = &[
         ("postgres://db/a", false, "postgres://127.0.0.1:7412/a"),
-        ("postgres://db/a?sslmode=prefer", false, "postgres://127.0.0.1:7412/a?sslmode=prefer"),
+        ("postgres://db/a?sslmode=prefer", false, "postgres://127.0.0.1:7412/a?sslmode=disable"),
         ("postgres://db/a?sslmode=disable", false, "postgres://127.0.0.1:7412/a?sslmode=disable"),
         (
             "postgresql://db/a?sslmode=require",

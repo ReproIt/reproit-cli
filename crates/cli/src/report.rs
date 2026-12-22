@@ -19,8 +19,22 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// The branch of a CI job from GitHub Actions, GitLab CI, or Buildkite. The source branch of a
+/// pull or merge request comes first. GitHub sets its variable to an empty text on a push.
+#[must_use]
+pub fn ci_branch(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let names = [
+        "GITHUB_HEAD_REF",
+        "GITHUB_REF_NAME",
+        "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME",
+        "CI_COMMIT_REF_NAME",
+        "BUILDKITE_BRANCH",
+    ];
+    names.iter().find_map(|name| env(name).filter(|branch| !branch.is_empty()))
+}
+
 /// The commit and the branch. CI checks out a detached HEAD, so the branch then comes from the
-/// GitHub Actions variables.
+/// variables of the CI service.
 ///
 /// # Errors
 /// The folder is not in a git repository, or no branch is known.
@@ -28,8 +42,8 @@ fn commit_and_branch(root: &Path) -> Result<(String, String)> {
     let commit = git(root, &["rev-parse", "HEAD"])?;
     let mut branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     if branch == "HEAD" {
-        let ci = ["GITHUB_HEAD_REF", "GITHUB_REF_NAME"].iter().find_map(|n| std::env::var(n).ok());
-        branch = ci.filter(|b| !b.is_empty()).context("detached HEAD and no CI branch variable")?;
+        branch = ci_branch(&|name| std::env::var(name).ok())
+            .context("detached HEAD and no CI branch variable")?;
     }
     Ok((commit, branch))
 }

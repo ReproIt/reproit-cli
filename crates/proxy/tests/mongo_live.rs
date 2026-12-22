@@ -13,7 +13,7 @@ use common::{Container, FakeHub, TestCa, docker, docker_available, start};
 use mongodb::Client;
 use mongodb::bson::{Bson, Document, doc, rawdoc};
 use reproit_proxy::mongo_wire::{OP_QUERY, OP_REPLY, mongo_message, reply_doc};
-use reproit_proxy::{Attribution, Mode, MongoProxy, UpstreamTls};
+use reproit_proxy::{Attribution, Mode, MongoProxy, UpstreamTls, mongo_primary};
 use reproit_record::Call;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -133,4 +133,25 @@ async fn record_through_upstream_tls() {
     let recorded = hub.effects().iter().filter(|(_, _, support)| !support).count();
     let snap = stats.snapshot();
     assert_eq!((recorded, snap.fail_open, snap.upstream_connects > 0), (2, 0, true));
+}
+
+/// A real replica set member says that it is the primary and gives its own name.
+#[tokio::test(flavor = "multi_thread")]
+async fn probe_a_real_replica_set() {
+    if !docker_available("probe_a_real_replica_set") {
+        return;
+    }
+    let mongo = start_mongo(&[IMAGE, "--replSet", "rs0", "--bind_ip_all"]);
+    let init = "rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'localhost:27017'}]})";
+    docker(&["exec", &mongo.id, "mongosh", "--quiet", "--eval", init]);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let role = loop {
+        let role = mongo_primary(&mongo.addr, None).await.unwrap();
+        if role.writable {
+            break role;
+        }
+        assert!(Instant::now() < deadline, "no primary");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(role.primary.as_deref(), Some("localhost:27017"));
 }

@@ -99,7 +99,8 @@ impl Store {
         matches!(self.sink, Sink::Cloud(_))
     }
 
-    /// Writes the capture to the local Cloud cache only, with no upload.
+    /// Writes the capture to the local Cloud cache only, with no upload. A later
+    /// [`Store::retry_uploads`] sends it.
     ///
     /// # Errors
     /// The sink has no local cache, the capture is not valid, or the cache write failed.
@@ -108,9 +109,22 @@ impl Store {
             return Err(EngineError::Dropped("the sink has no local cache"));
         };
         let name = object_name(&capture.id);
-        cloud.put(&name, &self.cipher.seal(&capture.to_json()?)).await?;
+        cloud.keep_pending(&capture.id, &self.cipher.seal(&capture.to_json()?)).await?;
         self.enforce(&name).await;
         Ok(())
+    }
+
+    /// Uploads the cached captures that Cloud never took, oldest first, and returns how many
+    /// went. A sink other than Cloud has none.
+    ///
+    /// # Errors
+    /// The cache cannot be read, or Cloud fails in a way that would fail every upload. The
+    /// captures that are left stay marked for the next call.
+    pub async fn retry_uploads(&self) -> Result<usize, EngineError> {
+        match &self.sink {
+            Sink::Cloud(cloud) => cloud.retry_uploads(&self.cipher).await,
+            Sink::Local { .. } | Sink::S3(_) => Ok(0),
+        }
     }
 
     /// The traces that another service asked this service to flush, and the sink clock to pass

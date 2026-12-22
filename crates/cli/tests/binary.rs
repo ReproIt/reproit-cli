@@ -122,6 +122,42 @@ fn proxy_without_ca_key_uses_a_ca_of_its_own() {
     assert!(!bundle.exists(), "the bundle is removed when the run ends");
 }
 
+/// Regression: on a read-only root filesystem `reproit proxy` could not write the temporary CA
+/// bundle or the record ID under `.reproit`, and did not start. `[store] cache_dir` takes both.
+/// Root ignores permissions, so there the test only proves where the files go.
+#[cfg(unix)]
+#[test]
+fn proxy_on_a_read_only_project_writes_to_cache_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let writable = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(reproit(dir, &["init", "--", "true"]).status.success());
+    let base = dir.join(".reproit");
+    std::fs::remove_file(base.join("ca.key")).unwrap();
+    let config = std::fs::read_to_string(base.join("config.toml")).unwrap();
+    let chmod = |mode| std::fs::set_permissions(&base, std::fs::Permissions::from_mode(mode));
+    chmod(0o555).unwrap();
+    let enforced = std::fs::write(base.join("probe"), "").is_err();
+    let without = reproit(dir, &["proxy", "--", "true"]);
+    chmod(0o755).unwrap();
+    let cache = writable.path().join("cache");
+    let with_cache = format!("{config}\n[store]\ncache_dir = {cache:?}\n");
+    std::fs::write(base.join("config.toml"), with_cache).unwrap();
+    chmod(0o555).unwrap();
+    let out = reproit(dir, &["proxy", "--", "sh", "-c", r#"echo "$SSL_CERT_FILE" > seen.txt"#]);
+    chmod(0o755).unwrap();
+    if enforced {
+        let stderr = String::from_utf8_lossy(&without.stderr);
+        assert!(!without.status.success(), "{without:?}");
+        assert!(stderr.contains("ca-bundle-"), "{stderr}");
+        assert!(stderr.contains("set `[store] cache_dir` to a writable folder"), "{stderr}");
+    }
+    assert!(out.status.success(), "{out:?}");
+    let seen = std::fs::read_to_string(dir.join("seen.txt")).unwrap();
+    assert_eq!(Path::new(seen.trim()).parent(), Some(cache.as_path()), "{seen}");
+    assert!(cache.join("record-source").is_file());
+}
+
 /// Regression: `reproit proxy` with no `-- <argv>` printed the environment and ran no app.
 /// It now runs `[app] command` from the project root.
 #[cfg(unix)]

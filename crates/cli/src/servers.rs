@@ -75,7 +75,7 @@ async fn bind(name: &str, addr: &str) -> Result<TcpListener> {
 }
 
 /// # Errors
-/// A listener cannot bind.
+/// A listener cannot bind, or the CA cannot sign.
 pub async fn start(
     spec: Spec<'_>,
     hub: Arc<dyn Hub>,
@@ -103,6 +103,7 @@ pub async fn start(
             }
         })],
     };
+    let client_tls = spec.ca.as_deref().map(Ca::loopback).transpose()?;
     let http = HttpProxy {
         mode: spec.http_mode,
         ca: spec.ca,
@@ -113,7 +114,7 @@ pub async fn start(
     if let Some((addr, mode)) = spec.postgres {
         let listener = bind("postgres", addr).await?;
         running.addrs.postgres = Some(listener.local_addr()?);
-        running.add("postgres", listener, PostgresProxy { mode }, &hub);
+        running.add("postgres", listener, PostgresProxy { mode, client_tls }, &hub);
     }
     if let Some((addr, mode)) = spec.redis {
         let listener = bind("redis", addr).await?;

@@ -31,7 +31,7 @@ A checkout or a container image has `ca.pem` but not `ca.key`. Then each `reproi
 
 ## TLS notes
 
-The app talks to the Postgres proxy in plaintext, and the proxy talks TLS to the server. SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across the two legs, so the proxy removes it from the server's offer, and the client uses plain `SCRAM-SHA-256`. A client with `channel_binding=require` cannot connect through the proxy.
+The app talks to the Postgres proxy on loopback, in plaintext or with a certificate of the local CA, and the proxy talks TLS to the server. As in libpq, `sslmode=require` and `prefer` do not check the certificate of the server. Use `verify-full` or `[proxy] upstream_ca` to check it. SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across the two legs, so the proxy removes it from the server's offer, and the client uses plain `SCRAM-SHA-256`. The proxy changes `channel_binding` in the app's URL to `disable`. A client that requires it in code cannot connect.
 
 | Platform | Problem | Fix |
 |---|---|---|

@@ -35,7 +35,21 @@ An ADO.NET string is `;`-separated `key=value` pairs. Keys are case-insensitive 
 | `control`, `http`, `postgres`, `redis`, `mysql`, `mongodb`, `nats`, `amqp`, `kafka`, `mssql` | string | `127.0.0.1:7410` to `7418` in that order, and `7419` for `mssql`. `init` writes free ports | `ip:port`. Port 0 picks a free port at each start. A database, cache, or broker proxy runs in record mode only when its `[env]` variable is set |
 | `no_proxy` | string | `""` | Passed to the app as `NO_PROXY` in record mode |
 | `upstream_ca` | string | none | PEM file of extra CAs for TLS to real Postgres, Redis, MySQL, SQL Server, MongoDB, RabbitMQ (`amqps://`), and HTTPS upstreams. Path relative to the project root. Must exist |
+| `postgres_tls` | `"require"`, `"prefer"`, `"off"` | none | TLS to the real Postgres. It replaces the mode in the URL. See below |
 | `idle_timeout_secs` | integer | `300` | 1 to 604800 |
+
+### Postgres TLS
+
+The mode is `postgres_tls`, else `sslmode` (or `ssl`) in the URL, else `PGSSLMODE`, else `prefer`.
+
+| Mode | Connection to the server |
+|---|---|
+| `disable`, `"off"` | Plaintext |
+| `prefer`, `allow` | TLS when the server offers it, else plaintext. The certificate is not checked |
+| `require` | TLS always. The certificate is not checked, unless `upstream_ca`, `sslrootcert`, `PGSSLROOTCERT`, or the Prisma `sslaccept=strict` is set |
+| `verify-ca`, `verify-full`, `ssl=true` | TLS always. The certificate must match the host and a trusted CA |
+
+An app that turns `ssl` on in code gets TLS from the proxy, with a certificate of the CA that `reproit init` made.
 
 ## `[record]`
 
@@ -84,6 +98,8 @@ S3 credentials come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_
 ## `[store]`
 
 `max_bytes` (integer, default `536870912` = 512 MiB, at least `1048576`): the size quota of the local capture folder and the Cloud cache.
+
+`cache_dir` (string, default `.reproit/cache`, relative to the project root or absolute): the folder of the Cloud cache and the temporary CA bundle. Set it to a writable folder when the root filesystem is read-only. If git tracks that folder, ignore it.
 
 ## `[notify]`
 
