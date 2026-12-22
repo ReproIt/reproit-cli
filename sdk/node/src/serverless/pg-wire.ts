@@ -3,11 +3,12 @@
 // Query, or a Flush, and the reply is the exact backend bytes, so replay needs no new format.
 import { type Effect, MAX_BODY_BYTES, bodyOf } from '../edge/capsule.ts';
 import { type PgStep, callKey } from '../edge/calls.ts';
-import { type Op, attribute, slot } from '../edge/ops.ts';
+import { type Op, attribute, slot, warn } from '../edge/ops.ts';
 
 const TAG = /\/\*reproit:([A-Za-z0-9_-]{1,64})\*\/ ?/;
 const PARSE_COMPLETE = Buffer.from([0x31, 0, 0, 0, 4]);
 const MAX_NAMES = 10_000;
+const NOTHING = Buffer.alloc(0);
 /** Session SQL that a connection sent this early is its setup. A warm function sent it in an
  *  earlier invocation, and a fresh replay process sends it again. */
 const SETUP_TRIPS = 20;
@@ -76,15 +77,28 @@ export class PgTap {
   private parsed = new Set<string>();
   private answered = 0;
   private readonly waiting: Trip[] = [];
-  private rest: Buffer = Buffer.alloc(0);
+  /** The type and length of the message that is coming in, and the bytes of it still to come. */
+  private head: Buffer = NOTHING;
+  private left = 0;
+  /** The pieces of that message, or nothing when no capture can use it. */
+  private part: Buffer[] | undefined;
+  /** The reply of the first trip that waits, and its size. Past the limit none of it is kept. */
   private reply: Buffer[] = [];
+  private size = 0;
   private done = 0;
-  private held: { trip: Trip; reply: Buffer[] } | undefined;
+  private held: { trip: Trip; reply: Buffer[] | undefined } | undefined;
   private broken = false;
 
   /** Reads client messages and returns the bytes to send, without the op comment. */
   sent(data: Buffer): Buffer {
-    if (this.broken) return data;
+    if (this.broken) {
+      const op = attribute(TAG.exec(data.toString('latin1'))?.[1] ?? this.sender);
+      if (op) {
+        op.lost = true;
+        warn('pg', 'capture dropped: a Postgres connection can no longer be recorded');
+      }
+      return data;
+    }
     try {
       const out: Buffer[] = [];
       for (let at = 0; at < data.length;) {
@@ -202,41 +216,64 @@ export class PgTap {
     this.answered = 0;
   }
 
-  /** Reads backend bytes. */
+  /** Reads backend bytes. A message that no capture can use is counted and never kept. */
   received(data: Buffer): void {
     if (this.broken) return;
     try {
-      let buf = this.rest.length ? Buffer.concat([this.rest, data]) : data;
-      while (buf.length >= 5) {
-        const end = 1 + buf.readInt32BE(1);
-        if (buf.length < end) break;
-        this.frame(buf.subarray(0, end));
-        buf = buf.subarray(end);
+      for (let at = 0; at < data.length;) {
+        if (this.head.length < 5) {
+          const take = data.subarray(at, at + 5 - this.head.length);
+          this.head = Buffer.concat([this.head, take]);
+          at += take.length;
+          if (this.head.length < 5) return;
+          this.begin();
+        }
+        const body = data.subarray(at, at + this.left);
+        this.part?.push(body);
+        this.left -= body.length;
+        at += body.length;
+        if (!this.left) this.frame();
       }
-      if (buf.length > 16 * MAX_BODY_BYTES) throw new Error('message too large');
-      this.rest = buf;
     } catch {
       this.stop();
     }
   }
 
-  private frame(raw: Buffer): void {
+  private begin(): void {
+    const length = this.head.readInt32BE(1);
+    if (length < 4) throw new Error('bad message length');
+    this.left = length - 4;
+    const trip = this.waiting[0];
+    // Kept for the capture of an op, the setup of the connection, and the ReadyForQuery of an
+    // empty round trip.
+    if (!trip || (!trip.op && !trip.setup && trip.steps.length)) return;
+    this.size += 1 + length;
+    if (this.size <= MAX_BODY_BYTES) this.part = [this.head];
+    else this.reply = [];
+  }
+
+  private frame(): void {
+    const kind = String.fromCharCode(this.head[0]!);
+    const raw = this.part && Buffer.concat(this.part);
+    this.head = NOTHING;
+    this.part = undefined;
     const trip = this.waiting[0];
     if (!trip) return; // A notice or a notification between round trips.
-    const kind = String.fromCharCode(raw.readUInt8());
     if ('GHWdc'.includes(kind)) throw new Error('COPY is not recorded');
-    this.reply.push(raw);
+    if (raw) this.reply.push(raw);
     if (trip.flushed !== undefined && '12TnCsI3'.includes(kind)) this.done++;
     const complete = trip.flushed === undefined ? kind === 'Z' : kind === 'E' || this.done >= trip.flushed;
     if (!complete) return;
-    const reply = trip.cold ? [PARSE_COMPLETE, ...this.reply] : this.reply;
+    const whole = trip.cold ? [PARSE_COMPLETE, ...this.reply] : this.reply;
+    const reply = this.size > MAX_BODY_BYTES ? undefined : whole;
     this.waiting.shift();
     this.reply = [];
+    this.size = 0;
     this.done = 0;
     // The Sync of an empty round trip ends the flushed one before it. Its ReadyForQuery goes on
     // that reply, so replay sends the real transaction status.
     if (this.held) {
-      if (!trip.steps.length) this.held.reply.push(raw);
+      if (!trip.steps.length && raw) this.held.reply?.push(raw);
       this.record(this.held.trip, this.held.reply);
       this.held = undefined;
     }
@@ -244,10 +281,10 @@ export class PgTap {
     else this.held = { trip, reply };
   }
 
-  private record({ steps, support, setup, op, fill }: Trip, reply: Buffer[]): void {
-    if (!steps.length) return;
-    const size = reply.reduce((n, b) => n + b.length, 0);
-    if (size > MAX_BODY_BYTES) return void fill?.();
+  private record({ steps, support, setup, op, fill }: Trip, reply: Buffer[] | undefined): void {
+    if (!steps.length || (!op && !setup)) return;
+    // The messages that were added can take a reply just under the limit past it.
+    if (!reply || reply.reduce((n, b) => n + b.length, 0) > MAX_BODY_BYTES) return void fill?.();
     const call = { postgres: { steps } };
     const effect = { call, reply: { postgres: { wire: bodyOf(Buffer.concat(reply)) } } };
     fill?.(effect);
@@ -266,6 +303,8 @@ export class PgTap {
     if (this.held) { this.held.trip.fill?.(); this.held = undefined; }
     this.waiting.length = 0;
     this.reply = [];
+    this.head = NOTHING;
+    this.part = undefined;
   }
 }
 
