@@ -22,7 +22,7 @@ function d1Stub(): unknown {
 }
 
 /** The Web `Request` of a Node request. */
-function toRequest(req: http.IncomingMessage): Request {
+export function toRequest(req: http.IncomingMessage): Request {
   const headers = new Headers();
   for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i] ?? '', req.rawHeaders[i + 1] ?? '');
   const method = req.method ?? 'GET';
@@ -31,7 +31,7 @@ function toRequest(req: http.IncomingMessage): Request {
   return new Request(`http://${req.headers.host ?? 'localhost'}${req.url ?? '/'}`, init);
 }
 
-async function respond(res: http.ServerResponse, out: Response): Promise<void> {
+export async function respond(res: http.ServerResponse, out: Response): Promise<void> {
   const headers: Record<string, string | string[]> = {};
   out.headers.forEach((v, k) => { if (k !== 'set-cookie') headers[k] = v; });
   const cookies = out.headers.getSetCookie();

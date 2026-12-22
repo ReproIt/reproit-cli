@@ -1,7 +1,7 @@
 {
   "name": "@reproit/node",
   "version": "0.3.0",
-  "description": "Repro It shim for Node.js and the edge: records and replays failed requests through the reproit proxies, or in process on Cloudflare Workers and Vercel Edge.",
+  "description": "Repro It shim for Node.js and the edge: records and replays failed requests through the reproit proxies, or in process on AWS Lambda, Vercel, and Cloudflare Workers.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://reproit.com",
@@ -23,6 +23,14 @@
     "./edge": {
       "types": "./dist/edge/index.d.ts",
       "default": "./dist/edge/index.js"
+    },
+    "./serverless": {
+      "types": "./dist/serverless/index.d.ts",
+      "default": "./dist/serverless/index.js"
+    },
+    "./serverless-run": {
+      "types": "./dist/serverless-run.d.ts",
+      "default": "./dist/serverless-run.js"
     },
     "./edge-run": {
       "types": "./dist/edge-run.d.ts",
@@ -71,6 +79,7 @@
     "@noble/hashes": "^2.5.0"
   },
   "bin": {
-    "reproit-edge-run": "./dist/edge-run.js"
+    "reproit-edge-run": "./dist/edge-run.js",
+    "reproit-serverless-run": "./dist/serverless-run.js"
   }
 }

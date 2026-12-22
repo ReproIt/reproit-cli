@@ -1,0 +1,273 @@
+// Records node-postgres in process, from the bytes on its socket. It follows the Postgres proxy
+// (crates/proxy/src/pg_trip.rs and pg.rs): one call is the client messages up to Sync, one simple
+// Query, or a Flush, and the reply is the exact backend bytes, so replay needs no new format.
+import { type Effect, MAX_BODY_BYTES, bodyOf } from '../edge/capsule.ts';
+import { type PgStep, callKey } from '../edge/calls.ts';
+import { type Op, attribute, slot } from '../edge/ops.ts';
+
+const TAG = /\/\*reproit:([A-Za-z0-9_-]{1,64})\*\/ ?/;
+const PARSE_COMPLETE = Buffer.from([0x31, 0, 0, 0, 4]);
+const MAX_NAMES = 10_000;
+/** Session SQL that a connection sent this early is its setup. A warm function sent it in an
+ *  earlier invocation, and a fresh replay process sends it again. */
+const SETUP_TRIPS = 20;
+const SESSION_SQL = /^\s*(?:(?:set|reset|show|discard|deallocate|unlisten)\s|select\s(?!.*\sfrom\s).*(?:set_config|current_setting|version)\s*\()/is;
+const isSession = (sql: string): boolean =>
+  sql.split(';').filter((s) => s.trim()).every((s) => SESSION_SQL.test(s));
+
+/** A finished round trip that waits for its reply. `flushed` counts the completion messages that
+ *  end it. Without it, the reply ends at ReadyForQuery. */
+interface Trip {
+  steps: PgStep[];
+  support: boolean;
+  setup: boolean;
+  /** The reply of a warm named statement lacks the ParseComplete that replay will ask for. */
+  cold: boolean;
+  op: Op | undefined;
+  fill: ReturnType<typeof slot> | undefined;
+  flushed: number | undefined;
+}
+
+class Fields {
+  private at = 0;
+  private readonly buf: Buffer;
+  constructor(buf: Buffer) { this.buf = buf; }
+  byte(): number { return this.buf.readUInt8(this.at++); }
+  count(): number { this.at += 2; return this.buf.readUInt16BE(this.at - 2); }
+  text(): string {
+    const end = this.buf.indexOf(0, this.at);
+    if (end < 0) throw new Error('unterminated string');
+    const text = this.buf.toString('utf8', this.at, end);
+    this.at = end + 1;
+    return text;
+  }
+  value(): Buffer | null {
+    const len = this.buf.readInt32BE(this.at);
+    this.at += 4;
+    if (len < 0) return null;
+    if (this.at + len > this.buf.length) throw new Error('short value');
+    this.at += len;
+    return this.buf.subarray(this.at - len, this.at);
+  }
+  skip(bytes: number): void { this.at += bytes; }
+  rest(): Buffer { return this.buf.subarray(this.at); }
+}
+
+function encode(tag: number, body: Buffer): Buffer {
+  const head = Buffer.alloc(5);
+  head.writeUInt8(tag);
+  head.writeInt32BE(body.length + 4, 1);
+  return Buffer.concat([head, body]);
+}
+
+/** The recorder of one connection. An error stops it, and the bytes still go through. */
+export class PgTap {
+  private readonly statements = new Map<string, string>();
+  private readonly portals = new Map<string, Omit<PgStep, 'execute'>>();
+  private readonly parsedIn = new WeakMap<Op, Set<string>>();
+  private readonly setup = new Map<string, Effect>();
+  private trips = 0;
+  private steps: PgStep[] = [];
+  private openBind: { step: PgStep; portal: string } | undefined;
+  private tag: string | undefined;
+  private cold = false;
+  private parsed = new Set<string>();
+  private answered = 0;
+  private readonly waiting: Trip[] = [];
+  private rest: Buffer = Buffer.alloc(0);
+  private reply: Buffer[] = [];
+  private done = 0;
+  private held: { trip: Trip; reply: Buffer[] } | undefined;
+  private broken = false;
+
+  /** Reads client messages and returns the bytes to send, without the op comment. */
+  sent(data: Buffer): Buffer {
+    if (this.broken) return data;
+    try {
+      const out: Buffer[] = [];
+      for (let at = 0; at < data.length;) {
+        const end = at + 1 + data.readInt32BE(at + 1);
+        // node-postgres writes whole messages.
+        if (end > data.length) throw new Error('partial message');
+        out.push(this.message(data.subarray(at, end)));
+        at = end;
+      }
+      return Buffer.concat(out);
+    } catch {
+      this.stop(this.owner());
+      return data;
+    }
+  }
+
+  private message(raw: Buffer): Buffer {
+    const kind = String.fromCharCode(raw.readUInt8());
+    const f = new Fields(raw.subarray(5));
+    let out = raw;
+    if ('PBDEC'.includes(kind)) this.answered++;
+    switch (kind) {
+      case 'Q': {
+        const sql = this.untag(f.text());
+        this.steps.push({ sql, params: [], execute: true });
+        out = encode(raw[0]!, Buffer.from(`${sql}\0`));
+        this.finish(undefined);
+        break;
+      }
+      case 'P': {
+        const name = f.text();
+        const sql = this.untag(f.text());
+        this.name(this.statements, name, sql);
+        this.parsed.add(name);
+        this.steps.push({ sql, params: [], execute: false });
+        out = encode(raw[0]!, Buffer.concat([Buffer.from(`${name}\0${sql}\0`), f.rest()]));
+        break;
+      }
+      case 'B': this.bind(f); break;
+      case 'E': this.execute(f.text()); break;
+      case 'C': (f.byte() === 0x53 ? this.statements : this.portals).delete(f.text()); break;
+      case 'S': this.finish(undefined); break;
+      case 'H': if (this.answered) this.finish(this.answered); break;
+      case 'D': case 'X': break;
+      default: throw new Error('not recorded, such as COPY');
+    }
+    return out;
+  }
+
+  private untag(sql: string): string {
+    this.tag ??= TAG.exec(sql)?.[1];
+    return sql.replace(TAG, '');
+  }
+
+  private name<T>(map: Map<string, T>, name: string, value: T): void {
+    if (map.size >= MAX_NAMES) throw new Error('too many names');
+    map.set(name, value);
+  }
+
+  private bind(f: Fields): void {
+    const [portal, statement] = [f.text(), f.text()];
+    f.skip(f.count() * 2);
+    const params = Array.from({ length: f.count() }, () => {
+      const value = f.value();
+      return value && bodyOf(value);
+    });
+    const sql = this.statements.get(statement);
+    if (sql === undefined) throw new Error('unknown statement');
+    if (statement && !this.parsed.has(statement) && !this.steps.length) {
+      const op = this.owner();
+      const seen = op && (this.parsedIn.get(op) ?? new Set());
+      if (op && seen && !seen.has(statement)) {
+        this.parsedIn.set(op, seen.add(statement));
+        this.steps.push({ sql, params: [], execute: false });
+        this.cold = true;
+      }
+    }
+    const step = { sql, params, execute: false };
+    this.name(this.portals, portal, { sql, params });
+    this.steps.push(step);
+    this.openBind = { step, portal };
+  }
+
+  private execute(portal: string): void {
+    const open = this.openBind;
+    this.openBind = undefined;
+    if (open?.portal === portal) { open.step.execute = true; return; }
+    const known = this.portals.get(portal);
+    if (!known) throw new Error('unknown portal');
+    this.steps.push({ ...known, execute: true });
+  }
+
+  private owner(): Op | undefined { return attribute(this.tag); }
+
+  private finish(flushed: number | undefined): void {
+    const { steps, cold } = this;
+    const op = steps.length ? this.owner() : undefined;
+    if (op) {
+      const seen = this.parsedIn.get(op) ?? new Set<string>();
+      for (const name of this.parsed) if (name) seen.add(name);
+      this.parsedIn.set(op, seen);
+    }
+    const session = steps.length > 0 && steps.every((s) => isSession(s.sql));
+    const support = session || !steps.some((s) => s.execute);
+    const setup = session && ++this.trips <= SETUP_TRIPS;
+    for (const effect of op ? this.setup.values() : []) addSupport(op!, effect);
+    // A support reply takes no place in the call order.
+    const fill = op && steps.length && !support ? slot(op) : undefined;
+    this.waiting.push({ steps, support, setup, cold, op, fill, flushed });
+    this.steps = [];
+    this.openBind = undefined;
+    this.tag = undefined;
+    this.cold = false;
+    this.parsed = new Set();
+    this.answered = 0;
+  }
+
+  /** Reads backend bytes. */
+  received(data: Buffer): void {
+    if (this.broken) return;
+    try {
+      let buf = this.rest.length ? Buffer.concat([this.rest, data]) : data;
+      while (buf.length >= 5) {
+        const end = 1 + buf.readInt32BE(1);
+        if (buf.length < end) break;
+        this.frame(buf.subarray(0, end));
+        buf = buf.subarray(end);
+      }
+      if (buf.length > 16 * MAX_BODY_BYTES) throw new Error('message too large');
+      this.rest = buf;
+    } catch {
+      this.stop();
+    }
+  }
+
+  private frame(raw: Buffer): void {
+    const trip = this.waiting[0];
+    if (!trip) return; // A notice or a notification between round trips.
+    const kind = String.fromCharCode(raw.readUInt8());
+    if ('GHWdc'.includes(kind)) throw new Error('COPY is not recorded');
+    this.reply.push(raw);
+    if (trip.flushed !== undefined && '12TnCsI3'.includes(kind)) this.done++;
+    const complete = trip.flushed === undefined ? kind === 'Z' : kind === 'E' || this.done >= trip.flushed;
+    if (!complete) return;
+    const reply = trip.cold ? [PARSE_COMPLETE, ...this.reply] : this.reply;
+    this.waiting.shift();
+    this.reply = [];
+    this.done = 0;
+    // The Sync of an empty round trip ends the flushed one before it. Its ReadyForQuery goes on
+    // that reply, so replay sends the real transaction status.
+    if (this.held) {
+      if (!trip.steps.length) this.held.reply.push(raw);
+      this.record(this.held.trip, this.held.reply);
+      this.held = undefined;
+    }
+    if (trip.flushed === undefined) this.record(trip, reply);
+    else this.held = { trip, reply };
+  }
+
+  private record({ steps, support, setup, op, fill }: Trip, reply: Buffer[]): void {
+    if (!steps.length) return;
+    const size = reply.reduce((n, b) => n + b.length, 0);
+    if (size > MAX_BODY_BYTES) return void fill?.();
+    const call = { postgres: { steps } };
+    const effect = { call, reply: { postgres: { wire: bodyOf(Buffer.concat(reply)) } } };
+    fill?.(effect);
+    if (!support) return;
+    const keyed = { key: callKey(call), ...effect };
+    if (setup) this.setup.set(keyed.key, keyed);
+    if (op) addSupport(op, keyed);
+  }
+
+  /** Ends the recording. The ops that wait for a reply, and `sender`, would replay without it. An
+   *  idle connection that closes during another op does not concern that op. */
+  stop(sender?: Op): void {
+    this.broken = true;
+    if (sender) sender.lost = true;
+    for (const trip of this.waiting) if (trip.op) { trip.op.lost = true; trip.fill?.(); }
+    if (this.held) { this.held.trip.fill?.(); this.held = undefined; }
+    this.waiting.length = 0;
+    this.reply = [];
+  }
+}
+
+export function addSupport(op: Op, effect: Effect): void {
+  // Redaction changes an effect in place, and a connection keeps its own for later ops.
+  if (!op.support.some((e) => e.key === effect.key)) op.support.push(structuredClone(effect));
+}

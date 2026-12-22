@@ -1,0 +1,293 @@
+"""`wrap_lambda`: in process capture of a failed Lambda invocation, with no proxy sidecar.
+
+The capture is redacted, sealed with `REPROIT_KEY`, and uploaded to Repro It Cloud before the
+handler returns, because Lambda freezes the process after that. Every error here fails open: the
+result or exception of the handler never changes."""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import json
+import os
+import threading
+import time
+from collections.abc import Callable, Iterable
+from typing import Any
+from urllib.request import Request, urlopen
+
+from . import _event, _http_tap, _op, _tape
+from ._asgi import error_identity
+from ._capture import body_of, dumps, metadata, route_shape, seal, valid
+from ._hooks import install_hooks
+from ._redact import Redactor, mask
+
+DEFAULT_CLOUD = "https://cloud.reproit.com"
+BATCH_REASON = "the batch response reports failed items"
+FREEZE_MARGIN_S = 0.5
+MAX_SHAPES = 1_000
+CONTEXT_FIELDS = [
+    "aws_request_id",
+    "function_name",
+    "function_version",
+    "invoked_function_arn",
+    "memory_limit_in_mb",
+    "log_group_name",
+    "log_stream_name",
+]
+
+Handler = Callable[[Any, Any], Any]
+
+
+def batch_failed(result: Any) -> bool:
+    return isinstance(result, dict) and bool(result.get("batchItemFailures"))
+
+
+def _shapes(url: str) -> str | None:
+    """The scheme and database of a backend URL, as `Capture::backend_env` keeps them."""
+    scheme, mark, rest = url.partition("://")
+    if not mark:
+        return None
+    path = rest.split("?")[0].split("#")[0].partition("/")[2]
+    return f"{scheme}:///{'' if ':' in path or '@' in path else path}"
+
+
+class _Recorder:
+    """The options and the cooldown state of one wrapped handler."""
+
+    def __init__(
+        self,
+        service: str | None,
+        cloud_url: str | None,
+        timeout_secs: float,
+        cooldown_secs: float,
+        ignore_paths: Iterable[str],
+        internal_hosts: Iterable[str],
+        headers: Iterable[str],
+        fields: Iterable[str],
+        job_name: str | None,
+    ) -> None:
+        self.service, self.timeout_secs, self.cooldown_secs = service, timeout_secs, cooldown_secs
+        env = os.environ
+        self.cloud = (cloud_url or env.get("REPROIT_CLOUD_URL") or DEFAULT_CLOUD).rstrip("/")
+        self.api_key = env["REPROIT_API_KEY"]
+        self.key = bytes.fromhex(env["REPROIT_KEY"])
+        self.ignore_paths = frozenset(ignore_paths)
+        self.internal_hosts = frozenset(h.lower() for h in internal_hosts)
+        self.headers, self.fields = list(headers), list(fields)
+        name = job_name or env.get("AWS_LAMBDA_FUNCTION_NAME") or "lambda"
+        self.job_name = name if _op.valid_value_name(name) else "lambda"
+        self._seen: dict[tuple[Any, ...], float] = {}
+        self._lock = threading.Lock()
+
+    def begin(self, event: Any, context: Any) -> tuple[_tape.Tape, dict[str, Any]] | None:
+        """The tape of an invocation and its inbound part, or None to run it unrecorded."""
+        inbound: dict[str, Any]
+        trace = parent = None
+        if http := _event.is_http(event):
+            request, body = _event.request_of(event)
+            if request["target"].split("?")[0] in self.ignore_paths:
+                return None
+            if len(body) > _op.MAX_BODY_BYTES:
+                return None
+            headers = dict(request["headers"])
+            trace = _op.valid_id(headers.get(_op.TRACE_HEADER))
+            parent = _op.valid_id(headers.get(_op.PARENT_HEADER))
+            inbound = {"request": {**request, "body": body_of(body)}}
+        else:
+            payload = json.dumps(event, allow_nan=False, ensure_ascii=False)
+            if len(payload.encode()) > _op.MAX_BODY_BYTES:
+                return None
+            request = {"method": "JOB", "target": f"/{self.job_name}", "headers": []}
+            inbound = {"request": {**request, "body": {"text": ""}}}
+            inbound["job"] = {"name": self.job_name, "payload": {"text": payload}}
+        if parent:
+            inbound["parent_op_id"] = parent
+        tape = _tape.Tape(trace or os.urandom(16).hex(), self.internal_hosts)
+        if http:
+            rest, names = _event.scrubbed(event)
+            tape.record_value("lambda:event", lambda: rest)
+            tape.record_value("lambda:header_names", lambda: names)
+        fields = {f: getattr(context, f, None) for f in CONTEXT_FIELDS}
+        tape.record_value("lambda:context", lambda: fields)
+        return tape, inbound
+
+    def _admit(self, capture: dict[str, Any]) -> bool:
+        """One capture for each failure shape in each cooldown window."""
+        if self.cooldown_secs <= 0:
+            return True
+        request, outcome = capture["request"], capture["outcome"]
+        kind = outcome["error"]["kind"] if outcome["error"] else None
+        reason = outcome.get("capture_reason")
+        path = route_shape(request["target"])
+        shape = (request["method"], path, outcome["status"], kind, reason)
+        now = time.monotonic()
+        with self._lock:
+            if now - self._seen.get(shape, -self.cooldown_secs) < self.cooldown_secs:
+                return False
+            if len(self._seen) >= MAX_SHAPES:
+                old = [k for k, t in self._seen.items() if now - t >= self.cooldown_secs]
+                for key in old:
+                    del self._seen[key]
+            if len(self._seen) < MAX_SHAPES:
+                self._seen[shape] = now
+        return True
+
+    def _capture(
+        self, tape: _tape.Tape, inbound: dict[str, Any], status: int, error: Any
+    ) -> dict[str, Any] | None:
+        for finish in tape.finishers:
+            finish()
+        effects = [*tape.effects, *tape.support]
+        if tape.lost or any(e["reply"] is None for e in effects):
+            return None
+        now = int(_op.real_time() * 1000)
+        outcome = {"status": status, "error": error}
+        if tape.reason is not None:
+            outcome["capture_reason"] = tape.reason
+        ticks = {**tape.ticks, "values": tape.values} if tape.values else dict(tape.ticks)
+        capture = {
+            "format": 1,
+            "id": f"f-{now:013d}-{os.urandom(4).hex()}",
+            "recorded_at_ms": now,
+            "op_id": tape.id,
+            "status": "failed",
+            **inbound,
+            "outcome": outcome,
+            "effects": tape.effects,
+            "boot": [],
+            "support": tape.support,
+            "ticks": ticks,
+            "trace_id": tape.trace,
+        }
+        if self.service is not None:
+            capture["service"] = self.service
+        urls = ((n, _shapes(os.environ.get(n, ""))) for n in ("DATABASE_URL", "REDIS_URL"))
+        if backends := {name: shape for name, shape in urls if shape}:
+            capture["backend_env"] = backends
+        return json.loads(dumps(capture))  # type: ignore[no-any-return]  # A private copy.
+
+    def finish(
+        self,
+        tape: _tape.Tape,
+        inbound: dict[str, Any],
+        result: Any,
+        error: Exception | None,
+        context: Any,
+    ) -> None:
+        job = "job" in inbound
+        status = 500 if error else 200
+        if not job and not error and isinstance(result, dict) and "statusCode" in result:
+            status = int(result["statusCode"])
+        if job and not error and batch_failed(result) and tape.reason is None:
+            tape.reason = BATCH_REASON
+        if status < 500 and not error and tape.reason is None:
+            return
+        identity = error_identity(error) if error else None
+        capture = self._capture(tape, inbound, status, identity)
+        if capture is None:
+            return
+        Redactor(self.headers, self.fields).redact(capture)
+        if not valid(capture) or not self._admit(capture):
+            return
+        budget = self.timeout_secs
+        if remaining := getattr(context, "get_remaining_time_in_millis", None):
+            budget = min(budget, remaining() / 1000 - FREEZE_MARGIN_S)
+        if budget > 0:
+            sealed = seal(self.key, dumps(capture).encode("utf-8", "replace"))
+            self._upload(capture, sealed, budget)
+
+    def _upload(self, capture: dict[str, Any], sealed: bytes, budget: float) -> None:
+        """The three calls of the CLI, all within `budget` seconds. urllib limits each socket
+        wait only, so a thread that may outlive the deadline does them."""
+        deadline = time.monotonic() + budget
+
+        def call(url: str, method: str, data: bytes, auth: bool) -> bytes:
+            headers = {"content-type": "application/json" if auth else "application/octet-stream"}
+            if auth:
+                headers["authorization"] = f"Bearer {self.api_key}"
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            request = Request(url, data=data, headers=headers, method=method)
+            with urlopen(request, timeout=left) as response:
+                return bytes(response.read(65536))
+
+        def send() -> None:
+            _tape.muted.set(True)
+            try:
+                size = {"id": capture["id"], "size": len(sealed)}
+                first = call(f"{self.cloud}/v1/captures/upload-url", "POST", dumps(size).encode(),
+                             True)  # fmt: skip
+                url = json.loads(first)["url"]
+                if not str(url).startswith(("http://", "https://")):
+                    return
+                call(url, "PUT", sealed, False)
+                meta = dumps(metadata(capture, mask)).encode("utf-8", "replace")
+                call(f"{self.cloud}/v1/captures", "POST", meta, True)
+            except Exception:
+                pass  # Cloud being away must never affect the function.
+
+        thread = threading.Thread(target=contextvars.Context().run, args=(send,), daemon=True)
+        thread.start()
+        thread.join(budget)
+
+
+def wrap_lambda(
+    handler: Handler,
+    *,
+    service: str | None = None,
+    cloud_url: str | None = None,
+    timeout_secs: float = 2.0,
+    cooldown_secs: float = 60,
+    ignore_paths: Iterable[str] = (),
+    internal_hosts: Iterable[str] = (),
+    headers: Iterable[str] = (),
+    fields: Iterable[str] = (),
+    job_name: str | None = None,
+) -> Handler:
+    """Wrap a Lambda `handler(event, context)`. An exception, a status of 500 or more, a failed
+    `assert_invariant`, or failed batch items make an encrypted capture in Repro It Cloud.
+
+    Without `REPROIT_KEY`, `REPROIT_API_KEY`, or the `serverless` extra, and under `reproit`
+    (`REPROIT_CONTROL`), it returns `handler` itself."""
+    if not _tape.enabled():
+        return handler
+    try:
+        recorder = _Recorder(service, cloud_url, timeout_secs, cooldown_secs, ignore_paths,
+                             internal_hosts, headers, fields, job_name)  # fmt: skip
+        install_hooks()
+        _http_tap.install()
+    except Exception:
+        return handler
+
+    def wrapped(event: Any, context: Any) -> Any:
+        try:
+            started = recorder.begin(event, context)
+        except Exception:
+            started = None
+        if started is None:
+            return handler(event, context)
+        tape, inbound = started
+        token = _op.context.set(tape)
+        _tape.active.append(tape)
+        result, error = None, None
+        try:
+            result = handler(event, context)
+            return result
+        except Exception as exc:
+            error = exc
+            raise
+        except BaseException:
+            tape.lose()
+            raise
+        finally:
+            _tape.active.remove(tape)
+            _op.context.reset(token)
+            with contextlib.suppress(Exception):  # Fail open.
+                recorder.finish(tape, inbound, result, error, context)
+
+    return wrapped
+
+
+with_lambda = wrap_lambda

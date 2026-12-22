@@ -4,6 +4,7 @@
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { validValueName } from '../hooks.ts';
+import { type Call, type Reply, bodiesOf, callKey } from './calls.ts';
 
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const MAX_EFFECTS = 2_000;
@@ -17,11 +18,9 @@ const MAGIC = new TextEncoder().encode('RPIT1');
 export type Body = { text: string } | { b64: string };
 export type Headers = [string, string][];
 export interface Identity { kind: string; message: string; frame: string | null }
-export interface Effect {
-  key: string;
-  call: { http: { method: string; url: string; headers: Headers; body: Body } };
-  reply: { http: { status: number; headers: Headers; body: Body } };
-}
+export type Effect = { key: string; call: Call; reply: Reply };
+/** What started a background job, as `JobTrigger` in crates/record. */
+export interface Job { name: string; payload: Body }
 export interface Ticks {
   clock: number[];
   rand: number[];
@@ -37,6 +36,7 @@ export interface Capture {
   op_id: string;
   status: 'failed';
   request: { method: string; target: string; headers: Headers; body: Body };
+  job?: Job;
   outcome: { status: number; error: Identity | null; capture_reason?: string };
   effects: Effect[];
   boot: Effect[];
@@ -78,21 +78,6 @@ export function bodyBytes(body: Body): Uint8Array {
   return Uint8Array.from(atob(body.b64), (c) => c.charCodeAt(0));
 }
 
-const sortQuery = (url: string): string => {
-  const at = url.indexOf('?');
-  if (at < 0) return url;
-  const pairs = url.slice(at + 1).split('&').filter((p) => p !== '').sort(byBytes);
-  return `${url.slice(0, at)}?${pairs.join('&')}`;
-};
-const byBytes = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
-/** `http:<verb>:<12 hex>`, the same as `Call::key` for an HTTP call. */
-export function httpKey(method: string, url: string, body: Body): string {
-  const identity = JSON.stringify(['http', method.toUpperCase(), sortQuery(url), hex(sha256(bodyBytes(body)))]);
-  const slug = method.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 24) || 'call';
-  return `http:${slug}:${hex(sha256(enc.encode(identity))).slice(0, 12)}`;
-}
-
 /** `scheme://host[:port]path` without a default port, as the proxy shows a target. */
 export function callUrl(raw: string): string | undefined {
   try {
@@ -120,9 +105,9 @@ export function validCapture(c: Capture): boolean {
   if (c.service !== undefined && (c.service === '' || byteLength(c.service) > MAX_SERVICE_BYTES)) return false;
   const effects = [...c.effects, ...c.boot, ...c.support];
   if (effects.length > MAX_EFFECTS || !validBody(r.body)) return false;
+  if (c.job && (!validValueName(c.job.name) || !validBody(c.job.payload))) return false;
   for (const e of effects) {
-    if (!validBody(e.call.http.body) || !validBody(e.reply.http.body)) return false;
-    if (e.key !== httpKey(e.call.http.method, e.call.http.url, e.call.http.body)) return false;
+    if (!bodiesOf(e.call, e.reply).every(validBody) || e.key !== callKey(e.call)) return false;
   }
   const count = t.clock.length + t.rand.length + t.uuid.length + Object.keys(t.env).length
     + t.auth.length + Object.values(t.values).reduce((n, l) => n + l.length, 0);
@@ -150,7 +135,7 @@ export function metadata(c: Capture, maskText: (text: string) => string): Record
   const clean = (text: string, max: number): string => Array.from(maskText(text)).slice(0, max).join('');
   const { request: r, outcome: o } = c;
   const path = r.target.split('?')[0] ?? '';
-  const route = clean(`${r.method} ${path}`, MAX_TEXT);
+  const route = clean(c.job ? `job:${c.job.name}` : `${r.method} ${path}`, MAX_TEXT);
   const reason = o.error ? undefined : o.capture_reason === undefined ? undefined : clean(o.capture_reason, Infinity);
   let fingerprint = `${o.status}@${route}`;
   if (o.error) fingerprint = `${o.error.kind}@${o.error.frame ?? route}`;

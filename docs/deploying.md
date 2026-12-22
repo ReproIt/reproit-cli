@@ -4,7 +4,15 @@ Put `reproit proxy -- <app>` in front of your start command. Set `REPROIT_KEY` i
 
 Most platforms erase the disk at each restart. Set `[sink] kind = "cloud"` or `"s3"` there, because the default sink is a local folder. The proxy uploads each capture at once. It keeps a failed upload in `[store] cache_dir` and tries again at the next start, if that folder is still there.
 
-**Serverless:** only Cloudflare Workers and Vercel Edge work today ([sdks.md](sdks.md#cloudflare-workers-and-vercel-edge)). AWS Lambda and Vercel Node functions are not supported.
+**Serverless:** a function cannot run the proxy, so the SDK records in process. See [AWS Lambda and Vercel Functions](#aws-lambda-and-vercel-functions) below, and [Cloudflare Workers and Vercel Edge](sdks.md#cloudflare-workers-and-vercel-edge).
+
+## AWS Lambda and Vercel Functions
+
+1. Wrap the handler: `withLambda` or `withVercel` in Node.js, `reproit.wrap_lambda` in Python ([sdks.md](sdks.md#aws-lambda-and-vercel-functions)).
+2. Set `REPROIT_KEY` (the 64 hex digits in `.reproit/local.key`) and `REPROIT_API_KEY` as secret environment variables of the function. `REPROIT_CLOUD_URL` is optional.
+3. Allow outbound HTTPS to Repro It Cloud. A Lambda function in a private subnet needs a NAT gateway for this.
+
+Do not set `REPROIT_CONTROL`, and do not add a layer or an extension. Without a valid key the handler runs unchanged. A failed invocation waits at most 2 seconds for its upload (`timeoutSecs`), and an invocation that passes does not wait.
 
 ## Heroku
 

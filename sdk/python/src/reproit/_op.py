@@ -38,6 +38,8 @@ context: contextvars.ContextVar[Op | None] = contextvars.ContextVar("reproit_op"
 class Op:
     """One inbound request or job. Record mode collects ticks, replay mode serves them in order."""
 
+    tagging = True  # A proxy reads and strips the op tags on outbound calls.
+
     def __init__(self, op_id: str, replay: dict[str, Any] | None, trace: str) -> None:
         self.id, self.trace = op_id, trace
         self.reason: str | None = None
@@ -220,7 +222,8 @@ def tag_sql(sql: str) -> str:
     """Prefix SQL with the op comment so the Postgres proxy can attribute the query."""
     op = context.get()
     # A query that has the tag already (a manual call, then an auto-tagger) is not tagged again.
-    return f"/*reproit:{op.id}*/ {sql}" if op and not sql.startswith("/*reproit:") else sql
+    tag = op is not None and op.tagging and not sql.startswith("/*reproit:")
+    return f"/*reproit:{op.id}*/ {sql}" if op and tag else sql
 
 
 def verify_auth[T](token: str, verify: Callable[[str], T]) -> T:

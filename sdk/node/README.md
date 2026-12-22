@@ -28,7 +28,7 @@ Start the app with the proxy, with your real servers in the environment:
 DATABASE_URL=postgres://... reproit proxy -- node server.js
 ```
 
-Without `REPROIT_CONTROL` set, the SDK does nothing. Fastify, Next.js, Hono, Redis, and Cloudflare Workers are covered in the docs.
+Without `REPROIT_CONTROL` set, this SDK does nothing. Fastify, Next.js, Hono, Redis, and Cloudflare Workers are covered in the docs.
 
 ## Background jobs
 
@@ -41,6 +41,20 @@ new Worker('payments', (job) => charge(job.data, { id: job.id }), { connection }
 ```
 
 A failed job is captured with its payload, and `reproit <id>` runs it again with no queue. Give the queue its own URL variable, not `REDIS_URL`.
+
+## AWS Lambda and Vercel Functions
+
+These have no proxy, so the SDK records in the function itself:
+
+```js
+import pg from 'pg';
+import { instrumentPg, withLambda } from '@reproit/node/serverless'; // or withVercel
+
+instrumentPg(pg);
+export const handler = withLambda(async (event, context) => { /* ... */ });
+```
+
+Set `REPROIT_KEY` and `REPROIT_API_KEY` in the environment of the function. A failed invocation is redacted, encrypted, and uploaded before the function freezes. The docs list the options, the replay command, and the limits.
 
 ## Needs the CLI
 

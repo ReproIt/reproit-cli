@@ -10,7 +10,7 @@ Repro It makes production failures runnable and diagnosable locally, without a d
 | Protocols | Postgres, MySQL, SQL Server (TDS 7.4), MongoDB, Redis, HTTP/HTTPS, HTTP/2, gRPC |
 | Brokers | NATS (with JetStream), RabbitMQ (AMQP 0-9-1), Kafka: outbound publishes only |
 | Background jobs | BullMQ, Celery, and other queue consumers and cron scripts, in all four languages: [docs/sdks.md](docs/sdks.md#background-jobs) |
-| Edge | Cloudflare Workers / Vercel Edge (in process, no proxy): [docs/sdks.md](docs/sdks.md#cloudflare-workers-and-vercel-edge) |
+| Serverless | AWS Lambda (Node.js, Python), Vercel Functions (Node.js), Cloudflare Workers, Vercel Edge. In process, no proxy: [docs/sdks.md](docs/sdks.md#aws-lambda-and-vercel-functions) and its [limits](docs/sdks.md#serverless-limits) |
 
 ## Install
 

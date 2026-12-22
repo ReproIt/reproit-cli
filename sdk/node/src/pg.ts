@@ -1,8 +1,11 @@
 import { tagSql } from './context.ts';
 
+/** Adds the op comment to SQL. The proxy, or the serverless tap, removes it. */
+type Tag = (sql: string) => string;
+
 /** What `instrumentPg` needs from the `pg` module: the `Client` class that every path uses,
  * and the `Pool` class when there is one. */
-interface PgModule {
+export interface PgModule {
   Client: { prototype: object };
   Pool?: { prototype: object };
 }
@@ -37,10 +40,10 @@ function isTaggable(v: unknown): v is Config {
  * `sql-template-strings`, with `text` as a getter) keeps working. The caller's object is not
  * changed, because it can be reused outside the operation.
  */
-function tagConfig(config: Config): Config {
+function tagConfig(config: Config, tag: Tag): Config {
   const proto = Object.getPrototypeOf(config) as object | null;
   const copy = Object.create(proto, Object.getOwnPropertyDescriptors(config)) as Config;
-  const text = { value: tagSql(config.text), enumerable: true, writable: true };
+  const text = { value: tag(config.text), enumerable: true, writable: true };
   return Object.defineProperty(copy, 'text', { ...text, configurable: true });
 }
 
@@ -53,22 +56,22 @@ function isSubmittable(v: unknown): v is Submittable {
  * after this call, so the change is safe. A copy would not work: the caller holds the object
  * and reads rows or events from it. `pg-query-stream` keeps its text in an inner cursor.
  */
-function tagSubmittable(query: Submittable): void {
+function tagSubmittable(query: Submittable, tag: Tag): void {
   if (query.name) return;
   if (typeof query.text === 'string') {
-    query.text = tagSql(query.text);
+    query.text = tag(query.text);
   } else if (isSubmittable(query.cursor)) {
-    tagSubmittable(query.cursor);
+    tagSubmittable(query.cursor, tag);
   }
 }
 
-function tagFirst(first: unknown): unknown {
-  if (typeof first === 'string') return tagSql(first);
+function tagFirst(first: unknown, tag: Tag): unknown {
+  if (typeof first === 'string') return tag(first);
   if (isSubmittable(first)) {
-    tagSubmittable(first);
+    tagSubmittable(first, tag);
     return first;
   }
-  return isTaggable(first) ? tagConfig(first) : first;
+  return isTaggable(first) ? tagConfig(first, tag) : first;
 }
 
 /**
@@ -81,7 +84,12 @@ function tagFirst(first: unknown): unknown {
  * Calling it again does nothing.
  */
 export function instrumentPg<T extends PgModule>(pg: T): T {
-  if (!process.env['REPROIT_CONTROL']) return pg;
+  if (process.env['REPROIT_CONTROL']) patchPg(pg, tagSql);
+  return pg;
+}
+
+/** Makes every `query` of `pg` tag its SQL with `tag`, once. */
+export function patchPg(pg: PgModule, tag: Tag): void {
   // `Pool.query` is tagged on entry too. When no client is free it waits, and the pool then runs
   // the client query in the async context of the request that released a client, which holds
   // another operation. The tag made on entry belongs to the caller and is not replaced.
@@ -90,9 +98,8 @@ export function instrumentPg<T extends PgModule>(pg: T): T {
     if (!proto || Object.hasOwn(proto, PATCHED)) continue;
     const real = proto.query;
     proto.query = function (this: unknown, first?: unknown, ...rest: unknown[]) {
-      return Reflect.apply(real, this, [tagFirst(first), ...rest]);
+      return Reflect.apply(real, this, [tagFirst(first, tag), ...rest]);
     };
     Object.defineProperty(proto, PATCHED, { value: true });
   }
-  return pg;
 }

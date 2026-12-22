@@ -9,12 +9,13 @@ from typing import Any
 
 import asyncpg
 
+from . import _asyncpg_tap, _tape
 from ._op import current, real_uuid4, tag_sql
 
 
 def _op_id() -> str | None:
     op = current()
-    return op.id if op else None
+    return op.id if op and op.tagging else None
 
 
 class OpStatement:
@@ -88,6 +89,12 @@ class _OpCursor:
 
 
 class AsyncpgConnection(asyncpg.Connection):  # type: ignore[misc]
+    __slots__ = ("_reproit_tap",)
+
+    def __init__(self, protocol: Any, transport: Any, *args: Any, **kw: Any) -> None:
+        super().__init__(protocol, transport, *args, **kw)
+        self._reproit_tap = _asyncpg_tap.attach(protocol, transport) if _tape.enabled() else None
+
     async def execute(self, query: str, *args: Any, **kw: Any) -> Any:
         return await super().execute(tag_sql(query), *args, **kw)
 

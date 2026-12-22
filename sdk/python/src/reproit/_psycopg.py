@@ -22,6 +22,7 @@ from psycopg import (
 from psycopg.abc import Params, Query
 from psycopg.rows import Row
 
+from . import _psycopg_tap, _tape
 from ._op import tag_sql
 
 
@@ -71,7 +72,13 @@ class _Tagged:
 
     def _exec_command(self, command: Any, *args: Any, **kw: Any) -> Any:
         # Server-side cursors pass `result_format` and send DECLARE, FETCH, and CLOSE here too.
-        return super()._exec_command(tag_query(command), *args, **kw)  # type: ignore[misc]
+        run = super()._exec_command(tag_query(command), *args, **kw)  # type: ignore[misc]
+        if not _tape.enabled():
+            return run
+        text = command.as_string() if isinstance(command, sql.Composable) else command
+        raw = text.encode() if isinstance(text, str) else text
+        fmt = args[0] if args else kw.get("result_format", 0)
+        return _psycopg_tap.command(self, raw, run, fmt == 0)
 
 
 class PgConnection(_Tagged, Connection[Row]):

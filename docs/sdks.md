@@ -179,6 +179,77 @@ await ReproitJob.RunAsync("charge", order, new Dictionary<string, string> { ["id
 - **Forced capture:** captures a silent failure, even on a `2xx`. Replay gives `still_fails` while the op still calls it.
 - **Assertions:** call `captureNow` when false (`unreachable` always). They never throw.
 
+## AWS Lambda and Vercel Functions
+
+These functions have no place for the `reproit proxy` sidecar, so the SDK records in process. It writes the same sealed capture as the CLI and uploads it to Repro It Cloud. `reproit <id>`, `keep`, and `check` do not change.
+
+```ts
+import pg from 'pg';
+import Redis from 'ioredis';
+import { instrumentPg, instrumentRedis, withLambda } from '@reproit/node/serverless';
+
+instrumentPg(pg);       // before the first connection
+instrumentRedis(Redis); // or the `redis` module (node-redis 6.4 or later)
+
+export const handler = withLambda(async (event, context) => {
+  const order = await loadOrder(JSON.parse(event.body).id);
+  return { statusCode: 200, body: JSON.stringify(order) };
+}, { service: 'shop' });
+```
+
+On Vercel, wrap each exported handler. Both signatures work:
+
+```ts
+export const POST = withVercel(async (request) => Response.json(await price(request))); // Web, Next.js routes
+export default withVercel(async (req, res) => { res.status(200).json(await price(req)); }); // (req, res)
+```
+
+In Python, install the extra with `uv add 'reproit[serverless]'`:
+
+```python
+import reproit
+
+reproit.install()
+reproit.instrument_redis()
+
+handler = reproit.wrap_lambda(app)  # also wrap_lambda(Mangum(asgi_app))
+```
+
+| What | Behavior |
+|---|---|
+| Lambda events | API Gateway REST and HTTP APIs, Function URLs, and load balancers are requests. Every other event (SQS, EventBridge, a direct call) is a job with the event as its payload |
+| Capture | An exception, status 500 or more, a non-empty `batchItemFailures`, or a failed `assert`, `unreachable`, or `captureNow`. The result or the error of the handler does not change |
+| Recorded in Node.js | `fetch`, `node:http` and `node:https` clients (axios, the AWS SDK), `pg`, `ioredis`, `redis`, the clock, random values, UUIDs, `recordValue`, and `verifyAuth` |
+| Recorded in Python | `http.client` clients (urllib, requests, boto3), `httpx`, psycopg and asyncpg through the `reproit` connection classes, redis-py, the clock, random values, and UUIDs |
+| Upload | Before the function returns, in at most `timeoutSecs` (default 2) and never in the last 500 ms of the invocation. On Vercel it goes to `waitUntil` when the platform gives one. A slow or unavailable Cloud drops the capture |
+| Node.js options | `service`, `cloudUrl`, `timeoutSecs`, `cooldownSecs` (default 60), `ignorePaths`, `internalHosts`, `headers` and `fields` (extra redaction), `jobName` (Lambda) |
+
+Redaction uses the same rules as the CLI. It covers the event, the message bodies in a batch, HTTP calls and replies, SQL parameters, and Redis arguments. As with the proxy, the reply bytes of Postgres and Redis are encrypted but not searched for secrets.
+
+Replay runs the function on your machine, offline. Set one of these in `.reproit/config.toml`:
+
+```toml
+[app]
+command = ["npx", "reproit-serverless-run", "lambda", "src/app.handler"]
+# command = ["npx", "reproit-serverless-run", "vercel", "api/orders.mjs"]
+# command = ["python", "-m", "reproit.lambda_run", "app.handler"]
+```
+
+### Serverless limits
+
+- Calls at module load, outside a handler, are not recorded. The setup of a database or Redis connection is the exception.
+- A call that has no recorder makes the replay diverge: `postgres.js`, `pg-native`, MySQL, MongoDB, and gRPC in Node.js. Use the proxy for these where you can.
+- A capture is dropped when a call cannot be recorded exactly: Postgres `COPY`, Redis pub/sub and `MONITOR`, a binary Redis value that the client decoded as text, or a body over 4 MiB.
+- `redis` (node-redis) with RESP3 sends its password in `HELLO`. Put the password in `REDIS_URL`, because replay replaces that URL. A password from another variable makes the replay fail to connect.
+- In Python, a capture is also dropped for an HTTP response that the app did not read to its end, a call that got no reply (also when a retry passed), psycopg pipeline mode, `executemany`, `stream`, and server cursors, and asyncpg on uvloop. `aiohttp` and a plain `psycopg.connect` are not recorded. `async def` handlers are not supported.
+- Replay of `boto3` needs the same `AWS_REGION` as production.
+- The cooldown starts before the upload. If that upload fails, the same failure on that instance is not captured again until the cooldown ends.
+- Tested with real Postgres and Redis and a local Cloud, not yet on a deployed AWS or Vercel account.
+- Lambda response streaming (`streamifyResponse`) and callback-style Lambda handlers are not supported.
+- One Vercel instance can run several requests at the same time. A prepared statement with a name (`pg`) that overlaps in two requests can make their captures ambiguous, and those are dropped. Lambda runs one invocation at a time.
+- A crash, a timeout, or an out-of-memory stop of the function ends the process, so there is no capture.
+- In-process capture is for Node.js and Python. Rust and .NET on Lambda are not supported.
+
 ## Cloudflare Workers and Vercel Edge
 
 A Worker cannot run the `reproit proxy` sidecar, so the edge adapter records in process. It writes the same sealed RPIT1 capture and uploads it to Repro It Cloud with the same three calls as the CLI. Replay, `keep`, and `check` do not change. The adapter uses Web standard APIs only (Web Crypto, `fetch`) and a vetted pure-JS XChaCha20-Poly1305 (`@noble/ciphers`).

@@ -1,0 +1,81 @@
+"""The op that records a Lambda invocation in process, and how the taps find it."""
+
+from __future__ import annotations
+
+import contextvars
+import functools
+import importlib.util
+import os
+import re
+from collections.abc import Callable
+from typing import Any
+
+from . import _op
+
+MAX_EFFECTS = 2_000
+_KEY = re.compile(r"[0-9a-fA-F]{64}")
+
+# The tapes of the invocations that run now. Lambda runs one for each instance, so a call from a
+# thread without the context belongs to it.
+active: list[Tape] = []
+# Set by the uploader, whose own calls must never be recorded.
+muted: contextvars.ContextVar[bool] = contextvars.ContextVar("reproit_muted", default=False)
+runner = False  # True under `python -m reproit.lambda_run`.
+
+
+class Tape(_op.Op):
+    """A record mode op that holds its own calls. No proxy strips tags, so it tags nothing."""
+
+    tagging = False
+
+    def __init__(self, trace: str, internal_hosts: frozenset[str]) -> None:
+        super().__init__(os.urandom(8).hex(), None, trace)
+        self.internal_hosts = internal_hosts
+        self.effects: list[dict[str, Any]] = []
+        self.support: list[dict[str, Any]] = []
+        self.finishers: list[Callable[[], None]] = []
+        self.lost = False  # A call that cannot be recorded exactly: no capture is made.
+
+    def lose(self) -> None:
+        self.lost = True
+
+    def add(
+        self, call: dict[str, Any], reply: dict[str, Any] | None = None, support: bool = False
+    ) -> dict[str, Any]:
+        """Keep a call. The caller fills `reply` later, and one left empty loses the capture."""
+        effect = {"call": call, "reply": reply}
+        if len(self.effects) + len(self.support) >= MAX_EFFECTS:
+            self.lose()
+        else:
+            (self.support if support else self.effects).append(effect)
+        return effect
+
+
+def current() -> Tape | None:
+    """The tape that a call made now belongs to."""
+    if muted.get():
+        return None
+    op = _op.context.get()
+    if op is not None:
+        return op if isinstance(op, Tape) else None
+    if len(active) == 1:
+        return active[0]
+    for tape in active:  # The owner of this call is unknown.
+        tape.lose()
+    return None
+
+
+@functools.cache
+def has_crypto() -> bool:  # Cached: the psycopg tap asks on every query.
+    return importlib.util.find_spec("nacl") is not None
+
+
+def enabled() -> bool:
+    """True when this process can capture by itself: no control server, a key, an API key, and
+    the crypto package."""
+    env = os.environ
+    if env.get("REPROIT_CONTROL") or not env.get("REPROIT_API_KEY"):
+        return False
+    if not _KEY.fullmatch(env.get("REPROIT_KEY", "")):
+        return False
+    return has_crypto()

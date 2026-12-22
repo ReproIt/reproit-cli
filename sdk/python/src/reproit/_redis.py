@@ -12,6 +12,7 @@ import contextlib
 import os
 from typing import Any
 
+from . import _redis_tap, _tape
 from ._op import current
 
 TAG = "REPROIT.OP"
@@ -26,7 +27,7 @@ _PATCHED = "_reproit_tagged"
 def _tagged(conn: Any, args: tuple[Any, ...]) -> list[bytes] | None:
     """The tag and the command packed together, or None when the command is not tagged."""
     op = current()
-    if op is None or not args:
+    if op is None or not op.tagging or not args:
         return None
     name = args[0].decode() if isinstance(args[0], bytes) else str(args[0])
     # redis-py also takes a first argument with spaces, such as "CLIENT SETINFO".
@@ -37,9 +38,14 @@ def _tagged(conn: Any, args: tuple[Any, ...]) -> list[bytes] | None:
 
 def instrument_redis() -> None:
     """Tag every redis-py command in an op, sync and asyncio, for all connection classes. Call it
-    once before the first command. With `REPROIT_CONTROL` unset it does nothing."""
+    once before the first command. With `REPROIT_CONTROL` unset it records for `wrap_lambda`
+    when that can capture, and else it does nothing."""
     if not os.environ.get("REPROIT_CONTROL"):
+        if _tape.enabled():
+            _redis_tap.install()
         return
+    if _tape.runner:
+        _redis_tap.drop_credentials()
     from redis import ResponseError
     from redis.asyncio.connection import AbstractConnection as AsyncConnection
     from redis.connection import AbstractConnection

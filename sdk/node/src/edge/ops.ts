@@ -2,7 +2,8 @@
 // concurrent requests stay apart through AsyncLocalStorage when the runtime has it. Without it
 // the ops that overlap are marked ambiguous and never captured, like the proxy does.
 import { type Recording, cutReason, guards, recordAuth, recordRead } from '../hooks.ts';
-import { type Body, type Effect, type Identity, type Ticks, MAX_BODY_BYTES, MAX_EFFECTS, MAX_TICKS, bodyOf, callUrl, httpKey } from './capsule.ts';
+import { type Effect, type Headers as Pairs, type Identity, type Ticks, MAX_BODY_BYTES, MAX_EFFECTS, MAX_TICKS, bodyOf, callUrl } from './capsule.ts';
+import { callKey } from './calls.ts';
 
 export interface Op {
   id: string;
@@ -12,6 +13,8 @@ export interface Op {
   count: number;
   reason: string | undefined;
   effects: (Effect | undefined)[];
+  /** Replies that replay can give again to any connection, such as a session `SET`. */
+  support: Effect[];
   pending: Promise<void>[];
   /** Set when something replay needs was not recorded, so the capture would not replay. */
   lost: boolean;
@@ -35,7 +38,7 @@ export const getHost = (): Host | undefined => host;
 
 export function newOp(id: string, trace: string, parent: string | undefined, internalHosts: string[]): Op {
   const ticks: Ticks = { clock: [], rand: [], uuid: [], env: {}, auth: [], values: Object.create(null) as Ticks['values'] };
-  return { id, trace, parent, ticks, count: 0, reason: undefined, effects: [], pending: [], lost: false, ambiguous: false, internalHosts };
+  return { id, trace, parent, ticks, count: 0, reason: undefined, effects: [], support: [], pending: [], lost: false, ambiguous: false, internalHosts };
 }
 
 const realNow = Date.now.bind(Date);
@@ -75,7 +78,27 @@ export async function initStorage(force?: 'none'): Promise<void> {
   storage = await makeStorage(force === 'none');
 }
 
-const current = (): Op | undefined => storage?.get();
+/** The op of the running code. */
+export const current = (): Op | undefined => storage?.get();
+/** The live op with this ID, or without one the only live op. Several make all ambiguous. */
+export function attribute(id?: string): Op | undefined {
+  if (id !== undefined) return [...live].find((o) => o.id === id);
+  if (live.size > 1) for (const o of live) o.ambiguous = true;
+  return live.size === 1 ? [...live][0] : undefined;
+}
+/** Takes the next place in the call order. Fill it with the effect, or with nothing when the
+ *  call cannot be recorded, and then the op is lost. */
+export function slot(op: Op): (effect?: Pick<Effect, 'call' | 'reply'>) => void {
+  if (op.effects.length >= MAX_EFFECTS) { op.lost = true; return () => {}; }
+  const at = op.effects.push(undefined) - 1;
+  let resolve = (): void => {};
+  op.pending.push(new Promise<void>((r) => { resolve = r; }));
+  return (effect) => {
+    if (effect) op.effects[at] ??= { key: callKey(effect.call), ...effect };
+    else op.lost = true;
+    resolve();
+  };
+}
 const room = (op: Op): boolean => {
   const ok = op.count++ < MAX_TICKS;
   if (!ok) op.lost = true;
@@ -104,7 +127,7 @@ const uuidNext = realUUID && ((): `${string}-${string}-${string}-${string}-${str
 
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te',
   'trailer', 'transfer-encoding', 'upgrade', 'proxy-connection']);
-const hopFree = (h: Headers, extra: string[] = []): [string, string][] =>
+export const hopFree = (h: Iterable<[string, string]>, extra: string[] = []): Pairs =>
   [...h].filter(([k]) => !HOP.has(k) && !extra.includes(k) && !k.startsWith('x-reproit-'));
 
 async function readBounded(res: { body: ReadableStream<Uint8Array> | null }): Promise<Uint8Array | undefined> {
@@ -124,23 +147,21 @@ async function readBounded(res: { body: ReadableStream<Uint8Array> | null }): Pr
 
 export const readBody = readBounded;
 
-function internal(op: Op, url: string): boolean {
+export function internal(op: Op, url: string): boolean {
   const u = new URL(url);
   const port = u.port || (u.protocol === 'https:' ? '443' : '80');
   return op.internalHosts.some((e) => e === u.hostname || e === `${u.hostname}:${port}`);
 }
 
-async function recordFetch(op: Op, slot: number, req: Request, copy: Request, res: Response): Promise<void> {
+async function recordFetch(fill: ReturnType<typeof slot>, req: Request, copy: Request, res: Response): Promise<void> {
   const url = callUrl(req.url);
   const [reqBytes, resBytes] = await Promise.all([readBounded(copy), readBounded(res)]);
-  if (!url || !reqBytes || !resBytes) { op.lost = true; return; }
+  if (!url || !reqBytes || !resBytes) return fill();
   const method = req.method.toUpperCase();
-  const body: Body = bodyOf(reqBytes);
-  op.effects[slot] = {
-    key: httpKey(method, url, body),
-    call: { http: { method, url, headers: hopFree(req.headers), body } },
+  fill({
+    call: { http: { method, url, headers: hopFree(req.headers), body: bodyOf(reqBytes) } },
     reply: { http: { status: res.status, headers: hopFree(res.headers, ['content-length', 'content-encoding']), body: bodyOf(resBytes) } },
-  };
+  });
 }
 
 async function edgeFetch(input: Request | string | URL, init?: RequestInit): Promise<Response> {
@@ -156,12 +177,10 @@ async function edgeFetch(input: Request | string | URL, init?: RequestInit): Pro
   } catch {
     return realFetch(input, init);
   }
-  if (op.effects.length >= MAX_EFFECTS) op.lost = true;
   const copy = req.clone();
   const res = await realFetch(req);
-  const slot = op.effects.length;
-  op.effects.push(undefined);
-  op.pending.push(recordFetch(op, slot, req, copy, res.clone()).catch(() => { op.lost = true; }));
+  const fill = slot(op);
+  recordFetch(fill, req, copy, res.clone()).catch(() => fill());
   return res;
 }
 
@@ -192,7 +211,7 @@ export function enter<T>(op: Op, fn: () => T): T {
   }
   live.add(op);
   if (depth++ === 0) patch();
-  return storage?.run(op, fn) ?? fn();
+  return storage ? storage.run(op, fn) : fn();
 }
 
 export function leave(op: Op): void {

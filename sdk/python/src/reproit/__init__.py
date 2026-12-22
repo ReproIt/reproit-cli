@@ -50,6 +50,7 @@ _PSYCOPG = (
 )
 _LAZY = {**dict.fromkeys(_PSYCOPG, "_psycopg"), "AsyncpgConnection": "_asyncpg"}
 _LAZY["instrument_redis"] = "_redis"
+_LAZY.update(wrap_lambda="_lambda", with_lambda="_lambda")
 __all__ = [
     "ReproItMiddleware",
     "ReproItWsgiMiddleware",
@@ -98,8 +99,11 @@ def get_client() -> Client | None:
 
 
 def install() -> None:
-    """Hook the clock, random, UUID, and outbound HTTP once. No control server means no hooks."""
-    if get_client() is not None:
+    """Hook the clock, random, UUID, and outbound HTTP once. No control server means no hooks,
+    unless `wrap_lambda` can capture by itself."""
+    from ._tape import enabled
+
+    if get_client() is not None or enabled():
         from ._hooks import install_hooks
 
         install_hooks()

@@ -10,7 +10,8 @@ const RECORD_WAIT_MS = 2_000;
 const REPLAY_WAIT_MS = 60_000;
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const OP_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-const SHIM_DIR = path.dirname(fileURLToPath(import.meta.url));
+// A CommonJS bundle has no `import.meta.url`. The app must still load, so no path matches then.
+const SHIM_DIR = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : '\0';
 
 export type Begin =
   | { kind: 'pass' }

@@ -1,0 +1,107 @@
+// From a finished op to a stored capture: build, redact, seal, and upload to Repro It Cloud with
+// the same three calls as the CLI. The edge and the serverless adapters share it.
+import { type Capture, fromHex, metadata, newCaptureId, randomHex, routeShape, sealCapsule, validCapture } from './capsule.ts';
+import { settledValues } from '../hooks.ts';
+import { type Op, initStorage, newOp, rawFetch } from './ops.ts';
+import { type RedactOptions, Redactor, maskText } from './redact.ts';
+
+const DEFAULT_CLOUD = 'https://cloud.reproit.com';
+const TOKEN = /^[A-Za-z0-9_-]{1,64}$/;
+const PENDING_WAIT_MS = 2_000;
+const MAX_SHAPES = 1_000;
+
+export interface CaptureOptions extends RedactOptions {
+  /** Names a service in a trace. 1 to 64 UTF-8 bytes, else no capture is made. */
+  service?: string;
+  /** Base URL of Repro It Cloud. Default: `REPROIT_CLOUD_URL`, else cloud.reproit.com. */
+  cloudUrl?: string;
+  /** One capture per failure shape per window. Default 60, 0 captures every failure. */
+  cooldownSecs?: number;
+  /** Hosts (`host` or `host:port`) of other Repro It services: they get the trace headers. */
+  internalHosts?: string[];
+}
+export interface Config { key: Uint8Array; apiKey: string; cloudUrl: string }
+/** When each failure shape was last captured. */
+export type Seen = Map<string, number>;
+/** `signal` gives the time limit of each upload call. */
+export interface Sink { config: Config; opts: CaptureOptions; seen: Seen; signal: () => AbortSignal }
+export type Inbound = Pick<Capture, 'request' | 'job'>;
+
+/** The keys from `env`, or nothing when one is missing or malformed. */
+export function readConfig(env: Record<string, unknown>, o: CaptureOptions): Config | undefined {
+  const text = (name: string): string | undefined => (typeof env[name] === 'string' ? env[name] : undefined);
+  const key = fromHex(text('REPROIT_KEY') ?? '');
+  const apiKey = text('REPROIT_API_KEY');
+  if (key?.length !== 32 || !apiKey) return undefined;
+  return { key, apiKey, cloudUrl: (o.cloudUrl ?? text('REPROIT_CLOUD_URL') ?? DEFAULT_CLOUD).replace(/\/+$/, '') };
+}
+
+/** A new op. `header` reads an inbound header, for the trace that the request is part of. */
+export async function beginOp(header: (name: string) => string | null | undefined, o: CaptureOptions): Promise<Op> {
+  await initStorage();
+  const pick = (name: string): string | undefined => { const v = header(name); return v && TOKEN.test(v) ? v : undefined; };
+  return newOp(randomHex(8), pick('x-reproit-trace') ?? randomHex(16), pick('x-reproit-parent'),
+    (o.internalHosts ?? []).map((h) => h.toLowerCase()));
+}
+
+async function settle(op: Op): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const wait = new Promise<void>((r) => { timer = setTimeout(r, PENDING_WAIT_MS); });
+  await Promise.race([Promise.allSettled(op.pending), wait]);
+  clearTimeout(timer);
+  return op.effects.every(Boolean);
+}
+
+function build(op: Op, inbound: Inbound, outcome: Capture['outcome'], o: CaptureOptions): Capture {
+  const now = Date.now();
+  const c: Capture = {
+    format: 1, id: newCaptureId(now), recorded_at_ms: now, op_id: op.id, status: 'failed', ...inbound, outcome,
+    effects: op.effects as Capture['effects'], boot: [], support: op.support,
+    ticks: { ...op.ticks, values: settledValues(op.ticks.values) }, trace_id: op.trace,
+  };
+  if (op.reason !== undefined) c.outcome.capture_reason = op.reason;
+  if (op.parent !== undefined) c.parent_op_id = op.parent;
+  if (o.service) c.service = o.service;
+  return c;
+}
+
+async function upload({ config, signal }: Sink, c: Capture, sealed: Uint8Array): Promise<void> {
+  const api = async (path: string, body: unknown): Promise<Response> =>
+    rawFetch(`${config.cloudUrl}${path}`, {
+      method: 'POST', body: JSON.stringify(body), signal: signal(),
+      headers: { authorization: `Bearer ${config.apiKey}`, 'content-type': 'application/json' },
+    });
+  const first = await api('/v1/captures/upload-url', { id: c.id, size: sealed.length });
+  const url = ((await first.json().catch(() => ({}))) as { url?: unknown }).url;
+  if (!first.ok || typeof url !== 'string' || !/^https?:\/\//.test(url)) return;
+  const put = await rawFetch(url, { method: 'PUT', body: sealed, signal: signal() });
+  if (put.ok) await api('/v1/captures', metadata(c, maskText));
+}
+
+function admit(seen: Seen, c: Capture, secs: number): boolean {
+  if (secs <= 0) return true;
+  const { request: r, outcome: o } = c;
+  const shape = JSON.stringify([r.method, routeShape(r.target), o.status, o.error?.kind ?? null, o.capture_reason ?? null]);
+  const now = Date.now();
+  const at = seen.get(shape);
+  if (at !== undefined && now - at < secs * 1000) return false;
+  if (seen.size >= MAX_SHAPES) for (const [k, t] of seen) if (now - t >= secs * 1000) seen.delete(k);
+  if (seen.size < MAX_SHAPES) seen.set(shape, now);
+  return true;
+}
+
+/** Seals and uploads a failed op. It never rejects: every error here fails open. */
+export async function capture(op: Op, sink: Sink, outcome: Capture['outcome'],
+  inbound: () => Inbound | undefined | Promise<Inbound | undefined>): Promise<void> {
+  try {
+    if (op.lost || op.ambiguous || !(await settle(op)) || op.lost) return;
+    const from = await inbound();
+    if (!from) return;
+    const c = build(op, from, outcome, sink.opts);
+    new Redactor(sink.opts).redact(c);
+    if (!validCapture(c) || !admit(sink.seen, c, sink.opts.cooldownSecs ?? 60)) return;
+    await upload(sink, c, sealCapsule(sink.config.key, new TextEncoder().encode(JSON.stringify(c))));
+  } catch {
+    // Fail open: the app must never see an error of the recorder.
+  }
+}

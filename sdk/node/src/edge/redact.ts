@@ -4,7 +4,8 @@
 // computed again.
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { type Body, type Capture, type Effect, type Headers, hex, httpKey } from './capsule.ts';
+import { callKey } from './calls.ts';
+import { type Body, type Capture, type Effect, type Headers, hex } from './capsule.ts';
 
 const MASK = '[REDACTED]';
 const MIN_SPREAD = 8;
@@ -139,6 +140,28 @@ export class Redactor {
     body.text = this.free(body.text);
   }
 
+  /** A job payload. A queue event holds each message as a JSON string, whose fields count too. */
+  private payload(body: Body): void {
+    if (!('text' in body)) return;
+    const json = this.nested(JSON.parse(body.text) as Json);
+    this.blockedFields(json);
+    body.text = this.free(JSON.stringify(json));
+  }
+
+  private nested(value: Json): Json {
+    return stringsIn(value, (text) => {
+      if (!/^\s*[[{]/.test(text)) return text;
+      try {
+        const inner = JSON.parse(text) as Json;
+        const clean = this.nested(inner);
+        const changed = this.blockedFields(clean) || JSON.stringify(clean) !== JSON.stringify(inner);
+        return changed ? JSON.stringify(clean) : text;
+      } catch {
+        return text;
+      }
+    });
+  }
+
   private spread(text: string): string {
     let out = text;
     for (const s of this.spreadList) if (out.includes(s)) out = out.replaceAll(s, this.token(s));
@@ -159,13 +182,23 @@ export class Redactor {
 
   private effect(e: Effect): void {
     const { call, reply } = e;
-    this.headerList(call.http.headers);
-    this.spreadHeaders(call.http.headers);
-    call.http.url = this.spread(call.http.url);
-    this.spreadBody(call.http.body);
-    this.spreadHeaders(reply.http.headers);
-    this.spreadBody(reply.http.body);
-    e.key = httpKey(call.http.method, call.http.url, call.http.body);
+    if ('http' in call) {
+      this.headerList(call.http.headers);
+      this.spreadHeaders(call.http.headers);
+      call.http.url = this.spread(call.http.url);
+      this.spreadBody(call.http.body);
+    } else if ('postgres' in call) {
+      for (const step of call.postgres.steps) {
+        step.sql = this.spread(step.sql);
+        for (const p of step.params) if (p) this.spreadBody(p);
+      }
+    } else call.redis.args.forEach((arg) => this.spreadBody(arg));
+    // Database and cache replies stay exact: encryption covers their wire bytes.
+    if ('http' in reply) {
+      this.spreadHeaders(reply.http.headers);
+      this.spreadBody(reply.http.body);
+    }
+    e.key = callKey(call);
   }
 
   /** Replaces the secrets of `c` with placeholders. */
@@ -173,11 +206,13 @@ export class Redactor {
     const { request: req } = c;
     this.headerList(req.headers);
     this.bodyText(req.body);
+    if (c.job) this.payload(c.job.payload);
     req.target = this.free(req.target);
     const effects = [...c.effects, ...c.boot, ...c.support];
-    for (const e of effects) {
-      this.headerList(e.reply.http.headers);
-      this.bodyText(e.reply.http.body);
+    for (const { reply } of effects) {
+      if (!('http' in reply)) continue;
+      this.headerList(reply.http.headers);
+      this.bodyText(reply.http.body);
     }
     // Replay gives recorded values and auth claims to the app as it gives replies.
     const values = [...Object.values(c.ticks.values), c.ticks.auth];
@@ -190,6 +225,7 @@ export class Redactor {
     this.spreadList = this.longestFirst();
     this.spreadHeaders(req.headers);
     this.spreadBody(req.body);
+    if (c.job) this.spreadBody(c.job.payload);
     req.target = this.spread(req.target);
     effects.forEach((e) => this.effect(e));
     for (const list of values) list.forEach((v, i) => { list[i] = stringsIn(v, (t) => this.spread(t)); });

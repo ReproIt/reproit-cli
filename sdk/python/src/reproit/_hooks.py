@@ -90,10 +90,12 @@ def _headers(scheme: str, host: str, port: int | None) -> list[tuple[str, str]]:
         return []
     # Trace headers go only to REPROIT_INTERNAL_HOSTS. An entry without a port matches any port.
     hosts = {h.strip() for h in os.environ.get("REPROIT_INTERNAL_HOSTS", "").lower().split(",")}
+    own = [(HEADER, op.id)] if op.tagging else []  # No proxy would strip it.
+    hosts |= getattr(op, "internal_hosts", set())
     host = (f"[{host}]" if ":" in host else host).lower()  # Entries write IPv6 in brackets.
     if host not in hosts and f"{host}:{port or (443 if scheme == 'https' else 80)}" not in hosts:
-        return [(HEADER, op.id)]
-    return [(HEADER, op.id), (_op.TRACE_HEADER, op.trace), (_op.PARENT_HEADER, op.id)]
+        return own
+    return [*own, (_op.TRACE_HEADER, op.trace), (_op.PARENT_HEADER, op.id)]
 
 
 def _tag_http_connection() -> None:
