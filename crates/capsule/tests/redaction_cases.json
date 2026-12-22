@@ -1,0 +1,54 @@
+{
+  "text": [
+    ["password='s3cret'", "password='[REDACTED]'"],
+    ["password=\"two words here\" end", "password=\"[REDACTED]\" end"],
+    ["{\"password\":\"s3cret\",\"n\":1}", "{\"password\":\"[REDACTED]\",\"n\":1}"],
+    ["{\"client_secret\": \"a b\\\"c\\\\\"}", "{\"client_secret\": \"[REDACTED]\"}"],
+    ["{'refresh_token': 'it\\'s x', 'a': 'b'}", "{'refresh_token': '[REDACTED]', 'a': 'b'}"],
+    ["{\\\"password\\\":\\\"x y\\\"}", "{\\\"password\\\":\\\"[REDACTED]\\\"}"],
+    ["{\\\"pwd\\\": \\\"a\\\\\\\"b\\\", \\\"n\\\":1}", "{\\\"pwd\\\": \\\"[REDACTED]\\\", \\\"n\\\":1}"],
+    ["login { apiKey: 'k-1' } failed", "login { apiKey: '[REDACTED]' } failed"],
+    ["params['api_key'] = \"k 1\"", "params['api_key'] = \"[REDACTED]\""],
+    ["password=\"never closed\nnext line", "password=\"[REDACTED]\nnext line"],
+    ["password=\"", "password=\""],
+    ["password=\"\" and password=", "password=\"\" and password="],
+    ["user=\"ada\" msg='password=\"p w\"'", "user=\"ada\" msg='password=\"[REDACTED]\"'"],
+    ["get /cb?client_secret=abc&n=1 failed", "get /cb?client_secret=[REDACTED]&n=1 failed"],
+    ["refresh_token=abc max_tokens=5", "refresh_token=[REDACTED] max_tokens=5"],
+    ["password=\\\\abc", "password=[REDACTED]"],
+    ["t=eyJh.eyJz.c2ln end eyJh.eyJz. x-eyJ-a.b.c", "t=[REDACTED] end [REDACTED] x-[REDACTED]"],
+    ["xeyJh.eyJz.c2ln eyJ.a.b eyJa.b", "xeyJh.eyJz.c2ln eyJ.a.b eyJa.b"],
+    ["-eyJ-eyJ.a-eyJ.b.c", "-[REDACTED].c"],
+    [
+      "a -----BEGIN EC PRIVATE KEY-----\nQUJD\n-----END EC PRIVATE KEY----- b private-scan: allow (fake)",
+      "a [REDACTED] b private-scan: allow (fake)"
+    ],
+    [
+      "-----BEGIN PRIVATE KEY----- no end private-scan: allow (fake)",
+      "-----BEGIN PRIVATE KEY----- no end private-scan: allow (fake)"
+    ]
+  ],
+  "form": [
+    [
+      "grant_type=refresh_token&client_secret=abc&refresh%5Ftoken=r%2F1&n=a+b%20c",
+      "grant_type=refresh_token&client_secret=tok_*&refresh%5Ftoken=tok_*&n=a+b%20c"
+    ],
+    [
+      "access_token=abc;d'e&password=two+words&empty_secret=&flag",
+      "access_token=tok_*&password=tok_*&empty_secret=&flag"
+    ],
+    ["{\"password\":\"p\"}", "{\"password\":\"tok_*\"}"]
+  ],
+  "opaque_types": [
+    "application/grpc",
+    "application/grpc+proto",
+    "application/grpc-web+proto",
+    "application/grpc-web-text",
+    "Application/GRPC; charset=utf-8",
+    "application/protobuf",
+    "application/x-protobuf; proto=a.B",
+    "application/vnd.google.protobuf",
+    "application/connect+proto"
+  ],
+  "rewritten_types": ["application/json", "text/plain", "application/proto-schema+json"]
+}
