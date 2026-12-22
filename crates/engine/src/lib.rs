@@ -27,6 +27,7 @@ pub use reproit_capsule::{Cipher, Redactor, is_redacted, masked_inbound};
 pub use s3::{S3Config, S3Sink, SigningInput, sigv4_authorization};
 pub use sink::Sink;
 pub use store::Store;
+pub use warn::printable;
 
 /// Fills `buf` from the OS random source.
 ///

@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
+use reproit_engine::printable;
 use reproit_proxy::{HttpUpstreamTls, Mode, ProxyError, UpstreamTls};
 use reproit_record::Protocol;
 
@@ -35,7 +36,9 @@ pub fn upstream_ca(project: &Project) -> Result<UpstreamCa> {
 
 /// Says that the app uses the backend in `$name` directly.
 fn warn_unrecorded(name: &str, err: &anyhow::Error) {
-    eprintln!("reproit: ${name} is not recorded, and the app uses it directly: {err:#}");
+    let err = format!("{err:#}");
+    let err = printable(&err);
+    eprintln!("reproit: ${name} is not recorded, and the app uses it directly: {err}");
 }
 
 /// The plain one-host URL for a MongoDB URL that names a cluster (`mongodb+srv://` or a host
@@ -66,10 +69,18 @@ pub fn record_mode(
     }
     let mode = parse_dep(protocol, &value).and_then(|url| {
         let tls = if protocol == Protocol::Postgres {
-            let own_ca = if ca_pem.is_none() { root_cert(&url, inherited) } else { None };
+            let named = url.option("sslrootcert").or_else(|| inherited("PGSSLROOTCERT"));
+            let system = named.as_deref() == Some("system");
+            let own_ca = if ca_pem.is_none() { root_cert(named) } else { None };
+            let roots = match (system, ca_pem, &own_ca) {
+                (true, ..) => PgRoots::System,
+                (false, Some(_), _) => PgRoots::ProxyCa,
+                (false, None, Some(_)) => PgRoots::AppFile,
+                (false, None, None) => PgRoots::Public,
+            };
             let ca_pem = ca_pem.or(own_ca.as_deref());
             let pgsslmode = inherited("PGSSLMODE");
-            match postgres_tls_of(&url, postgres_tls, pgsslmode.as_deref(), ca_pem.is_some()) {
+            match postgres_tls_of(&url, postgres_tls, pgsslmode.as_deref(), roots)? {
                 PgTls::Off => Ok(None),
                 PgTls::Encrypt => UpstreamTls::encrypt_only(url.host()).map(Some),
                 PgTls::Verify => UpstreamTls::new(url.host(), ca_pem).map(Some),
@@ -106,8 +117,7 @@ fn tls(
 
 /// The CA file that the app itself names: `sslrootcert` in the URL, else `PGSSLROOTCERT`. As in
 /// libpq, `sslmode=require` with such a file checks the certificate.
-fn root_cert(url: &DepUrl, inherited: Env) -> Option<Vec<u8>> {
-    let path = url.option("sslrootcert").or_else(|| inherited("PGSSLROOTCERT"));
+fn root_cert(path: Option<String>) -> Option<Vec<u8>> {
     // `system` means the system roots, which are always trusted.
     let path = path.filter(|path| !path.is_empty() && path != "system")?;
     let pem = std::fs::read(&path);
@@ -126,32 +136,63 @@ pub enum PgTls {
     Verify,
 }
 
+/// What the certificate of the Postgres server is checked against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PgRoots {
+    /// No CA is named.
+    Public,
+    /// The app names a CA file, which, as in libpq, checks the certificate under `require`.
+    AppFile,
+    /// `[proxy] upstream_ca`. It turns the check on, also with no TLS mode.
+    ProxyCa,
+    /// `sslrootcert=system`, which libpq treats as `verify-full`.
+    System,
+}
+
+const SSL_MODES: [&str; 7] =
+    ["disable", "allow", "prefer", "require", "no-verify", "verify-ca", "verify-full"];
+
 /// Postgres TLS as libpq does it. The mode is `[proxy] postgres_tls`, else the URL, else
 /// `PGSSLMODE`, else `prefer`. `require` encrypts and does not check the certificate, because
 /// managed servers (RDS, Heroku) use a CA that no system trusts. `verify-ca`, `verify-full`,
-/// the Prisma `sslaccept=strict`, and a named CA (`has_ca`) check it.
-#[must_use]
+/// the Prisma `sslaccept=strict`, `sslrootcert=system`, `[proxy] upstream_ca`, and a CA file of
+/// the app check it. `sslmode=disable` stays off unless `[proxy] postgres_tls` says otherwise.
+///
+/// # Errors
+/// `sslmode` or `PGSSLMODE` is not a known mode. A typo must not become a weaker mode.
 pub fn postgres_tls_of(
     url: &DepUrl,
     set: Option<PostgresTls>,
     pgsslmode: Option<&str>,
-    has_ca: bool,
-) -> PgTls {
-    let mode = url.option("sslmode").or_else(|| url.option("ssl"));
-    let mode = mode.as_deref().or(pgsslmode).unwrap_or_default().to_ascii_lowercase();
+    roots: PgRoots,
+) -> Result<PgTls> {
+    let sslmode = url.option("sslmode");
+    let ssl = url.option("ssl");
+    let env = pgsslmode.filter(|_| sslmode.is_none() && ssl.is_none());
+    for (name, mode) in [("sslmode", sslmode.as_deref()), ("PGSSLMODE", env)] {
+        let known = mode.is_none_or(|m| {
+            m.is_empty() || SSL_MODES.iter().any(|known| m.eq_ignore_ascii_case(known))
+        });
+        // The value is not shown: a mistyped URL can put a password in it.
+        ensure!(known, "unknown {name}. Use one of: {}", SSL_MODES.join(", "));
+    }
+    let mode = sslmode.or(ssl);
+    let mode = mode.as_deref().or(env).unwrap_or_default().to_ascii_lowercase();
     // Drivers that take `ssl=true` check the certificate.
-    let strict = matches!(&*mode, "verify-ca" | "verify-full" | "true" | "1");
+    let strict =
+        matches!(&*mode, "verify-ca" | "verify-full" | "true" | "1") || roots == PgRoots::System;
     let set = set.unwrap_or(match &*mode {
         "disable" | "false" | "0" => PostgresTls::Off,
         "require" | "no-verify" => PostgresTls::Require,
-        _ if strict => PostgresTls::Require,
+        _ if strict || roots == PgRoots::ProxyCa => PostgresTls::Require,
         _ => PostgresTls::Prefer,
     });
-    let verify = strict || has_ca || url.option("sslaccept").as_deref() == Some("strict");
-    match set {
+    let verify =
+        strict || roots != PgRoots::Public || url.option("sslaccept").as_deref() == Some("strict");
+    Ok(match set {
         PostgresTls::Off => PgTls::Off,
         PostgresTls::Prefer => PgTls::Prefer,
         PostgresTls::Require if verify => PgTls::Verify,
         PostgresTls::Require => PgTls::Encrypt,
-    }
+    })
 }

@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use reproit_cli::appenv::{Addrs, EnvMode, app_env};
 use reproit_cli::config::{Config, EnvNames, PostgresTls};
 use reproit_cli::report::ci_branch;
-use reproit_cli::upstream::{PgTls, postgres_tls_of};
+use reproit_cli::upstream::{PgRoots, PgTls, postgres_tls_of};
 use reproit_cli::urls::DepUrl;
 
 mod common;
@@ -16,40 +16,64 @@ mod common;
 /// `sslmode` went to Heroku in plaintext, and `PGSSLMODE` was ignored.
 #[test]
 fn postgres_tls_follows_libpq() {
+    use PgRoots::{AppFile, ProxyCa, Public, System};
     use PgTls::{Encrypt, Off, Prefer, Verify};
-    // (query, `[proxy] postgres_tls`, PGSSLMODE, a CA file is set, result)
-    type Row = (&'static str, Option<PostgresTls>, Option<&'static str>, bool, PgTls);
+    // (query, `[proxy] postgres_tls`, PGSSLMODE, the CA, result)
+    type Row = (&'static str, Option<PostgresTls>, Option<&'static str>, PgRoots, PgTls);
     let set = |value: &str| {
         let text = format!("[proxy]\npostgres_tls = {value:?}");
         Config::parse(&text).unwrap().proxy.postgres_tls
     };
     let table: &[Row] = &[
-        ("", None, None, false, Prefer),
-        ("", None, None, true, Prefer),
-        ("?sslmode=allow", None, None, false, Prefer),
-        ("?sslmode=disable", None, Some("require"), false, Off),
-        ("?sslmode=require", None, Some("disable"), false, Encrypt),
-        ("?sslmode=no-verify", None, None, false, Encrypt),
-        ("?ssl=require", None, None, false, Encrypt),
-        ("?ssl=true", None, None, false, Verify),
-        ("?sslmode=require", None, None, true, Verify),
-        ("?sslmode=require&sslaccept=strict", None, None, false, Verify),
-        ("?sslmode=verify-ca", None, None, false, Verify),
-        ("?sslmode=verify-full", None, None, false, Verify),
-        ("", None, Some("require"), false, Encrypt),
-        ("", None, Some("verify-full"), false, Verify),
-        ("", None, Some("disable"), false, Off),
-        ("", set("require"), None, false, Encrypt),
-        ("", set("require"), None, true, Verify),
-        ("?sslmode=verify-full", set("require"), None, false, Verify),
-        ("?sslmode=require", set("off"), None, false, Off),
-        ("?sslmode=disable", set("prefer"), None, false, Prefer),
+        ("", None, None, Public, Prefer),
+        ("", None, None, AppFile, Prefer),
+        // Regression: `upstream_ca` did nothing with no mode, so any certificate passed.
+        ("", None, None, ProxyCa, Verify),
+        ("?sslmode=prefer", None, None, ProxyCa, Verify),
+        // Regression: `sslrootcert=system` was ignored.
+        ("?sslrootcert=system", None, None, System, Verify),
+        ("?sslmode=require&sslrootcert=system", None, None, System, Verify),
+        // An explicit off switch wins over a CA.
+        ("?sslmode=disable", None, None, ProxyCa, Off),
+        ("?sslmode=disable", None, None, System, Off),
+        ("", None, Some("disable"), ProxyCa, Off),
+        ("", set("off"), None, ProxyCa, Off),
+        ("", set("prefer"), None, ProxyCa, Prefer),
+        ("?sslmode=allow", None, None, Public, Prefer),
+        ("?sslmode=disable", None, Some("require"), Public, Off),
+        ("?sslmode=require", None, Some("disable"), Public, Encrypt),
+        ("?sslmode=require", None, Some("typo"), Public, Encrypt),
+        ("?sslmode=no-verify", None, None, Public, Encrypt),
+        ("?ssl=require", None, None, Public, Encrypt),
+        ("?ssl=true", None, None, Public, Verify),
+        ("?sslmode=require", None, None, AppFile, Verify),
+        ("?sslmode=require&sslaccept=strict", None, None, Public, Verify),
+        ("?sslmode=verify-ca", None, None, Public, Verify),
+        ("?sslmode=VERIFY-FULL", None, None, Public, Verify),
+        ("", None, Some("require"), Public, Encrypt),
+        ("", None, Some("verify-full"), Public, Verify),
+        ("", None, Some("disable"), Public, Off),
+        ("", set("require"), None, Public, Encrypt),
+        ("", set("require"), None, AppFile, Verify),
+        ("?sslmode=verify-full", set("require"), None, Public, Verify),
+        ("?sslmode=require", set("off"), None, Public, Off),
+        ("?sslmode=disable", set("prefer"), None, Public, Prefer),
     ];
-    for (query, set, env, has_ca, want) in table {
-        let url = DepUrl::parse(&format!("postgres://u:p@db/a{query}")).unwrap();
-        assert_eq!(postgres_tls_of(&url, *set, *env, *has_ca), *want, "{query} {set:?} {env:?}");
+    let parse = |query: &str| DepUrl::parse(&format!("postgres://u:p@db/a{query}")).unwrap();
+    for (query, set, env, roots, want) in table {
+        let got = postgres_tls_of(&parse(query), *set, *env, *roots).unwrap();
+        assert_eq!(got, *want, "{query} {set:?} {env:?} {roots:?}");
     }
     assert!(Config::parse("[proxy]\npostgres_tls = \"on\"").is_err());
+    // Regression: a typo such as `verify_full` became `prefer`, with no check at all.
+    for (query, set, env) in [
+        ("?sslmode=verify_full", None, None),
+        ("?sslmode=hunter2", set("require"), None),
+        ("", None, Some("required")),
+    ] {
+        let err = postgres_tls_of(&parse(query), set, env, Public).unwrap_err().to_string();
+        assert!(err.contains("verify-ca, verify-full") && !err.contains("hunter2"), "{err}");
+    }
 }
 
 #[test]
@@ -248,4 +272,59 @@ fn an_app_that_cannot_start_is_an_error() {
 #[test]
 fn the_build_uses_the_random_source_of_the_system() {
     assert_eq!(option_env!("AWS_LC_SYS_NO_JITTER_ENTROPY"), Some("1"));
+}
+
+/// Regression: an app that turned TLS on got TLS to the proxy, and nothing said that the proxy
+/// checked no certificate. It must say so once, and not for an app that the proxy refuses TLS.
+#[test]
+fn unverified_postgres_tls_is_said_once() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::process::{Command, Stdio};
+    const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap();
+    // A server without TLS: it answers an SSLRequest with `N`.
+    std::thread::spawn(move || {
+        for mut conn in server.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut head = [0u8; 8];
+                if conn.read_exact(&mut head).is_ok() && head == SSL_REQUEST {
+                    let _ = conn.write_all(b"N");
+                    let _ = conn.read(&mut head);
+                }
+            });
+        }
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(common::reproit(dir, &[], &["init"]).status.success());
+    for (mode, answer, warnings) in [("disable", b'S', 1), ("prefer", b'N', 0)] {
+        let url = format!("postgres://u:p@{addr}/d?sslmode={mode}");
+        let mut proxy = Command::new(env!("CARGO_BIN_EXE_reproit"))
+            .arg("proxy")
+            .current_dir(dir)
+            .env("DATABASE_URL", url)
+            .env_remove("REPROIT_KEY")
+            .env_remove("PGSSLMODE")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(proxy.stdout.take().unwrap()).lines();
+        let url = lines.find_map(|l| l.unwrap().strip_prefix("DATABASE_URL=").map(str::to_owned));
+        let app = DepUrl::parse(&url.unwrap()).unwrap().upstream();
+        for _ in 0..2 {
+            let mut conn = TcpStream::connect(&app).unwrap();
+            conn.write_all(&SSL_REQUEST).unwrap();
+            let mut got = [0u8];
+            conn.read_exact(&mut got).unwrap();
+            assert_eq!(got[0], answer, "{mode}");
+        }
+        proxy.kill().unwrap();
+        let mut said = String::new();
+        proxy.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+        proxy.wait().unwrap();
+        assert_eq!(said.matches("does not check the certificate").count(), warnings, "{said}");
+    }
 }

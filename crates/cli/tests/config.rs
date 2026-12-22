@@ -34,6 +34,9 @@ fn config_table() {
         Config::parse(text).unwrap_or_else(|err| panic!("{text:?}: {err:#}"));
     }
     let bad: &[(&str, &str)] = &[
+        ("[proxy]\ncontrol = \"0.0.0.0:7410\"", "loopback address"),
+        ("[proxy]\ncontrol = \"[::]:7410\"", "loopback address"),
+        ("[proxy]\ncontrol = \"10.1.2.3:7410\"", "loopback address"),
         ("[app]\nunknown = 1", "unknown field"),
         ("[nope]", "unknown field"),
         ("[app]\ncommand = [\"\"]", "empty argument"),

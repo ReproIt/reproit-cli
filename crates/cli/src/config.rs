@@ -322,8 +322,14 @@ impl Config {
             ensure!((1..=max).contains(&n), "{name} = {n} must be 1 to {max}");
         }
         for (name, addr) in self.proxy.addresses() {
-            addr.parse::<SocketAddr>()
+            let parsed = addr
+                .parse::<SocketAddr>()
                 .with_context(|| format!("[proxy] {name} = {addr:?} is not an ip:port"))?;
+            ensure!(
+                name != "control" || parsed.ip().is_loopback(),
+                "[proxy] control = {addr:?} must be a loopback address such as 127.0.0.1:7410, \
+                 because the control socket has no authentication"
+            );
         }
         self.validate_sink()?;
         ensure!(self.store.max_bytes >= 1 << 20, "[store] max_bytes must be at least 1048576");

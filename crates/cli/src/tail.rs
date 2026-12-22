@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reproit_engine::{Recorder, Store, now_ms};
+use reproit_engine::{Recorder, Store, now_ms, printable};
 use reproit_record::TraceId;
 use tokio::task::JoinHandle;
 
@@ -62,7 +62,8 @@ async fn watch(recorder: Arc<Recorder>, store: Arc<Store>, poll: Poll, window_se
             }
             Err(err) if warned.is_none_or(|at| started.duration_since(at) >= WARN_EVERY) => {
                 warned = Some(started);
-                eprintln!("reproit: cannot read the trace flush signals: {err}");
+                let err = err.to_string();
+                eprintln!("reproit: cannot read the trace flush signals: {}", printable(&err));
             }
             Err(_) => {}
         }

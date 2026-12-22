@@ -1,7 +1,7 @@
 //! Human text for replay results and capture lists. JSON output is the serde form of the same
 //! values, so this module holds only the text form.
 
-use reproit_engine::RecordStats;
+use reproit_engine::{RecordStats, printable};
 use reproit_record::{
     Body, Call, Capture, CaptureStatus, ErrorIdentity, Kind, collapse_sql, label,
 };
@@ -150,7 +150,7 @@ pub fn bug_line(row: &BugRow) -> String {
         .trace_id
         .as_ref()
         .map_or(String::new(), |t| format!("  trace {}", label(row.trace_name.as_deref(), t)));
-    format!(
+    let line = format!(
         "{} {}{}  {} {}  {}  {}{trace}",
         row.kind.tag(),
         label(row.name.as_deref(), &row.id),
@@ -159,7 +159,9 @@ pub fn bug_line(row: &BugRow) -> String {
         cut(&row.target, 60),
         row.status,
         cut(&error, MAX_CALL_CHARS)
-    )
+    );
+    // One capture is one row: a line break in its text would forge another one.
+    printable(&line).replace('\n', "\\n")
 }
 
 /// The warning for failed requests dropped as ambiguous, or `None` when there are none.

@@ -6,7 +6,7 @@
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result, bail, ensure};
-use reproit_record::Protocol;
+use reproit_record::{Capture, Protocol};
 
 use crate::ado::Ado;
 
@@ -25,7 +25,7 @@ pub fn parse_dep(protocol: Protocol, value: &str) -> Result<DepUrl> {
     if protocol != Protocol::Kafka || value.contains("://") {
         return DepUrl::parse(value);
     }
-    ensure!(!value.contains(','), "{value:?}: give one Kafka broker host:port, not a list");
+    ensure!(!value.contains(','), "give one Kafka broker host:port, not a list");
     let mut url = DepUrl::parse(&format!("kafka://{value}"))?;
     url.head = String::new();
     Ok(url)
@@ -70,8 +70,7 @@ impl DepUrl {
         );
         let port = match port {
             Some(port) => port,
-            None => default_port(scheme)
-                .with_context(|| format!("no port and an unknown scheme {scheme:?}"))?,
+            None => default_port(scheme).context("no port and an unknown scheme")?,
         };
         let head = match userinfo {
             Some(user) => format!("{scheme}://{user}@"),
@@ -111,7 +110,10 @@ impl DepUrl {
         }
         match self.scheme() {
             "rediss" | "amqps" => true,
-            "mongodb" => query_pairs(&self.tail).any(|p| matches!(p, ("tls" | "ssl", "true"))),
+            "mongodb" => query_pairs(&self.tail).any(|(key, value)| {
+                (key.eq_ignore_ascii_case("tls") || key.eq_ignore_ascii_case("ssl"))
+                    && value.eq_ignore_ascii_case("true")
+            }),
             "mssql" | "sqlserver" => {
                 // A missing `encrypt` counts as off, and the proxy then relays plaintext.
                 query_pairs(&self.tail)
@@ -227,11 +229,14 @@ impl DepUrl {
         if self.scheme() == "mysql" {
             return query_pairs(&self.tail).any(|p| p == ("sslaccept", "accept_invalid_certs"));
         }
+        let last = |name: &str| {
+            let pairs = query_pairs(&self.tail).filter(|(key, _)| key.eq_ignore_ascii_case(name));
+            pairs.last().map(|(_, value)| value.to_ascii_lowercase())
+        };
+        // Strict always checks the certificate, whatever the trust flag says.
         self.is_mssql_url()
-            && query_pairs(&self.tail)
-                .filter(|(key, _)| key.eq_ignore_ascii_case("trustservercertificate"))
-                .last()
-                .is_some_and(|(_, v)| ["true", "yes"].contains(&&*v.to_ascii_lowercase()))
+            && matches!(last("trustservercertificate").as_deref(), Some("true" | "yes"))
+            && last("encrypt").as_deref() != Some("strict")
     }
 
     /// MongoDB: no TLS options, no `auth*` options without a user, and `directConnection=true`,
@@ -270,7 +275,9 @@ impl DepUrl {
         // A capture refuses a shape that might hold a login, so such a path is not kept.
         let path =
             if path.contains([':', '@']) || path.contains(char::is_control) { "" } else { &path };
-        format!("{scheme}:///{path}")
+        let shape = format!("{}:///{path}", scheme.to_ascii_lowercase());
+        // A capture refuses any other scheme.
+        if Capture::backend_shape(&shape).is_some() { shape } else { String::new() }
     }
 
     /// The URL with the scheme and path of a recorded `shape` (see [`Self::shape`]). The user,
@@ -278,10 +285,12 @@ impl DepUrl {
     /// takes only the database.
     #[must_use]
     pub fn with_shape(mut self, shape: &str) -> Self {
-        let Some((scheme, path)) = shape.split_once(":///") else { return self };
+        let Some((scheme, path)) = Capture::backend_shape(shape) else { return self };
         if self.ado.is_some() {
             let with_db = self.with_mssql_database(path);
-            return match (path.is_empty(), parse_dep(Protocol::Mssql, &with_db)) {
+            // A `;` would add keys, such as a server of the capture's choice.
+            let skip = path.is_empty() || path.contains(';');
+            return match (skip, parse_dep(Protocol::Mssql, &with_db)) {
                 (false, Ok(url)) => url,
                 _ => self,
             };

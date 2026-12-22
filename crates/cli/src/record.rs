@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use reproit_engine::{DEFAULT_COOLDOWN, Notifier, RecordStats, Recorder, Store};
+use reproit_engine::{DEFAULT_COOLDOWN, Notifier, RecordStats, Recorder, Store, printable};
 use reproit_proxy::HttpMode;
 use reproit_record::{Limits, Protocol};
 use serde_json::json;
@@ -223,7 +223,8 @@ async fn supervise(app: &mut App, signals: &mut Signals, recorder: &Recorder) ->
 /// Saves the stats. A sink error costs only the warning in `reproit list`, so it fails open.
 async fn save(store: &Store, source: &str, stats: &RecordStats) {
     if let Err(err) = store.save_stats(source, stats).await {
-        eprintln!("reproit: cannot save record stats to the sink: {err}");
+        let err = err.to_string();
+        eprintln!("reproit: cannot save record stats to the sink: {}", printable(&err));
     }
 }
 
@@ -232,7 +233,11 @@ async fn retry_uploads(store: Arc<Store>) {
     match store.retry_uploads().await {
         Ok(0) => {}
         Ok(n) => eprintln!("reproit: uploaded {n} captures that an earlier run could not"),
-        Err(err) => eprintln!("reproit: cannot upload the captures of an earlier run: {err}"),
+        Err(err) => {
+            let err = err.to_string();
+            let err = printable(&err);
+            eprintln!("reproit: cannot upload the captures of an earlier run: {err}");
+        }
     }
 }
 
