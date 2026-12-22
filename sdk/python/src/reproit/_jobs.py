@@ -60,7 +60,7 @@ def wrap_job[**P, R](
         payload = {"args": list(args), "kwargs": kwargs}
         # Metadata is read here, not in the worker thread: queue libraries keep it per thread.
         extra = _collect(metadata)
-        run, call_with = await asyncio.to_thread(_job._begin, name, payload, extra, _call_args)
+        run, call_with = await _job._begin_async(name, payload, extra, _call_args)
         with _job._in_op(run) as done:
             done(result := await call(*call_with["args"], **call_with["kwargs"]))
             return result

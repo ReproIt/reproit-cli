@@ -59,7 +59,8 @@ One JSON object per line (UTF-8, max 8 MiB). A shim uses one loopback TCP connec
 - **`capture_reason`:** an outcome may add `"capture_reason"` (max 1,000 chars, cut by the shim). It makes the op a failure like a 5xx.
 - **Bodies:** `{"text":"..."}` for UTF-8, else `{"b64":"..."}`, max 4 MiB. Over the limit the shim sends no `start` and the request runs unrecorded.
 - **Waiting:** the shim waits for the `start` reply before the handler runs. Record waits at most 2 s, then runs without Repro It (fail open). Replay fails the request with 500 if ticks do not come (fail closed).
-- **`end`** is fire-and-forget. Record sends the ticks read. Replay sends `"ticks":{}`.
+- **`end`** is fire-and-forget. Record sends the ticks read. Replay sends `"ticks":{}`. The shim sends it before the last byte of the response, or before the job function returns, because a signal can end the process as soon as the client or the queue has the result. Only a streamed response in Node.js can end before its `end`. When the app drops an op (a timeout, a cancelled task), the shim still sends `end`: status 500 for a job, and 499 in Rust for a request whose client went away.
+- **Exit:** the engine reads a closed connection to its end, also when its replies no longer reach the app. So no `end` that the app sent before it exited is lost.
 - **Connection close** (EOF, reset, error) means the app ended. Each open op becomes a capture with `"status":"process_crashed"` and error kind `process_crashed`, holding the calls recorded before the close, `boot`, and `support`, but no ticks. Counted in `crashed`. After `reproit proxy` passes a stop signal (SIGINT, SIGTERM) to the app, open ops are dropped instead and counted in `dropped_at_stop`, because the app ended on that signal. Replay ignores a close. A capture without `status` is `"failed"`.
 
 ### Ticks

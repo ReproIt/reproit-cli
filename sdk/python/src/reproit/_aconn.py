@@ -14,9 +14,18 @@ import json
 from typing import Any
 
 MAX_LINE_BYTES = 8 * 1024 * 1024
-# A server that stops reading must not make the app buffer without bound. Above this the
-# connection is aborted and the app runs as if Repro It were absent.
-MAX_WRITE_BUFFER_BYTES = 1024 * 1024
+# A server that stops reading must not make the app buffer without bound. A write on top of a
+# backlog of this size aborts the connection, and the app runs as if Repro It were absent. One
+# frame can be MAX_LINE_BYTES, so a smaller bound would abort on a single large body.
+MAX_WRITE_BUFFER_BYTES = 2 * MAX_LINE_BYTES
+FLUSH_TIMEOUT_S = 2.0
+
+
+def encode_frame(frame_id: int, msg: dict[str, Any]) -> bytes:
+    """One line. Text stays UTF-8: a `\\uXXXX` escape makes a Cyrillic body three times as large,
+    and the engine refuses a line over MAX_LINE_BYTES. A lone surrogate has no UTF-8 form."""
+    text = json.dumps({"id": frame_id, **msg}, separators=(",", ":"), ensure_ascii=False)
+    return text.encode("utf-8", "replace") + b"\n"
 
 
 class AsyncConn(asyncio.Protocol):
@@ -26,14 +35,30 @@ class AsyncConn(asyncio.Protocol):
         self._next_id = 0
         self._buf = b""
         self._transport: asyncio.Transport | None = None
+        self._backlog: asyncio.Future[None] | None = None  # Done when the kernel has every frame.
         self.mode = ""
         self.closed = False
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        self._transport = transport  # type: ignore[assignment]
+        assert isinstance(transport, asyncio.Transport)
+        transport.set_write_buffer_limits(0)  # `pause_writing` then reports any backlog.
+        self._transport = transport
 
     def connection_lost(self, exc: Exception | None) -> None:
         self.abort()
+
+    def pause_writing(self) -> None:
+        self._backlog = self._loop.create_future()
+
+    def resume_writing(self) -> None:
+        if self._backlog is not None and not self._backlog.done():
+            self._backlog.set_result(None)
+
+    async def flushed(self) -> None:
+        """Wait until the kernel has every frame, so that the process can end without a loss.
+        Only a frame larger than the socket buffer, or a server that does not read, costs a wait."""
+        if self._backlog is not None and not self._backlog.done():
+            await asyncio.wait([self._backlog], timeout=FLUSH_TIMEOUT_S)
 
     def data_received(self, data: bytes) -> None:
         *lines, self._buf = (self._buf + data).split(b"\n")
@@ -61,12 +86,11 @@ class AsyncConn(asyncio.Protocol):
     def _write(self, msg: dict[str, Any]) -> int:
         if self.closed or self._transport is None:
             raise ConnectionError("control connection closed")
-        self._next_id += 1
-        frame = json.dumps({"id": self._next_id, **msg}, separators=(",", ":")) + "\n"
-        self._transport.write(frame.encode())
         if self._transport.get_write_buffer_size() > MAX_WRITE_BUFFER_BYTES:
             self.abort()
             raise ConnectionError("control server is not reading")
+        self._next_id += 1
+        self._transport.write(encode_frame(self._next_id, msg))
         return self._next_id
 
     def abort(self) -> None:
@@ -74,6 +98,7 @@ class AsyncConn(asyncio.Protocol):
         self.closed = True
         if self._transport is not None:
             self._transport.abort()
+        self.resume_writing()
         pending, self._pending = self._pending, {}
         for fut in pending.values():
             if not fut.done():

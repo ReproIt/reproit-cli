@@ -141,6 +141,27 @@ async fn a_crash_capture_waits_for_a_reply_still_on_the_wire() {
     assert_eq!((saved.status, saved.effects.len()), (CaptureStatus::ProcessCrashed, 1));
 }
 
+/// Regression: an app that SIGTERM ends right after its last answers has sent every `end`, but
+/// has not read the replies. The first reply that failed made the server drop all later ends.
+#[tokio::test]
+async fn an_app_that_exits_with_unread_replies_loses_no_end() {
+    let recorder = recorder_over(&local_store("exit"));
+    let mut conn = serve(recorder.clone()).await;
+    let ids: Vec<String> = (0..50).map(|i| format!("op{i}")).collect();
+    for id in &ids {
+        assert_eq!(exchange(&mut conn, &frame("start", id)).await["t"], "ok");
+    }
+    let ends: String = ids.iter().map(|id| END.replace("op1", id) + "\n").collect();
+    recorder.stopping();
+    conn.get_mut().write_all(ends.as_bytes()).await.unwrap();
+    // The socket closes before the server reads the first end, so its replies meet a dead peer.
+    drop(conn);
+    recorder.settle(Duration::from_secs(5)).await;
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.dropped_at_stop, stats.crashed), (50, 0, 0));
+}
+
 /// A 200 on `route` with a JSON response, as a shim sends it when it was asked to capture.
 fn ok_frames(op: &str, route: &str) -> [Vec<u8>; 2] {
     let req =

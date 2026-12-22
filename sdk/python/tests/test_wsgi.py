@@ -66,6 +66,29 @@ def test_wsgi_op_is_current_while_the_body_streams(ctl: FakeControl) -> None:
     assert len(ctl.wait_for("end")) == 1 and reproit.current() is None
 
 
+@pytest.mark.parametrize("shape", ["list", "length", "head"])
+def test_wsgi_end_is_sent_before_the_server_has_the_last_chunk(
+    ctl: FakeControl, shape: str
+) -> None:
+    """Regression: a server that SIGTERM ends right after its answer lost the capture."""
+
+    def app(environ: Any, start_response: Any) -> Any:
+        headers = [] if shape == "list" else [("Content-Length", "2")]
+        start_response("500 Internal Server Error", headers)
+        chunks = [b""] if shape == "head" else [b"a", b"b"]
+        return chunks if shape == "list" else iter(chunks)
+
+    method = "HEAD" if shape == "head" else "GET"
+    environ = {"REQUEST_METHOD": method, "PATH_INFO": "/x", "wsgi.input": io.BytesIO()}
+    body = reproit.ReproItWsgiMiddleware(app)(environ, lambda *_: None)
+    if shape != "head":
+        assert next(iter(body)) == b"a"
+        ctl.wait_for("start")
+        assert not body._run.ended  # type: ignore[attr-defined]
+    next(iter(body))
+    assert ctl.wait_for("end")[0]["outcome"]["status"] == 500
+
+
 def test_wsgi_sql_is_tagged_inside_the_app(ctl: FakeControl) -> None:
     tagged: list[str] = []
 

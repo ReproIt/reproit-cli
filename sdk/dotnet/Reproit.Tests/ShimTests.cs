@@ -94,6 +94,17 @@ public sealed class ShimTests
         Assert.Single(h.Engine.Of("start"));
     }
 
+    // Regression: each letter was sent as a 6-byte escape, and the engine refused the 9 MiB line.
+    [Fact]
+    public async Task Text_outside_ascii_is_sent_as_utf8()
+    {
+        await using var h = await Harness.StartAsync(new FakeEngine(), a => a.MapPost("/b", async (HttpRequest r) => (await ReadBytes(r)).Length));
+        var text = new string('ж', 3 * 1024 * 1024 / 2);
+        await h.SendAsync("/b", body: new StringContent(text, Encoding.UTF8, "text/plain"));
+        Assert.Equal(text, (string?)h.Engine.Of("start").Single()["req"]!["body"]!["text"]);
+        Assert.InRange(h.Engine.LongestLineBytes, 3 * 1024 * 1024, 4 * 1024 * 1024);
+    }
+
     [Fact]
     public async Task Unhandled_exception_gives_a_500_and_an_error_identity()
     {

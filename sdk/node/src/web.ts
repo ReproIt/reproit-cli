@@ -1,5 +1,5 @@
 import { als, type OpCtx } from './context.ts';
-import { addChunk, begin, finish, install, MAX_BODY_BYTES, PASS, type Begin, type StartReq } from './core.ts';
+import { addChunk, begin, finish, flushed, install, MAX_BODY_BYTES, PASS, type Begin, type StartReq } from './core.ts';
 
 const FAILED = { status: 500 };
 
@@ -59,11 +59,17 @@ export function withReproit<Q extends Request, A extends unknown[]>(
     try {
       const res = await als.run(ctx, () => handler(req, ...rest));
       const done = (): void => void finish(ctx, res.status, undefined, [...res.headers]);
-      if (ctx.resp) void readResponse(ctx, res).then(done, () => { ctx.resp = undefined; done(); });
-      else done();
+      if (ctx.resp) {
+        const read = readResponse(ctx, res).then(done, () => { ctx.resp = undefined; done(); });
+        // `end` goes out before the response, or a stop of the app right after it can lose the
+        // `end`. A body in memory is read within this turn. A stream is not held back.
+        await Promise.race([read, new Promise((r) => setImmediate(r))]);
+      } else done();
+      await flushed();
       return res;
     } catch (err) {
       finish(ctx, 500, err);
+      await flushed();
       throw err;
     }
   };

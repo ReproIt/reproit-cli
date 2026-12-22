@@ -208,6 +208,42 @@ export function tapResponse(ctx: OpCtx, res: ServerResponse): void {
   }
 }
 
+/**
+ * Calls `done` once, before the last byte of the response goes out. A client can stop the app as
+ * soon as it has the answer, and a signal ends Node at once, so an `end` that is sent after the
+ * response can be lost. `close` covers a client that went away.
+ */
+export function beforeResponseEnds(res: ServerResponse, done: () => void): void {
+  let called = false;
+  const once = (): void => { if (!called) { called = true; done(); } };
+  const { write, end, writeHead } = res as unknown as Record<string, (...a: unknown[]) => unknown>;
+  let ending = false;
+  let left: number | undefined; // the body bytes that a set `content-length` still announces
+  Object.assign(res, {
+    // `end` sends pending headers through this call, and middleware can add headers in it.
+    writeHead(...a: unknown[]) {
+      if (ending) once();
+      return writeHead!.apply(res, a);
+    },
+    write(...a: unknown[]) {
+      left ??= Number(res.getHeader('content-length') ?? NaN);
+      const [chunk] = a; // a chunk that is neither is an error, which Node throws below
+      if (typeof chunk === 'string') left -= Buffer.byteLength(chunk);
+      else if (chunk instanceof Uint8Array) left -= chunk.length;
+      if (left <= 0) once();
+      return write!.apply(res, a);
+    },
+    end(...a: unknown[]) {
+      ending = true;
+      if (res.headersSent) once();
+      const out = end!.apply(res, a);
+      once();
+      return out;
+    },
+  });
+  res.once('close', once);
+}
+
 /** The response headers of a Node response, one pair per value. */
 export function nodeHeaders(res: ServerResponse): [string, string][] {
   const out: [string, string][] = [];
@@ -240,6 +276,9 @@ export function finish(ctx: OpCtx, status: number, err: unknown,
     return undefined;
   }
 }
+
+/** Waits until the process can end without the loss of a frame. An op awaits it before it settles. */
+export const flushed = (): Promise<void> => control?.flushed(RECORD_WAIT_MS) ?? Promise.resolve();
 
 interface Identity { kind: string; message: string; frame: string | null }
 

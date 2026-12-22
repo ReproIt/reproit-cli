@@ -11,7 +11,7 @@ import time
 from concurrent.futures import Future
 from typing import Any
 
-from ._aconn import AsyncConn
+from ._aconn import AsyncConn, encode_frame
 
 VERSION = "0.4.0"
 MAX_LINE_BYTES = 8 * 1024 * 1024
@@ -114,9 +114,7 @@ class Client:
             with self._plock:
                 self._pending[frame_id] = fut
         try:
-            sock.sendall(
-                (json.dumps({"id": frame_id, **msg}, separators=(",", ":")) + "\n").encode()
-            )
+            sock.sendall(encode_frame(frame_id, msg))
         except OSError:  # Includes a send timeout. A half-written frame ends the connection.
             with self._plock:
                 self._pending.pop(frame_id, None)
@@ -133,6 +131,9 @@ class Client:
         try:  # A refused or confused control server is not retried on every request.
             sock = socket.create_connection(self._addr, timeout=CONNECT_TIMEOUT_S)
             sock.settimeout(SEND_TIMEOUT_S)
+            # Else the kernel can hold back a small `end` until the engine acknowledges the frame
+            # before it, and a signal that ends the app meanwhile loses the `end`.
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self._sock = sock
             threading.Thread(target=self._read, args=(sock,), daemon=True).start()
             hello = {"t": "hello", "sdk": "python", "version": VERSION}

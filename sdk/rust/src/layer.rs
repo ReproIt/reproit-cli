@@ -27,6 +27,9 @@ const REPLAY_SECS: u64 = 3600;
 /// The capture limit. A larger body runs unrecorded.
 pub(crate) const MAX_BODY: usize = 4 * 1024 * 1024;
 
+/// A server drops the future of a request when its client goes away. That is no failure of the app.
+const CLIENT_GONE: Dropped = (499, Value::Null);
+
 thread_local! {
     static PANIC: Cell<Option<Value>> = const { Cell::new(None) };
 }
@@ -111,27 +114,64 @@ where
     }
 }
 
+/// The status and the error of an op whose future the app dropped.
+pub(crate) type Dropped = (u16, Value);
+
+/// An op that the engine has in flight. [`Open::finish`] ends it. When the app drops the future of
+/// the op instead (a timeout, an aborted task, a client that went away), the drop ends it, because
+/// the engine would keep it in flight for good and give it the calls of other ops.
+pub(crate) struct Open {
+    client: Arc<Client>,
+    pub op: Arc<Op>,
+    dropped: Option<Dropped>,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        // Without a runtime the process is about to end, which closes the connection.
+        if let Some((status, error)) = self.dropped.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let (client, end) = (self.client.clone(), end_frame(&self.op, status, &error, None));
+            runtime.spawn(async move {
+                client.notify(end, Duration::from_secs(RECORD_SECS)).await;
+            });
+        }
+    }
+}
+
 /// Sends `start` and makes the op from the reply. `None` when the engine gave no usable reply.
 pub(crate) async fn begin(
-    client: &Client,
+    client: &Arc<Client>,
     mode: Mode,
     (id, trace, parent): (String, String, Option<String>),
     req: Value,
-) -> Option<(Arc<Op>, Value)> {
+    dropped: Option<Dropped>,
+) -> Option<(Open, Value)> {
     let wait = Duration::from_secs(if mode == Mode::Replay { REPLAY_SECS } else { RECORD_SECS });
     let mut start = json!({"t": "start", "op": id, "trace": trace, "req": req});
     if let Some(parent) = parent {
         start["parent"] = parent.into();
     }
-    let reply = client.request(start, wait).await?;
-    let ticks = match (mode, reply["t"].as_str()) {
-        (Mode::Record, Some("ok")) => None,
+    // Before the wait: the app can drop the op while the engine already has the `start`.
+    let op = Arc::new(Op::new(id.clone(), trace.clone(), None));
+    let mut open = Open { client: client.clone(), op, dropped };
+    let reply = client.request(start, wait).await;
+    let ticks = reply.as_ref().and_then(|reply| match (mode, reply["t"].as_str()) {
+        (Mode::Record, Some("ok")) => Some(None),
         (Mode::Replay, Some("ticks")) => {
-            Some(serde_json::from_value::<Ticks>(reply["ticks"].clone()).ok()?)
+            serde_json::from_value::<Ticks>(reply["ticks"].clone()).ok().map(Some)
         }
-        _ => return None,
+        _ => None,
+    });
+    let (Some(reply), Some(ticks)) = (reply, ticks) else {
+        open.dropped = None;
+        return None;
     };
-    Some((Arc::new(Op::new(id, trace, ticks)), reply))
+    if ticks.is_some() {
+        open.op = Arc::new(Op::new(id, trace, ticks));
+    }
+    Some((open, reply))
 }
 
 /// The identity of the panic that this thread just caught. It stays in place, because a job
@@ -142,14 +182,8 @@ pub(crate) fn panic_identity() -> Value {
     identity.unwrap_or_default()
 }
 
-/// Sends `end`. Replay reads nothing new, so its seen ticks are empty, as the protocol wants.
-/// With `ack`, it waits for the reply and returns false when the engine gave none.
-pub(crate) async fn finish(
-    client: &Client,
-    op: &Op,
-    (status, error, response): (u16, Value, Option<Value>),
-    ack: bool,
-) -> bool {
+/// Replay reads nothing new, so its seen ticks are empty, as the protocol wants.
+fn end_frame(op: &Op, status: u16, error: &Value, response: Option<Value>) -> Value {
     let outcome = json!({"status": status, "error": error});
     let mut end = json!({"t": "end", "op": op.id, "outcome": outcome, "ticks": op.state().seen});
     if let Some(reason) = op.state().reason.clone() {
@@ -158,12 +192,25 @@ pub(crate) async fn finish(
     if let Some(response) = response {
         end["outcome"]["response"] = response;
     }
-    if ack {
-        let reply = client.request(end, Duration::from_secs(REPLAY_SECS)).await;
-        return reply.is_some_and(|r| r["t"] == "ok");
+    end
+}
+
+impl Open {
+    /// Sends `end`. With `ack`, it waits for the reply and returns false when the engine gave none.
+    pub async fn finish(
+        mut self,
+        (status, error, response): (u16, Value, Option<Value>),
+        ack: bool,
+    ) -> bool {
+        self.dropped = None;
+        let end = end_frame(&self.op, status, &error, response);
+        if ack {
+            let reply = self.client.request(end, Duration::from_secs(REPLAY_SECS)).await;
+            return reply.is_some_and(|r| r["t"] == "ok");
+        }
+        self.client.notify(end, Duration::from_secs(RECORD_SECS)).await;
+        true
     }
-    client.notify(end, Duration::from_secs(RECORD_SECS)).await;
-    true
 }
 
 fn plain<R: From<String>>(status: StatusCode, msg: &str) -> Response<R> {
@@ -243,9 +290,12 @@ where
     let (Some(op_id), Some(trace)) = (op_id.filter(|_| bytes.len() <= MAX_BODY), trace) else {
         return inner.call(Request::from_parts(parts, B::from(bytes))).await;
     };
-    let started = begin(&client, mode, (op_id, trace, parent), capture(&parts, &bytes)).await;
+    let ids = (op_id, trace, parent);
+    // A replay that gives up on a request reports that it got no answer, so it wants no `end`.
+    let dropped = (mode == Mode::Record).then_some(CLIENT_GONE);
+    let started = begin(&client, mode, ids, capture(&parts, &bytes), dropped).await;
     let req = Request::from_parts(parts, B::from(bytes));
-    let Some((op, reply)) = started else {
+    let Some((open, reply)) = started else {
         return match mode {
             Mode::Replay => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "reproit: no ticks")),
             Mode::Record => inner.call(req).await,
@@ -254,7 +304,7 @@ where
     let guarded = AssertUnwindSafe(async { inner.call(req).await }).catch_unwind();
     // Replay always captures. Record captures only when the engine asked for this op.
     let want = mode == Mode::Replay || reply["capture_response"] == true;
-    let (status, error, response, out) = match OP.scope(op.clone(), guarded).await {
+    let (status, error, response, out) = match OP.scope(open.op.clone(), guarded).await {
         Ok(Ok(resp)) => {
             let (resp, copy) = if want { buffer_response(resp).await } else { (resp, None) };
             (resp.status().as_u16(), Value::Null, copy, Ok(resp))
@@ -265,7 +315,7 @@ where
             (500, PANIC.take().unwrap_or(Value::Null), None, Ok(resp))
         }
     };
-    finish(&client, &op, (status, error, response), false).await;
+    open.finish((status, error, response), false).await;
     out
 }
 

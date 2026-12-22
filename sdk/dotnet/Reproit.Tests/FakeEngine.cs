@@ -26,6 +26,8 @@ internal sealed class FakeEngine : IDisposable
 
     public string Mode { get; }
 
+    public int LongestLineBytes { get; private set; }
+
     public string Address => $"127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
 
     public List<JsonObject> Of(string type) => _frames.Where(f => (string?)f["t"] == type).ToList();
@@ -69,6 +71,7 @@ internal sealed class FakeEngine : IDisposable
             using var reader = new StreamReader(client.GetStream(), new UTF8Encoding(false));
             while (await reader.ReadLineAsync() is { } line)
             {
+                LongestLineBytes = Math.Max(LongestLineBytes, Encoding.UTF8.GetByteCount(line));
                 var frame = (JsonObject)JsonNode.Parse(line)!;
                 _frames.Enqueue(frame);
                 var reply = _garbage ?? Reply(frame).ToJsonString();

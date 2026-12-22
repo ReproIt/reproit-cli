@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from fake_control import FakeControl
-from reproit._aconn import MAX_WRITE_BUFFER_BYTES
+from reproit._aconn import MAX_WRITE_BUFFER_BYTES, encode_frame
 from reproit._client import Client
 from reproit._op import Op
 from test_shim import call, make_app
@@ -284,6 +284,38 @@ def test_write_buffer_is_bounded_when_the_server_stops_reading(stubs: list[Stub]
         assert conn._transport.get_write_buffer_size() <= MAX_WRITE_BUFFER_BYTES + 512 * 1024
         with pytest.raises(OSError):
             conn.request({"t": "start", "op": "a"})
+
+    asyncio.run(go())
+
+
+def test_text_outside_ascii_is_sent_as_utf8() -> None:
+    """Regression: each letter was a 6-byte escape, and the engine refused the 9 MiB line."""
+    text = "\u0436" * (3 * 1024 * 1024 // 2)
+    line = encode_frame(1, {"t": "start", "text": text})
+    assert len(line) < 4 * 1024 * 1024 and json.loads(line)["text"] == text
+    assert json.loads(encode_frame(1, {"text": "a\ud800b"}))["text"] == "a?b"
+
+
+def test_a_small_frame_is_not_held_back() -> None:
+    client = Client(FakeControl().address)
+    client.connect()
+    assert client._sock is not None
+    assert client._sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY) != 0
+
+
+def test_one_large_frame_does_not_abort_the_connection() -> None:
+    """Regression: a body over 1 MiB closed the connection, so every open op became a crash."""
+    client = Client(FakeControl().address)
+
+    async def go() -> None:
+        conn = await client.aconn()
+        frames = [{"t": "start", "op": o, "pad": "x" * (4 * 1024 * 1024)} for o in ("a", "b")]
+        waits = [conn.request(frame) for frame in frames]
+        assert conn._transport is not None and conn._transport.get_write_buffer_size() > 0
+        await conn.flushed()
+        assert conn._transport.get_write_buffer_size() == 0
+        assert [(await asyncio.wait_for(w, 5))["t"] for w in waits] == ["ok", "ok"]
+        assert not conn.closed
 
     asyncio.run(go())
 

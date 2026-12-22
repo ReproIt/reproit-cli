@@ -119,6 +119,23 @@ def test_async_jobs_keep_separate_ops(ctl: FakeControl) -> None:
     assert all(json.loads(text).split(":")[1] == op for op, text in ends.items())
 
 
+def test_a_job_cancelled_while_it_starts_ends_its_op(ctl: FakeControl) -> None:
+    """Regression: the worker thread sent `start` after the cancel, and nothing sent `end`."""
+
+    async def main() -> None:
+        hangs = reproit.wrap_job("hangs", asyncio.sleep)
+        for step in range(60):
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(step / 20_000):
+                    await hangs(60)
+
+    asyncio.run(main())
+    starts = ctl.wait_for("start")
+    ends = ctl.wait_for("end", len(starts))
+    assert {f["op"] for f in starts} == {f["op"] for f in ends}
+    assert {f["outcome"]["error"]["kind"] for f in ends} == {"CancelledError"}
+
+
 def test_direct_call_in_replay_gets_the_recorded_arguments(
     ctl: FakeControl, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net.Sockets;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace ReproitSdk;
@@ -10,6 +11,10 @@ namespace ReproitSdk;
 internal sealed class Control(string? address, string? modeHint)
 {
     public const string SdkVersion = "0.4.0";
+
+    // The default encoder escapes all text outside ASCII, which makes a Cyrillic body three times as
+    // large, and the engine refuses a line over 8 MiB. No browser reads a frame, so this is safe.
+    private static readonly JsonWriterOptions Wire = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private readonly object _sync = new();
     private long _nextId;
@@ -91,7 +96,10 @@ internal sealed class Control(string? address, string? modeHint)
         frame["id"] = id;
         try
         {
-            lock (link) link.Tcp.GetStream().Write(Encoding.UTF8.GetBytes(frame.ToJsonString() + "\n"));
+            using var line = new MemoryStream();
+            using (var json = new Utf8JsonWriter(line, Wire)) frame.WriteTo(json);
+            line.WriteByte((byte)'\n');
+            lock (link) link.Tcp.GetStream().Write(line.GetBuffer().AsSpan(0, (int)line.Length));
         }
         catch
         {

@@ -1,5 +1,5 @@
 import { als } from './context.ts';
-import { addChunk, begin, finish, install, MAX_BODY_BYTES, newId, PASS, validId, type Begin,
+import { addChunk, begin, finish, flushed, install, MAX_BODY_BYTES, newId, PASS, validId, type Begin,
   type Ids } from './core.ts';
 
 /** What the queue says about a message, such as its ID and attempt. */
@@ -69,10 +69,14 @@ async function run<P, R>(name: string, payload: P, metadata: Record<string, unkn
     } catch {
       ctx.resp = undefined; // A result that is not JSON is not recorded.
     }
-    return { result: () => out, ended: finish(ctx, 200, undefined) };
+    const ended = finish(ctx, 200, undefined);
+    await flushed();
+    return { result: () => out, ended };
   } catch (err) {
     ctx.resp = undefined;
-    return { result: () => { throw err; }, ended: finish(ctx, 500, err) };
+    const ended = finish(ctx, 500, err);
+    await flushed();
+    return { result: () => { throw err; }, ended };
   }
 }
 

@@ -164,6 +164,7 @@ class ReproItMiddleware:
                 op.add_resp(msg.get("body", b""))
             if msg["type"] == "http.response.body" and not msg.get("more_body"):
                 end()  # Before the last byte, so the engine knows the outcome when the client does.
+                await conn.flushed()
             await send(msg)
 
         token = _op.context.set(op)
@@ -172,6 +173,7 @@ class ReproItMiddleware:
         except Exception as exc:
             state["error"] = error_identity(exc)
             end()
+            await conn.flushed()
             raise
         finally:
             _op.context.reset(token)

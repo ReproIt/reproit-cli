@@ -79,6 +79,7 @@ class _Run:
         self.status = 0
         self.error: dict[str, Any] | None = None
         self.ended = False
+        self.left: int | None = None  # Body bytes that `Content-Length` still announces.
 
     def end(self) -> None:
         if not self.ended:
@@ -88,9 +89,12 @@ class _Run:
 
 class _Body:
     """The response iterable. It keeps the op current while the server pulls chunks, and it
-    sends the end frame once, when the chunks run out or the server closes it."""
+    sends the end frame once: before the chunk that completes the response, because a signal can
+    end the process as soon as the client has it. With a length that nobody knows, the end goes
+    out when the chunks run out or the server closes the iterable."""
 
     def __init__(self, result: Iterable[bytes], run: _Run) -> None:
+        self._chunks = len(result) if isinstance(result, (list, tuple)) else None
         self._iter: Iterator[bytes] = iter(result)
         self._result, self._run = result, run
 
@@ -111,7 +115,16 @@ class _Body:
         finally:
             _op.context.reset(token)
         self._run.op.add_resp(chunk)
+        if self._completes(chunk):
+            self._run.end()
         return chunk
+
+    def _completes(self, chunk: bytes) -> bool:
+        if self._chunks is not None:
+            self._chunks -= 1
+        if self._run.left is not None:
+            self._run.left -= len(chunk)
+        return self._chunks == 0 or (self._run.left is not None and self._run.left <= 0)
 
     def close(self) -> None:
         try:
@@ -140,6 +153,9 @@ class ReproItWsgiMiddleware:
 
         def wrapped_start(status: str, headers: list[tuple[str, str]], *rest: Any) -> Any:
             run.status = int(status.split(" ", 1)[0])
+            length = next((v for k, v in headers if k.lower() == "content-length"), "")
+            if length.isdecimal():
+                run.left = 0 if environ["REQUEST_METHOD"] == "HEAD" else int(length)
             if op.resp is not None:
                 op.resp_headers = [[k.lower(), v] for k, v in headers]
             return start_response(status, headers, *rest)

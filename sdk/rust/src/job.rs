@@ -11,7 +11,7 @@ use serde::{Deserialize as _, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::client::Client;
-use crate::layer::{MAX_BODY, begin, finish, panic_identity};
+use crate::layer::{MAX_BODY, Open, begin, panic_identity};
 use crate::op::{Mode, OP, Op, new_id};
 
 /// What the queue says about a message, such as its ID and attempt.
@@ -149,9 +149,8 @@ fn is_replayed(name: &str) -> bool {
 
 /// A job that has sent `start`.
 struct Run {
-    client: Arc<Client>,
+    open: Open,
     mode: Mode,
-    op: Arc<Op>,
     reply: Value,
 }
 
@@ -181,12 +180,14 @@ async fn open(name: &str, text: Option<String>, meta: &JobMeta) -> Result<Option
             let headers: Vec<_> = meta.iter().collect();
             let req = json!({"method": "JOB", "target": format!("/{name}"), "headers": headers,
                              "body": {"text": text}});
-            begin(&client, mode, (id, trace, parent), req).await
+            let why = "the job was dropped before it ended, for example by a timeout";
+            let dropped = (500, json!({"kind": "cancelled", "message": why, "frame": null}));
+            begin(&client, mode, (id, trace, parent), req, Some(dropped)).await
         }
         _ => None,
     };
     match started {
-        Some((op, reply)) => Ok(Some(Run { client, mode, op, reply })),
+        Some((open, reply)) => Ok(Some(Run { open, mode, reply })),
         None if mode == Mode::Record => Ok(None),
         None => Err("no ticks from the engine".to_owned()),
     }
@@ -211,7 +212,7 @@ impl Run {
     ) -> (std::thread::Result<Result<R, E>>, bool) {
         let replay = self.mode == Mode::Replay;
         let guarded = AssertUnwindSafe(work).catch_unwind();
-        let out = OP.scope(self.op.clone(), guarded).await;
+        let out = OP.scope(self.open.op.clone(), guarded).await;
         let want = replay || self.reply["capture_response"] == true;
         let (status, error, response) = match &out {
             Ok(Ok(result)) => {
@@ -226,7 +227,7 @@ impl Run {
             }
             Err(_) => (500, panic_identity(), None),
         };
-        let acked = finish(&self.client, &self.op, (status, error, response), replay).await;
+        let acked = self.open.finish((status, error, response), replay).await;
         (out, acked)
     }
 }

@@ -69,6 +69,17 @@ export class Control {
     });
   }
 
+  /** Resolves when the kernel has all the frames, or after `timeoutMs`. Only a frame that is
+   *  larger than the socket buffer, or an engine that does not read, costs a wait. */
+  async flushed(timeoutMs: number): Promise<void> {
+    const sock = this.#sock;
+    if (!sock?.writableLength) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs);
+      sock.write('', () => { clearTimeout(timer); resolve(); });
+    });
+  }
+
   #settle(id: number, reply: Reply | null): void {
     this.#pending.get(id)?.(reply);
     this.#pending.delete(id);

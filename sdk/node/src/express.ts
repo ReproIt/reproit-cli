@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { als } from './context.ts';
-import { begin, caught, collectBody, finish, install, nodeHeaders, nodeStart, tapResponse } from './core.ts';
+import { beforeResponseEnds, begin, caught, collectBody, finish, install, nodeHeaders, nodeStart, tapResponse } from './core.ts';
 
 type Next = (err?: unknown) => void;
 
@@ -18,8 +18,8 @@ async function run(req: IncomingMessage, res: ServerResponse, next: Next): Promi
   }
   if (b.kind === 'pass') return next();
   const ctx = b.ctx;
-  if (ctx.resp) tapResponse(ctx, res);
-  res.once('close', () => finish(ctx, res.statusCode, caught.get(req), nodeHeaders(res)));
+  beforeResponseEnds(res, () => finish(ctx, res.statusCode, caught.get(req), nodeHeaders(res)));
+  if (ctx.resp) tapResponse(ctx, res); // Outside the call above, so it has the last chunk first.
   als.run(ctx, next);
 }
 

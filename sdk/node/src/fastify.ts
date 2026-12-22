@@ -1,8 +1,6 @@
 import type { FastifyPluginCallback } from 'fastify';
-import { begin, caught, collectBody, finish, install, nodeHeaders, nodeStart, tapResponse } from './core.ts';
-import { als, type OpCtx } from './context.ts';
-
-const ops = new WeakMap<object, OpCtx>();
+import { beforeResponseEnds, begin, caught, collectBody, finish, install, nodeHeaders, nodeStart, tapResponse } from './core.ts';
+import { als } from './context.ts';
 
 /** Fastify plugin: `app.register(reproitFastify)`. It applies to every route. */
 export const fastifyPlugin: FastifyPluginCallback = (app, _opts, done) => {
@@ -14,19 +12,16 @@ export const fastifyPlugin: FastifyPluginCallback = (app, _opts, done) => {
       const b = body ? await begin(nodeStart(raw, body)) : null;
       if (b?.kind === 'fail') return next(new Error('reproit: replay ticks unavailable'));
       if (b?.kind !== 'run') return next(null, payload);
-      ops.set(raw, b.ctx);
-      if (b.ctx.resp) tapResponse(b.ctx, reply.raw);
-      als.run(b.ctx, () => next(null, payload));
+      const { ctx } = b;
+      const res = reply.raw;
+      beforeResponseEnds(res, () => finish(ctx, res.statusCode, caught.get(raw), nodeHeaders(res)));
+      if (ctx.resp) tapResponse(ctx, res); // Outside the call above, so it has the last chunk first.
+      als.run(ctx, () => next(null, payload));
     };
     go().catch(() => next(null, payload));
   });
   app.addHook('onError', (request, _reply, error, next) => {
     caught.set(request.raw, error);
-    next();
-  });
-  app.addHook('onResponse', (request, reply, next) => {
-    const ctx = ops.get(request.raw);
-    if (ctx) finish(ctx, reply.statusCode, caught.get(request.raw), nodeHeaders(reply.raw));
     next();
   });
   done();

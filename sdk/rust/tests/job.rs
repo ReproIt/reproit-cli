@@ -163,6 +163,39 @@ async fn child_concurrent() {
     b.await.unwrap().unwrap();
 }
 
+/// Regression: a job that a timeout dropped sent no `end`, so its op stayed in flight for good,
+/// and a drop in the middle of a large frame left half a line on the connection of all jobs.
+#[tokio::test]
+async fn a_dropped_job_ends_its_op_and_keeps_the_connection() {
+    let (addr, frames) = fake(record_ok).await;
+    child("child_dropped", &addr, &[("REPROIT_MODE", "record")]).await;
+    let (_, outcome) = op_of(&frames, "hangs", 1).await;
+    assert_eq!((&outcome["status"], &outcome["error"]["kind"]), (&json!(500), &json!("cancelled")));
+    let (_, outcome) = op_of(&frames, "last", 2).await;
+    assert_eq!(outcome["status"], 200);
+    let all = frames.lock().unwrap().clone();
+    let of = |t: &str| all.iter().filter(|f| f["t"] == t).count();
+    assert_eq!((of("hello"), of("start")), (1, of("end")), "one connection, no open op");
+}
+
+#[tokio::test]
+async fn child_dropped() {
+    if !in_child() {
+        return;
+    }
+    let hangs = reproit::job("hangs", |_: Value, _| std::future::pending::<Result<(), String>>());
+    let wait = std::time::Duration::from_millis(300);
+    assert!(tokio::time::timeout(wait, hangs.run(json!(1), [])).await.is_err());
+    let big = json!("x".repeat(3 << 20));
+    for micros in (0..40).map(|i| i * 500) {
+        let wait = std::time::Duration::from_micros(micros);
+        assert!(tokio::time::timeout(wait, hangs.run(big.clone(), [])).await.is_err());
+    }
+    reproit::job("last", echo).run(json!({}), []).await.unwrap();
+    // The ends of dropped jobs go out in the background.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+}
+
 /// A fake engine that replays the job with `ticks` as its reply to `start`.
 async fn engine(ticks: Value) -> (String, Frames) {
     fake(move |f| Some(if f["t"] == "start" { ticks.clone() } else { json!({"t": "ok"}) })).await

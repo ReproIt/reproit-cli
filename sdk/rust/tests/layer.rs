@@ -173,6 +173,19 @@ async fn fails_open_without_a_server_and_on_garbage_replies() {
     }
 }
 
+/// Regression: a request whose client went away sent no `end`, and its op stayed in flight.
+#[tokio::test]
+async fn a_dropped_request_ends_its_op_and_is_no_failure() {
+    let (addr, frames) = fake(record_ok).await;
+    let app = app(&addr, Mode::Record);
+    let slow = app.oneshot(get_req("/slow?ms=60000", None));
+    assert!(tokio::time::timeout(Duration::from_millis(300), slow).await.is_err());
+    let (start, end) =
+        (&frames_of(&frames, "start", 1).await[0], &frames_of(&frames, "end", 1).await[0]);
+    assert_eq!(end["op"], start["op"]);
+    assert_eq!(end["outcome"], json!({"status": 499, "error": null}));
+}
+
 #[tokio::test]
 async fn concurrent_ops_keep_separate_contexts() {
     let (addr, frames) = fake(record_ok).await;

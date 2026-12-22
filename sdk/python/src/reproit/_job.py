@@ -72,6 +72,41 @@ def _begin(
     return None, payload
 
 
+async def _begin_async(
+    name: str,
+    payload: Any,
+    metadata: Mapping[str, str],
+    decode: Callable[[Any], Any] = _same,
+) -> tuple[_Run | None, Any]:
+    """`_begin` in a worker thread. A cancel does not stop the thread, so whichever comes last,
+    the start or the cancel, ends the op. Else the engine keeps it in flight for good."""
+    lock = threading.Lock()
+    started: _Run | None = None
+    cancelled: BaseException | None = None
+
+    def begin() -> tuple[_Run | None, Any]:
+        nonlocal started
+        begun = _begin(name, payload, metadata, decode)
+        with lock:
+            started = begun[0]
+            if cancelled is not None:
+                _end_cancelled(started, cancelled)
+        return begun
+
+    try:
+        return await asyncio.to_thread(begin)
+    except asyncio.CancelledError as exc:
+        with lock:
+            cancelled = exc
+            _end_cancelled(started, exc)
+        raise
+
+
+def _end_cancelled(run: _Run | None, exc: BaseException) -> None:
+    if run is not None:
+        run.client.notify(run.op.end_frame(500, error_identity(exc)))
+
+
 def _fits(text: str, metadata: Mapping[str, str]) -> bool:
     """The payload and the metadata share the size limit of one body."""
     size = len(text.encode()) + sum(len(k.encode()) + len(v.encode()) for k, v in metadata.items())
@@ -119,7 +154,7 @@ def run_op[T](name: str, payload: Any, fn: Callable[[Any], T]) -> T:
 
 async def run_op_async[T](name: str, payload: Any, fn: Callable[[Any], Awaitable[T]]) -> T:
     """`run_op` for a coroutine function. The control round trip runs in a worker thread."""
-    run, payload = await asyncio.to_thread(_begin, name, payload, {})
+    run, payload = await _begin_async(name, payload, {})
     with _in_op(run) as done:
         done(result := await fn(payload))
         return result

@@ -118,7 +118,10 @@ async fn serve_lines(
     control: &dyn Control,
     open: &mut HashSet<OpId>,
 ) -> std::io::Result<()> {
-    let (read, mut write) = stream.into_split();
+    let (read, write) = stream.into_split();
+    // An app that a signal ends reads no more replies, but the frames that it sent are still in
+    // the socket. So a failed write ends the replies, and the reads go on to the end of the stream.
+    let mut write = Some(write);
     let mut reader = BufReader::new(read);
     let mut buf = Vec::new();
     loop {
@@ -130,7 +133,11 @@ async fn serve_lines(
         };
         let mut out = serde_json::to_vec(&reply).unwrap_or_else(|_| b"{\"id\":0}".to_vec());
         out.push(b'\n');
-        write.write_all(&out).await?;
+        if let Some(to) = &mut write
+            && to.write_all(&out).await.is_err()
+        {
+            write = None;
+        }
     }
 }
 
