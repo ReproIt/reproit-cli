@@ -1,0 +1,118 @@
+"""The redactor on the cases of crates/capsule/tests/redaction.rs."""
+
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from reproit._redact import Redactor, mask
+
+SHARED = Path(__file__).parents[3] / "crates/capsule/tests/redaction_cases.json"
+CASES = json.loads(SHARED.read_text(encoding="utf-8"))
+
+
+def norm(text: str) -> str:
+    return re.sub(r"tok_[0-9a-f]{16}", "tok_*", text)
+
+
+def typed(content_type: str) -> list[list[str]]:
+    return [["Content-Type", content_type]]
+
+
+def capture(target: str, headers: list[list[str]], body: str) -> dict[str, Any]:
+    request = {"method": "POST", "target": target, "headers": headers, "body": {"text": body}}
+    return {
+        "request": request,
+        "outcome": {"status": 500, "error": None},
+        "effects": [],
+        "boot": [],
+        "support": [],
+        "ticks": {"auth": []},
+    }
+
+
+def http_effect(call: list[list[str]], sent: str, reply: list[list[str]], got: str) -> Any:
+    request = {"method": "POST", "url": "http://rpc/S/M", "headers": call, "body": {"text": sent}}
+    response = {"status": 200, "headers": reply, "body": {"text": got}}
+    return {"call": {"http": request}, "reply": {"http": response}}
+
+
+def test_quoted_json_and_escaped_secrets_leave_free_text() -> None:
+    for text, want in CASES["text"]:
+        assert mask(text) == want, text
+
+
+def test_a_quoted_secret_leaves_the_error_message() -> None:
+    message = """login failed: password='s3cret pw' {"token": "s3cret-token"}"""
+    failed = capture("/", [], "")
+    failed["outcome"]["error"] = {"kind": "E", "message": message, "frame": None}
+    Redactor().redact(failed)
+    assert "s3cret" not in failed["outcome"]["error"]["message"]
+
+
+def test_form_bodies_and_queries_are_masked_by_field_name() -> None:
+    for text, want in CASES["form"]:
+        form = typed("application/x-www-form-urlencoded; charset=utf-8")
+        target = "/" if text.startswith("{") else f"/cb?{text}"
+        failed = capture(target, form, text)
+        failed["effects"] = [http_effect([], "", form, text)]
+        Redactor().redact(failed)
+        assert norm(failed["request"]["body"]["text"]) == want, text
+        assert norm(failed["effects"][0]["reply"]["http"]["body"]["text"]) == want, text
+        if target != "/":
+            assert norm(failed["request"]["target"]) == f"/cb?{want}", text
+
+
+def test_a_form_secret_has_one_placeholder_encoded_and_decoded() -> None:
+    failed = capture("/", typed("application/x-www-form-urlencoded"), "password=p%40ss+word-1")
+    args = [{"text": "SET"}, {"text": "p@ss word-1"}, {"text": "p%40ss+word-1"}]
+    reply = {"redis": {"wire": {"text": ""}}}
+    failed["effects"] = [{"call": {"redis": {"args": args}}, "reply": reply}]
+    Redactor().redact(failed)
+    token = failed["request"]["body"]["text"].removeprefix("password=")
+    assert re.fullmatch(r"tok_[0-9a-f]{16}", token)
+    assert [a["text"] for a in args[1:]] == [token, token]
+
+
+def test_grpc_and_protobuf_bodies_stay_exact_and_their_headers_do_not() -> None:
+    body = "\0\0\0\0\x22sk-abcdefgh1234 password='p4ss-w0rd'"
+    secret = "header-secret-123456"
+    for content_type in CASES["opaque_types"]:
+        head = [*typed(content_type), ["authorization", f"Bearer {secret}"]]
+        headers = [[list(h) for h in head] for _ in range(3)]
+        failed = capture("/S/M", headers[0], body)
+        failed["effects"] = [http_effect(headers[1], body + secret, headers[2], body)]
+        Redactor().redact(failed)
+        [effect] = failed["effects"]
+        call, reply = effect["call"]["http"], effect["reply"]["http"]
+        bodies = [failed["request"]["body"], call["body"], reply["body"]]
+        assert [b["text"] for b in bodies] == [body, body + secret, body], content_type
+        assert all(h[1][1].startswith("Bearer tok_") for h in headers), content_type
+    for content_type in CASES["rewritten_types"]:
+        failed = capture("/", typed(content_type), body)
+        Redactor().redact(failed)
+        assert failed["request"]["body"]["text"] != body, content_type
+
+
+def test_a_secret_counts_its_utf8_bytes_not_its_characters() -> None:
+    # 6 characters and 12 bytes, alone and among more secrets than one search each handles.
+    for others in (0, 40):
+        items = [{"token": f"token-value-{n}"} for n in range(others)]
+        failed = capture("/", [], json.dumps([*items, {"password": "пароль"}]))
+        failed["outcome"]["error"] = {"kind": "E", "message": "wrong: пароль!", "frame": None}
+        Redactor().redact(failed)
+        assert re.fullmatch(r"wrong: tok_[0-9a-f]{16}!", failed["outcome"]["error"]["message"])
+
+
+def test_adversarial_input_is_redacted_in_linear_time() -> None:
+    pem = "-----BEGIN PRIVATE KEY-----"  # private-scan: allow (fake test fixture)
+    units = ["-eyJ", pem, "-----BEGIN ", '"', "'", "\\", "password=", 'password="', "a:\\\\\\",
+             "token: '\\", "-sk-", " cookie:"]  # fmt: skip
+    for unit, size in [("-eyJ", 1 << 18), *((unit, 1 << 20) for unit in units)]:
+        text = unit * (size // len(unit))
+        start = time.monotonic()
+        mask(text)
+        Redactor().redact(capture("/", [], text))
+        took = time.monotonic() - start
+        assert took < 1.0, f"{unit} x {size}: {took}"

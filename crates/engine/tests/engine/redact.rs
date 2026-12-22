@@ -29,7 +29,7 @@ fn text_bodies_get_placeholders_for_blocked_fields_and_secret_patterns() {
         (
             r#"{"user":{"Pass-Word":"x","name":"n"},"items":[{"api_key":"k"}],"n":1}"#,
             r#"{"items":[{"api_key":"tok_*"}],"n":1,"user":{"Pass-Word":"tok_*","name":"n"}}"#,
-            r#"{"user":{"Pass-Word":"x","name":"n"},"items":[{"api_key":"k"}],"n":1}"#,
+            r#"{"user":{"Pass-Word":"tok_*","name":"n"},"items":[{"api_key":"tok_*"}],"n":1}"#,
         ),
         (
             r#"{"cookieConsent":true,"cookies":{"sid":"v1"},"headers":{"Cookie":"sid=v1; b=v2"}}"#,

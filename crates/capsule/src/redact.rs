@@ -19,23 +19,27 @@
 //! wraps the check in the shim's verify-auth hook, which records only the claims. Without it the
 //! app may answer 401 in replay, and replay then refuses a `fixed` verdict (see
 //! `masked_inbound`). `[redact] inbound = false` keeps the inbound request exact.
+//! gRPC and protobuf bodies are never searched or rewritten, only their headers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use regex::{Captures, Regex};
 use reproit_record::{Body, Call, Capture, Effect, JOB_METHOD, Reply};
 use serde_json::Value;
 
 mod cookie;
 mod job;
+mod pairs;
 mod placeholder;
 mod spread;
+mod text;
 
 use cookie::{blocked_header, cookie_field, is_cookie_field};
+use pairs::{BodyKind, body_kind, mask_pairs, percent_decode};
 use placeholder::placeholder;
 pub(crate) use placeholder::stable_hash;
 pub use placeholder::{is_redacted, masked_inbound};
 use spread::Spread;
+use text::Patterns;
 
 const MASK: &str = "[REDACTED]";
 const HEADERS: &[&str] = &[
@@ -64,51 +68,17 @@ const FIELDS: &[&str] = &[
     "ssn",
 ];
 
-/// Patterns for secrets in free text. Group 1, when present, is the secret part of the match.
-const PATTERNS: &[&str] = &[
-    // Query values of a presigned URL, such as X-Amz-Signature, and URL userinfo.
-    r#"(?i)[?&](?:x-amz-[a-z0-9-]+|signature|expires|awsaccesskeyid|sig|token|access_token)=([^&\s"']+)"#,
-    r#"://([^/\s@"']+)@"#,
-    r"\breproit_live_[A-Za-z0-9_-]+",
-    r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
-    r"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]+)",
-    r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*",
-    r"\bAKIA[0-9A-Z]{16}\b",
-    r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9_-]+",
-    r"\bsk-[A-Za-z0-9_-]{8,}",
-    // The whole header value after `Cookie:` in free text, such as a failure notice.
-    r"(?i)\bcookie:\s*([^\r\n]+)",
-    r#"(?i)\b(?:password|passwd|pwd|secret|api_key|apikey|token|reproit_key)\s*=\s*([^\s&;"']+)"#,
-];
-
 /// Removes secrets from a capture.
 #[derive(Clone, Debug)]
 pub struct Redactor {
     headers: Vec<String>,
     fields: Vec<String>,
-    patterns: Vec<Regex>,
+    patterns: Patterns,
     inbound: bool,
 }
 
 fn field_form(name: &str) -> String {
     name.chars().filter(|c| !matches!(c, '-' | '_' | '.')).flat_map(char::to_lowercase).collect()
-}
-
-/// Rewrites every pattern match in `text` with `with(secret)`, keeping any text around group 1.
-fn replace_patterns(patterns: &[Regex], text: &mut String, mut with: impl FnMut(&str) -> String) {
-    for re in patterns {
-        if !re.is_match(text) {
-            continue;
-        }
-        let swap = |caps: &Captures| {
-            let whole = caps.get(0).unwrap();
-            let secret = caps.get(1).unwrap_or(whole);
-            let (start, end) = (secret.start() - whole.start(), secret.end() - whole.start());
-            let whole = whole.as_str();
-            format!("{}{}{}", &whole[..start], with(secret.as_str()), &whole[end..])
-        };
-        *text = re.replace_all(text, swap).into_owned();
-    }
 }
 
 impl Redactor {
@@ -123,7 +93,7 @@ impl Redactor {
         Self {
             headers: headers.collect(),
             fields: fields.filter(|f| !f.is_empty()).collect(),
-            patterns: PATTERNS.iter().map(|re| Regex::new(re).expect("built-in pattern")).collect(),
+            patterns: Patterns::new(),
             inbound: true,
         }
     }
@@ -148,8 +118,14 @@ impl Redactor {
     pub fn redact_with_key(&self, capture: &mut Capture, key: [u8; 32]) {
         // A job goes through the rules of a request.
         capture.merge_job();
-        let mut pass =
-            Pass { redactor: self, key, found: BTreeSet::new(), spread: Spread::default() };
+        let mut pass = Pass {
+            redactor: self,
+            key,
+            found: BTreeSet::new(),
+            issued: BTreeSet::new(),
+            alias: BTreeMap::new(),
+            spread: Spread::default(),
+        };
         // A kept inbound request is still searched, so that its secrets leave the outcome.
         let mut kept_req = (!self.inbound).then(|| capture.request.clone());
         let req = kept_req.as_mut().unwrap_or(&mut capture.request);
@@ -157,6 +133,7 @@ impl Redactor {
             pass.metadata(&mut req.headers);
         }
         pass.http(&mut req.headers, &mut req.body);
+        pass.query(&mut req.target);
         pass.free(&mut req.target);
         if let Some(response) = &mut capture.outcome.response {
             pass.http(&mut response.headers, &mut response.body);
@@ -201,7 +178,7 @@ impl Redactor {
 
     /// Masks the secret patterns in free text, for example in a failure notice.
     pub fn text(&self, text: &mut String) {
-        replace_patterns(&self.patterns, text, |_| MASK.to_owned());
+        self.patterns.replace(&self.fields, text, |_| MASK.to_owned());
     }
 
     /// Masks the secrets of a call that is shown, not replayed, such as a divergence: blocked
@@ -221,7 +198,7 @@ impl Redactor {
         }
         if let Call::Http { url, .. } = call {
             if let Some((path, query)) = url.split_once('?') {
-                *url = format!("{path}?{}", self.mask_pairs(query));
+                *url = format!("{path}?{}", mask_pairs(&self.fields, query, |_| MASK.into()));
             }
             self.text(url);
         }
@@ -238,20 +215,9 @@ impl Redactor {
                     *text = masked;
                 }
             }
-            Err(_) => *text = self.mask_pairs(text),
+            Err(_) => *text = mask_pairs(&self.fields, text, |_| MASK.into()),
         }
         self.text(text);
-    }
-
-    /// `name=value` pairs joined by `&` (a query or a form body) with blocked values masked.
-    fn mask_pairs(&self, pairs: &str) -> String {
-        let pair = |pair: &str| match pair.split_once('=') {
-            Some((name, value)) if !value.is_empty() && is_blocked_field(&self.fields, name) => {
-                format!("{name}={MASK}")
-            }
-            _ => pair.to_owned(),
-        };
-        pairs.split('&').map(pair).collect::<Vec<_>>().join("&")
     }
 }
 
@@ -367,13 +333,44 @@ struct Pass<'a> {
     redactor: &'a Redactor,
     key: [u8; 32],
     found: BTreeSet<String>,
+    /// The placeholders given out, which a later rule must not take for a secret.
+    issued: BTreeSet<String>,
+    /// A percent encoded secret and its decoded form, which share one placeholder.
+    alias: BTreeMap<String, String>,
     spread: Spread,
 }
 
 impl Pass<'_> {
     fn token(&mut self, secret: &str) -> String {
+        if self.issued.contains(secret) {
+            return secret.to_owned();
+        }
         self.found.insert(secret.to_owned());
-        placeholder(&self.key, secret)
+        let token = placeholder(&self.key, secret);
+        self.issued.insert(token.clone());
+        token
+    }
+
+    /// The placeholder of a query or form value. The app decodes it, so the decoded value is the
+    /// secret that later calls hold.
+    fn pair_token(&mut self, raw: &str) -> String {
+        let secret = percent_decode(raw);
+        if secret != raw && !self.issued.contains(raw) {
+            self.found.insert(raw.to_owned());
+            self.alias.insert(raw.to_owned(), secret.clone());
+        }
+        self.token(&secret)
+    }
+
+    fn pairs(&mut self, text: &str) -> String {
+        let fields = &self.redactor.fields;
+        mask_pairs(fields, text, |raw| self.pair_token(raw))
+    }
+
+    fn query(&mut self, target: &mut String) {
+        if let Some((path, query)) = target.split_once('?') {
+            *target = format!("{path}?{}", self.pairs(query));
+        }
     }
 
     fn headers(&mut self, headers: &mut [(String, String)]) {
@@ -387,13 +384,19 @@ impl Pass<'_> {
         }
     }
 
-    fn body(&mut self, body: &mut Body) {
+    fn body(&mut self, body: &mut Body, form: bool) {
         let Body::Text(text) = body else { return };
-        if let Ok(mut json) = serde_json::from_str::<Value>(text)
-            && self.json(&mut json)
-            && let Ok(redacted) = serde_json::to_string(&json)
-        {
-            *text = redacted;
+        match serde_json::from_str::<Value>(text) {
+            Ok(mut json) => {
+                if self.json(&mut json)
+                    && let Ok(redacted) = serde_json::to_string(&json)
+                {
+                    *text = redacted;
+                }
+            }
+            // A JSON body under a form content type, as `curl -d` sends it, is JSON above.
+            Err(_) if form => *text = self.pairs(text),
+            Err(_) => {}
         }
         self.free(text);
     }
@@ -410,18 +413,23 @@ impl Pass<'_> {
 
     fn free(&mut self, text: &mut String) {
         let redactor = self.redactor;
-        replace_patterns(&redactor.patterns, text, |secret| self.token(secret));
+        redactor.patterns.replace(&redactor.fields, text, |secret| self.token(secret));
     }
 
     fn spread(&self, text: &mut String) {
-        self.spread.apply(text, |secret| placeholder(&self.key, secret));
+        self.spread.apply(text, |secret| {
+            placeholder(&self.key, self.alias.get(secret).map_or(secret, String::as_str))
+        });
     }
 
     fn spread_http(&self, headers: &mut [(String, String)], body: &mut Body) {
+        let kind = body_kind(headers);
         for (_, value) in headers {
             self.spread(value);
         }
-        self.spread_body(body);
+        if kind != BodyKind::Opaque {
+            self.spread_body(body);
+        }
     }
 
     fn spread_body(&self, body: &mut Body) {
@@ -431,8 +439,11 @@ impl Pass<'_> {
     }
 
     fn http(&mut self, headers: &mut [(String, String)], body: &mut Body) {
+        let kind = body_kind(headers);
         self.headers(headers);
-        self.body(body);
+        if kind != BodyKind::Opaque {
+            self.body(body, kind == BodyKind::Form);
+        }
     }
 
     /// Spreads into every text field of the effect, places blocked outbound HTTP headers, and
@@ -447,8 +458,13 @@ impl Pass<'_> {
         if let Call::Http { url, .. } = &mut effect.call {
             self.spread(url);
         }
-        // Mongo wire bytes stay exact: encryption covers them.
-        if !matches!(effect.call, Call::Mongo { .. }) {
+        // Mongo wire bytes and gRPC bodies stay exact: encryption covers them.
+        let exact = match &effect.call {
+            Call::Mongo { .. } => true,
+            Call::Http { headers, .. } => body_kind(headers) == BodyKind::Opaque,
+            _ => false,
+        };
+        if !exact {
             each_part(&mut effect.call, &mut |t| self.spread(t), &mut |b| self.spread_body(b));
         }
         if let Reply::Http { headers, body, trailers, .. } = &mut effect.reply {
