@@ -257,7 +257,7 @@ def wrap_lambda(
     *,
     service: str | None = None,
     cloud_url: str | None = None,
-    timeout_secs: float = 2.0,
+    timeout_secs: float = 5.0,  # A cold start on 128 MB needs more than 2 s.
     cooldown_secs: float = 60,
     ignore_paths: Iterable[str] = (),
     internal_hosts: Iterable[str] = (),

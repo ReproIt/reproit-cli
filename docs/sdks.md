@@ -181,6 +181,8 @@ await ReproitJob.RunAsync("charge", order, new Dictionary<string, string> { ["id
 
 ## AWS Lambda and Vercel Functions
 
+**Runtimes:** Node.js 24 or later (`nodejs24.x` on Lambda, the Node.js 24 setting on Vercel) and Python 3.12 or later. The Node.js 20 and 22 runtimes of Lambda are not supported.
+
 These functions have no place for the `reproit proxy` sidecar, so the SDK records in process. It writes the same sealed capture as the CLI and uploads it to Repro It Cloud. `reproit <id>`, `keep`, and `check` do not change.
 
 ```ts
@@ -221,7 +223,7 @@ handler = reproit.wrap_lambda(app)  # also wrap_lambda(Mangum(asgi_app))
 | Capture | An exception, status 500 or more, a non-empty `batchItemFailures`, or a failed `assert`, `unreachable`, or `captureNow`. The result or the error of the handler does not change |
 | Recorded in Node.js | `fetch`, `node:http` and `node:https` clients (axios, the AWS SDK), `pg`, `ioredis`, `redis`, the clock, random values, UUIDs, `recordValue`, and `verifyAuth` |
 | Recorded in Python | `http.client` clients (urllib, requests, boto3), `httpx`, psycopg and asyncpg through the `reproit` connection classes, redis-py, the clock, random values, and UUIDs |
-| Upload | Before the function returns. Redaction and upload together take at most `timeoutSecs` (default 2) and never in the last 500 ms of the invocation. On Vercel it goes to `waitUntil` when the platform gives one. A slow or unavailable Cloud drops the capture |
+| Upload | Before the function returns. Redaction and upload together take at most `timeoutSecs` (default 5) and never in the last 500 ms of the invocation. On Vercel it goes to `waitUntil` when the platform gives one. A slow or unavailable Cloud drops the capture |
 | Node.js options | `service`, `cloudUrl`, `timeoutSecs`, `cooldownSecs` (default 60), `ignorePaths`, `internalHosts`, `headers` and `fields` (extra redaction), `jobName` (Lambda) |
 
 Redaction uses the same rules as the CLI. It covers the event, the message bodies in a batch, HTTP calls and replies, SQL parameters, and Redis arguments. As with the proxy, the reply bytes of Postgres and Redis are encrypted but not searched for secrets.
@@ -245,8 +247,8 @@ command = ["npx", "reproit-serverless-run", "lambda", "src/app.handler"]
 - Replay of `boto3` needs the same `AWS_REGION` as production.
 - The cooldown starts before the upload. If that upload fails, the same failure on that instance is not captured again until the cooldown ends.
 - Tested on deployed functions with one HTTPS call, cold and warm: AWS Lambda `nodejs24.x` (x86_64) and `python3.12` (arm64) behind a Function URL, and a Vercel Node.js 24 `(req, res)` function. Postgres, Redis, queue events, and the Vercel Web signature are tested locally only.
-- A cold start on a small Lambda function can use the whole default time limit, and then that capture is lost. A 128 MB `nodejs24.x` function lost its cold failure with `timeoutSecs: 2` and kept it with `timeoutSecs: 5`. The invocation then takes longer, so keep the function timeout above it.
-- `reproit` 0.4.1 for Python has two defects. `wrap_lambda` cannot upload to `cloud.reproit.com` (HTTP 403, error 1010), and `ReproItMiddleware` records nothing on uvloop, which `uvicorn[standard]` uses. The app is not affected. Use a later version.
+- A cold start on a small Lambda function needs more than 2 seconds for its upload. A 128 MB `nodejs24.x` function lost its cold failure with a limit of 2 seconds and kept it with 5, which is the default since 0.4.2. Keep the function timeout above the run time of the handler plus this limit. The default function timeout of Lambda is 3 seconds, which can be too short.
+- Python SDK 0.4.1 has two defects, corrected in 0.4.2. `wrap_lambda` could not upload to `cloud.reproit.com` (HTTP 403, error 1010), and `ReproItMiddleware` recorded nothing on uvloop, which `uvicorn[standard]` uses.
 - Lambda response streaming (`streamifyResponse`) and callback-style Lambda handlers are not supported.
 - One Vercel instance can run several requests at the same time. Each `pg` query, also a prepared statement with a name, goes to the capture of the request that sent it. Lambda runs one invocation at a time.
 - A crash, a timeout, or an out-of-memory stop of the function ends the process, so there is no capture.

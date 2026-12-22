@@ -287,6 +287,13 @@ def test_fail_open(cloud: FakeCloud, monkeypatch: pytest.MonkeyPatch, why: str) 
         _tape.has_crypto.cache_clear()
 
 
+def test_the_default_limit_is_enough_for_a_cold_start(cloud: FakeCloud) -> None:
+    cloud.hang_s = 1.2  # On two calls: 2.4 s. A cold start on 128 MB needs more than 2 s.
+    with pytest.raises(KeyError):
+        invoke(reproit.wrap_lambda(boom), {})
+    assert len(cloud.metas) == 1
+
+
 def test_the_remaining_time_bounds_the_upload(cloud: FakeCloud) -> None:
     cloud.hang_s = 3.0
     handler = reproit.wrap_lambda(boom, timeout_secs=10)

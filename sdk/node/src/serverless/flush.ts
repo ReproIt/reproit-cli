@@ -4,12 +4,13 @@ import type { Capture } from '../edge/capsule.ts';
 import type { Op } from '../edge/ops.ts';
 import { errorIdentity } from '../core.ts';
 
-const DEFAULT_TIMEOUT_SECS = 2;
+/** Enough for a cold start on a 128 MB function, where the upload takes more than 2 s. */
+export const DEFAULT_TIMEOUT_SECS = 5;
 /** The longest delay of a Node timer. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export interface ServerlessOptions extends CaptureOptions {
-  /** The longest time that a failed invocation waits for its capture and upload. Default 2. */
+  /** The longest time that a failed invocation waits for its capture and upload. Default 5. */
   timeoutSecs?: number;
   /** Exact request paths that are never captured. */
   ignorePaths?: string[];

@@ -8,11 +8,12 @@ Most platforms erase the disk at each restart. Set `[sink] kind = "cloud"` or `"
 
 ## AWS Lambda and Vercel Functions
 
-1. Wrap the handler: `withLambda` or `withVercel` in Node.js, `reproit.wrap_lambda` in Python ([sdks.md](sdks.md#aws-lambda-and-vercel-functions)).
-2. Set `REPROIT_KEY` (the 64 hex digits in `.reproit/local.key`) and `REPROIT_API_KEY` as secret environment variables of the function. `REPROIT_CLOUD_URL` is optional.
-3. Allow outbound HTTPS to Repro It Cloud. A Lambda function in a private subnet needs a NAT gateway for this.
+1. Use a Node.js 24 or later runtime (`nodejs24.x` on Lambda), or Python 3.12 or later. The Node.js 20 and 22 runtimes are not supported.
+2. Wrap the handler: `withLambda` or `withVercel` in Node.js, `reproit.wrap_lambda` in Python ([sdks.md](sdks.md#aws-lambda-and-vercel-functions)).
+3. Set `REPROIT_KEY` (the 64 hex digits in `.reproit/local.key`) and `REPROIT_API_KEY` as secret environment variables of the function. `REPROIT_CLOUD_URL` is optional.
+4. Allow outbound HTTPS to Repro It Cloud. A Lambda function in a private subnet needs a NAT gateway for this.
 
-Do not set `REPROIT_CONTROL`, and do not add a layer or an extension. Without a valid key the handler runs unchanged. A failed invocation waits at most 2 seconds for its redaction and upload (`timeoutSecs`), and an invocation that passes does not wait.
+Do not set `REPROIT_CONTROL`, and do not add a layer or an extension. Without a valid key the handler runs unchanged. A failed invocation waits at most 5 seconds for its redaction and upload (`timeoutSecs`), and an invocation that passes does not wait.
 
 ## Heroku
 

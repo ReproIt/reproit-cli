@@ -7,7 +7,7 @@ import { type Op, enter, getHost, leave } from '../edge/ops.ts';
 import { collectBody, nodeStart } from '../core.ts';
 import { expressErrors, expressMiddleware } from '../express.ts';
 import { withReproit } from '../web.ts';
-import { type ServerlessOptions, config, flush, identityOf, isIgnored, within } from './flush.ts';
+import { DEFAULT_TIMEOUT_SECS, type ServerlessOptions, config, flush, identityOf, isIgnored, within } from './flush.ts';
 import { recordNodeHttp } from './http.ts';
 
 type WaitUntil = (work: Promise<unknown>) => void;
@@ -131,7 +131,7 @@ function webHandler(handler: WebHandler, opts: ServerlessOptions): WebHandler {
     try {
       return await wrapped(req, { REPROIT_KEY, REPROIT_API_KEY, REPROIT_CLOUD_URL }, ctx);
     } finally {
-      if (work) await within(work, (opts.timeoutSecs ?? 2) * 1000);
+      if (work) await within(work, (opts.timeoutSecs ?? DEFAULT_TIMEOUT_SECS) * 1000);
     }
   };
 }

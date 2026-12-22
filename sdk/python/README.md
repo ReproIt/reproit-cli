@@ -79,7 +79,7 @@ handler = reproit.wrap_lambda(app)  # with_lambda is the same. Mangum(app) works
 
 Set `REPROIT_KEY` (64 hex digits, the key in `.reproit/local.key`), `REPROIT_API_KEY`, and optionally `REPROIT_CLOUD_URL`. Without a valid key, API key, or PyNaCl, the handler runs unchanged.
 
-An exception, a status of 500 or more, a failed `assert_invariant`, or a non-empty `batchItemFailures` makes a capture. The SDK redacts it, encrypts it, and uploads it before the handler returns. This adds at most `timeout_secs` (2 seconds) to a failed invocation. Options: `service`, `cloud_url`, `timeout_secs`, `cooldown_secs`, `ignore_paths`, `internal_hosts`, `headers`, `fields`, and `job_name`.
+An exception, a status of 500 or more, a failed `assert_invariant`, or a non-empty `batchItemFailures` makes a capture. The SDK redacts it, encrypts it, and uploads it before the handler returns. This adds at most `timeout_secs` (5 seconds) to a failed invocation. Options: `service`, `cloud_url`, `timeout_secs`, `cooldown_secs`, `ignore_paths`, `internal_hosts`, `headers`, `fields`, and `job_name`.
 
 To replay, set the app command in `.reproit/config.toml` and run `reproit <id>`:
 

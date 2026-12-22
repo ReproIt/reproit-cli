@@ -88,7 +88,7 @@ test('a passing invocation, an ignored path, and a missing key store nothing', a
   assert.equal(cloud.blobs.size, 0);
 });
 
-test('a down or a stuck Cloud never changes the result, and the wait has a limit', async () => {
+test('a down or a stuck Cloud never changes the result, and the wait has a limit', async (t) => {
   const timed = async (opts: Json, left = 30_000): Promise<number> => {
     const start = performance.now();
     const handler = withLambda(async () => ({ statusCode: 503 }), { cooldownSecs: 0, ...opts });
@@ -98,7 +98,12 @@ test('a down or a stuck Cloud never changes the result, and the wait has a limit
   assert.ok(await timed({ cloudUrl: 'http://127.0.0.1:1' }) < 1_000);
   const waited = await timed({ cloudUrl: stuckUrl, timeoutSecs: 0.3 });
   assert.ok(waited >= 250 && waited < 1_500, `waited ${waited} ms`);
-  // The default is 2 s, but an invocation with 700 ms left keeps 500 ms of it.
+  // A cold start on 128 MB needs more than 2 s for its upload.
+  const limit = t.mock.method(AbortSignal, 'timeout');
+  await timed({});
+  opened();
+  assert.deepEqual(limit.mock.calls.map((c) => c.arguments[0]), [5_000]);
+  // An invocation with 700 ms left keeps 500 ms of it.
   assert.ok(await timed({ cloudUrl: stuckUrl }, 700) < 1_000);
   assert.ok(await timed({ cloudUrl: stuckUrl }, 400) < 200, 'no time left means no upload');
 });
