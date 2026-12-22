@@ -58,7 +58,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv run ruff check . && uv run mypy --strict && uv run pytest -q --ignore=tests/test_e2e.py && uv build
+      # The e2e tests drive the reproit binary, which this job does not build.
+      - run: uv run ruff check . && uv run mypy --strict && uv run pytest -q --ignore-glob="tests/test_*e2e.py" && uv build
       - if: github.repository == 'ReproIt/reproit-cli'
         run: uv publish --trusted-publishing always
 
@@ -105,7 +106,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - run: dotnet test Reproit.Tests && dotnet pack Reproit.sln -c Release -o out
+      # The golden flow tests drive the reproit binary, which this job does not build.
+      - run: dotnet test Reproit.Tests --filter "FullyQualifiedName!~replay_fix_keep_check" && dotnet pack Reproit.sln -c Release -o out
       - if: github.repository == 'ReproIt/reproit-cli'
         id: nuget-login
         uses: NuGet/login@v1
