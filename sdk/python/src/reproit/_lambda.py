@@ -14,7 +14,8 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from typing import Any
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import _event, _http_tap, _op, _tape
 from ._asgi import error_identity
@@ -51,6 +52,13 @@ def _shapes(url: str) -> str | None:
         return None
     path = rest.split("?")[0].split("#")[0].partition("/")[2]
     return f"{scheme}:///{'' if ':' in path or '@' in path else path}"
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    """A redirect would send the API key to another place, so a 3xx is a failed upload."""
+
+    def redirect_request(self, *args: Any) -> None:
+        return None
 
 
 class _Recorder:
@@ -229,23 +237,29 @@ class _Recorder:
             if left <= 0:
                 raise TimeoutError
             request = Request(url, data=data, headers=headers, method=method)
-            with urlopen(request, timeout=left) as response:
+            with build_opener(_NoRedirect).open(request, timeout=left) as response:
                 return bytes(response.read(65536))
 
         def send() -> None:
             _tape.muted.set(True)
+            step = "upload-url"
             try:
                 size = {"id": capture["id"], "size": len(sealed)}
                 first = call(f"{self.cloud}/v1/captures/upload-url", "POST", dumps(size).encode(),
                              True)  # fmt: skip
                 url = json.loads(first)["url"]
                 if not str(url).startswith(("http://", "https://")):
-                    return
+                    raise ValueError("no presigned URL")
+                step = "PUT"
                 call(url, "PUT", sealed, False)
+                step = "metadata"
                 meta = dumps(metadata(capture, mask)).encode("utf-8", "replace")
                 call(f"{self.cloud}/v1/captures", "POST", meta, True)
-            except Exception:
-                pass  # Cloud being away must never affect the function.
+            except Exception as err:  # Cloud being away must never affect the function.
+                code = err.code if isinstance(err, HTTPError) else None
+                if code != 409 or step == "PUT":  # 409: Cloud has this capture already.
+                    status = f"HTTP {code}" if code else "no HTTP status"
+                    _tape.warn("upload", f"capture upload failed at {step} ({status})")
 
         thread = threading.Thread(target=contextvars.Context().run, args=(send,), daemon=True)
         thread.start()

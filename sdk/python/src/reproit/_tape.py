@@ -7,6 +7,8 @@ import functools
 import importlib.util
 import os
 import re
+import sys
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -14,6 +16,8 @@ from . import _op
 
 MAX_EFFECTS = 2_000
 _KEY = re.compile(r"[0-9a-fA-F]{64}")
+WARN_EVERY_S = 60.0
+_warned: dict[str, float] = {}  # When each kind of warning was last printed.
 
 # The tapes of the invocations that run now. Lambda runs one for each instance, so a call from a
 # thread without the context belongs to it.
@@ -49,6 +53,14 @@ class Tape(_op.Op):
         else:
             (self.support if support else self.effects).append(effect)
         return effect
+
+
+def warn(kind: str, line: str) -> None:
+    """Prints one line for each kind of problem in each minute. It must hold no URL or key."""
+    now = time.monotonic()
+    if now - _warned.get(kind, -WARN_EVERY_S) >= WARN_EVERY_S:
+        _warned[kind] = now
+        print(f"reproit: {line}", file=sys.stderr)
 
 
 def current() -> Tape | None:

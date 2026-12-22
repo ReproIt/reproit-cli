@@ -15,6 +15,9 @@ from ._pg_record import Connection, message
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 _BACKEND = b"123ACDEIKNnRSsTtVZv"
 _COMPLETES = b"12TnCsI3"
+# The calls of the asyncpg protocol that run SQL. Every query and cursor goes through them.
+_IO = {"query", "prepare", "bind", "execute", "bind_execute", "bind_execute_many"}
+_IO |= {"copy_in", "copy_out"}
 
 
 def _cstr(data: bytes, at: int) -> tuple[str, int]:
@@ -182,6 +185,19 @@ class _Reads(asyncio.Protocol):
 
     def resume_writing(self) -> None:
         self._protocol.resume_writing()
+
+
+class Untapped:
+    """The protocol of a connection with no tap. A capture whose queries use it is lost."""
+
+    def __init__(self, protocol: Any) -> None:
+        self._protocol = protocol
+
+    def __getattr__(self, name: str) -> Any:
+        if name in _IO and (tape := _tape.current()):
+            tape.lose()
+            _tape.warn("asyncpg", "capture dropped: asyncpg cannot be recorded on this event loop")
+        return getattr(self._protocol, name)
 
 
 def attach(protocol: Any, transport: Any) -> Tap:
