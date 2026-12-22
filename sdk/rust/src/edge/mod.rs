@@ -17,7 +17,9 @@
 //! // ... handle the request, calling op.record_http(..) after each fetch ...
 //! if let Some(sealed) = op.finish(status, None) {
 //!     let (recorder, transport) = (recorder.clone(), WorkerTransport);
-//!     ctx.wait_until(async move { let _ = recorder.upload(sealed, &transport).await; });
+//!     ctx.wait_until(async move {
+//!         if let Err(e) = recorder.upload(sealed, &transport).await { console_error!("{e}"); }
+//!     });
 //! }
 //! ```
 //!
