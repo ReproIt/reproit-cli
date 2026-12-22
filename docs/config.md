@@ -68,8 +68,9 @@ An app that turns `ssl` on in code gets TLS from the proxy, with a certificate o
 | `fields` | list of strings | `[]`. Extra JSON field names to mask |
 | `inbound` | boolean | `true` |
 
-- **`inbound = true` (default):** credentials and sensitive fields in the inbound request are masked before the capture is encrypted. Use the `verifyAuth` hook ([sdks.md](sdks.md#hooks)) and almost all bugs replay. In rare cases a bug that depends on the exact value of a redacted field does not reproduce.
-- **`inbound = false` (opt out):** the inbound request is kept exact, encrypted under your own key. Use it only when you must reproduce bugs inside auth or redacted fields and you accept that risk. Outbound calls are still redacted. See [security.md](security.md#redaction).
+- **`inbound = true` (default):** credentials and sensitive fields in the inbound request are masked before the capture is encrypted. Use the `verifyAuth` hook ([sdks.md](sdks.md#hooks)) and almost all bugs replay. In rare cases a bug that depends on the exact value of a redacted field does not reproduce. Fields are matched by name in JSON, form bodies, the query, and quoted text.
+- **`inbound = false` (opt out):** the inbound request is kept exact, encrypted under your own key. Use it only when you must reproduce bugs inside auth or redacted fields and you accept that risk. In outbound calls only blocked headers and secrets already found elsewhere in the capture are replaced, so a password that the app sends from its own config stays exact in the sealed capture. See [security.md](security.md#redaction).
+- **Limit:** gRPC and protobuf bodies (by content type) are not searched or rewritten: they are stored exactly, inside the encrypted capture. Their headers are still redacted.
 
 ## `[trace]`
 

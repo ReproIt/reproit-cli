@@ -226,7 +226,7 @@ handler = reproit.wrap_lambda(app)  # also wrap_lambda(Mangum(asgi_app))
 | Upload | Before the function returns. Redaction and upload together take at most `timeoutSecs` (default 5) and never in the last 500 ms of the invocation. On Vercel it goes to `waitUntil` when the platform gives one. A slow or unavailable Cloud drops the capture |
 | Node.js options | `service`, `cloudUrl`, `timeoutSecs`, `cooldownSecs` (default 60), `ignorePaths`, `internalHosts`, `headers` and `fields` (extra redaction), `jobName` (Lambda) |
 
-Redaction uses the same rules as the CLI. It covers the event, the message bodies in a batch, HTTP calls and replies, SQL parameters, and Redis arguments. As with the proxy, the reply bytes of Postgres and Redis are encrypted but not searched for secrets.
+Redaction uses the same rules as the CLI. It covers the event, the message bodies in a batch, and HTTP replies. In outbound calls only blocked headers and secrets already found elsewhere in the capture are replaced, so a password that the app sends from its own config stays exact in the sealed capture. gRPC and protobuf bodies (by content type) are not searched or rewritten: they are stored exactly, inside the encrypted capture. Their headers are still redacted. As with the proxy, the reply bytes of Postgres and Redis are encrypted but not searched for secrets.
 
 Replay runs the function on your machine, offline. Set one of these in `.reproit/config.toml`:
 
