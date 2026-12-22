@@ -58,8 +58,34 @@ fn command_name(args: &[Vec<u8>]) -> String {
     args.first().map(|name| String::from_utf8_lossy(name).to_ascii_uppercase()).unwrap_or_default()
 }
 
+/// The command as it is recorded and keyed, with each password masked. Record and replay both
+/// use it, so a capture holds no password and replay accepts any.
 fn redis_call(args: &[Vec<u8>]) -> Call {
-    Call::Redis { args: args.iter().map(|arg| Body::from_bytes(arg)).collect() }
+    let is = |i: usize, word: &str| {
+        args.get(i).is_some_and(|arg| arg.eq_ignore_ascii_case(word.as_bytes()))
+    };
+    let name = command_name(args);
+    let hello_auth = (1..args.len()).find(|&i| is(i, "AUTH"));
+    let secret = |i: usize| match name.as_str() {
+        // The user name too: a quoted inline password can split into several arguments.
+        "AUTH" => i > 0,
+        "HELLO" => hello_auth.is_some_and(|at| i > at),
+        "MIGRATE" => i > 6 && (is(i - 1, "AUTH") || is(i - 1, "AUTH2") || is(i - 2, "AUTH2")),
+        // `requirepass`, `masterauth`, and the TLS key file passwords.
+        "CONFIG" if is(1, "SET") && i >= 3 && i % 2 == 1 => {
+            let option = args[i - 1].to_ascii_lowercase();
+            option.ends_with(b"pass") || option.ends_with(b"auth")
+        }
+        // Rules that add or remove a password or its hash.
+        "ACL" if is(1, "SETUSER") && i >= 3 => {
+            matches!(args[i].first(), Some(b'>' | b'<' | b'#' | b'!'))
+        }
+        _ => false,
+    };
+    let body = |(i, arg): (usize, &Vec<u8>)| {
+        Body::from_bytes(if secret(i) { b"***".as_slice() } else { arg })
+    };
+    Call::Redis { args: args.iter().enumerate().map(body).collect() }
 }
 
 /// The op ID of a `REPROIT.OP <op>` command. It must pass the same check as `x-reproit-op`.
@@ -117,7 +143,11 @@ impl Direction for Replies {
             return Err(ProxyError::Unsupported("redis push frame"));
         }
         let bytes = &buf[..used];
-        self.rec.finish(Reply::Redis { wire: Body::from_bytes(bytes) })?;
+        // A server that does not know `AUTH` or `HELLO` repeats the arguments in its error.
+        let echo = bytes.starts_with(b"-ERR unknown command");
+        let end = bytes.windows(11).position(|w| w == b", with args").filter(|_| echo);
+        let kept = end.map_or_else(|| bytes.to_vec(), |end| [&bytes[..end], b"\r\n"].concat());
+        self.rec.finish(Reply::Redis { wire: Body::from_bytes(&kept) })?;
         out.extend_from_slice(bytes);
         // A client that waits for a tag reply before it sends its next command gets it now.
         self.rec.take_local(out);
