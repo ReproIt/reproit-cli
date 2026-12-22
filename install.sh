@@ -3,7 +3,7 @@
 #   curl -fsSL https://reproit.com/install.sh | sh
 # REPROIT_VERSION picks a release tag (default: the latest release).
 # REPROIT_INSTALL_DIR picks the folder (default: $HOME/.local/bin).
-# REPROIT_DOWNLOAD_BASE replaces the GitHub download URL, for a mirror.
+# REPROIT_DOWNLOAD_BASE replaces the GitHub download URL, for an HTTPS mirror.
 set -eu
 
 repo="${REPROIT_REPO:-ReproIt/reproit-cli}"
@@ -15,6 +15,9 @@ fail() {
   exit 1
 }
 
+# HTTPS only, also after a redirect: the checksum comes from the same server as the file.
+fetch() { curl --proto '=https' --proto-redir '=https' --tlsv1.2 "$@"; }
+
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) target=aarch64-apple-darwin ;;
   Linux-x86_64) target=x86_64-unknown-linux-musl ;;
@@ -24,7 +27,7 @@ esac
 
 if [ "$version" = latest ]; then
   # The latest/download redirect names the tag, which is part of the archive name.
-  url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")"
+  url="$(fetch -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")"
   version="${url##*/}"
   case "$version" in v*) ;; *) fail "cannot find the latest release of $repo" ;; esac
 fi
@@ -32,7 +35,7 @@ base="${REPROIT_DOWNLOAD_BASE:-https://github.com/$repo/releases/download}/$vers
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp:?}"' EXIT
-curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "cannot download $base/SHA256SUMS"
+fetch -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "cannot download $base/SHA256SUMS"
 sum_of() { awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS"; }
 archive="reproit-$version-$target.tar.gz"
 want="$(sum_of "$archive")"
@@ -46,7 +49,7 @@ case "$target" in *-linux-musl)
 esac
 [ -n "$want" ] || fail "SHA256SUMS has no line for $archive"
 echo "downloading $archive"
-curl -fsSL -o "$tmp/$archive" "$base/$archive" || fail "cannot download $base/$archive"
+fetch -fsSL -o "$tmp/$archive" "$base/$archive" || fail "cannot download $base/$archive"
 if command -v sha256sum >/dev/null 2>&1; then
   got="$(sha256sum "$tmp/$archive" | awk '{ print $1 }')"
 else
