@@ -159,7 +159,7 @@ const SSL_MODES: [&str; 7] =
 /// the app check it. `sslmode=disable` stays off unless `[proxy] postgres_tls` says otherwise.
 ///
 /// # Errors
-/// `sslmode` or `PGSSLMODE` is not a known mode. A typo must not become a weaker mode.
+/// `sslmode`, `ssl`, or `PGSSLMODE` is not a known mode. A typo must not become a weaker mode.
 pub fn postgres_tls_of(
     url: &DepUrl,
     set: Option<PostgresTls>,
@@ -169,9 +169,12 @@ pub fn postgres_tls_of(
     let sslmode = url.option("sslmode");
     let ssl = url.option("ssl");
     let env = pgsslmode.filter(|_| sslmode.is_none() && ssl.is_none());
-    for (name, mode) in [("sslmode", sslmode.as_deref()), ("PGSSLMODE", env)] {
+    for (name, mode) in
+        [("sslmode", sslmode.as_deref()), ("ssl", ssl.as_deref()), ("PGSSLMODE", env)]
+    {
+        let flags: &[&str] = if name == "ssl" { &["true", "false", "1", "0"] } else { &[] };
         let known = mode.is_none_or(|m| {
-            m.is_empty() || SSL_MODES.iter().any(|known| m.eq_ignore_ascii_case(known))
+            m.is_empty() || SSL_MODES.iter().chain(flags).any(|known| m.eq_ignore_ascii_case(known))
         });
         // The value is not shown: a mistyped URL can put a password in it.
         ensure!(known, "unknown {name}. Use one of: {}", SSL_MODES.join(", "));

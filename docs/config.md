@@ -40,7 +40,7 @@ An ADO.NET string is `;`-separated `key=value` pairs. Keys are case-insensitive 
 
 ### Postgres TLS
 
-The mode is `postgres_tls`, else `sslmode` (or `ssl`) in the URL, else `PGSSLMODE`, else `prefer`. An unknown `sslmode` or `PGSSLMODE` is refused: the proxy warns and the app uses the database directly. `sslrootcert=system` (or `PGSSLROOTCERT=system`) counts as `verify-full`. `upstream_ca` turns on `require` with a certificate check, unless the mode is `disable` or `postgres_tls` is set to `off` or `prefer`.
+The mode is `postgres_tls`, else `sslmode` (or `ssl`) in the URL, else `PGSSLMODE`, else `prefer`. An unknown `sslmode`, `ssl`, or `PGSSLMODE` is refused: the proxy warns and the app uses the database directly. `sslrootcert=system` (or `PGSSLROOTCERT=system`) counts as `verify-full`. `upstream_ca` turns on `require` with a certificate check, unless the mode is `disable` or `postgres_tls` is set to `off` or `prefer`.
 
 | Mode | Connection to the server |
 |---|---|

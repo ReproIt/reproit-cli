@@ -69,6 +69,7 @@ fn postgres_tls_follows_libpq() {
     for (query, set, env) in [
         ("?sslmode=verify_full", None, None),
         ("?sslmode=hunter2", set("require"), None),
+        ("?ssl=verify_full", None, None),
         ("", None, Some("required")),
     ] {
         let err = postgres_tls_of(&parse(query), set, env, Public).unwrap_err().to_string();
