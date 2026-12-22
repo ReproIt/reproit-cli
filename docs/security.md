@@ -20,7 +20,7 @@ On by default, before sealing. Masks auth headers, cookies (also in the JSON of 
 - Each secret becomes `tok_<16 hex>` (per-capture HMAC). The same secret gets the same placeholder in the request and all outbound calls, and call keys are recomputed, so token lookups replay with no live token stored.
 - Applies to captures, notices, Cloud metadata, and proxy warnings.
 - Pattern based: a secret with no known shape in free text is not found. Encryption still covers it at rest.
-- Binary wire payloads are never changed. Secrets under 8 characters are replaced only in their source field. Lookups by a hash of a redacted token diverge on replay.
+- Binary wire payloads are never changed. gRPC and protobuf bodies (by content type) are not searched or changed, only their headers are redacted. Secrets under 8 bytes are replaced only in their source field. Lookups by a hash of a redacted token diverge on replay.
 - `[redact] inbound = false` keeps the inbound request exact (still encrypted). Prefer the `verifyAuth` hook ([sdks.md](sdks.md#hooks)). See [config.md](config.md#redact) for the tradeoff and every other setting.
 
 ## Local HTTPS CA
