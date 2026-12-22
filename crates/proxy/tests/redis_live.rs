@@ -198,3 +198,47 @@ async fn replay_answers_op_tags_locally() {
     let snap = stats.snapshot();
     assert_eq!((snap.calls, snap.divergent_replies), (0, 0));
 }
+
+/// Regression: the capture held the password of `AUTH`, `HELLO`, and other commands.
+#[tokio::test]
+async fn passwords_are_masked_and_replay_accepts_any() {
+    let commands = |secret: &str| {
+        let rule = format!(">{secret}");
+        [
+            cmd(&["auth", secret]),
+            cmd(&["AUTH", "app", secret]),
+            format!("AUTH {secret}\r\n").into_bytes(),
+            cmd(&["HELLO", "3", "auth", "app", secret, "SETNAME", "web"]),
+            cmd(&["CONFIG", "SET", "maxmemory", "1", "requirepass", secret]),
+            cmd(&["config", "set", "MasterAuth", secret]),
+            cmd(&["ACL", "SETUSER", "app", "on", &rule]),
+            cmd(&["MIGRATE", "host", "1", "k", "0", "5", "AUTH", secret]),
+            cmd(&["MIGRATE", "host", "1", "k", "0", "5", "AUTH2", "app", secret]),
+        ]
+    };
+    let mut steps: Vec<_> =
+        commands("fake-pw-1").into_iter().map(|c| (c, b"+OK\r\n".to_vec())).collect();
+    let unknown = b"-ERR unknown command 'HELLO', with args beginning with: 'fake-pw-1' \r\n";
+    steps.push((cmd(&["HELLO", "2", "AUTH", "app", "fake-pw-1"]), unknown.to_vec()));
+    let (upstream, _server) = scripted(steps.clone()).await;
+    let hub = Arc::new(FakeHub::default());
+    let (mut client, _) = connect(Mode::Record { upstream, tls: None }, &hub).await;
+    for (send, reply) in &steps {
+        assert_eq!(&exchange(&mut client, send, reply).await, reply);
+    }
+    let effects = hub.effects();
+    assert_eq!(effects.len(), steps.len());
+    let stored = format!("{effects:?}");
+    assert!(!stored.contains("fake-pw"), "{stored}");
+    assert!(stored.contains("maxmemory") && stored.contains("app"), "{stored}");
+
+    let replay = FakeHub::replaying(&hub);
+    let (mut client, stats) = connect(Mode::Replay, &replay).await;
+    for send in commands("other") {
+        assert_eq!(exchange(&mut client, &send, b"+OK\r\n").await, b"+OK\r\n");
+    }
+    let send = cmd(&["HELLO", "2", "AUTH", "app", "other"]);
+    let want = b"-ERR unknown command 'HELLO'\r\n";
+    assert_eq!(exchange(&mut client, &send, want).await, want);
+    assert_eq!(stats.snapshot().divergent_replies, 0);
+}

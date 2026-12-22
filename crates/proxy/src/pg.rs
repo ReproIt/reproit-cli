@@ -16,7 +16,7 @@ use tokio::net::TcpStream;
 use crate::pg_codec::{FrontendMsg, PgFrame, Startup, encode_msg, parse_frontend, pg_frame};
 use crate::pg_codec::{error_response, startup_frame};
 use crate::pg_trip::Trip;
-use crate::pump::{Direction, Recorder, Step, pump_halves, read_frame, relay_pair, within};
+use crate::pump::{Direction, Recorder, Step, pump_halves, read_frame, reason, relay_pair, within};
 use crate::{
     Attribution, Hub, Io, LoopbackTls, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size,
     connect_upstream, lock, pg_replay,
@@ -171,8 +171,9 @@ async fn record(
         }
         Some(Startup::Message(raw)) => raw,
         _ => {
-            stats.add_fail_open();
-            return relay_both(client, server, &cbuf, &[]).await;
+            let rec = Recorder::new(Protocol::Postgres, hub, stats);
+            rec.stop("postgres startup message");
+            return relay_both(client, server, &cbuf, &[], Some(&rec)).await;
         }
     };
     server.write_all(&raw).await?;
@@ -184,10 +185,10 @@ async fn record(
             rec.record(Attribution::Dropped, Call::Postgres { steps: vec![] }, reply, true);
         }
         // Authentication failed or the server closed: nothing to record.
-        Ok(None) => return relay_both(client, server, &cbuf, &sbuf).await,
-        Err(_) => {
-            rec.gate.trip(&rec.stats);
-            return relay_both(client, server, &cbuf, &sbuf).await;
+        Ok(None) => return relay_both(client, server, &cbuf, &sbuf, None).await,
+        Err(err) => {
+            rec.stop(reason(&err));
+            return relay_both(client, server, &cbuf, &sbuf, Some(&rec)).await;
         }
     }
     let ends = Arc::new(Mutex::new(VecDeque::new()));
@@ -293,10 +294,11 @@ pub(crate) async fn relay_both(
     mut server: Box<dyn Io>,
     to_server: &[u8],
     to_client: &[u8],
+    lose: Option<&Recorder>,
 ) -> std::io::Result<()> {
     server.write_all(to_server).await?;
     client.write_all(to_client).await?;
-    relay_pair(&mut client, &mut server).await
+    relay_pair(&mut client, &mut server, lose).await
 }
 
 /// Where the server's reply to a queued round trip ends.

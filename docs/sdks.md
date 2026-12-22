@@ -17,7 +17,7 @@ Start the proxy with `DATABASE_URL` and `REDIS_URL` set to your real servers. Th
 DATABASE_URL=postgres://... REDIS_URL=redis://... reproit proxy -- node server.js
 ```
 
-Repeats of the same failure within 60 s are captured once (`[record] cooldown_secs`, set 0 for load tests). When the proxy exits, it prints its health counters as one JSON line on stderr: `captures`, `ops_started`, `suppressed_duplicates`, `dropped_ambiguous`, `dropped_unattributed`, `dropped_too_large`, `sink_errors`, and others.
+Repeats of the same failure within 60 s are captured once (`[record] cooldown_secs`, set 0 for load tests). When the proxy exits, it prints its health counters as one JSON line on stderr: `captures`, `ops_started`, `suppressed_duplicates`, `dropped_ambiguous`, `dropped_unattributed`, `dropped_too_large`, `dropped_incomplete`, `sink_errors`, and others.
 
 Express and pg:
 
@@ -241,6 +241,7 @@ command = ["npx", "reproit-serverless-run", "lambda", "src/app.handler"]
 
 - Calls at module load, outside a handler, are not recorded. The setup of a database or Redis connection is the exception.
 - A call that has no recorder makes the replay diverge: `postgres.js`, `pg-native`, MySQL, MongoDB, and gRPC in Node.js. Use the proxy for these where you can.
+- A capture is dropped when the proxy stops recording a connection that the request uses (a compressed Kafka batch or MongoDB `OP_COMPRESSED`, for example). The proxy prints a warning and counts `dropped_incomplete`.
 - A capture is dropped when a call cannot be recorded exactly: Postgres `COPY`, Redis pub/sub and `MONITOR`, a binary Redis value that the client decoded as text, or a body over 4 MiB.
 - `redis` (node-redis) with RESP3 sends its password in `HELLO`. Put the password in `REDIS_URL`, because replay replaces that URL. A password from another variable makes the replay fail to connect.
 - In Python, a capture is also dropped for an HTTP response that the app did not read to its end, a call that got no reply (also when a retry passed), psycopg pipeline mode, `executemany`, `stream`, and server cursors, a text reader passed to `HTTPConnection.send`, and asyncpg on uvloop, which also prints a warning. `aiohttp` and a plain `psycopg.connect` are not recorded. `async def` handlers are not supported.

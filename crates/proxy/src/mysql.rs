@@ -14,7 +14,7 @@ use crate::mysql_codec::{
     mysql_command, mysql_packet, prepare_ok, rewrite_greeting,
 };
 use crate::pg::relay_both;
-use crate::pump::{Direction, Recorder, Step, pump_both, read_frame};
+use crate::pump::{Direction, Recorder, Step, pump_both, read_frame, reason};
 use crate::{Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size};
 use crate::{connect_upstream, is_session_sql, lock, mysql_replay};
 
@@ -59,9 +59,9 @@ async fn record(
             Ok(None) => return Ok(()),
             // With TLS upstream, a raw relay would send the app's credentials in plaintext.
             Err(err) if tls.is_some() => return Err(std::io::Error::other(err)),
-            Err(_) => {
-                rec.gate.trip(&rec.stats);
-                return relay_both(client, Box::new(tcp), &cbuf, &sbuf).await;
+            Err(err) => {
+                rec.stop(reason(&err));
+                return relay_both(client, Box::new(tcp), &cbuf, &sbuf, Some(&rec)).await;
             }
         };
     let seq = response.seq;
@@ -85,12 +85,12 @@ async fn record(
             rec.record(Attribution::Dropped, greeting_call(), reply, true);
         }
         // Authentication failed or a side closed: nothing to record.
-        Ok(false) => return relay_both(client, server, &cbuf, &sbuf).await,
+        Ok(false) => return relay_both(client, server, &cbuf, &sbuf, None).await,
         // With TLS the two sides use different sequence IDs, so a raw relay cannot work.
         Err(err) if shift != 0 => return Err(std::io::Error::other(err)),
-        Err(_) => {
-            rec.gate.trip(&rec.stats);
-            return relay_both(client, server, &cbuf, &sbuf).await;
+        Err(err) => {
+            rec.stop(reason(&err));
+            return relay_both(client, server, &cbuf, &sbuf, Some(&rec)).await;
         }
     }
     let eof = client_caps(&response.payload) & server_caps & CLIENT_DEPRECATE_EOF != 0;

@@ -109,9 +109,8 @@ async fn record(
             done
         }
         Ok(Handshake::Relay { server, why }) => {
-            warn(&format!("{why}, so this connection is relayed without recording"));
-            rec.gate.trip(&rec.stats);
-            relay_both(client, server, &cbuf, &sbuf).await
+            rec.stop(&why);
+            relay_both(client, server, &cbuf, &sbuf, Some(&rec)).await
         }
         Ok(Handshake::Closed) => Ok(()),
         Err(err) => {

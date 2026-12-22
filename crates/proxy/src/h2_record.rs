@@ -3,38 +3,55 @@
 //! Both bodies pass on as they arrive, so a gRPC stream reaches the app live, and a copy of each
 //! is kept up to the frame limit.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::pin::pin;
+use std::sync::Arc;
 
 use bytes::Bytes;
-use h2::client::SendRequest;
+use h2::client::{ResponseFuture, SendRequest};
 use h2::{Reason, RecvStream, SendStream};
 use http::{HeaderMap, Request, Response};
 use reproit_record::{Body, Call, Reply};
 use tokio::io::AsyncWriteExt;
-use tokio::task::JoinHandle;
+use tokio::sync::Mutex;
+use tokio::time::{Instant, sleep};
 
 use crate::h2::{Respond, finish, is_connection_header, next_data, push, send_status, to_pairs};
 use crate::http::{Conn, Ctx, Target};
 use crate::http_codec::header;
 use crate::http_record::OpenCall;
-use crate::pump::{idle, relay_pair, upstream_timeout, within};
+use crate::pump::{Activity, idle, relay_pair, upstream_timeout, within};
 use crate::tls::connect_tls;
 use crate::{Io, MAX_FRAME_BYTES, ProxyError, connect_upstream};
 
-/// One upstream HTTP/2 connection. Its driver task ends when the connection closes, and when
-/// every sender is gone and no stream is open.
-pub(crate) struct Upstream {
-    send: SendRequest<Bytes>,
-    driver: JoinHandle<()>,
-}
+/// The upstream HTTP/2 connection of one app connection, opened on first use and replaced when
+/// it takes no new stream (closed, or after GOAWAY). Streams on the old one finish there.
+pub(crate) struct Pool(Mutex<Link>);
 
-impl Upstream {
-    pub(crate) fn is_open(&self) -> bool {
-        !self.driver.is_finished()
+/// The open connection, and the TLS stream that the first open uses.
+type Link = (Option<SendRequest<Bytes>>, Option<Box<dyn Io>>);
+
+impl Pool {
+    /// `tls` is a connection whose TLS handshake already happened, for the first open.
+    pub(crate) fn new(tls: Option<Box<dyn Io>>) -> Self {
+        Self(Mutex::new((None, tls)))
     }
 
-    pub(crate) fn sender(&self) -> SendRequest<Bytes> {
-        self.send.clone()
+    async fn sender(&self, ctx: &Ctx, origin: &Target) -> Result<SendRequest<Bytes>, ProxyError> {
+        let mut state = self.0.lock().await;
+        let (send, tls) = &mut *state;
+        if let Some(open) = send
+            && let Ok(ready) = open.clone().ready().await
+        {
+            return Ok(ready);
+        }
+        let io = match tls.take() {
+            Some(io) => io,
+            None => connect(ctx, origin).await?,
+        };
+        let (new, conn) = h2::client::handshake(io).await?;
+        tokio::spawn(async move { drop(conn.await) });
+        *send = Some(new.clone());
+        Ok(new.ready().await?)
     }
 }
 
@@ -51,24 +68,6 @@ pub(crate) async fn connect(ctx: &Ctx, target: &Target) -> Result<Box<dyn Io>, P
     Ok(Box::new(tls))
 }
 
-/// Opens the upstream connection, on `tls` when the TLS handshake already happened.
-pub(crate) async fn open(
-    ctx: &Ctx,
-    target: &Target,
-    tls: Option<Box<dyn Io>>,
-) -> Result<Upstream, ProxyError> {
-    within(async {
-        let io = match tls {
-            Some(io) => io,
-            None => connect(ctx, target).await?,
-        };
-        let (send, conn) = h2::client::handshake(io).await?;
-        let driver = tokio::spawn(async move { drop(conn.await) });
-        Ok(Upstream { send, driver })
-    })
-    .await
-}
-
 /// Fail open for a connection the proxy cannot follow: its bytes go to the origin unchanged.
 pub(crate) async fn relay(
     ctx: &Ctx,
@@ -82,7 +81,7 @@ pub(crate) async fn relay(
         None => within(connect(ctx, origin)).await?,
     };
     up.write_all(&conn.buf).await?;
-    relay_pair(&mut conn.io, &mut up).await?;
+    relay_pair(&mut conn.io, &mut up, None).await?;
     Ok(())
 }
 
@@ -103,46 +102,102 @@ enum Outcome {
     Cut,
 }
 
-/// Forwards one stream and records it. `up` is `None` when the upstream cannot be reached.
+/// True when the server cannot have processed the stream (RFC 9113, 8.7): it is above the last
+/// stream ID of a GOAWAY, it was never sent after one, or the server refused it.
+fn unprocessed(err: &h2::Error) -> bool {
+    let refused = err.is_reset() && err.reason() == Some(Reason::REFUSED_STREAM);
+    err.is_remote() && (err.is_go_away() || refused)
+}
+
+/// The request body of one stream. It is kept up to the frame limit, for the call key and so
+/// that a stream the server did not process can be sent again.
+struct Upload {
+    rx: RecvStream,
+    copy: Option<Vec<u8>>,
+    /// Set when the app's body ended.
+    trailers: Option<HeaderMap>,
+}
+
+impl Upload {
+    /// Sends the body so far and then the rest to `tx`, or only reads it without one. An error
+    /// resets `tx`.
+    async fn send(
+        &mut self,
+        mut tx: Option<SendStream<Bytes>>,
+        act: &Activity,
+    ) -> Result<(), h2::Error> {
+        let moved = async {
+            if let (Some(tx), Some(copy)) = (&mut tx, &self.copy) {
+                push(tx, Bytes::copy_from_slice(copy), act).await?;
+            }
+            if self.trailers.is_none() {
+                let rest = pass(&mut self.rx, tx.as_mut(), &mut self.copy, act, false).await?;
+                self.trailers = Some(rest);
+            }
+            match (&mut tx, &self.trailers) {
+                (Some(tx), Some(trailers)) => finish(tx, trailers.clone()),
+                _ => Ok(()),
+            }
+        };
+        let result: Result<(), h2::Error> = moved.await;
+        if let (Err(err), Some(tx)) = (&result, &mut tx) {
+            tx.send_reset(err.reason().unwrap_or(Reason::CANCEL));
+        }
+        result
+    }
+}
+
+/// Forwards one stream and records it. A stream the server did not process is sent once more.
+/// A stream the app cancels is reset upstream and not recorded, since it got no reply.
 pub(crate) async fn stream(
     ctx: Ctx,
-    up: Option<SendRequest<Bytes>>,
+    (pool, origin): (Arc<Pool>, Target),
     target: Target,
     req: Request<RecvStream>,
-    respond: Respond,
+    mut respond: Respond,
 ) {
-    let (parts, mut rx) = req.into_parts();
+    let (parts, rx) = req.into_parts();
     let (tag, call) = crate::h2::call(&parts, &target, &[]);
     let mut open = OpenCall::new(&ctx, tag.as_ref());
     let grpc = header(&to_pairs(&parts.headers), "content-type")
         .is_some_and(|v| v.starts_with("application/grpc"));
     let mut forward = Request::from_parts(parts, ());
     forward.headers_mut().remove("x-reproit-op");
-    let ended = rx.is_end_stream();
-    let sent = match up {
-        Some(up) => within(async { Ok(up.ready().await?) })
-            .await
-            .and_then(|mut up| Ok(up.send_request(forward, ended)?)),
-        None => Err(ProxyError::Unsupported("no upstream")),
+    let bodiless = rx.is_end_stream();
+    let trailers = bodiless.then(HeaderMap::new);
+    let mut upload = Upload { rx, copy: Some(Vec::new()), trailers };
+    let act = Activity::default();
+    let mut last = false;
+    let (outcome, uploaded) = loop {
+        let sent = within(async {
+            let mut up = pool.sender(&ctx, &origin).await?;
+            Ok(up.send_request(forward.clone(), bodiless))
+        })
+        .await;
+        match sent {
+            Ok(Ok((head, tx))) => {
+                let body = upload.send((!bodiless).then_some(tx), &act);
+                // A body over the limit is not all kept, so it cannot be sent again.
+                if let Some(done) = exchange(&mut respond, head, body, (grpc, last), &act).await {
+                    break done;
+                }
+                if upload.copy.is_none() {
+                    let _ = send_status(&mut respond, 502).await;
+                    break (Outcome::Own(502), true);
+                }
+            }
+            Ok(Err(err)) if !last && unprocessed(&err) => {}
+            _ => {
+                let _ = send_status(&mut respond, 502).await;
+                break (Outcome::Own(502), upload.send(None, &act).await.is_ok());
+            }
+        }
+        last = true;
     };
-    let req_done = AtomicBool::new(ended);
-    let (head, tx) = match sent {
-        Ok((head, tx)) => (Some(head), (!ended).then_some(tx)),
-        Err(_) => (None, None),
-    };
-    let request = async {
-        let copy = match tx {
-            Some(mut tx) => pass(&mut rx, &mut tx).await.map(|(copy, _)| copy),
-            // Without an upstream, the body is still read for the call key.
-            None => read_copy(&mut rx).await,
-        };
-        req_done.store(true, Ordering::Release);
-        copy
-    };
-    let response = respond_stream(respond, head, grpc, &req_done);
-    let (body, outcome) = tokio::join!(request, response);
     // A stream cut on either side ends its call unrecorded, when `open` drops.
-    let Ok(body) = body else { return };
+    if !uploaded {
+        return;
+    }
     let reply = match outcome {
         Outcome::Cut => return,
         Outcome::Reply { status, headers, body: Some(body), trailers, early: false } => {
@@ -156,7 +211,7 @@ pub(crate) async fn stream(
         // nothing is recorded.
         Outcome::Reply { .. } => None,
     };
-    let (Some(reply), Some(body)) = (reply, body) else {
+    let (Some(reply), Some(body)) = (reply, upload.copy) else {
         open.release();
         ctx.stats.add_fail_open();
         return;
@@ -165,36 +220,80 @@ pub(crate) async fn stream(
     open.record(Call::Http { method, url, headers, body: Body::from_bytes(&body) }, reply);
 }
 
-/// Waits for the upstream response, passes it to the app, and returns what it was.
-async fn respond_stream(
-    mut respond: Respond,
-    head: Option<h2::client::ResponseFuture>,
-    grpc: bool,
-    req_done: &AtomicBool,
-) -> Outcome {
-    let Some(head) = head else {
-        let _ = send_status(&mut respond, 502).await;
-        return Outcome::Own(502);
-    };
+/// Sends the request body while it waits for the response, and passes the response to the app.
+/// Returns what the response was and whether the body went through, or `None` when the server
+/// did not process the stream, the app has seen nothing of it, and this is not the `last` send.
+async fn exchange(
+    respond: &mut Respond,
+    head: ResponseFuture,
+    body: impl Future<Output = Result<(), h2::Error>>,
+    (grpc, last): (bool, bool),
+    act: &Activity,
+) -> Option<(Outcome, bool)> {
+    let (mut head, mut body) = (pin!(head), pin!(body));
     // A gRPC stream may send its head only with its first message, much later, so it waits up
-    // to the idle time. Any other response head comes within the upstream timeout.
+    // to the idle time. Any other head comes within the upstream timeout. Both count from the
+    // end of the request: until then the idle time bounds the upload.
     let limit = if grpc { idle() } else { upstream_timeout() };
-    let (parts, mut body) = match tokio::time::timeout(limit, head).await {
-        Err(_) => {
-            let _ = send_status(&mut respond, 504).await;
-            return Outcome::Own(504);
-        }
-        Ok(Ok(head)) => head.into_parts(),
-        Ok(Err(err)) if err.is_reset() => {
-            respond.send_reset(err.reason().unwrap_or(Reason::CANCEL));
-            return Outcome::Cut;
-        }
-        Ok(Err(_)) => {
-            let _ = send_status(&mut respond, 502).await;
-            return Outcome::Own(502);
+    let mut timer = pin!(sleep(limit));
+    let mut uploaded = None;
+    let head = loop {
+        tokio::select! {
+            biased;
+            _ = std::future::poll_fn(|cx| respond.poll_reset(cx)) => {
+                return Some((Outcome::Cut, false));
+            }
+            sent = &mut body, if uploaded.is_none() => {
+                uploaded = Some(sent.is_ok());
+                timer.as_mut().reset(Instant::now() + limit);
+            }
+            head = &mut head => break Some(head),
+            () = &mut timer, if uploaded.is_some() => break None,
         }
     };
-    let early = !req_done.load(Ordering::Acquire);
+    let early = uploaded.is_none();
+    let response = async {
+        match head {
+            None => {
+                let _ = send_status(respond, 504).await;
+                Some(Outcome::Own(504))
+            }
+            Some(Ok(head)) => Some(forward_response(respond, head, early, act).await),
+            Some(Err(err)) if !last && unprocessed(&err) => None,
+            Some(Err(err)) if err.is_reset() => {
+                respond.send_reset(err.reason().unwrap_or(Reason::CANCEL));
+                Some(Outcome::Cut)
+            }
+            Some(Err(_)) => {
+                let _ = send_status(respond, 502).await;
+                Some(Outcome::Own(502))
+            }
+        }
+    };
+    let mut response = pin!(response);
+    let outcome = loop {
+        tokio::select! {
+            biased;
+            sent = &mut body, if uploaded.is_none() => uploaded = Some(sent.is_ok()),
+            outcome = &mut response => break outcome?,
+        }
+    };
+    // The server answered before the request ended: the rest of it still goes up.
+    let uploaded = match uploaded {
+        Some(uploaded) => uploaded,
+        None => body.await.is_ok(),
+    };
+    Some((outcome, uploaded))
+}
+
+/// Passes the response to the app as it arrives, and returns what it was.
+async fn forward_response(
+    respond: &mut Respond,
+    head: Response<RecvStream>,
+    early: bool,
+    act: &Activity,
+) -> Outcome {
+    let (parts, mut body) = head.into_parts();
     let mut headers = parts.headers.clone();
     let names: Vec<_> = headers.keys().filter(|n| is_connection_header(n)).cloned().collect();
     for name in names {
@@ -205,51 +304,48 @@ async fn respond_stream(
     *out.status_mut() = parts.status;
     *out.headers_mut() = headers.clone();
     let Ok(mut tx) = respond.send_response(out, ended) else { return Outcome::Cut };
-    let (copy, trailers) = if ended {
-        (Some(Vec::new()), HeaderMap::new())
-    } else {
-        match pass(&mut body, &mut tx).await {
-            Ok(passed) => passed,
-            Err(_) => return Outcome::Cut,
+    let (mut copy, mut trailers) = (Some(Vec::new()), HeaderMap::new());
+    if !ended {
+        let passed = pass(&mut body, Some(&mut tx), &mut copy, act, true).await;
+        match passed.and_then(|last| finish(&mut tx, last.clone()).map(|()| last)) {
+            Ok(last) => trailers = last,
+            Err(err) => {
+                tx.send_reset(err.reason().unwrap_or(Reason::CANCEL));
+                return Outcome::Cut;
+            }
         }
-    };
+    }
     Outcome::Reply { status: parts.status.as_u16(), headers, body: copy, trailers, early }
 }
 
-/// Passes one body from `rx` to `tx` as it arrives, then its trailers. Returns a copy of the
-/// body (`None` past the frame limit) and the trailers. An error resets the other side too.
+/// Passes one body from `rx` to `tx` as it arrives and returns its trailers. `copy` keeps the
+/// body up to the frame limit and is `None` past it. With `cancel`, a reset of `tx` by its peer
+/// ends the wait for more data, so that the sender of `rx` is reset and stops its work.
 async fn pass(
     rx: &mut RecvStream,
-    tx: &mut SendStream<Bytes>,
-) -> Result<(Option<Vec<u8>>, HeaderMap), h2::Error> {
-    let moved = async {
-        let mut copy = Some(Vec::new());
-        while let Some(chunk) = next_data(rx).await? {
-            copy = copy.filter(|c| c.len() + chunk.len() <= MAX_FRAME_BYTES);
-            if let Some(copy) = &mut copy {
-                copy.extend_from_slice(&chunk);
-            }
-            push(tx, chunk).await?;
-        }
-        let trailers = rx.trailers().await?.unwrap_or_default();
-        finish(tx, trailers.clone())?;
-        Ok((copy, trailers))
-    };
-    let result: Result<_, h2::Error> = moved.await;
-    if let Err(err) = &result {
-        tx.send_reset(err.reason().unwrap_or(Reason::CANCEL));
-    }
-    result
-}
-
-/// Reads a request body that has nowhere to go, for its key. `None` past the frame limit.
-async fn read_copy(rx: &mut RecvStream) -> Result<Option<Vec<u8>>, h2::Error> {
-    let mut copy = Some(Vec::new());
-    while let Some(chunk) = next_data(rx).await? {
-        copy = copy.filter(|c| c.len() + chunk.len() <= MAX_FRAME_BYTES);
-        if let Some(copy) = &mut copy {
+    mut tx: Option<&mut SendStream<Bytes>>,
+    copy: &mut Option<Vec<u8>>,
+    act: &Activity,
+    cancel: bool,
+) -> Result<HeaderMap, h2::Error> {
+    loop {
+        let chunk = tokio::select! {
+            chunk = next_data(rx, act) => chunk?,
+            reason = async {
+                match &mut tx {
+                    Some(tx) if cancel => std::future::poll_fn(|cx| tx.poll_reset(cx)).await,
+                    _ => std::future::pending().await,
+                }
+            } => return Err(reason?.into()),
+        };
+        let Some(chunk) = chunk else { break };
+        *copy = copy.take().filter(|c| c.len() + chunk.len() <= MAX_FRAME_BYTES);
+        if let Some(copy) = copy {
             copy.extend_from_slice(&chunk);
         }
+        if let Some(tx) = &mut tx {
+            push(tx, chunk, act).await?;
+        }
     }
-    Ok(copy)
+    Ok(rx.trailers().await?.unwrap_or_default())
 }

@@ -12,7 +12,6 @@ use reproit_record::{
     Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, HttpRequest, Limits, OpId, Outcome,
     Protocol, Ticks, TraceLink,
 };
-use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::warn::{self, Throttle};
@@ -21,9 +20,11 @@ use crate::{Dedup, EngineError, Notifier, Redactor, Store};
 mod control;
 mod sample;
 mod seal;
+mod stats;
 mod tail;
 
 use sample::Sampler;
+pub use stats::RecordStats;
 use tail::{Held, Tail};
 
 const MAX_IN_FLIGHT: usize = 10_000;
@@ -51,35 +52,6 @@ const SETTLE_POLL: Duration = Duration::from_millis(10);
 /// that `reproit proxy` gives at exit.
 const CRASH_REPLY_WAIT: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RecordStats {
-    pub captures: u64,
-    pub dropped_ambiguous: u64,
-    pub dropped_unattributed: u64,
-    pub dropped_too_large: u64,
-    pub sink_errors: u64,
-    /// Files deleted from the sink folder or Cloud cache to keep it under `[store] max_bytes`.
-    pub evicted: u64,
-    pub ops_started: u64,
-    /// Ops that were open when their shim connection closed. Each one becomes a
-    /// `process_crashed` capture unless it is ambiguous or too large.
-    pub crashed: u64,
-    /// Ops that were open when the shim connection closed after `reproit proxy` passed a stop
-    /// signal to the app. The app ended on that signal, so they are not crash captures.
-    pub dropped_at_stop: u64,
-    /// Failures not written because a failure of the same shape was captured within
-    /// `[record] cooldown_secs`.
-    pub suppressed_duplicates: u64,
-    /// Requests on a `[record] ignore_paths` path. They open no op and write no capture.
-    pub ignored_requests: u64,
-    /// Successful requests written as `success` captures with their response: the samples under
-    /// `[record] sample_success_cooldown_secs` and the tail captures that `flush_trace` wrote.
-    pub sampled_success: u64,
-    /// Untagged calls that made 2 or more operations ambiguous, so the warning can name them.
-    pub ambiguous_by_protocol: BTreeMap<Protocol, u64>,
-}
-
 struct InFlight {
     request: HttpRequest,
     link: TraceLink,
@@ -88,6 +60,8 @@ struct InFlight {
     open_calls: usize,
     ambiguous: bool,
     too_large: bool,
+    /// A proxy could not see every call, so the effects are not complete.
+    lost: bool,
     /// Body bytes of the request and the effects, counted in `State::bytes`.
     bytes: usize,
 }
@@ -312,12 +286,13 @@ impl Recorder {
         drop(state);
         let failure = outcome.is_failure();
         // A success is only a sample, so it never counts as a drop.
-        if flight.ambiguous || flight.too_large {
+        if flight.ambiguous || flight.too_large || flight.lost {
             if failure {
-                let ambiguous = flight.ambiguous;
+                let (ambiguous, lost) = (flight.ambiguous, !flight.ambiguous && flight.lost);
                 self.count(|s| {
                     s.dropped_ambiguous += u64::from(ambiguous);
-                    s.dropped_too_large += u64::from(!ambiguous);
+                    s.dropped_incomplete += u64::from(lost);
+                    s.dropped_too_large += u64::from(!ambiguous && !lost);
                 });
             }
             return None;
@@ -488,6 +463,10 @@ impl Hub for Recorder {
         {
             flight.open_calls = flight.open_calls.saturating_sub(1);
         }
+    }
+
+    fn lost(&self) {
+        self.state().in_flight.values_mut().for_each(|flight| flight.lost = true);
     }
 
     fn replay(&self, _call: &Call) -> Option<Replayed> {

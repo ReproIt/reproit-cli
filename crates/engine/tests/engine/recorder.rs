@@ -325,3 +325,18 @@ async fn an_op_open_after_a_stop_signal_is_dropped_not_a_crash() {
     let stats = recorder.stats();
     assert_eq!((stats.captures, stats.crashed, stats.dropped_at_stop), (0, 0, 1));
 }
+
+#[tokio::test]
+async fn an_op_that_ran_while_a_proxy_stopped_recording_writes_no_capture() {
+    let recorder = recorder();
+    recorder.start(op("a"), request(), TraceLink::default());
+    recorder.start(op("b"), request(), TraceLink::default());
+    recorder.lost();
+    recorder.start(op("c"), request(), TraceLink::default());
+    for (id, status) in [("a", 500), ("b", 200), ("c", 500)] {
+        recorder.end(op(id), outcome(status), Ticks::default());
+    }
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.dropped_incomplete, stats.dropped_too_large), (1, 1, 0));
+}
