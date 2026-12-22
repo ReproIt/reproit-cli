@@ -26,18 +26,18 @@ use regex::{Captures, Regex};
 use reproit_record::{Body, Call, Capture, Effect, JOB_METHOD, Reply};
 use serde_json::Value;
 
+mod cookie;
 mod job;
 mod placeholder;
+mod spread;
 
+use cookie::{blocked_header, cookie_field, is_cookie_field};
 use placeholder::placeholder;
 pub(crate) use placeholder::stable_hash;
 pub use placeholder::{is_redacted, masked_inbound};
+use spread::Spread;
 
 const MASK: &str = "[REDACTED]";
-/// A shorter secret is replaced only where it was found, never inside other text, where a short
-/// value such as the cookie `lang=en` would hit unrelated bytes.
-const MIN_SPREAD: usize = 8;
-
 const HEADERS: &[&str] = &[
     "authorization",
     "cookie",
@@ -148,7 +148,8 @@ impl Redactor {
     pub fn redact_with_key(&self, capture: &mut Capture, key: [u8; 32]) {
         // A job goes through the rules of a request.
         capture.merge_job();
-        let mut pass = Pass { redactor: self, key, found: BTreeSet::new(), spread: Vec::new() };
+        let mut pass =
+            Pass { redactor: self, key, found: BTreeSet::new(), spread: Spread::default() };
         // A kept inbound request is still searched, so that its secrets leave the outcome.
         let mut kept_req = (!self.inbound).then(|| capture.request.clone());
         let req = kept_req.as_mut().unwrap_or(&mut capture.request);
@@ -174,7 +175,7 @@ impl Redactor {
         let values = capture.ticks.values.values_mut().flatten();
         values.chain(&mut capture.ticks.auth).for_each(|value| pass.value(value));
         let kept_out = |s: &str| kept.as_ref().is_some_and(|(t, f)| t.contains(s) || f.contains(s));
-        pass.spread = pass.longest_first(|s| !kept_out(s));
+        pass.spread = Spread::new(pass.found.iter().filter(|s| !kept_out(s)));
         if self.inbound {
             let req = &mut capture.request;
             pass.spread_http(&mut req.headers, &mut req.body);
@@ -188,7 +189,7 @@ impl Redactor {
         let values = capture.ticks.values.values_mut().flatten().chain(&mut capture.ticks.auth);
         values.for_each(|value| strings_mut(value, &mut |text| pass.spread(text)));
         // The error text and the assert reason reach Cloud and notices in clear.
-        pass.spread = pass.longest_first(|_| true);
+        pass.spread = Spread::new(pass.found.iter());
         let (error, reason) = (capture.outcome.error.as_mut(), &mut capture.outcome.capture_reason);
         let error = error.into_iter().flat_map(|e| [Some(&mut e.message), e.frame.as_mut()]);
         for text in error.flatten().chain(reason.as_mut()) {
@@ -254,33 +255,6 @@ impl Redactor {
     }
 }
 
-/// The value of a blocked header with each secret part rewritten by `with`: cookie values, the
-/// first pair of a `set-cookie`, the credential after an auth scheme, or else the whole value.
-fn blocked_header(name: &str, value: &str, with: &mut impl FnMut(&str) -> String) -> String {
-    match name {
-        "cookie" => value.split(';').map(|p| cookie(p, with)).collect::<Vec<_>>().join(";"),
-        "set-cookie" => match value.split_once(';') {
-            Some((pair, attrs)) => format!("{};{attrs}", cookie(pair, with)),
-            None => cookie(value, with),
-        },
-        _ => match value.split_once(' ') {
-            Some((scheme, cred))
-                if scheme.bytes().all(|b| b.is_ascii_alphabetic()) && !cred.trim().is_empty() =>
-            {
-                format!("{scheme} {}", with(cred.trim()))
-            }
-            _ => with(value),
-        },
-    }
-}
-
-fn cookie(pair: &str, with: &mut impl FnMut(&str) -> String) -> String {
-    match pair.split_once('=') {
-        Some((name, value)) if !value.trim().is_empty() => format!("{name}={}", with(value.trim())),
-        _ => pair.to_owned(),
-    }
-}
-
 fn is_blocked_field(fields: &[String], name: &str) -> bool {
     let form = field_form(name);
     fields.iter().any(|f| form.contains(f.as_str()))
@@ -296,7 +270,9 @@ fn blocked_fields(
         Value::Object(map) => {
             let mut changed = false;
             for (key, value) in map.iter_mut() {
-                if !is_blocked_field(fields, key) {
+                if is_cookie_field(key) {
+                    changed |= cookie_field(key, value, with);
+                } else if !is_blocked_field(fields, key) {
                     changed |= blocked_fields(fields, value, with);
                 } else if !value.is_null() && value.as_str() != Some("") {
                     let secret = value.as_str().map_or_else(|| value.to_string(), Into::into);
@@ -391,18 +367,10 @@ struct Pass<'a> {
     redactor: &'a Redactor,
     key: [u8; 32],
     found: BTreeSet<String>,
-    spread: Vec<String>,
+    spread: Spread,
 }
 
 impl Pass<'_> {
-    /// Found secrets to spread, longest first, so that a secret that holds another goes whole.
-    fn longest_first(&self, keep: impl Fn(&str) -> bool) -> Vec<String> {
-        let found = self.found.iter().filter(|s| s.len() >= MIN_SPREAD && keep(s));
-        let mut spread: Vec<String> = found.cloned().collect();
-        spread.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        spread
-    }
-
     fn token(&mut self, secret: &str) -> String {
         self.found.insert(secret.to_owned());
         placeholder(&self.key, secret)
@@ -446,11 +414,7 @@ impl Pass<'_> {
     }
 
     fn spread(&self, text: &mut String) {
-        for secret in &self.spread {
-            if text.contains(secret.as_str()) {
-                *text = text.replace(secret.as_str(), &placeholder(&self.key, secret));
-            }
-        }
+        self.spread.apply(text, |secret| placeholder(&self.key, secret));
     }
 
     fn spread_http(&self, headers: &mut [(String, String)], body: &mut Body) {

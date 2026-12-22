@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 import re
+import time
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -15,6 +16,8 @@ from ._capture import call_key, dumps
 
 MASK = "[REDACTED]"
 MIN_SPREAD = 8
+# With more secrets than this, one pass over a text finds those that occur in it.
+MAX_SEARCHES = 32
 HEADERS = [
     "authorization",
     "cookie",
@@ -39,6 +42,8 @@ FIELDS = [
     "cvv",
     "ssn",
 ]
+# Exact names, so that a setting such as `cookieConsent` stays.
+COOKIE_FIELDS = ("cookie", "cookies", "setcookie")
 # Group 1, when present, is the secret part of the match.
 PATTERNS = [
     re.compile(p)
@@ -95,18 +100,36 @@ def _strings(value: Any, change: Callable[[str], str]) -> Any:
 
 
 class Redactor:
-    def __init__(self, headers: Iterable[str] = (), fields: Iterable[str] = ()) -> None:
+    """`redact` raises TimeoutError at `until`, a `time.monotonic()`: a function that waits for its
+    capture must not wait for an input with very many secrets."""
+
+    def __init__(
+        self,
+        headers: Iterable[str] = (),
+        fields: Iterable[str] = (),
+        until: float = float("inf"),
+    ) -> None:
+        self._until = until
         self._headers = {*HEADERS, *(h.lower() for h in headers)}
         self._fields = [*FIELDS, *(f for f in map(_field_form, fields) if f)]
         self._key = os.urandom(32)
-        self._found: set[str] = set()
+        self._found: dict[str, str] = {}
         self._spread_list: list[str] = []
+        self._spread_heads: dict[str, list[str]] = {}
 
     def _token(self, secret: str) -> str:
-        self._found.add(secret)
-        return f"tok_{hmac.new(self._key, secret.encode(), hashlib.sha256).hexdigest()[:16]}"
+        self._check_time()
+        if (token := self._found.get(secret)) is None:
+            mac = hmac.new(self._key, secret.encode("utf-8", "replace"), hashlib.sha256)
+            token = self._found[secret] = f"tok_{mac.hexdigest()[:16]}"
+        return token
+
+    def _check_time(self) -> None:
+        if time.monotonic() >= self._until:
+            raise TimeoutError("redaction took too long")
 
     def _free(self, text: str) -> str:
+        self._check_time()
         return _replace(text, self._token)
 
     def _blocked(self, value: Any, nested: bool = False) -> bool:
@@ -115,7 +138,11 @@ class Redactor:
         changed = False
         items = value.items() if isinstance(value, dict) else enumerate(value)
         for key, item in list(items):
-            if isinstance(key, str) and any(f in _field_form(key) for f in self._fields):
+            if isinstance(key, str) and _field_form(key) in COOKIE_FIELDS:
+                clean = self._cookie_field(_field_form(key), item)
+                changed |= clean != item
+                value[key] = clean
+            elif isinstance(key, str) and any(f in _field_form(key) for f in self._fields):
                 if item is not None and item != "":
                     value[key] = self._token(item if isinstance(item, str) else dumps(item))
                     changed = True
@@ -150,6 +177,17 @@ class Redactor:
             else:
                 header[1] = self._free(header[1])
 
+    def _cookie_field(self, form: str, value: Any) -> Any:
+        """The value of a cookie field: header text, a list of it, or values by cookie name."""
+        if isinstance(value, str):
+            if not value.strip():
+                return value
+            header = "set-cookie" if form == "setcookie" else "cookie"
+            return self._blocked_header(header, value) if "=" in value else self._token(value)
+        if isinstance(value, list):
+            return [self._cookie_field(form, item) for item in value]
+        return _strings(value, lambda text: self._token(text) if text else text)
+
     def _cookie(self, pair: str) -> str:
         name, mark, value = pair.partition("=")
         return f"{name}={self._token(value.strip())}" if mark and value.strip() else pair
@@ -166,10 +204,26 @@ class Redactor:
         return self._token(value)
 
     def _spread(self, text: str) -> str:
-        for secret in self._spread_list:
+        for secret in self._occurring(text):
+            self._check_time()
             if secret in text:
                 text = text.replace(secret, self._token(secret))
         return text
+
+    def _occurring(self, text: str) -> list[str]:
+        """The secrets to look for in `text`, longest first. A search for each one is too slow for a
+        body with thousands of secrets, so then their first characters are looked up at each
+        position."""
+        if len(self._spread_list) <= MAX_SEARCHES:
+            return self._spread_list
+        hits: set[str] = set()
+        heads = self._spread_heads
+        for start in range(0, len(text), 65_536):
+            self._check_time()
+            for at in range(start, min(start + 65_536, len(text) - MIN_SPREAD + 1)):
+                if (same := heads.get(text[at : at + MIN_SPREAD])) is not None:
+                    hits.update(s for s in same if text.startswith(s, at))
+        return sorted(hits, key=len, reverse=True)
 
     def _spread_body(self, body: Body) -> None:
         if "text" in body:
@@ -179,8 +233,14 @@ class Redactor:
         for header in headers:
             header[1] = self._spread(header[1])
 
-    def _longest_first(self) -> list[str]:
-        return sorted((s for s in self._found if len(s) >= MIN_SPREAD), key=len, reverse=True)
+    def _collect(self) -> None:
+        """Set the secrets to spread, longest first, so that a secret that holds another goes
+        whole."""
+        long = (s for s in self._found if len(s) >= MIN_SPREAD)
+        self._spread_list = sorted(long, key=len, reverse=True)
+        self._spread_heads = {}
+        for secret in self._spread_list:
+            self._spread_heads.setdefault(secret[:MIN_SPREAD], []).append(secret)
 
     def _effect(self, effect: dict[str, Any]) -> None:
         [(protocol, call)] = effect["call"].items()
@@ -222,7 +282,7 @@ class Redactor:
         for each in values:
             self._blocked(each)
             each[:] = _strings(each, self._free)
-        self._spread_list = self._longest_first()
+        self._collect()
         self._spread_headers(request["headers"])
         self._spread_body(request["body"])
         if job:
@@ -233,7 +293,7 @@ class Redactor:
         for each in values:
             each[:] = _strings(each, self._spread)
         # The error text and the assert reason reach Cloud and notices in clear.
-        self._spread_list = self._longest_first()
+        self._collect()
         outcome = capture["outcome"]
         if error := outcome["error"]:
             error["message"] = self._free(self._spread(error["message"]))

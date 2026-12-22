@@ -50,6 +50,20 @@ async function bodyOfRequest(req: IncomingMessage & { body?: unknown }): Promise
   return { text: form ? new URLSearchParams(parsed as Record<string, string>).toString() : JSON.stringify(parsed) };
 }
 
+/** Keeps the bytes of `res` in its socket until the result is called. `res` itself ends as usual, so
+ *  the app sees `writableEnded` and cannot change what was sent. */
+function hold(res: ServerResponse): () => void {
+  const { socket } = res;
+  if (!socket) return () => {};
+  socket.cork();
+  // `res.end` uncorks the socket completely.
+  socket.uncork = () => {};
+  return () => {
+    delete (socket as { uncork?: unknown }).uncork;
+    while (socket.writableCorked) socket.uncork();
+  };
+}
+
 function nodeHandler(handler: NodeHandler, opts: ServerlessOptions, seen: Seen): NodeHandler {
   return async (req, res) => {
     const cfg = config(opts);
@@ -71,14 +85,16 @@ function nodeHandler(handler: NodeHandler, opts: ServerlessOptions, seen: Seen):
     if (!op || !cfg || !request) return handler(req, res);
     const [current, from] = [op, request];
     let ended = false;
+    let upload: Promise<void> | undefined;
     /** Ends the op once. The result is the upload that the response must wait for. */
     const end = (status: number, error?: { cause: unknown }): Promise<void> | undefined => {
       if (ended) return undefined;
       ended = true;
       leave(current);
       if (status < 500 && current.reason === undefined) return undefined;
-      return afterResponse(flush(current, cfg, opts, seen,
+      upload = afterResponse(flush(current, cfg, opts, seen,
         { status, error: identityOf(error) }, () => ({ request: from })));
+      return upload;
     };
     const send = res.end as (...args: unknown[]) => ServerResponse;
     res.end = ((...args: unknown[]) => {
@@ -86,15 +102,18 @@ function nodeHandler(handler: NodeHandler, opts: ServerlessOptions, seen: Seen):
       res.end = send as typeof res.end;
       if (!work) return Reflect.apply(send, res, args);
       // The process can freeze as soon as the response ends, so the upload goes first.
-      void work.finally(() => Reflect.apply(send, res, args));
-      return res;
+      const release = hold(res);
+      void work.finally(release);
+      return Reflect.apply(send, res, args);
     }) as typeof res.end;
     res.once('close', () => end(200)); // The client went away, or the handler never answered.
     try {
       return await enter(op, () => handler(req, res));
     } catch (err) {
-      await end(500, { cause: err });
+      void end(500, { cause: err });
       throw err;
+    } finally {
+      await upload;
     }
   };
 }

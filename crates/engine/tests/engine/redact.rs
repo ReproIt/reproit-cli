@@ -31,6 +31,16 @@ fn text_bodies_get_placeholders_for_blocked_fields_and_secret_patterns() {
             r#"{"items":[{"api_key":"tok_*"}],"n":1,"user":{"Pass-Word":"tok_*","name":"n"}}"#,
             r#"{"user":{"Pass-Word":"x","name":"n"},"items":[{"api_key":"k"}],"n":1}"#,
         ),
+        (
+            r#"{"cookieConsent":true,"cookies":{"sid":"v1"},"headers":{"Cookie":"sid=v1; b=v2"}}"#,
+            r#"{"cookieConsent":true,"cookies":{"sid":"tok_*"},"headers":{"Cookie":"sid=tok_*; b=tok_*"}}"#,
+            r#"{"cookieConsent":true,"cookies":{"sid":"v1"},"headers":{"Cookie":"sid=v1; b=v2"}}"#,
+        ),
+        (
+            r#"{"cookie":"bare","set-cookie":["a=1; Path=/"]}"#,
+            r#"{"cookie":"tok_*","set-cookie":["a=tok_*; Path=/"]}"#,
+            r#"{"cookie":"bare","set-cookie":["a=1; Path=/"]}"#,
+        ),
         (r#"{"pin_code":1234}"#, r#"{"pin_code":"tok_*"}"#, r#"{"pin_code":1234}"#),
         ("auth Bearer abc.def-1", "auth Bearer tok_*", "auth Bearer tok_*"),
         (&format!("t={JWT} end"), "t=tok_* end", "t=tok_* end"),
@@ -295,4 +305,22 @@ fn recorded_auth_claims_lose_their_secrets() {
     let auth = &c.ticks.auth;
     assert_eq!((&auth[0]["sub"], &auth[1]), (&serde_json::json!("u1"), &serde_json::Value::Null));
     assert_eq!(norm(auth[0]["note"].as_str().unwrap()), "key tok_*");
+}
+
+/// Regression: each secret was searched in the whole body, so 40,000 of them took seconds, on a
+/// worker thread that also relays traffic.
+#[test]
+fn many_secrets_are_replaced_everywhere_in_one_pass() {
+    let items: Vec<_> =
+        (0..40_000).map(|n| format!(r#"{{"token":"token-value-{n:06}"}}"#)).collect();
+    let body = format!("[{},\"see token-value-000007\"]", items.join(","));
+    let mut cap = capture(vec![http("http://api/x", &[], &body)], vec![], vec![]);
+    let start = std::time::Instant::now();
+    Redactor::new(&[], &[]).redact(&mut cap);
+    let took = start.elapsed();
+    let Reply::Http { body: Body::Text(reply), .. } = &cap.effects[0].reply else { panic!() };
+    assert!(!reply.contains("token-value-"));
+    let tokens = placeholders(reply);
+    assert_eq!((tokens.len(), &tokens[40_000]), (40_001, &tokens[7]));
+    assert!(took.as_secs() < 10, "{took:?}");
 }

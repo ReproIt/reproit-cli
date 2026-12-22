@@ -118,7 +118,7 @@ Or turn on an auto-tagger once at startup, before the first query:
 | .NET | `ReproitCommandInterceptor` (EF Core) | manual only |
 | Rust | `tag_sql` | manual only |
 
-Redis taggers send `REPROIT.OP <op>` before each command. The proxy answers it and never forwards it. Not tagged: pipelines, `MULTI`, pub/sub, ioredis commands sent before `ready`.
+Redis taggers send `REPROIT.OP <op>` before each command. The proxy answers it and never forwards it. Not tagged: pipelines, `MULTI`, pub/sub, ioredis commands sent before `ready`. StackExchange.Redis (.NET) cannot be tagged: it mixes the commands of all requests on one connection, so a tag can meet the command of another request. Its calls are recorded when one request or job is in flight. When they overlap, the captures are dropped and counted in `dropped_ambiguous`.
 
 ## Background jobs
 
@@ -176,7 +176,7 @@ await ReproitJob.RunAsync("charge", order, new Dictionary<string, string> { ["id
 - **Auth:** redaction turns tokens into `tok_<16 hex>` placeholders, which fail real verification. `verifyAuth` records only the returned claims (`null` on failure) and replays them without the signing key. Without it, a 401/403 on replay makes `reproit` refuse a verdict (exit 2). Rust returns `Result<T, AuthError<E>>`, claims must be `Serialize + DeserializeOwned`.
 - **Value:** records in-memory reads (caches, feature flags) in order. Replay returns them in order, then falls back to live. Override with `--value` ([verification.md](verification.md#feature-flags---value)).
 - **Job:** see [Background jobs](#background-jobs).
-- **Forced capture:** captures a silent failure, even on a `2xx`. Replay gives `still_fails` while the op still calls it.
+- **Forced capture:** captures a silent failure, even on a `2xx`. Call it before the response ends or the job returns, because the outcome is sent then. Replay gives `still_fails` while the op still calls it.
 - **Assertions:** call `captureNow` when false (`unreachable` always). They never throw.
 
 ## AWS Lambda and Vercel Functions
@@ -221,7 +221,7 @@ handler = reproit.wrap_lambda(app)  # also wrap_lambda(Mangum(asgi_app))
 | Capture | An exception, status 500 or more, a non-empty `batchItemFailures`, or a failed `assert`, `unreachable`, or `captureNow`. The result or the error of the handler does not change |
 | Recorded in Node.js | `fetch`, `node:http` and `node:https` clients (axios, the AWS SDK), `pg`, `ioredis`, `redis`, the clock, random values, UUIDs, `recordValue`, and `verifyAuth` |
 | Recorded in Python | `http.client` clients (urllib, requests, boto3), `httpx`, psycopg and asyncpg through the `reproit` connection classes, redis-py, the clock, random values, and UUIDs |
-| Upload | Before the function returns, in at most `timeoutSecs` (default 2) and never in the last 500 ms of the invocation. On Vercel it goes to `waitUntil` when the platform gives one. A slow or unavailable Cloud drops the capture |
+| Upload | Before the function returns. Redaction and upload together take at most `timeoutSecs` (default 2) and never in the last 500 ms of the invocation. On Vercel it goes to `waitUntil` when the platform gives one. A slow or unavailable Cloud drops the capture |
 | Node.js options | `service`, `cloudUrl`, `timeoutSecs`, `cooldownSecs` (default 60), `ignorePaths`, `internalHosts`, `headers` and `fields` (extra redaction), `jobName` (Lambda) |
 
 Redaction uses the same rules as the CLI. It covers the event, the message bodies in a batch, HTTP calls and replies, SQL parameters, and Redis arguments. As with the proxy, the reply bytes of Postgres and Redis are encrypted but not searched for secrets.
@@ -246,7 +246,7 @@ command = ["npx", "reproit-serverless-run", "lambda", "src/app.handler"]
 - The cooldown starts before the upload. If that upload fails, the same failure on that instance is not captured again until the cooldown ends.
 - Tested with real Postgres and Redis and a local Cloud, not yet on a deployed AWS or Vercel account.
 - Lambda response streaming (`streamifyResponse`) and callback-style Lambda handlers are not supported.
-- One Vercel instance can run several requests at the same time. A prepared statement with a name (`pg`) that overlaps in two requests can make their captures ambiguous, and those are dropped. Lambda runs one invocation at a time.
+- One Vercel instance can run several requests at the same time. Each `pg` query, also a prepared statement with a name, goes to the capture of the request that sent it. Lambda runs one invocation at a time.
 - A crash, a timeout, or an out-of-memory stop of the function ends the process, so there is no capture.
 - In-process capture is for Node.js and Python. Rust and .NET on Lambda are not supported.
 

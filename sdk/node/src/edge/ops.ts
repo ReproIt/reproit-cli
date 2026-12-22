@@ -41,11 +41,7 @@ export function newOp(id: string, trace: string, parent: string | undefined, int
   return { id, trace, parent, ticks, count: 0, reason: undefined, effects: [], support: [], pending: [], lost: false, ambiguous: false, internalHosts };
 }
 
-const realNow = Date.now.bind(Date);
-const RealDate = Date;
-const realRandom = Math.random;
 const realFetch = globalThis.fetch.bind(globalThis);
-const realUUID = globalThis.crypto?.randomUUID?.bind(globalThis.crypto);
 /** The unpatched `fetch`, for the upload and for anything that must not be recorded. */
 export const rawFetch = realFetch;
 
@@ -105,26 +101,6 @@ const room = (op: Op): boolean => {
   return ok;
 };
 
-const clockNow = (): number => {
-  const op = current();
-  const v = realNow();
-  if (op && room(op)) op.ticks.clock.push(v);
-  return v;
-};
-const randomNext = (): number => {
-  const op = current();
-  const v = realRandom();
-  if (op && room(op)) op.ticks.rand.push(v);
-  return v;
-};
-// Without a real randomUUID at load there is nothing to wrap, and the global stays as it is.
-const uuidNext = realUUID && ((): `${string}-${string}-${string}-${string}-${string}` => {
-  const v = realUUID();
-  const op = current();
-  if (op && room(op)) op.ticks.uuid.push(v);
-  return v;
-});
-
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te',
   'trailer', 'transfer-encoding', 'upgrade', 'proxy-connection']);
 export const hopFree = (h: Iterable<[string, string]>, extra: string[] = []): Pairs =>
@@ -164,9 +140,7 @@ async function recordFetch(fill: ReturnType<typeof slot>, req: Request, copy: Re
   });
 }
 
-async function edgeFetch(input: Request | string | URL, init?: RequestInit): Promise<Response> {
-  const op = current();
-  if (!op) return realFetch(input, init);
+async function edgeFetch(op: Op, real: typeof fetch, input: Request | string | URL, init?: RequestInit): Promise<Response> {
   let req: Request;
   try {
     req = new Request(input instanceof Request ? input.clone() : input, init);
@@ -175,32 +149,69 @@ async function edgeFetch(input: Request | string | URL, init?: RequestInit): Pro
       req.headers.set('x-reproit-parent', op.id);
     }
   } catch {
-    return realFetch(input, init);
+    return real(input, init);
   }
   const copy = req.clone();
-  const res = await realFetch(req);
+  const res = await real(req);
   const fill = slot(op);
   recordFetch(fill, req, copy, res.clone()).catch(() => fill());
   return res;
 }
 
 let depth = 0;
-function patch(): void {
-  Math.random = randomNext;
-  RealDate.now = clockNow;
-  // A proxy keeps `Date()`, statics, and `instanceof`: only `new Date()` is rerouted.
-  globalThis.Date = new Proxy(RealDate, {
-    construct: (t, a, nt) => Reflect.construct(t, a.length || !current() ? a : [clockNow()], nt),
+let generation = 0;
+let undo: (() => void)[] = [];
+
+/** Wraps the function that is at `target[name]` now, which can be a patch of the app, such as a
+ *  tracer. When the app has patched over the wrapper by the end, that patch stays. */
+function wrap<T extends object, K extends keyof T>(target: T, name: K, make: (real: T[K]) => T[K]): void {
+  if (typeof target[name] !== 'function') return;
+  const before = Object.getOwnPropertyDescriptor(target, name);
+  const mine = make(target[name]);
+  const flags = { enumerable: before?.enumerable ?? false, configurable: true, writable: true };
+  try {
+    Object.defineProperty(target, name, { ...flags, value: mine });
+  } catch {
+    return; // Read-only here.
+  }
+  undo.push(() => {
+    if (target[name] !== mine) return;
+    if (before) Object.defineProperty(target, name, before);
+    else delete target[name];
   });
-  globalThis.fetch = edgeFetch;
-  if (uuidNext) { try { Object.defineProperty(globalThis.crypto, 'randomUUID', { value: uuidNext, configurable: true, writable: true }); } catch { /* read-only here */ } }
+}
+
+function patch(): void {
+  const mine = ++generation;
+  // A patch of the app can hold on to a wrapper of an earlier request, which must not record.
+  const op = (): Op | undefined => (depth > 0 && mine === generation ? current() : undefined);
+  const tick = <V>(list: (ticks: Ticks) => V[], value: V): V => {
+    const o = op();
+    if (o && room(o)) list(o.ticks).push(value);
+    return value;
+  };
+  wrap(Math, 'random', (real) => () => tick((t) => t.rand, real()));
+  wrap(Date, 'now', (real) => () => tick((t) => t.clock, Reflect.apply(real, Date, [])));
+  // A proxy keeps `Date()`, statics, and `instanceof`: only `new Date()` is recorded.
+  wrap(globalThis, 'Date', (Real) => new Proxy(Real, {
+    construct: (t, a, nt) => {
+      const date = Reflect.construct(t, a, nt) as Date;
+      if (!a.length && op()) tick((ticks) => ticks.clock, date.getTime());
+      return date;
+    },
+  }));
+  wrap(globalThis, 'fetch', (real) => (input: Request | string | URL, init?: RequestInit) => {
+    const o = op();
+    return o ? edgeFetch(o, real, input, init) : real(input, init);
+  });
+  if (globalThis.crypto) {
+    wrap(globalThis.crypto, 'randomUUID', (real) =>
+      () => tick((t) => t.uuid as ReturnType<typeof real>[], Reflect.apply(real, globalThis.crypto, [])));
+  }
 }
 function restore(): void {
-  Math.random = realRandom;
-  RealDate.now = realNow;
-  globalThis.Date = RealDate;
-  globalThis.fetch = realFetch;
-  if (realUUID) { try { Object.defineProperty(globalThis.crypto, 'randomUUID', { value: realUUID, configurable: true, writable: true }); } catch { /* read-only here */ } }
+  for (const f of undo.reverse()) f();
+  undo = [];
 }
 
 /** Starts the op for the current request and patches the globals while any op is live. */

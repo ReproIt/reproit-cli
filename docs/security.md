@@ -15,7 +15,7 @@ Every capture is sealed before it leaves the process (XChaCha20-Poly1305, random
 
 ## Redaction
 
-On by default, before sealing. Masks auth headers, cookies, JSON fields like `password` and `token`, bearer tokens, JWTs, AWS, Stripe, `sk-`, and `reproit_live_` keys, private keys, presigned URL signatures, and URL passwords.
+On by default, before sealing. Masks auth headers, cookies (also in the JSON of a job or a body), JSON fields like `password` and `token`, bearer tokens, JWTs, AWS, Stripe, `sk-`, and `reproit_live_` keys, private keys, presigned URL signatures, and URL passwords.
 
 - Each secret becomes `tok_<16 hex>` (per-capture HMAC). The same secret gets the same placeholder in the request and all outbound calls, and call keys are recomputed, so token lookups replay with no live token stored.
 - Applies to captures, notices, Cloud metadata, and proxy warnings.

@@ -3,7 +3,7 @@
 import { type Capture, fromHex, metadata, newCaptureId, randomHex, routeShape, sealCapsule, validCapture } from './capsule.ts';
 import { settledValues } from '../hooks.ts';
 import { type Op, initStorage, newOp, rawFetch } from './ops.ts';
-import { type RedactOptions, Redactor, maskText } from './redact.ts';
+import { NO_LIMIT, type RedactOptions, Redactor, maskText } from './redact.ts';
 
 const DEFAULT_CLOUD = 'https://cloud.reproit.com';
 const TOKEN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -23,8 +23,9 @@ export interface CaptureOptions extends RedactOptions {
 export interface Config { key: Uint8Array; apiKey: string; cloudUrl: string }
 /** When each failure shape was last captured. */
 export type Seen = Map<string, number>;
-/** `signal` gives the time limit of each upload call. */
-export interface Sink { config: Config; opts: CaptureOptions; seen: Seen; signal: () => AbortSignal }
+/** `signal` gives the time limit of each upload call. `until` is the `performance.now()` at which
+ *  the work before the upload stops. */
+export interface Sink { config: Config; opts: CaptureOptions; seen: Seen; signal: () => AbortSignal; until?: number }
 export type Inbound = Pick<Capture, 'request' | 'job'>;
 
 /** The keys from `env`, or nothing when one is missing or malformed. */
@@ -78,16 +79,21 @@ async function upload({ config, signal }: Sink, c: Capture, sealed: Uint8Array):
   if (put.ok) await api('/v1/captures', metadata(c, maskText));
 }
 
-function admit(seen: Seen, c: Capture, secs: number): boolean {
-  if (secs <= 0) return true;
-  const { request: r, outcome: o } = c;
-  const shape = JSON.stringify([r.method, routeShape(r.target), o.status, o.error?.kind ?? null, o.capture_reason ?? null]);
-  const now = Date.now();
+/** The shape is made before redaction, whose placeholders differ in every capture. */
+function shapeOf({ request: r, outcome: o }: Capture): string {
+  return JSON.stringify([r.method, routeShape(r.target), o.status, o.error?.kind ?? null, o.capture_reason ?? null]);
+}
+
+function cooling(seen: Seen, shape: string, secs: number): boolean {
   const at = seen.get(shape);
-  if (at !== undefined && now - at < secs * 1000) return false;
+  return secs > 0 && at !== undefined && Date.now() - at < secs * 1000;
+}
+
+function remember(seen: Seen, shape: string, secs: number): void {
+  if (secs <= 0) return;
+  const now = Date.now();
   if (seen.size >= MAX_SHAPES) for (const [k, t] of seen) if (now - t >= secs * 1000) seen.delete(k);
   if (seen.size < MAX_SHAPES) seen.set(shape, now);
-  return true;
 }
 
 /** Seals and uploads a failed op. It never rejects: every error here fails open. */
@@ -98,8 +104,11 @@ export async function capture(op: Op, sink: Sink, outcome: Capture['outcome'],
     const from = await inbound();
     if (!from) return;
     const c = build(op, from, outcome, sink.opts);
-    new Redactor(sink.opts).redact(c);
-    if (!validCapture(c) || !admit(sink.seen, c, sink.opts.cooldownSecs ?? 60)) return;
+    const [shape, secs, until] = [shapeOf(c), sink.opts.cooldownSecs ?? 60, sink.until ?? NO_LIMIT];
+    if (cooling(sink.seen, shape, secs)) return;
+    new Redactor(sink.opts, until).redact(c);
+    if (!validCapture(c) || performance.now() >= until) return;
+    remember(sink.seen, shape, secs);
     await upload(sink, c, sealCapsule(sink.config.key, new TextEncoder().encode(JSON.stringify(c))));
   } catch {
     // Fail open: the app must never see an error of the recorder.

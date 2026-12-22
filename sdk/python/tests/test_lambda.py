@@ -137,6 +137,51 @@ def test_an_unchanged_nested_body_keeps_its_bytes() -> None:
     assert body["text"] == before
 
 
+def test_cookies_of_a_job_event_are_masked() -> None:
+    event = {
+        "headers": {"Cookie": "sid=cookie-secret-1; b=cookie-secret-2"},
+        "multiValueHeaders": {
+            "cookie": ["sid=cookie-secret-1"],
+            "Set-Cookie": ["t=cookie-3; Path=/"],
+        },
+        "cookies": {"sid": "cookie-secret-1"},
+        "nested": json.dumps({"cookie": "bare-cookie-4"}),
+        "cookieConsent": True,
+    }
+    redactor = Redactor()
+    body = {"text": json.dumps(event)}
+    redactor._body(body, nested=True)
+    assert "cookie-secret" not in body["text"] and "cookie-3" not in body["text"]
+    assert "bare-cookie-4" not in body["text"]
+    out = json.loads(body["text"])
+    sid = out["cookies"]["sid"]
+    assert out["headers"]["Cookie"].startswith(f"sid={sid}; b=tok_")
+    assert out["multiValueHeaders"]["cookie"] == [f"sid={sid}"]
+    assert out["multiValueHeaders"]["Set-Cookie"][0].endswith("; Path=/")
+    assert out["cookieConsent"] is True
+
+
+def test_many_secrets_do_not_make_the_function_wait(cloud: FakeCloud) -> None:
+    """Regression: each secret was searched in the whole body, which took longer than the limit."""
+    event = {"items": [{"token": f"token-value-{n:06d}"} for n in range(20_000)]}
+    event["items"].append({"note": "see token-value-000007"})
+    handler = reproit.wrap_lambda(boom, cooldown_secs=0, timeout_secs=10)
+    with pytest.raises(KeyError):
+        invoke(handler, event)
+    text = only(cloud)["job"]["payload"]["text"]
+    assert "token-value-" not in text
+    items = json.loads(text)["items"]
+    assert items[-1]["note"] == f"see {items[7]['token']}"
+    # The limit also covers the time before the upload.
+    cloud.blobs.clear()
+    handler = reproit.wrap_lambda(boom, cooldown_secs=0, timeout_secs=0.02)
+    start = time.monotonic()
+    with pytest.raises(KeyError):
+        invoke(handler, event)
+    assert time.monotonic() - start < 0.5
+    assert not cloud.blobs
+
+
 def test_cooldown_admits_one_capture_for_each_shape(cloud: FakeCloud) -> None:
     handler = reproit.wrap_lambda(boom, job_name="nightly")
     for _ in range(3):

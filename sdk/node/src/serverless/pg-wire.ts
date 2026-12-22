@@ -70,6 +70,8 @@ export class PgTap {
   private steps: PgStep[] = [];
   private openBind: { step: PgStep; portal: string } | undefined;
   private tag: string | undefined;
+  /** The op whose query is being written, for a named statement, which has no comment. */
+  sender: string | undefined;
   private cold = false;
   private parsed = new Set<string>();
   private answered = 0;
@@ -175,7 +177,7 @@ export class PgTap {
     this.steps.push({ ...known, execute: true });
   }
 
-  private owner(): Op | undefined { return attribute(this.tag); }
+  private owner(): Op | undefined { return attribute(this.tag ?? this.sender); }
 
   private finish(flushed: number | undefined): void {
     const { steps, cold } = this;

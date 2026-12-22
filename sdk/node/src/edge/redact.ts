@@ -9,10 +9,15 @@ import { type Body, type Capture, type Effect, type Headers, hex } from './capsu
 
 const MASK = '[REDACTED]';
 const MIN_SPREAD = 8;
+/** With more secrets than this, one pass over a text finds those that occur in it. */
+const MAX_SEARCHES = 32;
+export const NO_LIMIT = Infinity;
 const HEADERS = ['authorization', 'cookie', 'set-cookie', 'proxy-authorization', 'x-api-key',
   'x-auth-token', 'x-csrf-token', 'x-amz-security-token'];
 const FIELDS = ['password', 'passwd', 'secret', 'token', 'apikey', 'accesskey', 'privatekey',
   'credential', 'authorization', 'cardnumber', 'cvv', 'ssn'];
+// Exact names, so that a setting such as `cookieConsent` stays.
+const COOKIE_FIELDS = ['cookie', 'cookies', 'setcookie'];
 // Group 1, when present, is the secret part of the match.
 const PATTERNS = [
   /[?&](?:x-amz-[a-z0-9-]+|signature|expires|awsaccesskeyid|sig|token|access_token)=([^&\s"']+)/dgi,
@@ -72,6 +77,16 @@ function blockedHeader(name: string, value: string, with_: (s: string) => string
   return with_(value);
 }
 
+/** The value of a cookie field: header text, a list of it, or values by cookie name. */
+function cookieField(form: string, value: Json, with_: (s: string) => string): Json {
+  if (typeof value === 'string') {
+    if (!value.trim()) return value;
+    return value.includes('=') ? blockedHeader(form === 'setcookie' ? 'set-cookie' : 'cookie', value, with_) : with_(value);
+  }
+  if (Array.isArray(value)) return value.map((v) => cookieField(form, v, with_));
+  return stringsIn(value, (text) => (text ? with_(text) : text));
+}
+
 function stringsIn(value: Json, f: (text: string) => string): Json {
   if (typeof value === 'string') return f(value);
   if (Array.isArray(value)) return value.map((v) => stringsIn(v, f));
@@ -81,25 +96,43 @@ function stringsIn(value: Json, f: (text: string) => string): Json {
   return value;
 }
 
+const byLength = (secrets: Iterable<string>): string[] => [...secrets].sort((a, b) => b.length - a.length);
+
 export class Redactor {
   private readonly headers: string[];
   private readonly fields: string[];
   private readonly key = crypto.getRandomValues(new Uint8Array(32));
-  private readonly found = new Set<string>();
+  /** Each secret and its placeholder. */
+  private readonly found = new Map<string, string>();
   private spreadList: string[] = [];
+  private spreadHeads = new Map<string, string[]>();
+  private readonly until: number;
 
-  constructor(opts: RedactOptions = {}) {
+  /** `redact` throws at `until`, a `performance.now()`: a function that waits for its capture must
+   *  not wait for an input with very many secrets. */
+  constructor(opts: RedactOptions = {}, until: number = NO_LIMIT) {
+    this.until = until;
     this.headers = [...HEADERS, ...(opts.headers ?? []).map((h) => h.toLowerCase())];
     this.fields = [...FIELDS, ...(opts.fields ?? []).map(fieldForm).filter(Boolean)];
   }
 
   private token(secret: string): string {
-    this.found.add(secret);
-    const mac = hmac(sha256, this.key, new TextEncoder().encode(secret));
-    return `tok_${hex(mac.slice(0, 8))}`;
+    this.checkTime();
+    let token = this.found.get(secret);
+    if (token === undefined) {
+      const mac = hmac(sha256, this.key, new TextEncoder().encode(secret));
+      token = `tok_${hex(mac.slice(0, 8))}`;
+      this.found.set(secret, token);
+    }
+    return token;
+  }
+
+  private checkTime(): void {
+    if (performance.now() >= this.until) throw new Error('redaction took too long');
   }
 
   private free(text: string): string {
+    this.checkTime();
     return replacePatterns(text, (s) => this.token(s));
   }
 
@@ -111,7 +144,11 @@ export class Redactor {
       const obj = v as Record<string, Json>;
       for (const [k, x] of Object.entries(obj)) {
         const form = fieldForm(k);
-        if (!this.fields.some((f) => form.includes(f))) walk(x);
+        if (COOKIE_FIELDS.includes(form)) {
+          const clean = cookieField(form, x, (s) => this.token(s));
+          changed ||= JSON.stringify(clean) !== JSON.stringify(x);
+          obj[k] = clean;
+        } else if (!this.fields.some((f) => form.includes(f))) walk(x);
         else if (x !== null && x !== '') {
           obj[k] = this.token(typeof x === 'string' ? x : JSON.stringify(x));
           changed = true;
@@ -164,8 +201,24 @@ export class Redactor {
 
   private spread(text: string): string {
     let out = text;
-    for (const s of this.spreadList) if (out.includes(s)) out = out.replaceAll(s, this.token(s));
+    for (const s of this.occurring(text)) {
+      this.checkTime();
+      if (out.includes(s)) out = out.replaceAll(s, this.token(s));
+    }
     return out;
+  }
+
+  /** The secrets to look for in `text`, longest first. A search for each one is too slow for a body
+   *  with thousands of secrets, so then their first characters are looked up at each position. */
+  private occurring(text: string): string[] {
+    if (this.spreadList.length <= MAX_SEARCHES) return this.spreadList;
+    const hits = new Set<string>();
+    for (let at = 0; at + MIN_SPREAD <= text.length; at++) {
+      if (at % 65_536 === 0) this.checkTime();
+      const same = this.spreadHeads.get(text.slice(at, at + MIN_SPREAD));
+      for (const s of same ?? []) if (!hits.has(s) && text.startsWith(s, at)) hits.add(s);
+    }
+    return byLength(hits);
   }
 
   private spreadHeaders(headers: Headers): void {
@@ -176,8 +229,16 @@ export class Redactor {
     if ('text' in body) body.text = this.spread(body.text);
   }
 
-  private longestFirst(): string[] {
-    return [...this.found].filter((s) => s.length >= MIN_SPREAD).sort((a, b) => b.length - a.length);
+  /** Sets the secrets to spread, longest first, so that a secret that holds another goes whole. */
+  private collect(): void {
+    this.spreadList = byLength([...this.found.keys()].filter((s) => s.length >= MIN_SPREAD));
+    this.spreadHeads = new Map();
+    for (const s of this.spreadList) {
+      const head = s.slice(0, MIN_SPREAD);
+      const same = this.spreadHeads.get(head);
+      if (same) same.push(s);
+      else this.spreadHeads.set(head, [s]);
+    }
   }
 
   private effect(e: Effect): void {
@@ -222,7 +283,7 @@ export class Redactor {
         list[i] = stringsIn(v, (t) => this.free(t));
       });
     }
-    this.spreadList = this.longestFirst();
+    this.collect();
     this.spreadHeaders(req.headers);
     this.spreadBody(req.body);
     if (c.job) this.spreadBody(c.job.payload);
@@ -230,7 +291,7 @@ export class Redactor {
     effects.forEach((e) => this.effect(e));
     for (const list of values) list.forEach((v, i) => { list[i] = stringsIn(v, (t) => this.spread(t)); });
     // The error text and the assert reason reach Cloud and notices in clear.
-    this.spreadList = this.longestFirst();
+    this.collect();
     const { error } = c.outcome;
     if (error) {
       error.message = this.free(this.spread(error.message));

@@ -12,7 +12,7 @@ Most platforms erase the disk at each restart. Set `[sink] kind = "cloud"` or `"
 2. Set `REPROIT_KEY` (the 64 hex digits in `.reproit/local.key`) and `REPROIT_API_KEY` as secret environment variables of the function. `REPROIT_CLOUD_URL` is optional.
 3. Allow outbound HTTPS to Repro It Cloud. A Lambda function in a private subnet needs a NAT gateway for this.
 
-Do not set `REPROIT_CONTROL`, and do not add a layer or an extension. Without a valid key the handler runs unchanged. A failed invocation waits at most 2 seconds for its upload (`timeoutSecs`), and an invocation that passes does not wait.
+Do not set `REPROIT_CONTROL`, and do not add a layer or an extension. Without a valid key the handler runs unchanged. A failed invocation waits at most 2 seconds for its redaction and upload (`timeoutSecs`), and an invocation that passes does not wait.
 
 ## Heroku
 

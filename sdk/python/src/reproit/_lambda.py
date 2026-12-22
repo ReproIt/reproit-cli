@@ -112,15 +112,22 @@ class _Recorder:
         tape.record_value("lambda:context", lambda: fields)
         return tape, inbound
 
-    def _admit(self, capture: dict[str, Any]) -> bool:
-        """One capture for each failure shape in each cooldown window."""
-        if self.cooldown_secs <= 0:
-            return True
+    def _shape(self, capture: dict[str, Any]) -> tuple[Any, ...]:
+        """Made before redaction, whose placeholders differ in every capture."""
         request, outcome = capture["request"], capture["outcome"]
         kind = outcome["error"]["kind"] if outcome["error"] else None
         reason = outcome.get("capture_reason")
-        path = route_shape(request["target"])
-        shape = (request["method"], path, outcome["status"], kind, reason)
+        return request["method"], route_shape(request["target"]), outcome["status"], kind, reason
+
+    def _cooling(self, shape: tuple[Any, ...]) -> bool:
+        with self._lock:
+            last = self._seen.get(shape, -self.cooldown_secs)
+        return self.cooldown_secs > 0 and time.monotonic() - last < self.cooldown_secs
+
+    def _admit(self, shape: tuple[Any, ...]) -> bool:
+        """One capture for each failure shape in each cooldown window."""
+        if self.cooldown_secs <= 0:
+            return True
         now = time.monotonic()
         with self._lock:
             if now - self._seen.get(shape, -self.cooldown_secs) < self.cooldown_secs:
@@ -184,18 +191,25 @@ class _Recorder:
         if status < 500 and not error and tape.reason is None:
             return
         identity = error_identity(error) if error else None
-        capture = self._capture(tape, inbound, status, identity)
-        if capture is None:
-            return
-        Redactor(self.headers, self.fields).redact(capture)
-        if not valid(capture) or not self._admit(capture):
-            return
+        # One limit covers the redaction and the upload.
         budget = self.timeout_secs
         if remaining := getattr(context, "get_remaining_time_in_millis", None):
             budget = min(budget, remaining() / 1000 - FREEZE_MARGIN_S)
-        if budget > 0:
-            sealed = seal(self.key, dumps(capture).encode("utf-8", "replace"))
-            self._upload(capture, sealed, budget)
+        if budget <= 0:
+            return
+        until = time.monotonic() + budget
+        capture = self._capture(tape, inbound, status, identity)
+        if capture is None:
+            return
+        shape = self._shape(capture)
+        if self._cooling(shape):
+            return
+        Redactor(self.headers, self.fields, until).redact(capture)
+        if not valid(capture) or time.monotonic() >= until or not self._admit(shape):
+            return
+        sealed = seal(self.key, dumps(capture).encode("utf-8", "replace"))
+        if (left := until - time.monotonic()) > 0:
+            self._upload(capture, sealed, left)
 
     def _upload(self, capture: dict[str, Any], sealed: bytes, budget: float) -> None:
         """The three calls of the CLI, all within `budget` seconds. urllib limits each socket

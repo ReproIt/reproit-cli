@@ -5,9 +5,11 @@ import type { Op } from '../edge/ops.ts';
 import { errorIdentity } from '../core.ts';
 
 const DEFAULT_TIMEOUT_SECS = 2;
+/** The longest delay of a Node timer. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export interface ServerlessOptions extends CaptureOptions {
-  /** The longest time that a failed invocation waits for its upload. Default 2. */
+  /** The longest time that a failed invocation waits for its capture and upload. Default 2. */
   timeoutSecs?: number;
   /** Exact request paths that are never captured. */
   ignorePaths?: string[];
@@ -34,13 +36,16 @@ export async function within(work: Promise<unknown>, ms: number): Promise<void> 
   clearTimeout(timer);
 }
 
-/** Uploads the capture of a failed op, and gives up when the time is over. One limit covers all
- *  the calls, so nothing is left to run when the platform freezes the process. */
+/** Uploads the capture of a failed op, and gives up when the time is over. One limit covers the
+ *  redaction and all the calls, so nothing is left to run when the platform freezes the process. */
 export async function flush(op: Op, cfg: Config, o: ServerlessOptions, seen: Seen,
   outcome: Capture['outcome'], inbound: () => Inbound | undefined, maxMs = Infinity): Promise<void> {
-  const ms = Math.min((o.timeoutSecs ?? DEFAULT_TIMEOUT_SECS) * 1000, maxMs);
+  // `AbortSignal.timeout` throws on a fraction and on a value that is too large.
+  const ms = Math.floor(Math.min((o.timeoutSecs ?? DEFAULT_TIMEOUT_SECS) * 1000, maxMs, MAX_TIMER_MS));
   if (!(ms > 0)) return;
+  const until = performance.now() + ms;
   const limit = AbortSignal.timeout(ms);
-  const sink: Sink = { config: cfg, opts: o, seen, signal: () => limit };
-  await within(capture(op, sink, outcome, inbound), ms);
+  const sink: Sink = { config: cfg, opts: o, seen, signal: () => limit, until };
+  const work = capture(op, sink, outcome, inbound);
+  await within(work, Math.max(0, until - performance.now()));
 }
