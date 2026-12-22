@@ -26,13 +26,13 @@ An ADO.NET string is `;`-separated `key=value` pairs. Keys are case-insensitive 
 - The app gets the same string with only the host and port of the server changed, written as `127.0.0.1,<port>`. The key spelling, the order, the `tcp:` prefix, and all other pairs stay byte for byte.
 - The proxy never offers TLS to the app. So the app string always says `Encrypt=False` (an existing `Encrypt` value is replaced, a missing one is appended). A URL gets `encrypt=false` in the same way. `TrustServerCertificate` stays as written.
 - The proxy uses TLS to the real server when `Encrypt` is `true`, `yes`, `mandatory`, or `strict` (URL: query `encrypt`). A missing `Encrypt` counts as off, and the proxy relays plaintext.
-- When `TrustServerCertificate` is `true` or `yes` (URL: `trustServerCertificate=true`), record mode accepts any server certificate, as the app would. Otherwise the certificate is checked against the system roots and `upstream_ca`.
+- When `TrustServerCertificate` is `true` or `yes` (URL: `trustServerCertificate=true`), record mode accepts any server certificate, as the app would. With `Encrypt=Strict` it is always checked. Otherwise the certificate is checked against the system roots and `upstream_ca`.
 
 ## `[proxy]`
 
 | Key | Type | Default | Limits |
 |---|---|---|---|
-| `control`, `http`, `postgres`, `redis`, `mysql`, `mongodb`, `nats`, `amqp`, `kafka`, `mssql` | string | `127.0.0.1:7410` to `7418` in that order, and `7419` for `mssql`. `init` writes free ports | `ip:port`. Port 0 picks a free port at each start. A database, cache, or broker proxy runs in record mode only when its `[env]` variable is set |
+| `control`, `http`, `postgres`, `redis`, `mysql`, `mongodb`, `nats`, `amqp`, `kafka`, `mssql` | string | `127.0.0.1:7410` to `7418` in that order, and `7419` for `mssql`. `init` writes free ports | `ip:port`. `control` must be a loopback address. Port 0 picks a free port at each start. A database, cache, or broker proxy runs in record mode only when its `[env]` variable is set |
 | `no_proxy` | string | `""` | Passed to the app as `NO_PROXY` in record mode |
 | `upstream_ca` | string | none | PEM file of extra CAs for TLS to real Postgres, Redis, MySQL, SQL Server, MongoDB, RabbitMQ (`amqps://`), and HTTPS upstreams. Path relative to the project root. Must exist |
 | `postgres_tls` | `"require"`, `"prefer"`, `"off"` | none | TLS to the real Postgres. It replaces the mode in the URL. See below |
@@ -40,7 +40,7 @@ An ADO.NET string is `;`-separated `key=value` pairs. Keys are case-insensitive 
 
 ### Postgres TLS
 
-The mode is `postgres_tls`, else `sslmode` (or `ssl`) in the URL, else `PGSSLMODE`, else `prefer`.
+The mode is `postgres_tls`, else `sslmode` (or `ssl`) in the URL, else `PGSSLMODE`, else `prefer`. An unknown `sslmode` or `PGSSLMODE` is refused: the proxy warns and the app uses the database directly. `sslrootcert=system` (or `PGSSLROOTCERT=system`) counts as `verify-full`. `upstream_ca` turns on `require` with a certificate check, unless the mode is `disable` or `postgres_tls` is set to `off` or `prefer`.
 
 | Mode | Connection to the server |
 |---|---|
