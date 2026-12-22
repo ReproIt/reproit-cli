@@ -66,14 +66,20 @@ impl Activity {
         reader: &mut R,
         buf: &mut Vec<u8>,
     ) -> std::io::Result<usize> {
-        let idle = idle();
+        self.watch(reader.read_buf(buf)).await.unwrap_or(Ok(0))
+    }
+
+    /// Waits for `work`, or gives up with `None` after one to two idle times in which nothing
+    /// that shares this clock made progress.
+    pub(crate) async fn watch<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        let (idle, mut work) = (idle(), std::pin::pin!(work));
         loop {
-            if let Ok(read) = tokio::time::timeout(idle, reader.read_buf(buf)).await {
+            if let Ok(done) = tokio::time::timeout(idle, &mut work).await {
                 self.0.store(true, Ordering::Relaxed);
-                return read;
+                return Some(done);
             }
             if !self.0.swap(false, Ordering::Relaxed) {
-                return Ok(0);
+                return None;
             }
         }
     }

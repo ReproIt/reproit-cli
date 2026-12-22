@@ -3,6 +3,7 @@
 //! gRPC is plain HTTP/2 here: binary bodies stay exact, and trailers (`grpc-status`) are
 //! recorded and replayed. Record mode sends the app's streams on one upstream connection.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -12,10 +13,10 @@ use http::header::{CONNECTION, CONTENT_LENGTH, TRANSFER_ENCODING, UPGRADE};
 use http::{HeaderMap, HeaderName, HeaderValue, Response, StatusCode, Uri};
 use reproit_record::{Answer, Body, Call, Reply};
 
-use crate::h2_record::{self, Upstream};
+use crate::h2_record;
 use crate::http::{Conn, Ctx, HttpMode, Prefixed, Target, split_host_port};
 use crate::http_codec::clean_headers;
-use crate::pump::idle;
+use crate::pump::{Activity, idle};
 use crate::{Io, MAX_FRAME_BYTES, Parsed, ProxyError, Replayed};
 
 const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -94,8 +95,8 @@ pub(crate) async fn serve(
         .handshake::<_, Bytes>(io)
         .await?;
     let tunnel = origin.is_some();
-    let (mut origin, mut tls_up) = (origin.cloned(), up);
-    let mut upstream: Option<Upstream> = None;
+    let mut origin = origin.cloned();
+    let pool = Arc::new(h2_record::Pool::new(up));
     let mut streams = tokio::task::JoinSet::new();
     loop {
         // An idle connection with no open stream ends, as an idle HTTP/1.1 one does.
@@ -118,11 +119,8 @@ pub(crate) async fn serve(
             continue;
         }
         let origin = origin.get_or_insert_with(|| target.origin());
-        if upstream.as_ref().is_none_or(|u| !u.is_open()) {
-            upstream = h2_record::open(ctx, origin, tls_up.take()).await.ok();
-        }
-        let send = upstream.as_ref().map(Upstream::sender);
-        streams.spawn(h2_record::stream(ctx.clone(), send, target, req, respond));
+        let upstream = (Arc::clone(&pool), origin.clone());
+        streams.spawn(h2_record::stream(ctx.clone(), upstream, target, req, respond));
     }
     // Streams still open finish while the connection closes, bounded by the idle time.
     let closed = std::future::poll_fn(|cx| server.poll_closed(cx));
@@ -211,7 +209,7 @@ pub(crate) async fn send(
     let end = body.is_empty() && trailers.is_empty();
     let mut tx = respond.send_response(head, end)?;
     if !end {
-        push(&mut tx, body).await?;
+        push(&mut tx, body, &Activity::default()).await?;
         finish(&mut tx, trailers)?;
     }
     Ok(())
@@ -230,12 +228,18 @@ pub(crate) fn finish(tx: &mut SendStream<Bytes>, trailers: HeaderMap) -> Result<
 }
 
 /// Sends `data` as the peer's flow control allows, so a slow reader holds back the sender and
-/// no buffer grows past a window.
-pub(crate) async fn push(tx: &mut SendStream<Bytes>, mut data: Bytes) -> Result<(), h2::Error> {
+/// no buffer grows past a window. `act` is the idle clock of the stream.
+pub(crate) async fn push(
+    tx: &mut SendStream<Bytes>,
+    mut data: Bytes,
+    act: &Activity,
+) -> Result<(), h2::Error> {
     while !data.is_empty() {
         tx.reserve_capacity(data.len());
-        let granted = std::future::poll_fn(|cx| tx.poll_capacity(cx))
+        let granted = act
+            .watch(std::future::poll_fn(|cx| tx.poll_capacity(cx)))
             .await
+            .ok_or_else(|| h2::Error::from(Reason::CANCEL))?
             .ok_or_else(|| h2::Error::from(Reason::CANCEL))??;
         if granted > 0 {
             tx.send_data(data.split_to(granted.min(data.len())), false)?;
@@ -244,9 +248,13 @@ pub(crate) async fn push(tx: &mut SendStream<Bytes>, mut data: Bytes) -> Result<
     Ok(())
 }
 
-/// The next DATA of a stream, bounded by the idle time. `None` is the end of the body.
-pub(crate) async fn next_data(rx: &mut RecvStream) -> Result<Option<Bytes>, h2::Error> {
-    let Ok(next) = tokio::time::timeout(idle(), rx.data()).await else {
+/// The next DATA of a stream. `None` is the end of the body. `act` is the idle clock of the
+/// stream, which both directions share: a side may be quiet while the other one sends.
+pub(crate) async fn next_data(
+    rx: &mut RecvStream,
+    act: &Activity,
+) -> Result<Option<Bytes>, h2::Error> {
+    let Some(next) = act.watch(rx.data()).await else {
         return Err(Reason::CANCEL.into());
     };
     let Some(chunk) = next else { return Ok(None) };
@@ -257,8 +265,8 @@ pub(crate) async fn next_data(rx: &mut RecvStream) -> Result<Option<Bytes>, h2::
 
 /// Reads a whole request body. `None` when it is over the frame limit.
 async fn read_all(rx: &mut RecvStream) -> Result<Option<Vec<u8>>, h2::Error> {
-    let mut body = Vec::new();
-    while let Some(chunk) = next_data(rx).await? {
+    let (mut body, act) = (Vec::new(), Activity::default());
+    while let Some(chunk) = next_data(rx, &act).await? {
         if body.len() + chunk.len() > MAX_FRAME_BYTES {
             return Ok(None);
         }
