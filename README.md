@@ -116,4 +116,4 @@ Runnable examples: [Node.js](examples/node), [Python](examples/python), [Rust](e
 | Part | License |
 |---|---|
 | CLI, engine, and proxy (`crates/cli`, `crates/engine`, `crates/proxy`) | [Elastic-2.0](LICENSE) |
-| SDKs (`sdk/`), capture format, and redaction (`crates/record`, `crates/capsule`) | MIT |
+| SDKs (`sdk/`), capture format, and redaction (`crates/record`, `crates/capsule`) | [MIT](crates/record/LICENSE) (also in each SDK package) |
