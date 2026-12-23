@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, NamedTuple, NoReturn, cast
 
 from . import _job, _op
+from ._asgi import NO_REPLAY_DATA
 
 Metadata = Callable[[], Mapping[str, object]]
 
@@ -107,7 +108,7 @@ def replay_jobs() -> None:
     try:
         run, payload = _job._begin(name, {"args": [], "kwargs": {}}, {}, _call_args)
         if run is None:
-            raise RuntimeError(f"reproit: replay of job {name!r} failed: no control server")
+            raise RuntimeError(f"reproit: replay of job {name!r} failed: {NO_REPLAY_DATA}")
     except RuntimeError as err:
         print(err, file=sys.stderr)
         _exit(1)

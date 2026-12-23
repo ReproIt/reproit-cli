@@ -10,7 +10,12 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any, NamedTuple
 
 from . import _op
-from ._asgi import RECORD_START_TIMEOUT_S, REPLAY_START_TIMEOUT_S, error_identity
+from ._asgi import (
+    NO_REPLAY_DATA,
+    RECORD_START_TIMEOUT_S,
+    REPLAY_START_TIMEOUT_S,
+    error_identity,
+)
 from ._client import Client
 
 _replay_claim = threading.Lock()  # Taken once and never given back: only the first call replays.
@@ -68,7 +73,8 @@ def _begin(
             return _Run(client, op), payload
     except (OSError, TimeoutError, ValueError, TypeError, KeyError, AttributeError) as err:
         if replay:  # Fail closed: a replayed job without its ticks must not run as if recorded.
-            raise RuntimeError(f"reproit: replay of job {name!r} failed: {err!r}") from err
+            line = f"reproit: replay of job {name!r} failed: {NO_REPLAY_DATA}"
+            raise RuntimeError(f"{line} ({err!r})") from err
     return None, payload
 
 

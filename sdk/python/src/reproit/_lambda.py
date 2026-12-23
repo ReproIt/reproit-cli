@@ -28,6 +28,13 @@ DEFAULT_CLOUD = "https://cloud.reproit.com"
 BATCH_REASON = "the batch response reports failed items"
 FREEZE_MARGIN_S = 0.5
 MAX_SHAPES = 1_000
+# What to do when the Cloud API refuses the upload. Storage refusals are not about the API key.
+REFUSALS = {
+    401: "REPROIT_API_KEY is invalid or revoked (401). Create a new key at {url}/app/settings.",
+    402: "this org has no Team subscription (402), so captures are not uploaded. "
+    "Subscribe at {url}/app/settings.",
+    403: "a ci key cannot upload captures (403). Use an ingest key in production.",
+}
 CONTEXT_FIELDS = [
     "aws_request_id",
     "function_name",
@@ -79,8 +86,8 @@ class _Recorder:
         self.service, self.timeout_secs, self.cooldown_secs = service, timeout_secs, cooldown_secs
         env = os.environ
         self.cloud = (cloud_url or env.get("REPROIT_CLOUD_URL") or DEFAULT_CLOUD).rstrip("/")
-        self.api_key = env["REPROIT_API_KEY"]
-        self.key = bytes.fromhex(env["REPROIT_KEY"])
+        self.api_key = _tape.secret("REPROIT_API_KEY")
+        self.key = bytes.fromhex(_tape.secret("REPROIT_KEY"))
         self.ignore_paths = frozenset(ignore_paths)
         self.internal_hosts = frozenset(h.lower() for h in internal_hosts)
         self.headers, self.fields = list(headers), list(fields)
@@ -259,7 +266,10 @@ class _Recorder:
                 code = err.code if isinstance(err, HTTPError) else None
                 if code != 409 or step == "PUT":  # 409: Cloud has this capture already.
                     status = f"HTTP {code}" if code else "no HTTP status"
-                    _tape.warn("upload", f"capture upload failed at {step} ({status})")
+                    line = f"capture upload failed at {step} ({status})"
+                    if step != "PUT" and code in REFUSALS:
+                        line = REFUSALS[code].format(url=self.cloud)
+                    _tape.warn("upload", line)
 
         thread = threading.Thread(target=contextvars.Context().run, args=(send,), daemon=True)
         thread.start()
@@ -285,6 +295,7 @@ def wrap_lambda(
     Without `REPROIT_KEY`, `REPROIT_API_KEY`, or the `serverless` extra, and under `reproit`
     (`REPROIT_CONTROL`), it returns `handler` itself."""
     if not _tape.enabled():
+        _tape.warn_key_off()
         return handler
     try:
         recorder = _Recorder(service, cloud_url, timeout_secs, cooldown_secs, ignore_paths,

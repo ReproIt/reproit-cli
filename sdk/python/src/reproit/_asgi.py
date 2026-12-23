@@ -26,6 +26,7 @@ RECORD_START_TIMEOUT_S = 2.0
 REPLAY_START_TIMEOUT_S = 60.0
 _NOT_APP = (os.path.dirname(__file__), sysconfig.get_paths()["stdlib"])
 _DEP_MARKERS = ("site-packages", "dist-packages", ".venv")
+NO_REPLAY_DATA = 'replay has no recorded data for this request. Run it with "reproit <id>".'
 
 
 def error_identity(exc: BaseException) -> dict[str, Any]:
@@ -139,7 +140,8 @@ class ReproItMiddleware:
             return await self._run(conn, op, scope, replay_receive, send)
         if refuse:
             await send({"type": "http.response.start", "status": refuse, "headers": []})
-            return await send({"type": "http.response.body", "body": b"reproit: replay failed"})
+            body = f"reproit: {NO_REPLAY_DATA}".encode()
+            return await send({"type": "http.response.body", "body": body})
         return await self.app(scope, replay_receive, send)
 
     async def _run(

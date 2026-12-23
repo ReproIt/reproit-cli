@@ -157,30 +157,46 @@ def test_a_text_reader_is_sent_as_without_the_tap(
     assert not cloud.steps  # The body is not recorded, so no capture.
 
 
+INVALID = "REPROIT_API_KEY is invalid or revoked (401). Create a new key at {url}/app/settings."
+NO_PLAN = (
+    "this org has no Team subscription (402), so captures are not uploaded. "
+    "Subscribe at {url}/app/settings."
+)
+CI_KEY = "a ci key cannot upload captures (403). Use an ingest key in production."
+
+
 @pytest.mark.parametrize(
-    ("step", "status"),
+    ("step", "status", "line"),
     [
-        ("upload-url", 401),
-        ("upload-url", 402),
-        ("upload-url", 403),
-        ("PUT", 500),
-        ("metadata", 402),
+        ("upload-url", 401, INVALID),
+        ("upload-url", 402, NO_PLAN),
+        ("upload-url", 403, CI_KEY),
+        ("metadata", 401, INVALID),
+        ("metadata", 402, NO_PLAN),
+        ("metadata", 403, CI_KEY),
+        ("metadata", 500, "capture upload failed at metadata (HTTP 500)"),
+        # The presigned storage URL refused, which is not about the API key.
+        ("PUT", 401, "capture upload failed at PUT (HTTP 401)"),
+        ("PUT", 403, "capture upload failed at PUT (HTTP 403)"),
     ],
 )
-def test_a_refused_upload_prints_the_step_and_status_once(
+def test_a_refused_upload_says_what_to_do_once(
     cloud: FakeCloud,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     step: str,
     status: int,
+    line: str,
 ) -> None:
+    monkeypatch.setenv("REPROIT_CLOUD_URL", f"{cloud.url}/")  # No double slash in the message.
     cloud.answers[step] = (status, {})
     handler = reproit.wrap_lambda(boom, cooldown_secs=0)
     for _ in range(2):
         with pytest.raises(KeyError, match="boom"):
             invoke(handler, {})
     err = capsys.readouterr().err
-    assert err == f"reproit: capture upload failed at {step} (HTTP {status})\n"
-    assert cloud.url not in err and API_KEY not in err and "secret" not in err
+    assert err == f"reproit: {line.format(url=cloud.url)}\n"
+    assert API_KEY not in err and "secret" not in err
 
 
 @pytest.mark.parametrize("step", ["upload-url", "metadata"])
@@ -263,7 +279,8 @@ def test_asyncpg_on_uvloop_makes_no_capture_and_says_so(
             with pytest.raises(KeyError):
                 invoke(wrapped, {})
         assert not cloud.steps
-        assert capsys.readouterr().err.count("capture dropped") == 1
+        line = "asyncpg cannot be recorded on uvloop. Use the default asyncio loop."
+        assert capsys.readouterr().err == f"reproit: {line}\n"
     finally:
         loop.run_until_complete(asyncio.wait_for(conn.close(), 2))
         loop.close()

@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from . import _op
 from ._asgi import (
+    NO_REPLAY_DATA,
     RECORD_START_TIMEOUT_S,
     REPLAY_START_TIMEOUT_S,
     error_identity,
@@ -147,7 +148,7 @@ class ReproItWsgiMiddleware:
         if op is None or client is None:
             if refuse:
                 start_response("500 Internal Server Error", [("Content-Type", "text/plain")])
-                return [b"reproit: replay failed"]
+                return [f"reproit: {NO_REPLAY_DATA}".encode()]
             return self.app(environ, start_response)
         run = _Run(client, op)
 

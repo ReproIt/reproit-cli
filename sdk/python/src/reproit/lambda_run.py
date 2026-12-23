@@ -16,6 +16,7 @@ from typing import Any
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 from . import ReproItWsgiMiddleware, _event, _job, _tape, capture_now, install, record_value
+from ._asgi import NO_REPLAY_DATA
 from ._jobs import _exit
 from ._lambda import BATCH_REASON, CONTEXT_FIELDS, Handler, batch_failed
 
@@ -69,7 +70,7 @@ def _app(handler: Handler) -> Any:
 def _run_job(name: str, handler: Handler) -> None:
     run, event = _job._begin(name, None, {}, lambda payload: payload)
     if run is None:
-        raise SystemExit(f"reproit: replay of job {name!r} failed: no control server")
+        raise SystemExit(f"reproit: replay of job {name!r} failed: {NO_REPLAY_DATA}")
     # The engine has the outcome of a failed job, so the process still ends with 0.
     try:
         with _job._in_op(run) as done:

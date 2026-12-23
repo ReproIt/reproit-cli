@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import functools
 import importlib.util
+import math
 import os
 import re
 import sys
@@ -55,12 +57,13 @@ class Tape(_op.Op):
         return effect
 
 
-def warn(kind: str, line: str) -> None:
-    """Prints one line for each kind of problem in each minute. It must hold no URL or key."""
+def warn(kind: str, line: str, every_s: float = WARN_EVERY_S) -> None:
+    """Prints one line for each kind of problem in each `every_s`. It must hold no key."""
     now = time.monotonic()
-    if now - _warned.get(kind, -WARN_EVERY_S) >= WARN_EVERY_S:
+    if now - _warned.get(kind, -every_s) >= every_s:
         _warned[kind] = now
-        print(f"reproit: {line}", file=sys.stderr)
+        with contextlib.suppress(Exception):  # Fail open, also when stderr is closed.
+            print(f"reproit: {line}", file=sys.stderr)
 
 
 def current() -> Tape | None:
@@ -82,12 +85,27 @@ def has_crypto() -> bool:  # Cached: the psycopg tap asks on every query.
     return importlib.util.find_spec("nacl") is not None
 
 
+def secret(name: str) -> str:
+    """A key from the environment. A secret store or a file often adds a final newline."""
+    return os.environ.get(name, "").strip()
+
+
+def warn_key_off() -> None:
+    """Says once why in process capture is off, if the capture key is the reason. Under `reproit`
+    the SDK needs no key."""
+    env = os.environ
+    if env.get("REPROIT_CONTROL") or env.get("REPROIT_MODE") == "replay":
+        return
+    if not _KEY.fullmatch(secret("REPROIT_KEY")):
+        line = "capture is OFF: REPROIT_KEY is missing or is not 64 hex characters."
+        warn("key", f"{line} Copy it from .reproit/local.key.", math.inf)
+
+
 def enabled() -> bool:
     """True when this process can capture by itself: no control server, a key, an API key, and
     the crypto package."""
-    env = os.environ
-    if env.get("REPROIT_CONTROL") or not env.get("REPROIT_API_KEY"):
+    if os.environ.get("REPROIT_CONTROL") or not secret("REPROIT_API_KEY"):
         return False
-    if not _KEY.fullmatch(env.get("REPROIT_KEY", "")):
+    if not _KEY.fullmatch(secret("REPROIT_KEY")):
         return False
     return has_crypto()

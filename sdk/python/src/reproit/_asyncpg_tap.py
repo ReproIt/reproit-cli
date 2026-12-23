@@ -190,13 +190,16 @@ class _Reads(asyncio.Protocol):
 class Untapped:
     """The protocol of a connection with no tap. A capture whose queries use it is lost."""
 
-    def __init__(self, protocol: Any) -> None:
+    def __init__(self, protocol: Any, transport: Any) -> None:
         self._protocol = protocol
+        # "uvloop", or the package of another loop whose transports refuse a tap.
+        self._loop = type(transport).__module__.partition(".")[0]
 
     def __getattr__(self, name: str) -> Any:
         if name in _IO and (tape := _tape.current()):
             tape.lose()
-            _tape.warn("asyncpg", "capture dropped: asyncpg cannot be recorded on this event loop")
+            line = f"asyncpg cannot be recorded on {self._loop}."
+            _tape.warn("asyncpg", f"{line} Use the default asyncio loop.")
         return getattr(self._protocol, name)
 
 

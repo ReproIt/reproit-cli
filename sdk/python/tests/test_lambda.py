@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import socket
 import sys
@@ -38,6 +39,7 @@ def cloud(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeCloud]:
     monkeypatch.setenv("REPROIT_KEY", KEY.hex())
     monkeypatch.setenv("REPROIT_API_KEY", API_KEY)
     monkeypatch.setenv("REPROIT_CLOUD_URL", fake.url)
+    monkeypatch.setattr(_tape, "_warned", {})  # Each test sees its own warnings.
     yield fake
     fake.close()
 
@@ -285,6 +287,63 @@ def test_fail_open(cloud: FakeCloud, monkeypatch: pytest.MonkeyPatch, why: str) 
     finally:
         monkeypatch.undo()
         _tape.has_crypto.cache_clear()
+
+
+@pytest.mark.parametrize("value", [None, "", "not-a-key", "ab" * 31])
+def test_a_bad_capture_key_is_said_once_and_never_shown(
+    cloud: FakeCloud,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    value: str | None,
+) -> None:
+    monkeypatch.delenv("REPROIT_KEY")
+    if value is not None:
+        monkeypatch.setenv("REPROIT_KEY", value)
+    for handler in (reproit.wrap_lambda(boom), reproit.wrap_lambda(boom)):
+        for _ in range(2):
+            with pytest.raises(KeyError):
+                invoke(handler, {})
+    assert capsys.readouterr().err == (
+        "reproit: capture is OFF: REPROIT_KEY is missing or is not 64 hex characters. "
+        "Copy it from .reproit/local.key.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("REPROIT_CONTROL", "127.0.0.1:1"), ("REPROIT_MODE", "replay")]
+)
+def test_no_key_warning_under_reproit(
+    cloud: FakeCloud,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    value: str,
+) -> None:
+    monkeypatch.delenv("REPROIT_KEY")
+    monkeypatch.setenv(name, value)
+    assert reproit.wrap_lambda(boom) is boom
+    assert not capsys.readouterr().err
+
+
+def test_a_closed_stderr_does_not_break_the_app(
+    cloud: FakeCloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("REPROIT_KEY")
+    closed = io.StringIO()
+    closed.close()
+    monkeypatch.setattr(sys, "stderr", closed)
+    assert reproit.wrap_lambda(boom) is boom
+
+
+def test_keys_with_a_final_newline_work(
+    cloud: FakeCloud, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("REPROIT_KEY", f" {KEY.hex()}\r\n")
+    monkeypatch.setenv("REPROIT_API_KEY", f"{API_KEY}\n")
+    with pytest.raises(KeyError):
+        invoke(reproit.wrap_lambda(boom), {})
+    assert only(cloud)["outcome"]["status"] == 500 and len(cloud.metas) == 1
+    assert not capsys.readouterr().err
 
 
 def test_the_default_limit_is_enough_for_a_cold_start(cloud: FakeCloud) -> None:

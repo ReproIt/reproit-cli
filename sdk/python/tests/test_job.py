@@ -10,7 +10,8 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -159,7 +160,8 @@ def test_replayed_payload_of_another_shape_fails_closed(
     monkeypatch.setenv("REPROIT_REPLAY_JOB", "shape")
     monkeypatch.setenv("REPROIT_REPLAY_OP", OP)
     ran: list[int] = []
-    with pytest.raises(RuntimeError, match="replay of job 'shape' failed"):
+    said = "replay of job 'shape' failed: replay has no recorded data for this request"
+    with pytest.raises(RuntimeError, match=said):
         reproit.wrap_job("shape", lambda: ran.append(1))()
     assert not ran
 
@@ -243,8 +245,27 @@ def test_replay_jobs_does_nothing(ctl: FakeControl, name: str, mode: str) -> Non
     assert not [f for f in ctl.frames if f["t"] == "start"]
 
 
+def test_a_job_replay_without_a_control_server_says_how_to_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from reproit import lambda_run
+
+    monkeypatch.delenv("REPROIT_CONTROL", raising=False)
+    monkeypatch.setattr(reproit, "_client", None)
+    said = "replay of job 'j' failed: replay has no recorded data for this request"
+    with pytest.raises(SystemExit, match=said):
+        lambda_run._run_job("j", lambda event, context: None)
+
+
+def test_replay_jobs_with_a_bad_control_address_says_how_to_replay() -> None:
+    done = replay_process(cast(FakeControl, SimpleNamespace(address="bad")), "sync")
+    assert (done.returncode, done.stdout) == (1, ""), done.stderr
+    assert "replay of job 'sync' failed: replay has no recorded data" in done.stderr
+
+
 def test_replay_jobs_without_ticks_exits_one(ctl: FakeControl) -> None:
     ctl.mode = "replay"  # No payload in the ticks reply.
     done = replay_process(ctl, "sync")
     assert (done.returncode, done.stdout) == (1, ""), done.stderr
-    assert "replay of job 'sync' failed" in done.stderr
+    assert "replay of job 'sync' failed: replay has no recorded data" in done.stderr
+    assert 'Run it with "reproit <id>".' in done.stderr

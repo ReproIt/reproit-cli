@@ -10,6 +10,7 @@ import pytest
 
 import reproit
 from fake_control import FakeControl
+from test_shim import call, make_app
 
 
 def wsgi_call(
@@ -100,6 +101,16 @@ def test_wsgi_sql_is_tagged_inside_the_app(ctl: FakeControl) -> None:
     wsgi_call(reproit.ReproItWsgiMiddleware(app))
     op = ctl.wait_for("start")[0]["op"]
     assert tagged == [f"/*reproit:{op}*/ SELECT 1"]
+
+
+def test_a_refused_replay_says_how_to_replay(ctl: FakeControl) -> None:
+    """A request with no recorded op, such as a manual one to the replayed app."""
+    ctl.mode = "replay"
+    said = 'reproit: replay has no recorded data for this request. Run it with "reproit <id>".'
+    status, body = wsgi_call(reproit.ReproItWsgiMiddleware(lambda e, s: [b"ran"]))
+    assert (status, body) == ("500 Internal Server Error", said.encode())
+    resp = call(make_app(lambda request: None))
+    assert (resp.status_code, resp.text) == (500, said)
 
 
 def test_wsgi_without_control_is_a_passthrough(monkeypatch: pytest.MonkeyPatch) -> None:
