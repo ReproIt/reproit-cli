@@ -88,10 +88,15 @@ impl std::fmt::Debug for EdgeRecorder {
 }
 
 impl EdgeRecorder {
+    /// Spaces and newlines around `key_hex` are ignored.
+    ///
     /// # Errors
     /// `key_hex` is not 64 hex digits.
     pub fn new(key_hex: &str, cloud: &str, api_key: &str, service: &str) -> Result<Self, String> {
-        let cipher = Cipher::from_hex(key_hex).map_err(|e| format!("key: {e}"))?;
+        let cipher = Cipher::from_hex(key_hex).map_err(|_| {
+            "capture is OFF: REPROIT_KEY is missing or is not 64 hex characters. \
+             Copy it from .reproit/local.key."
+        })?;
         let service = Some(service.to_owned()).filter(|s| (1..=64).contains(&s.len()));
         let cloud = cloud.trim_end_matches('/').to_owned();
         Ok(Self { cipher, cloud, api_key: api_key.to_owned(), service })

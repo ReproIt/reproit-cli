@@ -166,9 +166,13 @@ public sealed class ShimTests
     public async Task Replay_fails_closed_without_an_op_header_or_without_an_engine()
     {
         await using var noHeader = await Harness.StartAsync(new FakeEngine("replay"), a => a.MapGet("/", () => "ran"));
-        Assert.Equal(HttpStatusCode.InternalServerError, (await noHeader.Client.GetAsync("/")).StatusCode);
+        var refused = await noHeader.Client.GetAsync("/");
+        Assert.Equal(HttpStatusCode.InternalServerError, refused.StatusCode);
+        Assert.Equal("text/plain", refused.Content.Headers.ContentType?.MediaType);
+        var none = "reproit: replay has no recorded data for this request. Run it with \"reproit <id>\".";
+        Assert.Equal(none, await refused.Content.ReadAsStringAsync());
         await using var dead = await Harness.StartAsync(new FakeEngine("replay"), a => a.MapGet("/", () => "ran"), address: "127.0.0.1:1");
-        Assert.Equal(string.Empty, await dead.SendAsync("/", "abc"));
+        Assert.Equal(none, await dead.SendAsync("/", "abc"));
     }
 
     [Theory]

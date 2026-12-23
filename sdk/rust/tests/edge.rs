@@ -233,15 +233,38 @@ async fn upload_follows_the_three_step_flow_and_fails_open() {
     }
 }
 
+const REVOKED: &str = "REPROIT_API_KEY is invalid or revoked (401). Create a new key at \
+    https://cloud.example.com/app/settings.";
+const NO_PLAN: &str = "this org has no Team subscription (402), so captures are not uploaded. \
+    Subscribe at https://cloud.example.com/app/settings.";
+const CI_KEY: &str = "a ci key cannot upload captures (403). Use an ingest key in production.";
+
+#[test]
+fn a_capture_key_may_end_in_a_newline_and_a_bad_one_says_that_capture_is_off() {
+    let new = |key: &str| EdgeRecorder::new(key, "https://cloud.example.com", "k", "api");
+    assert!(new(&format!(" {KEY} \r\n")).is_ok());
+    for bad in ["", "zz", &KEY[2..]] {
+        assert_eq!(
+            new(bad).unwrap_err(),
+            "capture is OFF: REPROIT_KEY is missing or is not 64 hex characters. Copy it from \
+             .reproit/local.key."
+        );
+    }
+}
+
 #[tokio::test]
-async fn a_409_is_success_and_an_error_names_the_step_and_status_only() {
+async fn a_409_is_success_and_a_refusal_says_what_to_do() {
     let cases = [
         (0, 409, 1, None),
         (2, 409, 3, None),
         (0, 302, 1, Some("upload-url: HTTP 302")),
-        (0, 401, 1, Some("upload-url: HTTP 401")),
+        (0, 401, 1, Some(REVOKED)),
+        (0, 402, 1, Some(NO_PLAN)),
+        (2, 403, 3, Some(CI_KEY)),
+        // The bucket refuses a presigned URL, not the API key.
+        (1, 401, 2, Some("PUT: HTTP 401")),
+        (1, 403, 2, Some("PUT: HTTP 403")),
         (1, 409, 2, Some("PUT: HTTP 409")),
-        (2, 402, 3, Some("metadata: HTTP 402")),
     ];
     for (at, status, calls, expected) in cases {
         let sealed = failed_op().finish(502, Some(error())).unwrap();

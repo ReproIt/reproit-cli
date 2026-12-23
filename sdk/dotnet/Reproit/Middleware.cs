@@ -6,6 +6,7 @@ namespace ReproitSdk;
 internal sealed class ReproitMiddleware(RequestDelegate next)
 {
     internal const int MaxBodyBytes = 4 * 1024 * 1024;
+    internal const string NoReplayData = "replay has no recorded data for this request. Run it with \"reproit <id>\".";
 
     public async Task InvokeAsync(HttpContext ctx)
     {
@@ -25,9 +26,15 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
             // Record mode fails open: any shim or socket error runs the app as if Repro It were absent.
             // Replay mode fails closed, because running without the recorded ticks proves nothing.
             if (control.IsReplay)
+            {
                 ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                ctx.Response.ContentType = "text/plain";
+                await ctx.Response.WriteAsync($"reproit: {NoReplayData}");
+            }
             else
+            {
                 await next(ctx);
+            }
             return;
         }
         OpContext.Current = op;

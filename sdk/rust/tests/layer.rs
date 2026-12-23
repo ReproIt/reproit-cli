@@ -159,8 +159,12 @@ async fn replay_serves_ticks_in_order_then_falls_back() {
 #[tokio::test]
 async fn replay_without_ticks_fails_closed() {
     let (addr, _) = fake(|f| (f["t"] == "start").then(|| json!({"t": "error"}))).await;
-    let status = call(&app(&addr, Mode::Replay), get_req("/ticks", Some("op-9"))).await.0;
+    let (status, body) = call(&app(&addr, Mode::Replay), get_req("/ticks", Some("op-9"))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        String::from_utf8_lossy(&body),
+        "reproit: replay has no recorded data for this request. Run it with \"reproit <id>\"."
+    );
 }
 
 #[tokio::test]

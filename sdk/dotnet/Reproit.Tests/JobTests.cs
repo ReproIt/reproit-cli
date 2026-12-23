@@ -181,7 +181,11 @@ public sealed class JobTests
         await WithReplayJob("no-payload", async () =>
         {
             using var engine = Use(new FakeEngine("replay"));
-            await Assert.ThrowsAsync<InvalidOperationException>(ReproitJob.TryReplayAsync);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(ReproitJob.TryReplayAsync);
+            Assert.Equal("replay has no recorded data for this request. Run it with \"reproit <id>\".", error.Message);
+            Control.Instance = new Control("127.0.0.1:1", "replay");
+            var dead = await Assert.ThrowsAsync<InvalidOperationException>(ReproitJob.TryReplayAsync);
+            Assert.Equal(error.Message, dead.Message);
         });
         Assert.False(ran);
     }

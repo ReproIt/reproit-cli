@@ -166,6 +166,11 @@ public static class ReproitJob
             // Record mode fails open, as for inbound requests. Replay fails closed and throws.
             return await handler(payload, metadata);
         }
+        catch (Exception ex) when (ex is not JsonException)
+        {
+            // A payload that does not fit the type keeps its own error, which names the field.
+            throw new InvalidOperationException(ReproitMiddleware.NoReplayData, ex);
+        }
         OpContext.Current = op;
         JsonObject? error = null;
         JsonObject? response = null;

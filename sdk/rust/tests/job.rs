@@ -271,7 +271,8 @@ async fn replay_without_usable_ticks_exits_one() {
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
     let (error, _) = engine(json!({"t": "error"})).await;
     let (bad, frames) = engine(bad_payload).await;
-    for (addr, why) in [(closed, "no ticks"), (error, "no ticks"), (bad, "bad payload")] {
+    let none = "replay has no recorded data for this request. Run it with \"reproit <id>\".";
+    for (addr, why) in [(closed, none), (error, none), (bad, "bad payload")] {
         let out = child_output("child_replay", &addr, &REPLAY).await;
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{stderr}");

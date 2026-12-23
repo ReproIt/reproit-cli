@@ -11,7 +11,7 @@ use serde::{Deserialize as _, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::client::Client;
-use crate::layer::{MAX_BODY, Open, begin, panic_identity};
+use crate::layer::{MAX_BODY, NO_REPLAY_DATA, Open, begin, panic_identity};
 use crate::op::{Mode, OP, Op, new_id};
 
 /// What the queue says about a message, such as its ID and attempt.
@@ -189,7 +189,7 @@ async fn open(name: &str, text: Option<String>, meta: &JobMeta) -> Result<Option
     match started {
         Some((open, reply)) => Ok(Some(Run { open, mode, reply })),
         None if mode == Mode::Record => Ok(None),
-        None => Err("no ticks from the engine".to_owned()),
+        None => Err(NO_REPLAY_DATA.to_owned()),
     }
 }
 

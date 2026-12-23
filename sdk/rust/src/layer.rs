@@ -27,6 +27,10 @@ const REPLAY_SECS: u64 = 3600;
 /// The capture limit. A larger body runs unrecorded.
 pub(crate) const MAX_BODY: usize = 4 * 1024 * 1024;
 
+/// What the app or the job gets when the engine has nothing to replay.
+pub(crate) const NO_REPLAY_DATA: &str =
+    "replay has no recorded data for this request. Run it with \"reproit <id>\".";
+
 /// A server drops the future of a request when its client goes away. That is no failure of the app.
 const CLIENT_GONE: Dropped = (499, Value::Null);
 
@@ -297,7 +301,10 @@ where
     let req = Request::from_parts(parts, B::from(bytes));
     let Some((open, reply)) = started else {
         return match mode {
-            Mode::Replay => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "reproit: no ticks")),
+            Mode::Replay => {
+                let text = format!("reproit: {NO_REPLAY_DATA}");
+                Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, &text))
+            }
             Mode::Record => inner.call(req).await,
         };
     };
