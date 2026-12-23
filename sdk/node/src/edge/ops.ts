@@ -45,14 +45,13 @@ const realFetch = globalThis.fetch.bind(globalThis);
 /** The unpatched `fetch`, for the upload and for anything that must not be recorded. */
 export const rawFetch = realFetch;
 
-const WARN_EVERY_MS = 60_000;
 const warned = new Map<string, number>();
-/** One line for each kind of problem in each minute. It must hold no URL, key, or body. */
-export function warn(kind: string, line: string): void {
+/** One line for each kind of problem in each `everyMs`. It must hold no key, secret, or body. */
+export function warn(kind: string, line: string, everyMs = 60_000): void {
   const now = performance.now();
-  if (now - (warned.get(kind) ?? -WARN_EVERY_MS) < WARN_EVERY_MS) return;
+  if (now - (warned.get(kind) ?? -Infinity) < everyMs) return;
   warned.set(kind, now);
-  console.warn(`reproit: ${line}`);
+  try { console.warn(`reproit: ${line}`); } catch { /* A warning never fails the app. */ }
 }
 
 let storage: Storage | undefined;

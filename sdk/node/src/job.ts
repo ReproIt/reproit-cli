@@ -1,5 +1,5 @@
 import { als } from './context.ts';
-import { addChunk, begin, finish, flushed, install, MAX_BODY_BYTES, newId, PASS, validId, type Begin,
+import { addChunk, begin, finish, flushed, install, MAX_BODY_BYTES, newId, NO_REPLAY, PASS, validId, type Begin,
   type Ids } from './core.ts';
 
 /** What the queue says about a message, such as its ID and attempt. */
@@ -52,7 +52,7 @@ async function run<P, R>(name: string, payload: P, metadata: Record<string, unkn
   } catch {
     // Fail open: run the job as if Repro It were absent.
   }
-  if (b.kind === 'fail') throw new Error('reproit: replay ticks unavailable');
+  if (b.kind === 'fail') throw new Error(NO_REPLAY);
   const settle = async (): Promise<Awaited<R>> => await fn(payload, meta);
   if (b.kind === 'pass') {
     const out = await settle();

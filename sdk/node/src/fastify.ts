@@ -1,5 +1,5 @@
 import type { FastifyPluginCallback } from 'fastify';
-import { beforeResponseEnds, begin, caught, collectBody, finish, install, nodeHeaders, nodeStart, tapResponse } from './core.ts';
+import { beforeResponseEnds, begin, caught, collectBody, finish, install, nodeHeaders, NO_REPLAY, nodeStart, tapResponse } from './core.ts';
 import { als } from './context.ts';
 
 /** Fastify plugin: `app.register(reproitFastify)`. It applies to every route. */
@@ -10,7 +10,7 @@ export const fastifyPlugin: FastifyPluginCallback = (app, _opts, done) => {
     const go = async (): Promise<void> => {
       const body = payload === raw ? await collectBody(raw) : null;
       const b = body ? await begin(nodeStart(raw, body)) : null;
-      if (b?.kind === 'fail') return next(new Error('reproit: replay ticks unavailable'));
+      if (b?.kind === 'fail') return next(new Error(NO_REPLAY));
       if (b?.kind !== 'run') return next(null, payload);
       const { ctx } = b;
       const res = reply.raw;

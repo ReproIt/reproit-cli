@@ -3,6 +3,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
 import express from 'express';
+import fastify from 'fastify';
 import { useFake, type Json } from './fake.ts';
 
 const ticks = {
@@ -63,4 +64,17 @@ test('after the lists run out, values come from a PRNG seeded with the op ID', a
 test('a replayed request without a usable op ID fails closed', async () => {
   assert.equal((await call()).status, 500);
   assert.equal((await call('bad op!')).status, 500);
+});
+
+test('every adapter says that replay has no data for the request', async () => {
+  const line = 'reproit: replay has no recorded data for this request. Run it with "reproit <id>".';
+  const express = await (await call()).text();
+  const web = await (await shim.withReproit(async () => new Response('ran'))(new Request('http://app.local/t'))).text();
+  const fast = fastify();
+  fast.register(shim.fastifyPlugin);
+  fast.get('/t', async () => 'ran');
+  const fastified = ((await fast.inject('/t')).json() as Json).message;
+  await fast.close();
+  const job = await shim.runOp('nightly', 1, () => 'ran').catch((e: Error) => e.message);
+  assert.deepEqual([express, web, fastified, job], [line, line, line, line]);
 });

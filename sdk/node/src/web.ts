@@ -1,5 +1,5 @@
 import { als, type OpCtx } from './context.ts';
-import { addChunk, begin, finish, flushed, install, MAX_BODY_BYTES, PASS, type Begin, type StartReq } from './core.ts';
+import { addChunk, begin, finish, flushed, install, MAX_BODY_BYTES, NO_REPLAY, PASS, type Begin, type StartReq } from './core.ts';
 
 const FAILED = { status: 500 };
 
@@ -53,7 +53,7 @@ export function withReproit<Q extends Request, A extends unknown[]>(
     } catch {
       // Fail open: run the handler as if Repro It were absent.
     }
-    if (b.kind === 'fail') return new Response('reproit: replay ticks unavailable', FAILED);
+    if (b.kind === 'fail') return new Response(NO_REPLAY, FAILED);
     if (b.kind === 'pass') return handler(req, ...rest);
     const ctx = b.ctx;
     try {

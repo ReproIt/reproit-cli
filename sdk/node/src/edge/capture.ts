@@ -30,8 +30,14 @@ export type Inbound = Pick<Capture, 'request' | 'job'>;
 
 /** The keys from `env`, or nothing when one is missing or malformed. */
 export function readConfig(env: Record<string, unknown>, o: CaptureOptions): Config | undefined {
-  const text = (name: string): string | undefined => (typeof env[name] === 'string' ? env[name] : undefined);
+  // A secret store or a shell often adds a final newline.
+  const text = (name: string): string | undefined => (typeof env[name] === 'string' ? env[name].trim() : undefined);
   const key = fromHex(text('REPROIT_KEY') ?? '');
+  // Replay and `reproit proxy` need no key here.
+  if (key?.length !== 32 && !env['REPROIT_CONTROL'] && env['REPROIT_MODE'] !== 'replay') {
+    warn('key', 'capture is OFF: REPROIT_KEY is missing or is not 64 hex characters. ' +
+      'Copy it from .reproit/local.key.', Infinity);
+  }
   const apiKey = text('REPROIT_API_KEY');
   if (key?.length !== 32 || !apiKey) return undefined;
   return { key, apiKey, cloudUrl: (o.cloudUrl ?? text('REPROIT_CLOUD_URL') ?? DEFAULT_CLOUD).replace(/\/+$/, '') };
@@ -66,10 +72,23 @@ function build(op: Op, inbound: Inbound, outcome: Capture['outcome'], o: Capture
   return c;
 }
 
+/** Why the Cloud API refused an upload, and the fix. */
+function refusal(status: number | undefined, cloudUrl: string): string | undefined {
+  const settings = `${cloudUrl}/app/settings`;
+  if (status === 401) return `REPROIT_API_KEY is invalid or revoked (401). Create a new key at ${settings}.`;
+  if (status === 402) {
+    return `this org has no Team subscription (402), so captures are not uploaded. Subscribe at ${settings}.`;
+  }
+  if (status === 403) return 'a ci key cannot upload captures (403). Use an ingest key in production.';
+  return undefined;
+}
+
 async function upload({ config, signal }: Sink, c: Capture, sealed: Uint8Array): Promise<void> {
   const failed = (step: string, status?: number): void => {
     const got = status ? `HTTP ${status}` : 'no HTTP status';
-    warn('upload', `capture upload failed at ${step} (${got})`);
+    // The storage PUT has a presigned URL, so its 401 or 403 says nothing about the API key.
+    const refused = step === 'PUT' ? undefined : refusal(status, config.cloudUrl);
+    warn('upload', refused ?? `capture upload failed at ${step} (${got})`);
   };
   type Sent = Promise<Response | undefined>;
   const send = async (step: string, url: string, init: RequestInit): Sent => {

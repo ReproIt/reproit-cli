@@ -61,6 +61,9 @@ function encode(tag: number, body: Buffer): Buffer {
   return Buffer.concat([head, body]);
 }
 
+/** The errors here are our own or a Buffer range check, so they hold no data of the app. */
+const why = (err: unknown): string => (err instanceof Error ? err.message : 'unknown error');
+
 /** The recorder of one connection. An error stops it, and the bytes still go through. */
 export class PgTap {
   private readonly statements = new Map<string, string>();
@@ -87,15 +90,17 @@ export class PgTap {
   private size = 0;
   private done = 0;
   private held: { trip: Trip; reply: Buffer[] | undefined } | undefined;
-  private broken = false;
+  /** Why the recording stopped. */
+  private broken: string | undefined;
 
   /** Reads client messages and returns the bytes to send, without the op comment. */
   sent(data: Buffer): Buffer {
-    if (this.broken) {
+    if (this.broken !== undefined) {
       const op = attribute(TAG.exec(data.toString('latin1'))?.[1] ?? this.sender);
       if (op) {
         op.lost = true;
-        warn('pg', 'capture dropped: a Postgres connection can no longer be recorded');
+        warn('pg', 'capture dropped: a Postgres connection can no longer be recorded ' +
+          `(${this.broken}). Run this service under "reproit proxy".`);
       }
       return data;
     }
@@ -109,8 +114,8 @@ export class PgTap {
         at = end;
       }
       return Buffer.concat(out);
-    } catch {
-      this.stop(this.owner());
+    } catch (err) {
+      this.stop(why(err), this.owner());
       return data;
     }
   }
@@ -143,7 +148,7 @@ export class PgTap {
       case 'S': this.finish(undefined); break;
       case 'H': if (this.answered) this.finish(this.answered); break;
       case 'D': case 'X': break;
-      default: throw new Error('not recorded, such as COPY');
+      default: throw new Error('a message that is not recorded, such as COPY');
     }
     return out;
   }
@@ -218,7 +223,7 @@ export class PgTap {
 
   /** Reads backend bytes. A message that no capture can use is counted and never kept. */
   received(data: Buffer): void {
-    if (this.broken) return;
+    if (this.broken !== undefined) return;
     try {
       for (let at = 0; at < data.length;) {
         if (this.head.length < 5) {
@@ -234,8 +239,8 @@ export class PgTap {
         at += body.length;
         if (!this.left) this.frame();
       }
-    } catch {
-      this.stop();
+    } catch (err) {
+      this.stop(why(err));
     }
   }
 
@@ -296,8 +301,8 @@ export class PgTap {
 
   /** Ends the recording. The ops that wait for a reply, and `sender`, would replay without it. An
    *  idle connection that closes during another op does not concern that op. */
-  stop(sender?: Op): void {
-    this.broken = true;
+  stop(reason = 'the connection closed', sender?: Op): void {
+    this.broken ??= reason;
     if (sender) sender.lost = true;
     for (const trip of this.waiting) if (trip.op) { trip.op.lost = true; trip.fill?.(); }
     if (this.held) { this.held.trip.fill?.(); this.held = undefined; }

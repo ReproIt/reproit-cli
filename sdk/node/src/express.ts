@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { als } from './context.ts';
-import { beforeResponseEnds, begin, caught, collectBody, finish, install, nodeHeaders, nodeStart, tapResponse } from './core.ts';
+import { beforeResponseEnds, begin, caught, collectBody, finish, install, nodeHeaders, NO_REPLAY, nodeStart, tapResponse } from './core.ts';
 
 type Next = (err?: unknown) => void;
 
@@ -13,7 +13,7 @@ async function run(req: IncomingMessage, res: ServerResponse, next: Next): Promi
   }
   if (b.kind === 'fail') {
     res.statusCode = 500;
-    res.end('reproit: replay ticks unavailable');
+    res.end(NO_REPLAY);
     return;
   }
   if (b.kind === 'pass') return next();
