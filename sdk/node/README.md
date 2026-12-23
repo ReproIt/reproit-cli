@@ -2,6 +2,8 @@
 
 Repro It SDK for Node.js 24+: record a failed request and replay it offline.
 
+Start in local dev or staging. Production capture is optional. Repro It redacts known secret patterns. This is not general PII anonymization, so inspect captures before you share them.
+
 ## Install
 
 ```bash
@@ -17,20 +19,31 @@ import pg from 'pg';
 import { expressMiddleware, expressErrors, instrumentPg } from '@reproit/node';
 
 instrumentPg(pg); // before the first query
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+
 const app = express();
 app.use(expressMiddleware()); // first
-// ... your routes ...
+app.get('/orders/:id', async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1', [req.params.id]);
+  res.json(rows[0] ?? null);
+});
 app.use(expressErrors()); // last
-app.listen(3000);
+app.listen(process.env.PORT || 3000); // replay sets PORT
 ```
 
 ```bash
 export DATABASE_URL=postgres://...    # your real server
 reproit init -- node server.mjs       # once per project
 reproit proxy -- node server.mjs      # record
-reproit list                          # find the capture id
-reproit <id>                          # replay offline
+reproit list                          # find the capture <id>
+reproit <id>                          # replay offline: still_fails
+# fix the bug
+reproit <id>                          # replay offline: fixed
+reproit keep <id> --name "my-bug"     # keep it as a check
+reproit check                         # replay every kept check
 ```
+
+`reproit init` saves your start command as `[app] command` in `.reproit/config.toml`. You can also edit it there. The proxy forwards calls to your real servers and records them. Replay makes no upstream calls.
 
 Without `REPROIT_CONTROL`, which the proxy sets, these adapters do nothing. See [setup](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#setup) for Fastify, Hono, Next.js, and Prisma 7.
 

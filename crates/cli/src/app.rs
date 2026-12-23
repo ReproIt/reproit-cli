@@ -64,7 +64,10 @@ impl App {
     /// `argv` is empty or the program cannot start.
     pub fn spawn(argv: &[String], dir: &Path, env: &AppEnv, out: Output) -> Result<Self> {
         let Some((program, rest)) = argv.split_first() else {
-            bail!("no app command: set [app] command in .reproit/config.toml");
+            bail!(
+                "no app command: run 'reproit init -- <your app command>' or set [app] command \
+                 in .reproit/config.toml"
+            );
         };
         let mut command = command(program, out);
         command

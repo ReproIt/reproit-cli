@@ -2,6 +2,12 @@
 
 The shims are thin, pure-language, and MIT licensed. They talk to the local `reproit` proxy. No native code goes into your app, and no driver is patched unless you turn on an auto-tagger.
 
+Start in local dev or staging. Production capture is optional.
+
+- `reproit proxy` forwards traffic to your configured backends and records the supported I/O. It is not a passive packet mirror.
+- Offline replay answers from the recording and makes no upstream calls (`upstream_sockets: 0`).
+- Repro It redacts known secret patterns. This is not general PII anonymization. Inspect captures before you share them. See [redaction](security.md#redaction).
+
 | Language | Package | Inbound | Outbound header | Deterministic values |
 |---|---|---|---|---|
 | Node.js 24+ | `@reproit/node` | Express, Fastify, `withReproit` (Next.js, Hono) | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `env()` |
@@ -15,10 +21,12 @@ The shims are thin, pure-language, and MIT licensed. They talk to the local `rep
 
 ```bash
 npm install @reproit/node      # Node.js
-uv add reproit                 # Python
+uv add --python 3.12 reproit   # Python 3.12 or later
 cargo add reproit              # Rust
 dotnet add package Reproit     # .NET
 ```
+
+If `uv add` cannot resolve `reproit`, set `requires-python = ">=3.12"` in your `pyproject.toml`.
 
 ```bash
 export DATABASE_URL=postgres://... REDIS_URL=redis://...   # your real servers
@@ -26,7 +34,7 @@ reproit init -- node server.mjs      # once per project
 reproit proxy -- node server.mjs     # record
 ```
 
-Replace `node server.mjs` with your start command. The proxy swaps both URLs for its own ports in the environment of the app.
+Replace `node server.mjs` with your start command. `reproit init` saves it as `[app] command` in `.reproit/config.toml`, and replay starts the app with it. The app must listen on `PORT`, because replay sets it to a free port. The proxy swaps both URLs for its own ports in the environment of the app.
 
 - Repeats of the same failure within 60 s are captured once. Change this with `[record] cooldown_secs`. Set it to 0 for load tests.
 - When the proxy exits, it prints its health counters as one JSON line on stderr.
@@ -49,7 +57,7 @@ app.get('/orders/:id', async (req, res) => {
   res.json(rows[0] ?? null);
 });
 app.use(expressErrors()); // last
-app.listen(3000);
+app.listen(process.env.PORT || 3000);
 ```
 
 `expressMiddleware` records each request. `expressErrors` adds the identity of an uncaught error to the capture.
@@ -70,7 +78,7 @@ app.get('/orders/:id', async (request) => {
   const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1', [request.params.id]);
   return rows[0] ?? null;
 });
-await app.listen({ port: 3000 });
+await app.listen({ port: Number(process.env.PORT || 3000) });
 ```
 
 The plugin applies to every route of the app. It needs Fastify 5 or later.
@@ -91,7 +99,7 @@ app.get('/orders/:id', async (c) => {
   const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1', [c.req.param('id')]);
   return c.json(rows[0] ?? null);
 });
-serve({ fetch: withReproit(app.fetch), port: 3000 });
+serve({ fetch: withReproit(app.fetch), port: Number(process.env.PORT || 3000) });
 ```
 
 `withReproit` wraps a Web `Request` to `Response` handler. For a Next.js route handler, use `export const POST = withReproit(handler)`.
@@ -222,7 +230,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/orders/{id}", get(order))
         .with_state(Arc::new(pg))
         .layer(ReproitLayer::from_env());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    let port = std::env::var("PORT").unwrap_or_else(|_| "3000".into());
+    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }

@@ -1,6 +1,12 @@
 # Repro It
 
-Repro It records a failed production request and replays it on your machine, with no database, cache, or external API. Keep the fixed failure as a regression check, and CI replays it on every change.
+Repro It records a failed backend request and replays it on your machine, with no database, cache, or external API. Keep the fixed failure as a regression check, and CI replays it on every change.
+
+Start in local dev or staging. Production capture is optional.
+
+- **Record:** `reproit proxy` forwards traffic to your configured backends and records the supported I/O. It is in the request path. It is not a passive packet mirror.
+- **Replay:** `reproit <id>` answers from the recording and makes no upstream calls (`upstream_sockets: 0`).
+- **Redaction:** Repro It redacts known secret patterns. This is not general PII anonymization. Inspect captures before you share them.
 
 ## Quickstart
 
@@ -13,13 +19,22 @@ reproit init -- node server.js                       # writes .reproit/
 Add the SDK to your app. This is Express with `pg`:
 
 ```js
+import express from 'express';
+import pg from 'pg';
 import { expressMiddleware, expressErrors, instrumentPg } from '@reproit/node';
 
 instrumentPg(pg);               // before the first query
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+
+const app = express();
 app.use(expressMiddleware());   // before your routes
-// ... your routes ...
+// ... your routes, which query `pool` ...
 app.use(expressErrors());       // after your routes
+app.listen(process.env.PORT || 3000);
 ```
+
+- **Database URL:** read it from `DATABASE_URL`. The proxy changes that variable, and `pg` does not read it without `connectionString`.
+- **Port:** listen on `PORT`. Replay sets it to a free port.
 
 Record a failure, then replay it offline:
 
@@ -33,7 +48,7 @@ reproit keep <id> --name "checkout-bug"                       # keep it as a che
 reproit check                                                 # replay every kept check
 ```
 
-Use your normal start command after `--`. The proxy gives the app local URLs for its backends and forwards each call to the real servers.
+Use your normal start command after `--`. `reproit init` saves it as `[app] command` in `.reproit/config.toml`, and replay starts the app with it.
 
 On Windows, install the CLI in PowerShell with `irm https://reproit.com/install.ps1 | iex`.
 
@@ -42,9 +57,11 @@ On Windows, install the CLI in PowerShell with `irm https://reproit.com/install.
 | Language | Install | Frameworks |
 |---|---|---|
 | Node.js 24+ | `npm install @reproit/node` | [Express, Fastify, Hono, Next.js, Prisma 7](docs/sdks.md#setup) |
-| Python 3.12+ | `uv add reproit` | [FastAPI, Starlette, Django, other WSGI apps](docs/sdks.md#setup) |
+| Python 3.12+ | `uv add --python 3.12 reproit` | [FastAPI, Starlette, Django, other WSGI apps](docs/sdks.md#setup) |
 | Rust | `cargo add reproit` | [Axum and other Tower services](docs/sdks.md#setup) |
 | .NET 8 | `dotnet add package Reproit` | [ASP.NET Core, EF Core](docs/sdks.md#setup) |
+
+If `uv add` cannot resolve `reproit`, set `requires-python = ">=3.12"` in your `pyproject.toml`.
 
 | Where it runs | Node.js | Python | Rust | .NET |
 |---|---|---|---|---|
@@ -79,7 +96,7 @@ Serverless functions and Workers record in process and need no proxy. They recor
 
 ## What you get
 
-- **Private captures.** Repro It redacts known secret patterns, then encrypts each capture with your key before it reaches a sink. See [security](docs/security.md).
+- **Encrypted captures.** Repro It redacts known secret patterns, then encrypts each capture with your key before it reaches a sink. See [what redaction does not find](docs/security.md#redaction).
 - **Fail open.** A recording error does not fail your request. The app uses a backend directly if the proxy cannot record it.
 - **Debugger support.** `reproit <id> --debug` turns off the timeouts, so you can stop at breakpoints.
 - **Regression checks.** `reproit check` finds a returned bug, a changed response, or a missing write.

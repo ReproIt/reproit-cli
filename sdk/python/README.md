@@ -2,12 +2,16 @@
 
 Repro It SDK for Python 3.12+: record a failed request and replay it offline.
 
+Start in local dev or staging. Production capture is optional. Repro It redacts known secret patterns. This is not general PII anonymization, so inspect captures before you share them.
+
 ## Install
 
 ```bash
-uv add reproit
+uv add --python 3.12 reproit   # needs Python 3.12 or later
 curl -fsSL https://reproit.com/install.sh | sh   # the reproit CLI
 ```
+
+If `uv add` cannot resolve `reproit`, set `requires-python = ">=3.12"` in your `pyproject.toml`.
 
 ## Quickstart
 
@@ -20,6 +24,7 @@ import reproit
 reproit.install()  # before the app imports datetime, uuid, or an HTTP client
 
 import asyncpg
+import uvicorn
 from fastapi import FastAPI
 
 
@@ -34,15 +39,25 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 app.add_middleware(reproit.ReproItMiddleware)
+# ... your routes ...
+
+if __name__ == "__main__":
+    uvicorn.run(app, port=int(os.environ.get("PORT", "8000")))  # replay sets PORT
 ```
 
 ```bash
 export DATABASE_URL=postgres://...    # your real server
-reproit init -- uvicorn app:app       # once per project
-reproit proxy -- uvicorn app:app      # record
-reproit list                          # find the capture id
-reproit <id>                          # replay offline
+reproit init -- uv run app.py         # once per project
+reproit proxy -- uv run app.py        # record
+reproit list                          # find the capture <id>
+reproit <id>                          # replay offline: still_fails
+# fix the bug
+reproit <id>                          # replay offline: fixed
+reproit keep <id> --name "my-bug"     # keep it as a check
+reproit check                         # replay every kept check
 ```
+
+`reproit init` saves your start command as `[app] command` in `.reproit/config.toml`. You can also edit it there. The `uvicorn` command does not read `PORT`, so start the server from Python as shown. The proxy forwards calls to your real servers and records them. Replay makes no upstream calls.
 
 Without `REPROIT_CONTROL`, which the proxy sets, the SDK does nothing except in-process Lambda capture. See [setup](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#setup) for psycopg 3 and Redis, and [Django](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#django).
 
