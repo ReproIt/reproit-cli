@@ -128,10 +128,13 @@ class _Body:
         return self._chunks == 0 or (self._run.left is not None and self._run.left <= 0)
 
     def close(self) -> None:
+        # Django can send SQL here. Without a tag it would reach the other operations in flight.
+        token = _op.context.set(self._run.op)
         try:
             if (close := getattr(self._result, "close", None)) is not None:
                 close()
         finally:
+            _op.context.reset(token)
             self._run.end()
 
 

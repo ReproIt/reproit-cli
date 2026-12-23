@@ -15,10 +15,15 @@ import django
 import psycopg
 import pytest
 from django.conf import settings
-from django.db import connections, transaction
+from django.core.handlers.wsgi import WSGIHandler
+from django.db import ProgrammingError, connections, transaction
+from django.http import HttpResponse
+from django.urls import path
 
 import reproit
+from fake_control import FakeControl
 from reproit import _op
+from test_wsgi import wsgi_call
 
 OP = "0123456789abcdef"
 SERVICES = Path(__file__).resolve().parents[3] / "scripts/e2e-services.sh"
@@ -125,3 +130,27 @@ def test_server_sees_tagged_statements_only_inside_an_op(
     outside = logged(log)[mark + 1 :]
     assert outside
     assert not any("reproit:" in s for s in outside), outside
+
+
+def bad_query(request: Any) -> HttpResponse:
+    with pytest.raises(ProgrammingError), connections["default"].cursor() as cur:
+        cur.execute("SELECT missing FROM t")
+    return HttpResponse("no", status=500)
+
+
+urlpatterns = [path("x", bad_query)]
+
+
+def test_the_connection_check_after_a_database_error_is_tagged(
+    server: tuple[str, Path], ctl: FakeControl, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an error, Django sends `SELECT 1` when the server closes the response."""
+    url, log = server
+    configure(url)
+    monkeypatch.setattr(settings, "ROOT_URLCONF", __name__, raising=False)
+    monkeypatch.setattr(settings, "ALLOWED_HOSTS", ["*"])
+    status, _ = wsgi_call(reproit.ReproItWsgiMiddleware(WSGIHandler()), host="shop.test")
+    assert status.startswith("500")
+    op = ctl.wait_for("start")[0]["op"]
+    checks = [s for s in logged(log) if s.endswith("SELECT 1")]
+    assert checks == [f"/*reproit:{op}*/ SELECT 1"]

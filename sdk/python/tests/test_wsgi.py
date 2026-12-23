@@ -90,6 +90,23 @@ def test_wsgi_end_is_sent_before_the_server_has_the_last_chunk(
     assert ctl.wait_for("end")[0]["outcome"]["status"] == 500
 
 
+def test_wsgi_op_is_current_while_the_response_closes(ctl: FakeControl) -> None:
+    """Django sends SQL from `close`. Untagged, it would make overlapping operations ambiguous."""
+    closed: list[str] = []
+
+    class Response(list[bytes]):
+        def close(self) -> None:
+            closed.append(reproit.tag_sql("SELECT 1"))
+
+    def app(environ: Any, start_response: Any) -> Response:
+        start_response("500 Internal Server Error", [])
+        return Response([b"no"])
+
+    wsgi_call(reproit.ReproItWsgiMiddleware(app))
+    op = ctl.wait_for("start")[0]["op"]
+    assert closed == [f"/*reproit:{op}*/ SELECT 1"] and reproit.current() is None
+
+
 def test_wsgi_sql_is_tagged_inside_the_app(ctl: FakeControl) -> None:
     tagged: list[str] = []
 

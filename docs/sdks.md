@@ -215,6 +215,7 @@ application = reproit.ReproItWsgiMiddleware(get_wsgi_application())
 Serve the app with a threaded server, such as gunicorn `-k gthread`. Read the database address from `DATABASE_URL`, because the proxy rewrites that variable.
 
 - The backend tags ORM queries, `BEGIN`, `COMMIT`, savepoints, and the `DECLARE`, `FETCH`, and `CLOSE` of named cursors. Outside an operation the SQL is unchanged.
+- After a database error, Django sends `SELECT 1` when the response closes, to check the connection. The request has ended by then, so the call is not in the capture. `dropped_unattributed` counts it.
 - `QuerySet.iterator()` works under load.
 - `CONN_MAX_AGE` 0 and 60 both work.
 - `OPTIONS["pool"]` and psycopg2 do not work, because they bypass `PgConnection`. With psycopg2 the import fails with `ImproperlyConfigured`.
