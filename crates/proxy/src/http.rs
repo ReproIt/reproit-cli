@@ -21,7 +21,7 @@ use crate::http_codec::{
     is_bodiless, parse_request_head, request_body_kind,
 };
 use crate::http_hop::{Route, hop};
-use crate::pump::{Activity, read_frame, within};
+use crate::pump::{Activity, read_frame};
 use crate::{
     Ca, HttpUpstreamTls, Hub, Io, Parsed, ProxyError, Replayed, Stats, WireProxy, check_size, h2,
     h2_record, http_record,
@@ -392,7 +392,7 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
             // Record mode offers `h2` only when the origin speaks it, so an HTTP/1.1 origin
             // still gets HTTP/1.1 requests. Its connection then carries the app's streams.
             let up = if offers_h2 && ctx.proxy.mode == HttpMode::Record {
-                within(h2_record::connect(ctx, &origin)).await.ok()
+                h2_record::connect(ctx, &origin).await.ok()
             } else {
                 None
             };

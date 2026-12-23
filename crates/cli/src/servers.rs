@@ -14,9 +14,12 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use crate::appenv::Addrs;
+use crate::config::EnvNames;
 
 /// What to start. A database, cache, or broker proxy with no entry does not run.
 pub struct Spec<'a> {
+    /// The variables that a warning about an unreachable upstream names.
+    pub env: &'a EnvNames,
     pub control: &'a str,
     pub http: &'a str,
     pub http_mode: HttpMode,
@@ -111,46 +114,46 @@ pub async fn start(
         routes: spec.routes,
         upstream_tls: spec.upstream_tls,
     };
-    running.add("http", http_listener, http, &hub);
+    running.add(("http", spec.env), http_listener, http, &hub);
     if let Some((addr, mode)) = spec.postgres {
         let listener = bind("postgres", addr).await?;
         running.addrs.postgres = Some(listener.local_addr()?);
-        running.add("postgres", listener, PostgresProxy { mode, client_tls }, &hub);
+        running.add(("postgres", spec.env), listener, PostgresProxy { mode, client_tls }, &hub);
     }
     if let Some((addr, mode)) = spec.redis {
         let listener = bind("redis", addr).await?;
         running.addrs.redis = Some(listener.local_addr()?);
-        running.add("redis", listener, RedisProxy { mode }, &hub);
+        running.add(("redis", spec.env), listener, RedisProxy { mode }, &hub);
     }
     if let Some((addr, mode)) = spec.mysql {
         let listener = bind("mysql", addr).await?;
         running.addrs.mysql = Some(listener.local_addr()?);
-        running.add("mysql", listener, MysqlProxy { mode }, &hub);
+        running.add(("mysql", spec.env), listener, MysqlProxy { mode }, &hub);
     }
     if let Some((addr, mode)) = spec.mssql {
         let listener = bind("mssql", addr).await?;
         running.addrs.mssql = Some(listener.local_addr()?);
-        running.add("mssql", listener, MssqlProxy { mode }, &hub);
+        running.add(("mssql", spec.env), listener, MssqlProxy { mode }, &hub);
     }
     if let Some((addr, mode)) = spec.mongodb {
         let listener = bind("mongodb", addr).await?;
         running.addrs.mongodb = Some(listener.local_addr()?);
-        running.add("mongodb", listener, MongoProxy { mode }, &hub);
+        running.add(("mongodb", spec.env), listener, MongoProxy { mode }, &hub);
     }
     if let Some((addr, mode)) = spec.nats {
         let listener = bind("nats", addr).await?;
         running.addrs.nats = Some(listener.local_addr()?);
-        running.add("nats", listener, NatsProxy { mode }, &hub);
+        running.add(("nats", spec.env), listener, NatsProxy { mode }, &hub);
     }
     if let Some((addr, mode)) = spec.amqp {
         let listener = bind("amqp", addr).await?;
         running.addrs.amqp = Some(listener.local_addr()?);
-        running.add("amqp", listener, AmqpProxy { mode }, &hub);
+        running.add(("amqp", spec.env), listener, AmqpProxy { mode }, &hub);
     }
     if let Some((addr, mode)) = spec.kafka {
         let listener = bind("kafka", addr).await?;
         running.addrs.kafka = Some(listener.local_addr()?);
-        running.add("kafka", listener, KafkaProxy { mode }, &hub);
+        running.add(("kafka", spec.env), listener, KafkaProxy { mode }, &hub);
     }
     Ok(running)
 }
@@ -158,12 +161,12 @@ pub async fn start(
 impl Running {
     fn add<P: WireProxy>(
         &mut self,
-        name: &'static str,
+        (name, env): (&'static str, &EnvNames),
         listener: TcpListener,
         proxy: P,
         hub: &Arc<dyn Hub>,
     ) {
-        let stats = Arc::new(Stats::default());
+        let stats = Arc::new(Stats::named(name, env.of(name).map(str::to_owned)));
         let (proxy, hub, task_stats) = (Arc::new(proxy), Arc::clone(hub), Arc::clone(&stats));
         self.tasks.push(tokio::spawn(async move {
             if let Err(err) = serve(listener, proxy, hub, task_stats).await {

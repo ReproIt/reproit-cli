@@ -49,6 +49,7 @@ mod resp;
 mod session;
 mod tls;
 mod tls_trust;
+mod upstream;
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -58,6 +59,8 @@ use std::time::{Duration, Instant};
 use reproit_record::Protocol;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
+
+pub(crate) use upstream::{connect_server, connect_upstream, handshake};
 
 pub use amqp::AmqpProxy;
 pub use h2::{Start, sniff_start};
@@ -109,6 +112,10 @@ pub struct Stats {
     last_overflow_warning: Mutex<Option<Instant>>,
     last_stop_warning: Mutex<Option<Instant>>,
     guessed_unbound: AtomicU64,
+    last_connect_warning: Mutex<Option<Instant>>,
+    /// The proxy name and the variable that holds its URL, for the connect warning. Without a
+    /// name there is no warning: the caller reports the error itself.
+    source: Option<(&'static str, Option<String>)>,
 }
 
 /// The least time between two warnings of one kind. The engine's capture-write warnings use the
@@ -138,6 +145,12 @@ pub struct StatsSnapshot {
 }
 
 impl Stats {
+    /// The stats of the proxy `name`, whose upstream URL is in the variable `env`.
+    #[must_use]
+    pub fn named(name: &'static str, env: Option<String>) -> Self {
+        Self { source: Some((name, env)), ..Self::default() }
+    }
+
     #[must_use]
     pub fn snapshot(&self) -> StatsSnapshot {
         StatsSnapshot {
@@ -203,29 +216,6 @@ impl Stats {
 /// so a poisoned lock is not an error.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Opens a TCP connection to `addr` and counts it. Every upstream socket goes through here, so
-/// `upstream_connects` is exact.
-pub(crate) async fn connect_upstream(addr: &str, stats: &Stats) -> std::io::Result<TcpStream> {
-    stats.add_upstream_connect();
-    let stream = TcpStream::connect(addr).await?;
-    stream.set_nodelay(true)?;
-    Ok(stream)
-}
-
-/// Opens the upstream socket of a proxy whose TLS starts at the first byte (`rediss://`,
-/// `tls=true`). A failed handshake ends the connection, as the real server would.
-pub(crate) async fn connect_server(
-    upstream: &str,
-    tls: Option<&UpstreamTls>,
-    stats: &Stats,
-) -> std::io::Result<Box<dyn Io>> {
-    let tcp = connect_upstream(upstream, stats).await?;
-    match tls {
-        Some(tls) => Ok(Box::new(tls.connect(tcp).await.map_err(std::io::Error::other)?)),
-        None => Ok(Box::new(tcp)),
-    }
 }
 
 /// A byte stream to the app or to a real server: plain TCP or TLS.

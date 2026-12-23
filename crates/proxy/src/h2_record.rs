@@ -61,7 +61,9 @@ pub(crate) async fn connect(ctx: &Ctx, target: &Target) -> Result<Box<dyn Io>, P
     if !target.https {
         return Ok(Box::new(tcp));
     }
-    let tls = connect_tls(tcp, &target.host, ctx.proxy.upstream_tls.as_deref(), true).await?;
+    let tls = connect_tls(tcp, &target.host, ctx.proxy.upstream_tls.as_deref(), true);
+    // No warning: an origin without `h2` refuses here, and the HTTP/1.1 path then connects.
+    let tls = within(tls).await?;
     if tls.get_ref().1.alpn_protocol() != Some(b"h2") {
         return Err(ProxyError::Unsupported("the upstream does not speak HTTP/2"));
     }
@@ -78,7 +80,7 @@ pub(crate) async fn relay(
     ctx.stats.add_fail_open();
     let mut up = match up {
         Some(up) => up,
-        None => within(connect(ctx, origin)).await?,
+        None => connect(ctx, origin).await?,
     };
     up.write_all(&conn.buf).await?;
     relay_pair(&mut conn.io, &mut up, None).await?;

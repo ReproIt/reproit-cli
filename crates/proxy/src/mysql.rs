@@ -16,7 +16,7 @@ use crate::mysql_codec::{
 use crate::pg::relay_both;
 use crate::pump::{Direction, Recorder, Step, pump_both, read_frame, reason};
 use crate::{Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size};
-use crate::{connect_upstream, is_session_sql, lock, mysql_replay};
+use crate::{connect_upstream, handshake, is_session_sql, lock, mysql_replay};
 
 pub struct MysqlProxy {
     pub mode: Mode,
@@ -50,7 +50,7 @@ async fn record(
     hub: Arc<dyn Hub>,
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
-    let mut tcp = connect_upstream(upstream, &stats).await?;
+    let mut tcp = connect_upstream(upstream, &stats).await.map_err(std::io::Error::other)?;
     let rec = Arc::new(Recorder::new(Protocol::Mysql, hub, stats));
     let (mut cbuf, mut sbuf) = (Vec::new(), Vec::new());
     let (greeting, server_caps, response) =
@@ -72,7 +72,8 @@ async fn record(
         let caps = client_caps(&payload) | CLIENT_SSL;
         payload[..4].copy_from_slice(&caps.to_le_bytes());
         tcp.write_all(&encode_packet(seq, &payload[..32])).await?;
-        let mut stream = tls.connect(tcp).await.map_err(std::io::Error::other)?;
+        let stream = handshake(upstream, &rec.stats, tls.connect(tcp)).await;
+        let mut stream = stream.map_err(std::io::Error::other)?;
         stream.write_all(&encode_packet(seq.wrapping_add(1), &payload)).await?;
         (Box::new(stream), 1)
     } else {

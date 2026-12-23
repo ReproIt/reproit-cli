@@ -260,7 +260,8 @@ where
     report(pending);
     writer.write_all(pending).await?;
     writer.flush().await?;
-    let mut buf = Vec::new();
+    // An empty buffer grows to 64 bytes and stays there, and each read then moves only that.
+    let mut buf = Vec::with_capacity(READ_CHUNK);
     while act.read(&mut reader, &mut buf).await? > 0 {
         report(&buf);
         writer.write_all(&buf).await?;
@@ -395,11 +396,17 @@ impl Recorder {
 
     /// The reply to the oldest pending call is complete.
     pub(crate) fn finish(&self, reply: Reply) -> Result<(), ProxyError> {
+        self.finish_with(|_| reply)
+    }
+
+    /// `finish` with a reply that depends on its call, for example to mask a password in it.
+    pub(crate) fn finish_with(&self, reply: impl FnOnce(&Call) -> Reply) -> Result<(), ProxyError> {
         let pending = lock(&self.queue).pop_front();
         let Some(Pending::Call { call, support }) = pending else {
             return Err(ProxyError::Unsupported("a reply with no pending call"));
         };
         if let Some((call, attribution)) = call {
+            let reply = reply(&call);
             self.record(attribution, call, reply, support);
         }
         Ok(())
@@ -433,5 +440,44 @@ impl Recorder {
     pub(crate) fn record(&self, attribution: Attribution, call: Call, reply: Reply, support: bool) {
         self.stats.add_call();
         self.hub.record(attribution, Effect::new(call, reply), support);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use super::{Activity, AsyncRead, raw_relay};
+
+    /// Fills each buffer it gets from `left` bytes and counts the reads.
+    struct Counted {
+        left: usize,
+        reads: usize,
+    }
+
+    impl AsyncRead for Counted {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let n = buf.remaining().min(self.left);
+            buf.put_slice(&vec![7; n]);
+            self.left -= n;
+            self.reads += 1;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Regression: the buffer started empty, so each read moved 64 bytes and a 64 MiB `COPY`
+    /// took seconds.
+    #[tokio::test]
+    async fn a_raw_relay_reads_in_large_chunks() {
+        let mut reader = Counted { left: 1 << 20, reads: 0 };
+        let mut out = Vec::new();
+        raw_relay(b"x", &mut reader, &mut out, &Activity::default(), None).await.unwrap();
+        assert_eq!(out.len(), (1 << 20) + 1);
+        assert!(reader.reads <= 65, "{} reads for 1 MiB", reader.reads);
     }
 }

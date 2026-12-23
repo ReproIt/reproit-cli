@@ -93,6 +93,7 @@ async fn open_upstream(
         Err(err) => err,
     };
     if tls.required {
+        stats.warn_connect(upstream, &failed);
         return Err(failed);
     }
     Ok((Box::new(connect_upstream(upstream, stats).await?), false))
@@ -239,7 +240,13 @@ async fn relay_auth(
                 }
                 server.write_all(&encode_msg(answer.tag, &answer.body)).await?;
             }
-            b'S' | b'K' => wire.extend_from_slice(&bytes),
+            b'S' => wire.extend_from_slice(&bytes),
+            b'K' => {
+                // The secret after the process ID can cancel queries of this live session.
+                let secret = frame.body.len().min(4);
+                frame.body[secret..].fill(0);
+                wire.extend_from_slice(&encode_msg(frame.tag, &frame.body));
+            }
             b'Z' => {
                 wire.extend_from_slice(&bytes);
                 return Ok(Some(wire));
@@ -379,6 +386,14 @@ impl Direction for ServerSide {
         let bytes = &buf[..used];
         self.reply.extend_from_slice(bytes);
         let mut ends = lock(&self.ends);
+        let mut skipped = 0;
+        if frame.tag == b'Z' {
+            // After an error the server skips to Sync, so the round trips that the client flushed
+            // in between never get a reply. `Z` belongs to the first `Ready`.
+            let ready = ends.iter().position(|end| matches!(end, ReplyEnd::Ready { .. }));
+            skipped = ready.unwrap_or(0);
+            ends.drain(..skipped);
+        }
         let complete = match ends.front() {
             Some(ReplyEnd::Flushed(count)) => {
                 // 't' (ParameterDescription) comes before the 'T' or 'n' of a Describe.
@@ -399,6 +414,10 @@ impl Direction for ServerSide {
                     held.extend_from_slice(bytes);
                 }
                 self.rec.finish(Reply::Postgres { wire: Body::from_bytes(&held) })?;
+            }
+            // After `held`, which is older in the queue.
+            for _ in 0..skipped {
+                self.rec.discard();
             }
             match end {
                 Some(ReplyEnd::Flushed(_)) => self.held = Some(wire),

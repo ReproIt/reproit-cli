@@ -62,6 +62,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let retry = (project.store.has_local_cache())
         .then(|| tokio::spawn(retry_uploads(project.store.clone())));
     let spec = Spec {
+        env: names,
         control: &config.proxy.control,
         http: &config.proxy.http,
         http_mode: HttpMode::Record,

@@ -94,7 +94,7 @@ async fn record(
     hub: Arc<dyn Hub>,
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
-    let tcp = connect_upstream(upstream, &stats).await?;
+    let tcp = connect_upstream(upstream, &stats).await.map_err(std::io::Error::other)?;
     let rec = Arc::new(Recorder::new(Protocol::Mssql, hub, stats));
     let (mut cbuf, mut sbuf) = (Vec::new(), Vec::new());
     match handshake(&mut client, tcp, tls, &mut cbuf, &mut sbuf).await {
@@ -114,7 +114,7 @@ async fn record(
         }
         Ok(Handshake::Closed) => Ok(()),
         Err(err) => {
-            warn(&err.to_string());
+            rec.stats.warn_connect(upstream, &err);
             Err(std::io::Error::other(err))
         }
     }
@@ -156,7 +156,7 @@ async fn handshake(
     let mut answer = server_prelogin(&answer, tls.is_some())?;
     let server: Box<dyn Io> = match tls {
         Some(tls) => {
-            let mut stream = tls.connect(TdsTls::new(tcp)).await?;
+            let mut stream = within(tls.connect(TdsTls::new(tcp))).await?;
             stream.flush().await?;
             stream.get_mut().0.wrap_off();
             Box::new(stream)

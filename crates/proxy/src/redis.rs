@@ -71,11 +71,7 @@ fn redis_call(args: &[Vec<u8>]) -> Call {
         "AUTH" => i > 0,
         "HELLO" => hello_auth.is_some_and(|at| i > at),
         "MIGRATE" => i > 6 && (is(i - 1, "AUTH") || is(i - 1, "AUTH2") || is(i - 2, "AUTH2")),
-        // `requirepass`, `masterauth`, and the TLS key file passwords.
-        "CONFIG" if is(1, "SET") && i >= 3 && i % 2 == 1 => {
-            let option = args[i - 1].to_ascii_lowercase();
-            option.ends_with(b"pass") || option.ends_with(b"auth")
-        }
+        "CONFIG" if is(1, "SET") && i >= 3 && i % 2 == 1 => is_secret_option(&args[i - 1]),
         // Rules that add or remove a password or its hash.
         "ACL" if is(1, "SETUSER") && i >= 3 => {
             matches!(args[i].first(), Some(b'>' | b'<' | b'#' | b'!'))
@@ -86,6 +82,41 @@ fn redis_call(args: &[Vec<u8>]) -> Call {
         Body::from_bytes(if secret(i) { b"***".as_slice() } else { arg })
     };
     Call::Redis { args: args.iter().enumerate().map(body).collect() }
+}
+
+/// `requirepass`, `masterauth`, and the TLS key file passwords.
+fn is_secret_option(option: &[u8]) -> bool {
+    let option = option.to_ascii_lowercase();
+    option.ends_with(b"pass") || option.ends_with(b"auth")
+}
+
+fn is_config_get(call: &Call) -> bool {
+    let Call::Redis { args } = call else { return false };
+    let is = |i: usize, word: &str| {
+        let arg = args.get(i).and_then(|arg| arg.to_bytes().ok());
+        arg.is_some_and(|arg| arg.eq_ignore_ascii_case(word.as_bytes()))
+    };
+    is(0, "CONFIG") && is(1, "GET")
+}
+
+/// A `CONFIG GET` reply (a flat list or a RESP3 map of names and values) with each password
+/// masked. A pattern such as `*` can match them too, so the names in the reply decide.
+fn mask_config(reply: &[u8]) -> Vec<u8> {
+    let Some(mut pos) = reply.windows(2).position(|w| w == b"\r\n").map(|end| end + 2) else {
+        return reply.to_vec();
+    };
+    let mut out = reply[..pos].to_vec();
+    let (mut is_name, mut secret) = (true, false);
+    while let Ok(Some((_, used))) = reply_frame(&reply[pos..]) {
+        let item = &reply[pos..pos + used];
+        if is_name {
+            secret = is_secret_option(item.trim_ascii_end());
+        }
+        out.extend_from_slice(if secret && !is_name { b"$3\r\n***\r\n" } else { item });
+        is_name = !is_name;
+        pos += used;
+    }
+    out
 }
 
 /// The op ID of a `REPROIT.OP <op>` command. It must pass the same check as `x-reproit-op`.
@@ -147,7 +178,10 @@ impl Direction for Replies {
         let echo = bytes.starts_with(b"-ERR unknown command");
         let end = bytes.windows(11).position(|w| w == b", with args").filter(|_| echo);
         let kept = end.map_or_else(|| bytes.to_vec(), |end| [&bytes[..end], b"\r\n"].concat());
-        self.rec.finish(Reply::Redis { wire: Body::from_bytes(&kept) })?;
+        self.rec.finish_with(|call| {
+            let masked = is_config_get(call).then(|| mask_config(&kept));
+            Reply::Redis { wire: Body::from_bytes(masked.as_ref().unwrap_or(&kept)) }
+        })?;
         out.extend_from_slice(bytes);
         // A client that waits for a tag reply before it sends its next command gets it now.
         self.rec.take_local(out);

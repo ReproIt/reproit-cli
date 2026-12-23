@@ -13,17 +13,17 @@ use crate::http_codec::{
 use crate::pump::{Activity, READ_CHUNK, relay_pair, within};
 use crate::tls::connect_tls;
 use crate::{Attribution, Io, MAX_FRAME_BYTES};
-use crate::{ProxyError, connect_upstream};
+use crate::{ProxyError, connect_upstream, handshake};
 
 /// The reply to `CONNECT` that starts a tunnel, in record mode and for an intercepted one.
 pub(crate) const CONNECT_ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
 async fn open_upstream(ctx: &Ctx, target: &Target) -> Result<Box<dyn Io>, ProxyError> {
-    let tcp = connect_upstream(&target.addr(), &ctx.stats).await?;
+    let addr = target.addr();
+    let tcp = connect_upstream(&addr, &ctx.stats).await?;
     if target.https {
-        Ok(Box::new(
-            connect_tls(tcp, &target.host, ctx.proxy.upstream_tls.as_deref(), false).await?,
-        ))
+        let tls = connect_tls(tcp, &target.host, ctx.proxy.upstream_tls.as_deref(), false);
+        Ok(Box::new(handshake(&addr, &ctx.stats, tls).await?))
     } else {
         Ok(Box::new(tcp))
     }
@@ -74,7 +74,7 @@ pub(crate) async fn exchange(
 ) -> Result<bool, ProxyError> {
     let mut open = OpenCall::new(ctx, tag);
     let upstream = async {
-        let Ok(io) = within(open_upstream(ctx, target)).await else { return None };
+        let Ok(io) = open_upstream(ctx, target).await else { return None };
         let mut up = Conn::new(io);
         let mut sent = headers.clone();
         sent.push(("connection".to_owned(), "close".to_owned()));
@@ -259,7 +259,7 @@ pub(crate) async fn tunnel(
 ) -> Result<(), ProxyError> {
     ctx.stats.add_fail_open();
     let mut up = if let Some(head) = raw_head {
-        let mut up = within(open_upstream(ctx, target)).await?;
+        let mut up = open_upstream(ctx, target).await?;
         // Proxy credentials are for this proxy only, never for the origin.
         up.write_all(&without_proxy_headers(head)).await?;
         up

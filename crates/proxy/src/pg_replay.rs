@@ -48,6 +48,7 @@ pub(crate) async fn replay(
         msgs: Vec::new(),
         tx_status: b'I',
         guessed: HashSet::new(),
+        failed: false,
     };
     let (reader, writer) = tokio::io::split(client);
     pump(reader, writer, buf, &mut replayer, None, None).await
@@ -64,6 +65,8 @@ struct Replayer {
     tx_status: u8,
     /// Statements whose parameter types replay guessed and that the app has not bound yet.
     guessed: HashSet<String>,
+    /// A flushed round trip failed. As a server does, replay then skips to the next Sync.
+    failed: bool,
 }
 
 impl Direction for Replayer {
@@ -149,6 +152,10 @@ impl Replayer {
     fn answer(&mut self, out: &mut Vec<u8>, hold_ready: bool) -> Option<u64> {
         let (trip, tx_status) = (self.trip.finish(), self.tx_status);
         let msgs = std::mem::take(&mut self.msgs);
+        if hold_ready && self.failed {
+            return None;
+        }
+        self.failed = false;
         let mut encoded = true;
         let reply = if trip.is_empty() {
             // Record mode does not record these (see `pg.rs`): the protocol fixes the reply.
@@ -193,9 +200,21 @@ impl Replayer {
                 bytes.truncate(bytes.len() - READY_LEN);
             }
         }
+        self.failed = hold_ready && has_error(&bytes);
         out.extend(bytes);
         None
     }
+}
+
+/// True when a reply holds an `ErrorResponse`.
+fn has_error(mut wire: &[u8]) -> bool {
+    while let Ok(Some((frame, used))) = pg_frame(wire) {
+        if frame.tag == b'E' {
+            return true;
+        }
+        wire = &wire[used..];
+    }
+    false
 }
 
 /// The SQL of the last statement of a round trip, which decides its transaction status.

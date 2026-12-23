@@ -31,7 +31,8 @@ fn auth(code: u32) -> Vec<u8> {
 fn session() -> Vec<u8> {
     [
         Backend::parameter_status("server_version", "16.4"),
-        Backend::backend_key(42, 7),
+        // Record stores zeros for the secret, so replay gives the same bytes.
+        Backend::backend_key(42, 0),
         Backend::ready(b'I'),
     ]
     .concat()

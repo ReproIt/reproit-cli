@@ -242,3 +242,32 @@ async fn passwords_are_masked_and_replay_accepts_any() {
     assert_eq!(exchange(&mut client, &send, want).await, want);
     assert_eq!(stats.snapshot().divergent_replies, 0);
 }
+
+/// Regression: a capture held the passwords in the reply to `CONFIG GET`.
+#[tokio::test]
+async fn passwords_in_a_config_get_reply_are_masked() {
+    let map = |head: &str, password: &str| {
+        let size = password.len();
+        format!(
+            "{head}\r\n$9\r\nmaxmemory\r\n$1\r\n0\r\n$11\r\nrequirepass\r\n${size}\r\n{password}\r\n\
+             $10\r\nmasterauth\r\n${size}\r\n{password}\r\n"
+        )
+        .into_bytes()
+    };
+    let hash = b"*2\r\n$4\r\npass\r\n$2\r\nok\r\n".to_vec();
+    let steps = vec![
+        (cmd(&["config", "get", "*"]), map("*6", "fake-pw-1")),
+        (cmd(&["CONFIG", "GET", "requirepass", "masterauth"]), map("%3", "fake-pw-1")),
+        (cmd(&["CONFIG", "GET", "nothing"]), b"*0\r\n".to_vec()),
+        (cmd(&["HGETALL", "k"]), hash.clone()),
+    ];
+    let (upstream, _server) = scripted(steps.clone()).await;
+    let hub = Arc::new(FakeHub::default());
+    let (mut client, _) = connect(Mode::Record { upstream, tls: None }, &hub).await;
+    for (send, reply) in &steps {
+        assert_eq!(&exchange(&mut client, send, reply).await, reply, "the app gets the real reply");
+    }
+    let replies: Vec<Reply> = hub.effects().into_iter().map(|e| e.1.reply).collect();
+    let want = [map("*6", "***"), map("%3", "***"), b"*0\r\n".to_vec(), hash];
+    assert_eq!(replies, want.map(|wire| Reply::Redis { wire: Body::from_bytes(&wire) }));
+}

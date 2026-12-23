@@ -78,6 +78,42 @@ fn reads_only_session(select: &str) -> bool {
     session
 }
 
+/// The prepared statements that a Postgres statement removes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Released {
+    One(String),
+    All,
+}
+
+/// What `DEALLOCATE [PREPARE] <name>`, `DEALLOCATE [PREPARE] ALL`, or `DISCARD ALL` removes.
+/// `None` for all other SQL, also for one of these beside other statements.
+pub(crate) fn released_statements(sql: &str) -> Option<Released> {
+    // Most SQL ends here, before the text is copied.
+    let start = sql.trim_start().get(..7)?;
+    if !["dealloc", "discard"].iter().any(|word| start.eq_ignore_ascii_case(word)) {
+        return None;
+    }
+    let text = sql.trim().trim_end_matches(';').trim_end();
+    let (verb, rest) = text.split_once(|c: char| c.is_ascii_whitespace())?;
+    let rest = rest.trim_start();
+    if verb.eq_ignore_ascii_case("discard") {
+        return rest.eq_ignore_ascii_case("all").then_some(Released::All);
+    }
+    if !verb.eq_ignore_ascii_case("deallocate") {
+        return None;
+    }
+    let name = match rest.split_once(|c: char| c.is_ascii_whitespace()) {
+        Some((word, name)) if word.eq_ignore_ascii_case("prepare") => name.trim_start(),
+        _ => rest,
+    };
+    if let Some(quoted) = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')) {
+        return Some(Released::One(quoted.replace("\"\"", "\"")));
+    }
+    // Postgres folds a name without quotes to lower case.
+    let name = name.to_ascii_lowercase();
+    Some(if name == "all" { Released::All } else { Released::One(name) })
+}
+
 /// `sql` without `--` and `/* */` comments, so that a comment cannot hide or split a statement.
 fn without_comments(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());

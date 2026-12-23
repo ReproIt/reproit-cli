@@ -141,6 +141,24 @@ impl Default for EnvNames {
     }
 }
 
+impl EnvNames {
+    /// The variable that holds the upstream URL of the proxy `name`. HTTP has none.
+    #[must_use]
+    pub fn of(&self, name: &str) -> Option<&str> {
+        Some(match name {
+            "postgres" => &self.database,
+            "redis" => &self.redis,
+            "mysql" => &self.mysql,
+            "mssql" => &self.mssql,
+            "mongodb" => &self.mongodb,
+            "nats" => &self.nats,
+            "amqp" => &self.amqp,
+            "kafka" => &self.kafka,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Proxy {

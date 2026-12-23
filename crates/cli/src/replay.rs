@@ -163,6 +163,7 @@ impl Service {
         let other_services = !routes.is_empty();
         let any = || Some((LOOPBACK_ANY, Mode::Replay));
         let spec = Spec {
+            env: &project.config.env,
             control: LOOPBACK_ANY,
             http: LOOPBACK_ANY,
             http_mode: HttpMode::Replay,

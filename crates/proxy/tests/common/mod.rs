@@ -104,9 +104,17 @@ impl FakeHub {
 
 /// Starts `proxy` on an ephemeral port.
 pub async fn start<P: WireProxy, H: Hub>(proxy: P, hub: &Arc<H>) -> (SocketAddr, Arc<Stats>) {
+    start_with(proxy, hub, Stats::default()).await
+}
+
+pub async fn start_with<P: WireProxy, H: Hub>(
+    proxy: P,
+    hub: &Arc<H>,
+    stats: Stats,
+) -> (SocketAddr, Arc<Stats>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let stats = Arc::new(Stats::default());
+    let stats = Arc::new(stats);
     let hub: Arc<dyn Hub> = Arc::clone(hub) as Arc<dyn Hub>;
     tokio::spawn(serve(listener, Arc::new(proxy), hub, Arc::clone(&stats)));
     (addr, stats)

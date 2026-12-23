@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use reproit_record::{Body, Call, OpId, PgStep};
 
 use crate::pg_codec::{FrontendMsg, strip_sql_tag};
+use crate::session::{Released, released_statements};
 use crate::{ProxyError, is_session_sql};
 
 /// Named statements and portals that one connection may hold.
@@ -74,7 +75,10 @@ impl Trip {
             return Err(ProxyError::Unsupported("postgres round trip limit"));
         }
         match msg {
-            FrontendMsg::Query { sql } => self.push_step(sql.clone(), Vec::new(), true),
+            FrontendMsg::Query { sql } => {
+                self.release(sql);
+                self.push_step(sql.clone(), Vec::new(), true);
+            }
             FrontendMsg::Parse { name, sql, rest } => {
                 let declared = declared_types(rest);
                 self.statements.insert(name.clone(), (sql.clone(), msg_tag, declared));
@@ -117,6 +121,16 @@ impl Trip {
         (0..count).map(|i| declared.get(i).copied().filter(|&oid| oid != 0)).collect()
     }
 
+    /// Forgets the statements that `sql` removes from the server, as a Close does. The unnamed
+    /// statement stays, because neither `DEALLOCATE ALL` nor `DISCARD ALL` drops it.
+    fn release(&mut self, sql: &str) {
+        match released_statements(sql) {
+            Some(Released::One(name)) => drop(self.statements.remove(&name)),
+            Some(Released::All) => self.statements.retain(|name, _| name.is_empty()),
+            None => {}
+        }
+    }
+
     fn push_step(&mut self, sql: String, params: Vec<Option<Body>>, execute: bool) {
         self.steps.push(PgStep { sql, params, execute });
     }
@@ -147,6 +161,8 @@ impl Trip {
             && name == portal
         {
             self.steps[index].execute = true;
+            let sql = self.steps[index].sql.clone();
+            self.release(&sql);
             return Ok(());
         }
         // A second Execute of a portal (row limits): a new step with the portal's statement.
