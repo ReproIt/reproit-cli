@@ -134,7 +134,7 @@ async fn saved_capture_holds_boot_support_effects_and_is_redacted() {
     recorder.record(recorder.attribute(Protocol::Redis, None), redis(&["GET", "boot"], "b"), false);
     recorder.record(Attribution::Dropped, redis(&["HELLO", "3"], "h"), true);
     let mut req = request();
-    req.headers.push(("authorization".to_owned(), "Basic abc".to_owned()));
+    req.headers.push(("authorization".to_owned(), "Basic xyz".to_owned()));
     recorder.start(op("a"), req, TraceLink::default());
     let call = http("http://api/x", &[("cookie", "s=1")], "{\"token\":\"t\"}");
     recorder.record(recorder.attribute(Protocol::Redis, Some(&op("a"))), call, false);
@@ -147,7 +147,7 @@ async fn saved_capture_holds_boot_support_effects_and_is_redacted() {
     assert_eq!((saved.boot.len(), saved.support.len(), saved.effects.len()), (1, 1, 1));
     assert_eq!(saved.ticks, ticks);
     let auth = saved.request.headers.iter().find(|(n, _)| n == "authorization").unwrap();
-    assert!(auth.1.starts_with("Basic tok_") && !auth.1.contains("abc"), "{auth:?}");
+    assert!(auth.1.starts_with("Basic tok_") && !auth.1.contains("xyz"), "{auth:?}");
     let json = String::from_utf8(saved.to_json().unwrap()).unwrap();
     assert!(!json.contains("s=1") && !json.contains("\\\"t\\\""), "{json}");
 }
