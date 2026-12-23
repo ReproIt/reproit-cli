@@ -7,11 +7,11 @@ edition = "2024"
 license = "Elastic-2.0"
 publish = false
 rust-version = "1.97.0"
-version = "0.4.3"
+version = "0.4.4"
 
 [workspace.dependencies]
-reproit-record = { path = "crates/record", version = "0.4.3" }
-reproit-capsule = { path = "crates/capsule", version = "0.4.3" }
+reproit-record = { path = "crates/record", version = "0.4.4" }
+reproit-capsule = { path = "crates/capsule", version = "0.4.4" }
 reproit-proxy = { path = "crates/proxy" }
 reproit-engine = { path = "crates/engine" }
 base64 = "0.22"

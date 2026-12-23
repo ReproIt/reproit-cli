@@ -1,6 +1,6 @@
 [project]
 name = "reproit"
-version = "0.4.3"
+version = "0.4.4"
 description = "Repro It shim for Python: op context, deterministic clock, random, UUID, env."
 readme = "README.md"
 requires-python = ">=3.12"
