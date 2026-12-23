@@ -289,7 +289,7 @@ def test_write_buffer_is_bounded_when_the_server_stops_reading(stubs: list[Stub]
 
 
 def test_text_outside_ascii_is_sent_as_utf8() -> None:
-    """Regression: each letter was a 6-byte escape, and the engine refused the 9 MiB line."""
+    """A 6-byte escape for each letter makes a 9 MiB line, which the engine refuses."""
     text = "\u0436" * (3 * 1024 * 1024 // 2)
     line = encode_frame(1, {"t": "start", "text": text})
     assert len(line) < 4 * 1024 * 1024 and json.loads(line)["text"] == text
@@ -304,7 +304,7 @@ def test_a_small_frame_is_not_held_back() -> None:
 
 
 def test_one_large_frame_does_not_abort_the_connection() -> None:
-    """Regression: a body over 1 MiB closed the connection, so every open op became a crash."""
+    """A body over 1 MiB must not close the connection, else every open op becomes a crash."""
     client = Client(FakeControl().address)
 
     async def go() -> None:

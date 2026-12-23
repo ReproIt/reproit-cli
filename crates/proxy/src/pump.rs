@@ -470,8 +470,8 @@ mod tests {
         }
     }
 
-    /// Regression: the buffer started empty, so each read moved 64 bytes and a 64 MiB `COPY`
-    /// took seconds.
+    /// An empty buffer gets room before the first read. Else each read moves only 64 bytes and a
+    /// 64 MiB `COPY` takes seconds.
     #[tokio::test]
     async fn a_raw_relay_reads_in_large_chunks() {
         let mut reader = Counted { left: 1 << 20, reads: 0 };

@@ -419,7 +419,7 @@ fn guid_decimal_and_datetime2_answers_encode_to_exact_tds_bytes() {
     row.extend([0x9a, 0x0c, 0x03, 0x05, 0xe8, 0x2c, 0x33, 0x01]);
     row.extend([17, 0, 0xE2, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     row.extend([5, 1, 0xFF, 0, 0, 0]);
-    // Ticks 452_961_234_567 = 0x0A_5C71_D... are checked below as 5 LE bytes, then 3 day bytes.
+    // Ticks 452_961_234_567 are checked below as 5 LE bytes, then 3 day bytes.
     let ticks = 452_961_234_567u64.to_le_bytes();
     row.push(8);
     row.extend(&ticks[..5]);

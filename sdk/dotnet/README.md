@@ -1,58 +1,53 @@
 # Reproit
 
-Repro It SDK for .NET 8. It tags each request and database call so a failed request can be replayed offline.
+Repro It SDK for .NET 8: record a failed request and replay it offline.
 
 ## Install
 
-```sh
+```bash
 dotnet add package Reproit
+dotnet add package Reproit.EfCore   # EF Core only: ReproitCommandInterceptor
+curl -fsSL https://reproit.com/install.sh | sh   # the reproit CLI
 ```
 
-For EF Core, also add `Reproit.EfCore`. It has `ReproitCommandInterceptor`.
-
-## Quickstart (ASP.NET Core)
+## Quickstart
 
 ```csharp
 using ReproitSdk;
 
-builder.Services.AddReproit(); // records each request and hooks HttpClient
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddReproit(); // IHttpClientFactory headers and clock
 var app = builder.Build();
 app.UseReproit(); // first, before other middleware
+app.MapGet("/", () => "ok");
+app.Run();
 ```
 
-Start the app with the proxy, with your real servers in the environment:
-
-```sh
-DATABASE_URL=postgres://... reproit proxy -- dotnet run
+```bash
+export DATABASE_URL=postgres://...    # your real server
+reproit init -- dotnet run            # once per project
+reproit proxy -- dotnet run           # record
+reproit list                          # find the capture id
+reproit <id>                          # replay offline
 ```
 
-Without `REPROIT_CONTROL` set, the SDK does nothing.
+Without `REPROIT_CONTROL`, which the proxy sets, the SDK does nothing. Npgsql takes no `postgres://` URL: see [ASP.NET Core and EF Core](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#aspnet-core-and-ef-core) for the conversion and SQL Server.
 
 ## Background jobs
 
-A queue message or a cron run is an operation too. Register each job, then call `ReplayAsync`
-before the consumer starts:
-
 ```csharp
 ReproitJob.Register<Order, Receipt>("charge", async (order, metadata) => await Charge(order));
-await ReproitJob.ReplayAsync(); // in a job replay: runs the recorded job and exits
+await ReproitJob.ReplayAsync(); // before the consumer starts
 // in the consumer
-await ReproitJob.RunAsync("charge", order, [KeyValuePair.Create("id", messageId)]);
+await ReproitJob.RunAsync("charge", order, new Dictionary<string, string> { ["id"] = messageId });
 ```
 
-`ReplayAsync` is needed because a queue has nothing to deliver offline. A script that calls its job
-directly does not need it: use `ReproitJob.RunAsync("report", payload, handler)`.
+A queue has nothing to deliver offline, so `ReplayAsync` runs the recorded job. A script that calls its job directly uses `ReproitJob.RunAsync("report", payload, handler)`. See [background jobs](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#background-jobs).
 
-## Needs the CLI
+## Links
 
-This package needs the `reproit` CLI:
-
-```sh
-curl -fsSL https://reproit.com/install.sh | sh
-```
-
-## More
-
-Docs, examples, and source: https://github.com/ReproIt/reproit-cli
+- [SDK documentation](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md)
+- [Examples](https://github.com/ReproIt/reproit-cli/tree/main/examples)
+- [Source](https://github.com/ReproIt/reproit-cli)
 
 MIT license.

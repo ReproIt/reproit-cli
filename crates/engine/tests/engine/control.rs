@@ -141,8 +141,8 @@ async fn a_crash_capture_waits_for_a_reply_still_on_the_wire() {
     assert_eq!((saved.status, saved.effects.len()), (CaptureStatus::ProcessCrashed, 1));
 }
 
-/// Regression: an app that SIGTERM ends right after its last answers has sent every `end`, but
-/// has not read the replies. The first reply that failed made the server drop all later ends.
+/// An app that SIGTERM ends right after its last answers has sent every `end`, but has not
+/// read the replies. A failed reply write must not make the server drop the later ends.
 #[tokio::test]
 async fn an_app_that_exits_with_unread_replies_loses_no_end() {
     let recorder = recorder_over(&local_store("exit"));

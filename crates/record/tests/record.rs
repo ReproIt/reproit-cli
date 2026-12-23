@@ -133,7 +133,7 @@ fn captures_round_trip_floats_exactly() {
     let back = Capture::from_json(&original.to_json().unwrap()).unwrap();
     assert_eq!(back, original);
     assert_eq!(back.ticks.clock[1].to_bits(), (0.1_f64 + 0.2).to_bits());
-    // A capture from before the status and trace fields reads as an ordinary failure.
+    // A capture without the status and trace fields reads as an ordinary failure.
     let mut old: serde_json::Value = serde_json::from_slice(&original.to_json().unwrap()).unwrap();
     let fields = old.as_object_mut().unwrap();
     assert_eq!(fields.remove("status"), Some(json!("process_crashed")));
@@ -251,7 +251,7 @@ fn control_frames_use_the_documented_json() {
     assert_eq!(reply["payload"], json!({"text": "{}"}));
 }
 
-/// `reproit list` showed `-` for a capture from a failed assert, while replay showed the reason.
+/// A failed assert has no exception, so lists show its reason as an `assertion` error.
 #[test]
 fn a_failed_assert_is_shown_as_an_assertion_error() {
     let mut outcome = Outcome::new(200, None);
@@ -296,7 +296,7 @@ fn writes_are_classified_by_protocol() {
 
 #[test]
 fn http_trailers_are_optional_in_the_json() {
-    // A reply recorded before trailers existed loads with none, and saves the same JSON again.
+    // A reply without trailers loads with none, and saves the same JSON again.
     let old = json!({"http": {"status": 200, "headers": [["a", "b"]], "body": {"text": "ok"}}});
     let reply: Reply = serde_json::from_value(old.clone()).unwrap();
     let Reply::Http { trailers, .. } = &reply else { panic!("{reply:?}") };

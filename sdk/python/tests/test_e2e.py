@@ -304,9 +304,9 @@ def run_paths(project: Path, env: dict[str, str], paths: list[str], workers: int
 def test_int_array_pool_keeps_captures_and_replays_warm_offline(
     tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
 ) -> None:
-    # Regression: asyncpg's untagged `int[]` type lookup on each new pool connection made
-    # concurrent ops ambiguous, and a request on a warm connection replayed as diverged in a
-    # fresh process, where the driver looks the type up again.
+    # asyncpg's untagged `int[]` type lookup on each new pool connection must not make concurrent
+    # ops ambiguous. A request on a warm connection must also not replay as diverged in a fresh
+    # process, where the driver looks the type up again.
     urls, stop_upstreams = stack
     project, env = init_project(tmp_path, urls, (SDK / "tests/fixtures/pool_app.py").read_text())
     paths = [f"/{'fail' if n % 2 else 'sum'}/{n}" for n in range(200)]
@@ -326,9 +326,9 @@ def test_int_array_pool_keeps_captures_and_replays_warm_offline(
 def test_sqlalchemy_reused_statements_take_the_current_op(
     tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
 ) -> None:
-    # Regression: the SQLAlchemy asyncpg dialect caches each prepared statement per connection.
-    # A reused statement kept the op tag of the request that prepared it, so its Bind and
-    # Execute went to that old op or to none (`dropped_unattributed`).
+    # The SQLAlchemy asyncpg dialect caches each prepared statement per connection. A reused
+    # statement must take the tag of the current op. With the tag of an earlier op, its Bind
+    # and Execute go to that old op or to none (`dropped_unattributed`).
     urls, stop_upstreams = stack
     project, env = init_project(
         tmp_path, urls, (SDK / "tests/fixtures/sqla_app.py").read_text(), dedup=False
@@ -367,8 +367,8 @@ def create_answering(project: Path, env: dict[str, str], spec: dict[str, Any]) -
 def test_create_refuses_a_failure_from_guessed_parameter_types(
     tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
 ) -> None:
-    # Regression: asyncpg declares no parameter types. Replay described the UUID parameter as
-    # text, asyncpg refused to encode the UUID, and create sealed that 500 as the bug.
+    # asyncpg declares no parameter types. If replay describes the UUID parameter as text,
+    # asyncpg cannot encode the UUID. `create` must not seal that 500 as the bug.
     urls, stop_upstreams = stack
     project, env = init_project(tmp_path, urls, (SDK / "tests/fixtures/pool_app.py").read_text())
     stop_upstreams()

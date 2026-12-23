@@ -41,8 +41,8 @@ fn calls(hub: &FakeHub) -> Vec<(String, String)> {
     hub.effects().iter().map(|(_, effect, _)| text(&effect.call, &effect.reply)).collect()
 }
 
-/// Regression: psycopg 3 flushes after each statement of a pipeline. After an error the server
-/// skips to Sync, and the calls it skipped took the replies of later queries.
+/// psycopg 3 flushes after each statement of a pipeline. After an error the server skips to
+/// Sync, and the calls it skips must not take the replies of later queries.
 #[tokio::test]
 async fn a_failed_statement_in_a_pipeline_does_not_shift_later_replies() {
     let failed = error_response("22012", "division by zero");
@@ -78,7 +78,7 @@ async fn a_failed_statement_in_a_pipeline_does_not_shift_later_replies() {
     assert_eq!(stats.snapshot().divergent_replies, 0);
 }
 
-/// Regression: the capture held the secret that cancels queries of the live session.
+/// A capture never holds the secret that cancels queries of the live session.
 #[tokio::test]
 async fn the_cancel_key_is_not_recorded() {
     let (upstream, _server) = scripted(vec![(pg_startup_message(), session(0x5EC2_E7AA))]).await;
@@ -95,8 +95,8 @@ async fn the_cancel_key_is_not_recorded() {
     assert_eq!(wire.to_bytes().unwrap(), want);
 }
 
-/// Regression: SQL that removes statements left their names behind, and after 10,000 names the
-/// connection was no longer recorded.
+/// SQL that removes statements also forgets their names, so that they do not fill the limit of
+/// 10,000 names, which ends the recording of the connection.
 #[test]
 fn deallocate_and_discard_forget_statements() {
     let mut trip = reproit_proxy::Trip::default();

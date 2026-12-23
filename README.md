@@ -1,92 +1,119 @@
 # Repro It
 
-Repro It makes production failures runnable and diagnosable locally, without a database, cache, or external APIs. Once fixed, save any failure as a regression check in CI so it stays fixed.
-
-## Supported
-
-| Category | Support |
-|---|---|
-| Languages | Node.js 24+, Python 3.12+ (ASGI, Django/WSGI), Rust, .NET 8 |
-| Protocols | Postgres, MySQL, SQL Server (TDS 7.4), MongoDB, Redis, HTTP/HTTPS, HTTP/2, gRPC |
-| Brokers | NATS (with JetStream), RabbitMQ (AMQP 0-9-1), Kafka: outbound publishes only |
-| Background jobs | BullMQ, Celery, and other queue consumers and cron scripts, in all four languages: [docs/sdks.md](docs/sdks.md#background-jobs) |
-| Serverless | AWS Lambda (Node.js, Python), Vercel Functions (Node.js), Cloudflare Workers, Vercel Edge. In process, no proxy: [docs/sdks.md](docs/sdks.md#aws-lambda-and-vercel-functions) and its [limits](docs/sdks.md#serverless-limits) |
-
-## Install
-
-```sh
-curl -fsSL https://reproit.com/install.sh | sh
-```
-
-The Linux build is a static binary, so it runs on any distribution, Alpine included. In a Dockerfile, set `REPROIT_INSTALL_DIR=/usr/local/bin` so the binary is on `PATH`, and make `reproit proxy -- <app>` the entrypoint. It passes `SIGTERM` to the app and exits with the app's status.
-
-On Windows, in PowerShell:
-
-```powershell
-irm https://reproit.com/install.ps1 | iex
-```
-
-Add the lightweight SDK (MIT) for your language:
-
-```sh
-npm install @reproit/node
-uv add reproit
-cargo add reproit
-dotnet add package Reproit
-```
+Repro It records a failed production request and replays it on your machine, with no database, cache, or external API. Keep the fixed failure as a regression check, and CI replays it on every change.
 
 ## Quickstart
 
-```sh
-reproit init -- <your app command>
-reproit proxy -- <your app command>
-reproit list
-reproit <id>
-reproit keep <id> --name "checkout-bug"
-reproit check
+```bash
+curl -fsSL https://reproit.com/install.sh | sh       # the reproit CLI
+npm install @reproit/node                            # the SDK of your language
+reproit init -- node server.js                       # writes .reproit/
 ```
 
-Use your normal start command, for example `uvicorn app:app --port 8000`. Replay gives the app a free port: it sets `PORT` and changes the port in `--port`, `-p`, `--bind`, `-b`, and `--urls`.
+Add the SDK to your app. This is Express with `pg`:
 
-Start the proxy with `DATABASE_URL` and `REDIS_URL` set to your real servers. The proxy swaps them for its own ports in the app's environment:
+```js
+import { expressMiddleware, expressErrors, instrumentPg } from '@reproit/node';
 
-```sh
-DATABASE_URL=postgres://... REDIS_URL=redis://... reproit proxy -- node server.js
+instrumentPg(pg);               // before the first query
+app.use(expressMiddleware());   // before your routes
+// ... your routes ...
+app.use(expressErrors());       // after your routes
 ```
 
-For brokers, also set `NATS_URL`, `AMQP_URL`, or `KAFKA_BROKERS` (one `host:port`). The proxy records the messages that a request publishes and replays their acks offline. For a queue worker, wrap the handler as a [background job](docs/sdks.md#background-jobs): replay then runs it with no queue.
+Record a failure, then replay it offline:
 
-Repeats of the same failure within 60 s are captured once (`[record] cooldown_secs`, 0 for load tests). When the proxy exits, it prints its health counters as one JSON line on stderr. SDK wiring snippets are in [docs/sdks.md](docs/sdks.md).
+```bash
+DATABASE_URL=postgres://... reproit proxy -- node server.js   # record
+reproit list                                                  # find the capture <id>
+reproit <id>                                                  # replay: still_fails
+# fix the bug
+reproit <id>                                                  # replay: fixed
+reproit keep <id> --name "checkout-bug"                       # keep it as a check
+reproit check                                                 # replay every kept check
+```
 
-## What it does
+Use your normal start command after `--`. The proxy gives the app local URLs for its backends and forwards each call to the real servers.
 
-- **Safe for production:** Redacts secrets, encrypts captures locally, and fails open so recording never breaks live traffic.
-- **Debugger ready:** Pause on breakpoints in your IDE or local debugger with no timeouts.
-- **Multi-service:** Replay failures that cross multiple services locally on one machine.
-- **Prevent silent regressions:** Sample passing traffic, catch changed responses or missing writes in CI, and test feature-flag flips before rollout.
-- **AI coding agents:** Connects to Claude Code and Codex over MCP so agents can reproduce and verify fixes offline.
-- **Team sharing:** Sync encrypted captures and tickets (Slack, Linear, Jira) through Repro It Cloud.
+On Windows, install the CLI in PowerShell with `irm https://reproit.com/install.ps1 | iex`.
 
-## Examples
+## Languages and platforms
 
-[Node.js](examples/node) | [Python](examples/python) | [Rust](examples/rust) | [.NET](examples/dotnet) | [Multi-service](examples/multi-service)
+| Language | Install | Frameworks |
+|---|---|---|
+| Node.js 24+ | `npm install @reproit/node` | [Express, Fastify, Hono, Next.js, Prisma 7](docs/sdks.md#setup) |
+| Python 3.12+ | `uv add reproit` | [FastAPI, Starlette, Django, other WSGI apps](docs/sdks.md#setup) |
+| Rust | `cargo add reproit` | [Axum and other Tower services](docs/sdks.md#setup) |
+| .NET 8 | `dotnet add package Reproit` | [ASP.NET Core, EF Core](docs/sdks.md#setup) |
 
-## Docs
+| Where it runs | Node.js | Python | Rust | .NET |
+|---|---|---|---|---|
+| Servers and containers | Yes | Yes | Yes | Yes |
+| [Background jobs](docs/sdks.md#background-jobs) | Yes | Yes | Yes | Yes |
+| [AWS Lambda](docs/sdks.md#aws-lambda-and-vercel-functions) | Yes | Yes | No | No |
+| [Vercel Functions](docs/sdks.md#aws-lambda-and-vercel-functions) | Yes | No | No | No |
+| [Cloudflare Workers](docs/sdks.md#cloudflare-workers-and-vercel-edge) | Yes | No | Yes, with the `edge` feature | No |
+| [Vercel Edge](docs/sdks.md#vercel-edge) | Yes, not tested on Vercel | No | No | No |
 
-- [SDK setup and concurrent traffic](docs/sdks.md)
-- [Configuration reference](docs/config.md)
-- [Deploying: Heroku, RDS, Neon, Atlas, Cloud Run, Kubernetes, GitLab CI](docs/deploying.md)
-- [Debugging, behavioral checks, CI, and MCP](docs/verification.md)
-- [Multi-service traces](docs/traces.md)
-- [Repro It Cloud and notifications](docs/cloud-and-notifications.md)
-- [Custom replies and fault injection](docs/answers.md)
-- [Security and encryption](docs/security.md)
-- [Protocol specification](docs/protocol.md)
-- [Build from source, benchmarks, and limits](docs/development.md)
-- [Real-world validation (Node.js, Python, Rust, .NET)](docs/real-world-validation.md)
-- [Releasing](docs/releasing.md)
+Serverless functions and Workers record in process and need no proxy. They record fewer clients than the proxy does: see the [serverless limits](docs/sdks.md#serverless-limits).
+
+## Protocols
+
+| Protocol | Variable | Servers that speak it |
+|---|---|---|
+| Postgres | `DATABASE_URL` | Postgres, RDS, Supabase, Neon, CockroachDB |
+| MySQL | `MYSQL_URL` | MySQL, MariaDB, PlanetScale |
+| SQL Server (TDS 7.4) | `MSSQL_URL` | SQL Server |
+| MongoDB | `MONGODB_URL` | MongoDB, MongoDB Atlas |
+| Redis (RESP2, RESP3) | `REDIS_URL` | Redis, Valkey |
+| HTTP/1.1 and HTTPS | Set by the proxy | REST APIs, Elasticsearch, DynamoDB |
+| HTTP/2 and gRPC | Set by the proxy | gRPC services |
+| NATS, with JetStream | `NATS_URL` | NATS |
+| AMQP 0-9-1 | `AMQP_URL` | RabbitMQ |
+| Kafka | `KAFKA_BROKERS` | Kafka, Redpanda |
+
+- **Tested servers:** the test suite runs Postgres, MySQL, SQL Server, MongoDB, Redis, NATS, RabbitMQ, and Redpanda. The other servers use the same wire protocol, and the suite does not run them.
+- **HTTP clients:** a client must use `HTTP_PROXY` and `HTTPS_PROXY`. The AWS SDK for JavaScript ignores them, so `reproit proxy` does not record its DynamoDB calls. `withLambda` does.
+- **Brokers:** the proxy records the messages that a request publishes. The SDK records the messages that a [background job](docs/sdks.md#background-jobs) consumes.
+- **Details:** see the [limits of each protocol](docs/development.md#limits).
+
+## What you get
+
+- **Private captures.** Repro It redacts known secret patterns, then encrypts each capture with your key before it reaches a sink. See [security](docs/security.md).
+- **Fail open.** A recording error does not fail your request. The app uses a backend directly if the proxy cannot record it.
+- **Debugger support.** `reproit <id> --debug` turns off the timeouts, so you can stop at breakpoints.
+- **Regression checks.** `reproit check` finds a returned bug, a changed response, or a missing write.
+- **Multi-service replay.** `reproit trace <trace_id>` replays one request across several services.
+- **Coding agents.** `reproit mcp` gives Claude Code and Codex tools to replay a bug and check a fix.
+
+## Documentation
+
+| Start | |
+|---|---|
+| [SDK setup](docs/sdks.md) | Frameworks, background jobs, hooks, serverless |
+| [Deploying](docs/deploying.md) | Docker, Kubernetes, Heroku, managed databases, CI |
+| [Verification](docs/verification.md) | Debugger, success checks, CI, MCP |
+| [Cloud and notifications](docs/cloud-and-notifications.md) | Team sharing, API key scopes, Slack, Linear, Jira |
+
+| Reference | |
+|---|---|
+| [Configuration](docs/config.md) | Every key of `.reproit/config.toml` |
+| [Security](docs/security.md) | Keys, redaction, TLS, what Cloud can read |
+| [Answers](docs/answers.md) | Custom replies and fault injection |
+| [Traces](docs/traces.md) | Multi-service replay and tail capture |
+| [Protocol](docs/protocol.md) | Control frames, wire proxies, exit codes |
+
+| Project | |
+|---|---|
+| [Development](docs/development.md) | Build from source, benchmarks, limits |
+| [Real-world validation](docs/real-world-validation.md) | Results on bugs in open-source apps |
+| [Releasing](docs/releasing.md) | Release steps and version policy |
+
+Runnable examples: [Node.js](examples/node), [Python](examples/python), [Rust](examples/rust), [.NET](examples/dotnet), [SQL Server with .NET](examples/mssql-dotnet), and [multi-service](examples/multi-service).
 
 ## License
 
-CLI, engine, and proxy (`crates/cli`, `crates/engine`, `crates/proxy`): [Elastic-2.0](LICENSE).
-Capture format and redaction (`crates/record`, `crates/capsule`) and the SDKs (`sdk/`): MIT.
+| Part | License |
+|---|---|
+| CLI, engine, and proxy (`crates/cli`, `crates/engine`, `crates/proxy`) | [Elastic-2.0](LICENSE) |
+| SDKs (`sdk/`), capture format, and redaction (`crates/record`, `crates/capsule`) | MIT |

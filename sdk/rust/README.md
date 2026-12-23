@@ -1,14 +1,15 @@
 # reproit
 
-Repro It SDK for Rust. It tags each request and database call so a failed request can be replayed offline.
+Repro It SDK for Rust: record a failed request and replay it offline.
 
 ## Install
 
-```sh
+```bash
 cargo add reproit
+curl -fsSL https://reproit.com/install.sh | sh   # the reproit CLI
 ```
 
-## Quickstart (Axum)
+## Quickstart
 
 ```rust
 use reproit::ReproitLayer;
@@ -19,41 +20,33 @@ let app = axum::Router::new()
 // In a handler: let sql = reproit::tag_sql("SELECT ...");
 ```
 
-Start the app with the proxy, with your real servers in the environment:
-
-```sh
-DATABASE_URL=postgres://... reproit proxy -- ./target/release/app
+```bash
+export DATABASE_URL=postgres://...             # your real server
+reproit init -- ./target/release/app           # once per project
+reproit proxy -- ./target/release/app          # record
+reproit list                                   # find the capture id
+reproit <id>                                   # replay offline
 ```
 
-## Jobs
+The proxy sets `REPROIT_CONTROL` for the app. See [setup](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#setup) for a full Axum app and outbound headers.
 
-Register each queue or cron handler, then call `replay` before the consumer starts. In a job
-replay, `replay` runs the recorded job and exits. In all other cases it does nothing.
+## Background jobs
 
 ```rust
 let charge = reproit::job("charge", |order: Order, meta: reproit::JobMeta| async move {
     charge_order(order, meta).await
 });
-charge.replay().await;
-// In the consumer loop:
-charge.run(order, [("id", message_id)]).await?;
+charge.replay().await; // before the consumer loop
+charge.run(order, [("id", message_id)]).await?; // in the consumer loop
 ```
 
-A queue connection needs its own variable, for example `QUEUE_URL`, which `reproit proxy` does
-not rewrite.
+Give the queue its own URL variable, such as `QUEUE_URL`, which the proxy does not rewrite. See [background jobs](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#background-jobs).
 
-For Cloudflare Workers, enable the `edge` feature to record in process.
+## Links
 
-## Needs the CLI
-
-This crate needs the `reproit` CLI:
-
-```sh
-curl -fsSL https://reproit.com/install.sh | sh
-```
-
-## More
-
-Docs, examples, and source: https://github.com/ReproIt/reproit-cli
+- [SDK documentation](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md)
+- [Cloudflare Workers](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#cloudflare-workers-and-vercel-edge) (`edge` feature)
+- [Examples](https://github.com/ReproIt/reproit-cli/tree/main/examples)
+- [Source](https://github.com/ReproIt/reproit-cli)
 
 MIT license.

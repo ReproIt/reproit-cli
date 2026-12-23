@@ -73,8 +73,8 @@ fn replay_env_falls_back_to_a_url_per_dependency() {
 
 /// A replay gives the app no URL for a backend that the capture never used. Such an app may
 /// switch the backend on when the variable is set, which record mode never did. An `[env]` name
-/// that the user chose still counts as explicit. A URL in the shell of `reproit` does not: the
-/// regression case is a `REDIS_URL` there that made a Mongo-only app fail on the replay Redis.
+/// that the user chose still counts as explicit. A URL in the shell of `reproit` does not,
+/// or a `REDIS_URL` there makes a Mongo-only app fail on the replay Redis.
 #[test]
 fn replay_env_skips_backends_the_capture_did_not_use() {
     let addr = |port| Some(SocketAddr::from(([127, 0, 0, 1], port)));
@@ -111,8 +111,8 @@ fn replay_env_skips_backends_the_capture_did_not_use() {
     assert!(names(&env).contains(&"RABBITMQ_URL".to_owned()), "a configured broker name stays");
 }
 
-/// Regression: `SQLAlchemy` 2 refuses `postgres://`, so a replay keeps the recorded scheme, and
-/// with no recorded scheme it uses `postgresql://`. The recorded database name stays too.
+/// `SQLAlchemy` 2 refuses `postgres://`, so a replay keeps the recorded scheme, and with no
+/// recorded scheme it uses `postgresql://`. The recorded database name stays too.
 #[test]
 fn replay_keeps_the_recorded_postgres_scheme_and_database() {
     let used = [Protocol::Postgres];
@@ -131,8 +131,8 @@ fn replay_keeps_the_recorded_postgres_scheme_and_database() {
     assert_eq!(get(&env, "DATABASE_URL"), Some(want));
 }
 
-/// Regression: a MongoDB replay used database `reproit` always, so a capture of another
-/// database diverged on `findAndModify`. Old captures take the database of their calls.
+/// A replay on another database diverges on `findAndModify`. With no `backend_env`, the
+/// database of the capture's calls applies.
 #[test]
 fn replay_keeps_the_recorded_mongo_database() {
     let (used, names) = ([Protocol::Mongo], EnvNames::default());
@@ -145,9 +145,9 @@ fn replay_keeps_the_recorded_mongo_database() {
     assert_eq!(get(&env.unwrap(), "MONGODB_URL"), Some(want));
 }
 
-/// Regression: a `REDIS_URL` in the shell of `reproit` reached a replay of an app that recorded
-/// with no Redis, and the app then failed on the replay Redis. A capture that says which
-/// variables the app got replays with only those, and the shell value is removed.
+/// A `REDIS_URL` in the shell of `reproit` must not reach a replay of an app that recorded no
+/// Redis, or the app fails on the replay Redis. A capture that says which variables the app
+/// got replays with only those, and the shell value is removed.
 #[test]
 fn replay_gives_only_the_recorded_backend_variables() {
     let used = [Protocol::Mongo];

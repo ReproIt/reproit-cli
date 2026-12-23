@@ -7,7 +7,7 @@ use reproit_record::{Capture, ErrorIdentity, Protocol};
 
 mod common;
 
-/// Regression: a mistyped connection string printed its password to the logs.
+/// A parse error goes to the logs, so it must not show a connection string or its password.
 #[test]
 fn parse_errors_hold_no_input_text() {
     let mssql = [
@@ -30,7 +30,7 @@ fn parse_errors_hold_no_input_text() {
     assert!(err.contains("at byte 24"), "{err}");
 }
 
-/// Regression: `tls=True` went in plaintext on both legs.
+/// TLS option values ignore case. A missed `tls=True` sends both legs in plaintext.
 #[test]
 fn mongo_tls_options_ignore_case() {
     for query in ["tls=True", "TLS=true", "Ssl=TRUE"] {
@@ -41,7 +41,7 @@ fn mongo_tls_options_ignore_case() {
     }
 }
 
-/// Regression: `TrustServerCertificate` skipped the check that `Encrypt=Strict` always makes.
+/// `Encrypt=Strict` always checks the certificate, also with `TrustServerCertificate`.
 #[test]
 fn sql_server_strict_always_checks_the_certificate() {
     for value in [
@@ -53,8 +53,7 @@ fn sql_server_strict_always_checks_the_certificate() {
     }
 }
 
-/// Regression: the scheme of a recorded shape was not checked, so a capture could point a
-/// replayed app at a remote host.
+/// A shape with an unchecked scheme could point a replayed app at a remote host.
 #[test]
 fn a_recorded_shape_cannot_change_the_host() {
     let proxy = "127.0.0.1:7413".parse().unwrap();
@@ -72,8 +71,7 @@ fn a_recorded_shape_cannot_change_the_host() {
     assert_eq!(DepUrl::parse("Redis://cache:1/0").unwrap().shape(), "redis:///0");
 }
 
-/// Regression: captured text reached the terminal as it was, so it could retitle the window or
-/// hide lines.
+/// Captured text that reaches the terminal as it is could retitle the window or hide lines.
 #[tokio::test]
 async fn captured_text_cannot_control_the_terminal() {
     let tmp = tempfile::tempdir().unwrap();
@@ -103,8 +101,8 @@ async fn captured_text_cannot_control_the_terminal() {
     assert_eq!(json["bugs"][0]["error"]["message"], message, "JSON keeps the text");
 }
 
-/// Regression: `install.sh` followed any protocol, so a plain HTTP mirror could serve the binary
-/// and its checksum.
+/// `install.sh` must refuse plain HTTP, or a mirror could serve both the binary and its
+/// checksum.
 #[cfg(unix)]
 #[test]
 fn the_installer_refuses_plain_http() {
@@ -118,7 +116,7 @@ fn the_installer_refuses_plain_http() {
         .env("REPROIT_VERSION", "v0.0.0")
         .env("REPROIT_INSTALL_DIR", tmp.path())
         .env("no_proxy", "127.0.0.1")
-        // Without the fix curl connects and then waits for a reply that never comes.
+        // An installer that asks over plain HTTP waits for a reply that never comes.
         .env("CURL_HOME", tmp.path())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

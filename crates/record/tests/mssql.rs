@@ -192,7 +192,7 @@ fn guid_decimal_and_datetime2_columns_parse_exactly() {
     assert_eq!(rows[0][0], dec(true, 12_345_678_901_234_567_890_123_456_789_012_345_678));
 }
 
-/// farmcentral reads `DateOnly` columns, which `SqlClient` takes only from a `date` column.
+/// `SqlClient` reads a `DateOnly` column only from a `date` column.
 #[test]
 fn date_columns_parse_to_days_and_bad_dates_are_refused() {
     let one = |value: serde_json::Value| {
@@ -252,10 +252,10 @@ fn bad_guid_decimal_and_datetime2_values_are_refused() {
         let err = Answer::parse(Protocol::Mssql, &bad);
         assert!(err.is_err(), "{bad}");
     }
-    // The type list names the new types.
+    // The error for an unknown type lists the type names that an answer can use.
     let err = Answer::parse(Protocol::Mssql, &one("money", json!(1))).unwrap_err().to_string();
     assert!(err.contains("uniqueidentifier") && err.contains("datetime2"), "{err}");
-    // Inference does not turn strings into the new types.
+    // Inference does not turn a string into a GUID, decimal, or date type.
     let text = json!({"columns": ["a"], "rows": [["3f2504e0-4f89-11d3-9a0c-0305e82c3301"]]});
     let Answer::MssqlRows { types, .. } = Answer::parse(Protocol::Mssql, &text).unwrap() else {
         panic!()

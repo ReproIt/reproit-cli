@@ -218,8 +218,8 @@ fn hold_port() -> Result<std::net::TcpListener> {
 mod tests {
     use super::{APP_PORTS, free_ports};
 
-    /// Regression: replay picked app ports from the ephemeral range, where a proxy of another
-    /// replay that binds port 0 could get the port first and then receive the app's requests.
+    /// A port from the ephemeral range can go to a proxy of another replay that binds port 0.
+    /// That proxy then receives the app's requests.
     #[test]
     fn app_ports_are_distinct_and_below_the_ephemeral_ranges() {
         let ports = free_ports(8).unwrap();

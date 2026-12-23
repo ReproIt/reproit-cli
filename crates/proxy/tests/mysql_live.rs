@@ -128,8 +128,8 @@ async fn mysql_record_replay_and_upstream_tls() {
     assert!(err.contains("reproit replay diverged"), "{err}");
     assert_eq!(stats.snapshot().divergent_replies, 1);
 
-    // Regression: op2 ran on a connection that was set up before it, as in a warm pool. A fresh
-    // replay process connects again, and the driver's setup SQL must come from support.
+    // op2 runs on a connection that is set up before it, as in a warm pool. A fresh replay
+    // process connects again, and the driver's setup SQL must come from support.
     let setup = |(_, e, _): &&(_, reproit_record::Effect, _)| matches!(&e.call, Call::Mysql { sql, .. } if sql.starts_with("SELECT @@"));
     assert!(effects.iter().find(setup).is_some_and(|(_, _, support)| *support), "{effects:?}");
     let (addr, stats) =
@@ -157,9 +157,9 @@ async fn mysql_record_replay_and_upstream_tls() {
     eprintln!("RAN mysql_live against {IMAGE}");
 }
 
-/// Regression: mysql2 and the `mysql:8.4` client set `CLIENT_QUERY_ATTRIBUTES` in the handshake
-/// although the proxy's greeting clears it. The proxy must not relay the flag, or the server
-/// expects query attributes and `select 1` fails with `ER_MALFORMED_PACKET`.
+/// mysql2 and the `mysql:8.4` client set `CLIENT_QUERY_ATTRIBUTES` in the handshake although
+/// the proxy's greeting clears it. The proxy must not relay the flag, or the server expects
+/// query attributes and `select 1` fails with `ER_MALFORMED_PACKET`.
 #[tokio::test]
 async fn mysql_client_that_sets_query_attributes_works_through_record() {
     if !docker_available("mysql_live") {

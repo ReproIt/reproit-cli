@@ -1,6 +1,6 @@
 namespace ReproitSdk.Tests;
 
-// Traces, jobs, and forced captures (protocol v2.2).
+// Traces, jobs, and forced captures.
 public sealed class TraceAndJobTests
 {
     private sealed record Order(int Id, int Total);

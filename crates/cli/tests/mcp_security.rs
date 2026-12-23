@@ -27,8 +27,8 @@ fn mcp_call(dir: &std::path::Path, calls: &[(&str, Value)]) -> Vec<(bool, String
     out.lines().map(reply).collect()
 }
 
-/// Regression: the MCP `trace` tool took `name=path:command` and ran the command, so text in a
-/// capture could make the model run a shell command.
+/// An MCP `trace` that takes `name=path:command` lets text in a capture make the model run a
+/// shell command.
 #[cfg(unix)]
 #[tokio::test]
 async fn mcp_trace_takes_only_configured_service_names() {
@@ -58,7 +58,7 @@ async fn mcp_trace_takes_only_configured_service_names() {
     assert!(proof.exists(), "the command of the flag runs");
 }
 
-/// Regression: an answer `file` could name any file of the machine, and `keep` stored it.
+/// An answer `file` must stay inside the project, because `keep` stores what it holds.
 #[test]
 fn mcp_answer_files_stay_inside_the_project() {
     let tmp = tempfile::tempdir().unwrap();
@@ -94,7 +94,7 @@ fn mcp_answer_files_stay_inside_the_project() {
     }
 }
 
-/// Regression: the `check` schema left out `answers`, which the tool reads.
+/// The `check` schema lists `answers`, which the tool reads.
 #[test]
 fn mcp_check_lists_answers_in_its_schema() {
     let tmp = tempfile::tempdir().unwrap();

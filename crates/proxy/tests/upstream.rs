@@ -113,7 +113,7 @@ fn each_failed_upstream_gets_one_line_that_says_what_to_check() {
     assert!(!stderr.contains("fake-"), "{stderr}");
 }
 
-/// Regression: only the OS ended a connect or a TLS handshake that never got an answer.
+/// A connect or a TLS handshake with no answer ends by a proxy timeout, not only by the OS.
 #[tokio::test]
 async fn a_silent_upstream_ends_at_the_upstream_timeout() {
     set_upstream_timeout_ms(1000);

@@ -77,7 +77,7 @@ async fn record_then_replay_pipelined_commands() {
         (cmd(&["DEL", "k"]), b"-ERR reproit replay diverged\r\n"),
         (cmd(&["SELECT", "2"]), b"+OK\r\n"),
         (cmd(&["HELLO", "3"]), b"-NOPROTO unsupported\r\n"),
-        // Regression: the ioredis ready check, unrecorded here, gave `diverged`.
+        // The ioredis ready check has no recording here, and it must not give `diverged`.
         (cmd(&["INFO"]), b"$0\r\n\r\n"),
     ];
     for (send, want) in cases {
@@ -109,7 +109,7 @@ async fn record_fails_open_on_garbage() {
     assert_eq!(hub.effects().len(), 1, "nothing recorded after failing open");
 }
 
-/// Regression: an empty line where a RESP type byte belongs panicked the connection task. Record
+/// An empty line where a RESP type byte belongs must not panic the connection task. Record
 /// must fail open on it from either side, and replay must answer with an error.
 #[tokio::test]
 async fn an_empty_resp_line_fails_open_in_record_and_errors_in_replay() {
@@ -199,7 +199,7 @@ async fn replay_answers_op_tags_locally() {
     assert_eq!((snap.calls, snap.divergent_replies), (0, 0));
 }
 
-/// Regression: the capture held the password of `AUTH`, `HELLO`, and other commands.
+/// A capture never holds the password of `AUTH`, `HELLO`, and other commands.
 #[tokio::test]
 async fn passwords_are_masked_and_replay_accepts_any() {
     let commands = |secret: &str| {
@@ -243,7 +243,7 @@ async fn passwords_are_masked_and_replay_accepts_any() {
     assert_eq!(stats.snapshot().divergent_replies, 0);
 }
 
-/// Regression: a capture held the passwords in the reply to `CONFIG GET`.
+/// A capture never holds the passwords in the reply to `CONFIG GET`.
 #[tokio::test]
 async fn passwords_in_a_config_get_reply_are_masked() {
     let map = |head: &str, password: &str| {

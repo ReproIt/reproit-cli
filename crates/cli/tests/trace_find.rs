@@ -19,8 +19,8 @@ fn service(root: &Path, name: &str) -> ServiceSpec {
     ServiceSpec { name: name.into(), path, command: vec![] }
 }
 
-/// Both services once reported every capture of the trace as their own and failed with
-/// "has 2 captures in this trace".
+/// Services with one key and one sink list each other's captures. Each must take only its own,
+/// or the trace fails with "has 2 captures in this trace".
 #[tokio::test]
 async fn shared_key_and_sink_give_each_service_only_its_own_capture() {
     let tmp = tempfile::tempdir().unwrap();

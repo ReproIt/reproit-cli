@@ -93,8 +93,8 @@ async fn named_server(name: &'static str) -> String {
     addr
 }
 
-/// Regression: a request relayed raw over the connection cap pinned its client connection to
-/// that upstream, so a keep-alive client's next request for another host went to the first one.
+/// A request relayed raw over the connection cap must not pin its client connection to that
+/// upstream, or a keep-alive client's next request for another host goes to the first one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_overflow_connection_sends_each_request_to_its_own_host() {
     let (a, b) = (named_server("A").await, named_server("B").await);

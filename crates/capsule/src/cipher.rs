@@ -4,7 +4,7 @@
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 
-/// Why a key or sealed data was refused. The texts match the engine's errors.
+/// Why a key or sealed data was refused. The engine shows these texts unchanged.
 #[derive(Debug, thiserror::Error)]
 pub enum CipherError {
     #[error("invalid capture key: {0}")]

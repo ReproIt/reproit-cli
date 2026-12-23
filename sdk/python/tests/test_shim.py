@@ -67,7 +67,7 @@ def test_hello_and_failed_request_frames(ctl: FakeControl) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="uvloop has no Windows build")
 def test_a_request_is_recorded_on_uvloop(ctl: FakeControl) -> None:
-    """Regression: the transports of uvloop are no `asyncio.Transport`, so nothing was recorded."""
+    """The transports of uvloop are no `asyncio.Transport`, and they must be recorded too."""
     import uvloop
 
     assert call(make_app(boom), loop_factory=uvloop.new_event_loop).status_code == 500
@@ -355,9 +355,9 @@ def test_trace_headers_in_and_out(ctl: FakeControl, monkeypatch: pytest.MonkeyPa
 
 
 def test_isinstance_holds_for_patched_datetime_class(ctl: FakeControl) -> None:
-    # Regression: code that binds `datetime` after install() (python-jose does) checks
+    # Code that binds `datetime` after install() (python-jose does) checks
     # `isinstance(value, datetime)`. The op clock and C libraries make real datetimes, so the
-    # check failed and JWT claims stopped being encoded, which turned a 201 into a 500.
+    # check must accept them. Else JWT claims are not encoded, and a 201 turns into a 500.
     from reproit._hooks import _REAL_DATETIME as real
 
     def check(request: Request) -> JSONResponse:

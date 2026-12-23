@@ -12,8 +12,8 @@ use reproit_cli::urls::DepUrl;
 
 mod common;
 
-/// Regression: `sslmode=require` checked the certificate, so RDS and Heroku failed, a URL with no
-/// `sslmode` went to Heroku in plaintext, and `PGSSLMODE` was ignored.
+/// `require` must not check the certificate, or RDS and Heroku fail. With no `sslmode`,
+/// `PGSSLMODE` decides, else the proxy uses TLS when the server offers it.
 #[test]
 fn postgres_tls_follows_libpq() {
     use PgRoots::{AppFile, ProxyCa, Public, System};
@@ -27,10 +27,10 @@ fn postgres_tls_follows_libpq() {
     let table: &[Row] = &[
         ("", None, None, Public, Prefer),
         ("", None, None, AppFile, Prefer),
-        // Regression: `upstream_ca` did nothing with no mode, so any certificate passed.
+        // With no mode, `upstream_ca` still turns the check on.
         ("", None, None, ProxyCa, Verify),
         ("?sslmode=prefer", None, None, ProxyCa, Verify),
-        // Regression: `sslrootcert=system` was ignored.
+        // `sslrootcert=system` turns the check on.
         ("?sslrootcert=system", None, None, System, Verify),
         ("?sslmode=require&sslrootcert=system", None, None, System, Verify),
         // An explicit off switch wins over a CA.
@@ -65,7 +65,7 @@ fn postgres_tls_follows_libpq() {
         assert_eq!(got, *want, "{query} {set:?} {env:?} {roots:?}");
     }
     assert!(Config::parse("[proxy]\npostgres_tls = \"on\"").is_err());
-    // Regression: a typo such as `verify_full` became `prefer`, with no check at all.
+    // A typo such as `verify_full` must not become `prefer`, which checks nothing.
     for (query, set, env) in [
         ("?sslmode=verify_full", None, None),
         ("?sslmode=hunter2", set("require"), None),
@@ -82,7 +82,7 @@ fn managed_database_urls_reach_the_app_in_plaintext() {
     let proxy: SocketAddr = "127.0.0.1:7412".parse().unwrap();
     // (inherited URL, needs TLS upstream, skips the certificate check, URL for the app)
     let table: &[(&str, bool, bool, &str)] = &[
-        // Regression: Neon URLs hold channel_binding=require, which no proxy can pass on.
+        // Neon URLs hold channel_binding=require, which no proxy can pass on.
         (
             "postgresql://u:p@ep.neon.tech/d?sslmode=require&channel_binding=require",
             true,
@@ -101,8 +101,8 @@ fn managed_database_urls_reach_the_app_in_plaintext() {
             false,
             "postgresql+asyncpg://127.0.0.1:7412/d",
         ),
-        // Regression: the Prisma and mysql2 options of PlanetScale URLs were not known, so the
-        // proxy sent the login in plaintext.
+        // PlanetScale URLs use the Prisma and mysql2 options. A missed option sends the login in
+        // plaintext.
         ("mysql://u:p@ps/d?sslaccept=strict", true, false, "mysql://u:p@127.0.0.1:7412/d"),
         (
             "mysql://ps/d?x=1&sslaccept=accept_invalid_certs",
@@ -125,8 +125,8 @@ fn managed_database_urls_reach_the_app_in_plaintext() {
     }
 }
 
-/// Regression: a Unix socket in the query passed through, so the driver went around the proxy
-/// and nothing said so. No error may show the password, because record mode prints it.
+/// A Unix socket in the query takes the driver around the proxy, so record mode refuses it.
+/// No error may show the password, because record mode prints it.
 #[test]
 fn unix_socket_urls_are_refused_with_the_fix() {
     for url in [
@@ -172,7 +172,7 @@ fn postgres_env(pgsslmode: &'static str, has_ca: bool) -> BTreeMap<String, Strin
     env.set.into_iter().collect()
 }
 
-/// Regression: the app inherited `PGSSLMODE=verify-full` and refused the proxy.
+/// The app must not inherit `PGSSLMODE=verify-full`, or it refuses the proxy.
 #[test]
 fn pgsslmode_does_not_reach_the_loopback_leg() {
     let env = postgres_env("verify-full", true);
@@ -181,8 +181,8 @@ fn pgsslmode_does_not_reach_the_loopback_leg() {
     assert!(!postgres_env("disable", true).contains_key("PGSSLMODE"), "it stays as inherited");
 }
 
-/// Regression: GitLab and Buildkite jobs failed with "no CI branch variable", and so did a
-/// GitHub push, where `GITHUB_HEAD_REF` is set and empty.
+/// GitLab and Buildkite set their own branch variables. On a GitHub push, `GITHUB_HEAD_REF`
+/// is set and empty.
 #[test]
 fn the_branch_comes_from_any_ci_service() {
     type Row = (&'static [(&'static str, &'static str)], Option<&'static str>);
@@ -206,8 +206,8 @@ fn the_branch_comes_from_any_ci_service() {
     }
 }
 
-/// Regression: one backend URL that the proxy cannot use stopped the whole app. Now the app gets
-/// that variable unchanged, and the other backends are still recorded.
+/// One backend URL that the proxy cannot use must not stop the app. The app gets that variable
+/// unchanged, and the other backends are still recorded.
 #[cfg(unix)]
 #[test]
 fn a_url_that_cannot_be_proxied_leaves_the_app_running() {
@@ -226,7 +226,7 @@ fn a_url_that_cannot_be_proxied_leaves_the_app_running() {
     assert!(!text.contains("hunter2"), "{text}");
 }
 
-/// Regression: an app whose `reproit` was killed kept running with dead proxy ports.
+/// An app whose `reproit` is killed must end too, not run on with dead proxy ports.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_app_ends_when_reproit_is_killed() {
@@ -275,8 +275,8 @@ fn the_build_uses_the_random_source_of_the_system() {
     assert_eq!(option_env!("AWS_LC_SYS_NO_JITTER_ENTROPY"), Some("1"));
 }
 
-/// Regression: an app that turned TLS on got TLS to the proxy, and nothing said that the proxy
-/// checked no certificate. It must say so once, and not for an app that the proxy refuses TLS.
+/// An app that turns TLS on gets TLS to a proxy that checks no certificate. The proxy must say
+/// so once, and not for an app that it refuses TLS.
 #[test]
 fn unverified_postgres_tls_is_said_once() {
     use std::io::{BufRead, BufReader, Read, Write};

@@ -167,9 +167,9 @@ async fn postgres_server_without_tls_fails_like_sslmode_require() {
     assert_eq!(hub.effects().len(), 0);
 }
 
-/// Regression: a Postgres server on TLS offers `SCRAM-SHA-256-PLUS`. The proxy relayed that offer
-/// to libpq on its plaintext leg, and libpq refused the server ("offered SCRAM-SHA-256-PLUS
-/// authentication over a non-SSL connection"). Now libpq gets only `SCRAM-SHA-256` and answers it.
+/// A Postgres server on TLS offers `SCRAM-SHA-256-PLUS`, which libpq refuses on the plaintext
+/// leg to the proxy ("offered SCRAM-SHA-256-PLUS authentication over a non-SSL connection").
+/// So libpq gets only `SCRAM-SHA-256` and answers it.
 #[tokio::test]
 async fn libpq_is_not_offered_channel_binding_on_the_plaintext_leg() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -195,9 +195,9 @@ async fn libpq_is_not_offered_channel_binding_on_the_plaintext_leg() {
     assert_eq!(mechanism, "SCRAM-SHA-256", "{out:?}");
 }
 
-/// Regression: an app that sets `ssl` in code (the Heroku guide for Node) got `N` and gave up.
-/// Now it gets TLS on loopback, in record and in replay. The large reply checks that no end of
-/// it stays in a TLS buffer.
+/// An app that sets `ssl` in code (the Heroku guide for Node) gives up on `N`. So it gets TLS
+/// on loopback, in record and in replay. The large reply checks that no end of it stays in a TLS
+/// buffer.
 #[tokio::test]
 async fn an_app_that_forces_tls_records_and_replays() {
     let services = Services::start();

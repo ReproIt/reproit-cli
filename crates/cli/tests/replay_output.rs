@@ -166,7 +166,7 @@ async fn list_kept_shows_kept_traces() {
 }
 
 /// A failing kept trace names its trace ID and its real status in `check --markdown`, and is no
-/// bug check. Markdown once read capture fields from the trace JSON and showed `?` and "no status".
+/// bug check. The trace JSON has no capture fields, so markdown must not read them.
 #[tokio::test]
 async fn markdown_shows_a_failing_kept_trace_by_its_id() {
     let tmp = tempfile::tempdir().unwrap();

@@ -48,7 +48,7 @@ fn reply_frames() {
         (b"$?\r\n;3\r\nfoo\r\n;0\r\n", Error),
         (b"@1\r\n", Error),
         (b"$999999999\r\n", Error),
-        // Regression: an empty line where a type byte belongs panicked in the parser.
+        // An empty line where a type byte belongs is an error, not a panic.
         (b"\r\n", Error),
         (b"*1\r\n\r\n", Error),
     ];
@@ -83,7 +83,7 @@ fn commands() {
         let want = want.map(|(args, used)| (args.iter().map(|a| a.to_vec()).collect(), used));
         assert_eq!(got, want, "{}", String::from_utf8_lossy(bytes));
     }
-    // `*1` then an empty line is the regression case: it panicked in the parser.
+    // `*1` then an empty line must be an error, not a panic.
     for bad in [&b"*1\r\n:1\r\n"[..], b"*x\r\n", b"*1\r\n$-5\r\n", b"*1\r\n\r\n"] {
         assert!(parse_command(bad).is_err(), "{}", String::from_utf8_lossy(bad));
     }

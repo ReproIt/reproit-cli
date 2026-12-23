@@ -38,7 +38,7 @@ OPS_PER_BATCH = 500  # stay under the per-operation effect limit
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     # Headers and body go out in two writes. With Nagle on, Linux holds the second write for the
-    # client's delayed ACK (about 40 ms), which made the direct baseline wrong there.
+    # client's delayed ACK (about 40 ms), which makes the direct baseline wrong there.
     disable_nagle_algorithm = True
 
     def do_GET(self) -> None:

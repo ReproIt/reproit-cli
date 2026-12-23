@@ -1,4 +1,4 @@
-//! The NDJSON control server that shims talk to. See `docs/protocol.md`, "Control protocol".
+//! The NDJSON control server that shims talk to. See `docs/protocol.md`, "Control frames".
 
 use std::collections::HashSet;
 use std::future::Future;

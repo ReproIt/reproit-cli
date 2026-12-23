@@ -94,7 +94,7 @@ public sealed class ShimTests
         Assert.Single(h.Engine.Of("start"));
     }
 
-    // Regression: each letter was sent as a 6-byte escape, and the engine refused the 9 MiB line.
+    // A 6-byte escape for each letter makes a 9 MiB line, which the engine refuses.
     [Fact]
     public async Task Text_outside_ascii_is_sent_as_utf8()
     {

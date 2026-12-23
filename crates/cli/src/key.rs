@@ -55,7 +55,7 @@ fn from_hex(hex: &str) -> Result<Cipher> {
 
 #[cfg(test)]
 mod tests {
-    /// The cipher error already starts with the prefix, so the message once showed it twice.
+    /// The cipher error already starts with the prefix, so the message must not add it again.
     #[test]
     fn a_bad_key_names_the_prefix_once() {
         let err = format!("{:#}", super::from_hex("not hex").unwrap_err());

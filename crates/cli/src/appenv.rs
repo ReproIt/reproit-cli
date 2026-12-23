@@ -55,8 +55,8 @@ pub enum EnvMode<'a> {
 
 impl EnvMode<'_> {
     /// Replay gives a backend variable when the capture or an answer calls the backend, or the
-    /// recorded app got the variable. A capture from before `backend_env` counts an `[env]`
-    /// name that the user chose as explicit. An app that records with no URL for a backend must
+    /// recorded app got the variable. With no `backend_env` in the capture, an `[env]` name that
+    /// the user chose counts as explicit. An app that records with no URL for a backend must
     /// replay with none too, because it may switch the backend on when the variable is set. An
     /// app that connected at record time left calls (such as Redis `HELLO`) in the capture.
     fn wants(&self, dep: &Dep, inherited: bool) -> bool {
@@ -290,7 +290,7 @@ fn with_port(flag: &str, value: &str, port: &str) -> Option<String> {
     }
 }
 
-/// The trace and job variables of docs/protocol.md, "Traces, jobs, and forced captures".
+/// The trace and job variables of docs/protocol.md, "Environment given to the app".
 /// `job` is the capture of a job replay.
 #[must_use]
 pub fn trace_env(trace: &Trace, job: Option<&Capture>) -> Vec<(String, String)> {

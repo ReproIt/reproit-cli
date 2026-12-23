@@ -273,8 +273,8 @@ async fn replay_retries_when_chosen_port_is_taken_before_app_binds() {
     assert!(text(&out).contains("fixed"), "{}", text(&out));
 }
 
-/// A trace whose first service fails must still stop every other service with its workers. It
-/// once returned on the first error, and the workers of later services outlived the command.
+/// A trace whose first service fails must still stop every other service with its workers. An
+/// early return on that error leaves the workers of later services running.
 /// Windows has no process groups, so this runs on Unix only.
 #[cfg(unix)]
 #[tokio::test]
@@ -302,8 +302,8 @@ async fn failed_trace_stops_the_workers_of_every_service() {
     assert!(!leaked, "the worker of service b outlived reproit trace: {}", text(&out));
 }
 
-/// A divergence that ends the app, before it listens or after it answered, once gave `error`
-/// with no call key. The proxy had seen the call, so the verdict is `diverged` with its key.
+/// A divergence that ends the app, before it listens or after it answered, still gives
+/// `diverged` with its call key, because the proxy saw the call.
 #[tokio::test]
 async fn divergence_that_kills_the_app_keeps_its_call_key() {
     let tmp = tempfile::tempdir().unwrap();
@@ -372,7 +372,7 @@ async fn fix_that_skips_one_recorded_call_is_still_fixed() {
     assert!(text(&out).contains("\"result\":\"fixed\""), "{}", text(&out));
 }
 
-/// `keep --update` with a key that the replay never asks for once stored it without a sign.
+/// `keep --update` warns about an answer key that no call asks for, so a typo does not pass.
 #[tokio::test]
 async fn keep_update_warns_about_an_answer_that_no_call_used() {
     let tmp = tempfile::tempdir().unwrap();

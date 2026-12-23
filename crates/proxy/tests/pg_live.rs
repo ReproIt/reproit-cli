@@ -350,8 +350,8 @@ fn execute_reply() -> Vec<u8> {
 
 #[tokio::test]
 async fn flushed_prepare_records_and_replays_before_sync() {
-    // Regression: asyncpg sends Parse, Describe, Flush, waits for the description, and only then
-    // sends Bind, Execute, Sync. Replay waited for Sync first, so SQLAlchemy asyncpg apps hung.
+    // asyncpg sends Parse, Describe, Flush, waits for the description, and only then sends Bind,
+    // Execute, Sync. So replay answers at the Flush, or SQLAlchemy asyncpg apps hang.
     // The Bind has no SQL, so it takes the op tag of its statement's Parse.
     let tagged = asyncpg_prepare("/*reproit:op1*/ select $1::int");
     let (upstream, server) = scripted(vec![
@@ -393,16 +393,16 @@ async fn flushed_prepare_records_and_replays_before_sync() {
     assert_eq!((snap.upstream_connects, snap.divergent_replies), (0, 0));
 }
 
-/// Regression: a cursor (node-postgres `rows`, pg-cursor) sends Execute with a row limit and
-/// Flush, waits for the rows, and sends Sync only at the end. Record relayed the server's
-/// answer, but replay waited for Sync, so the app hung until the idle timeout.
+/// A cursor (node-postgres `rows`, pg-cursor) sends Execute with a row limit and Flush, waits
+/// for the rows, and sends Sync only at the end. Record relays the server's answer, and replay
+/// answers at the Flush too, or the app hangs until the idle timeout.
 #[tokio::test]
 async fn flushed_execute_with_a_row_limit_records_and_replays_before_sync() {
     cursor_records_and_replays(b'I').await;
 }
 
-/// Regression: a cursor in an open transaction. Replay sent an idle `ReadyForQuery` at the Sync
-/// after the flushed executes, where the server sent "in transaction".
+/// A cursor in an open transaction: the `ReadyForQuery` at the Sync after the flushed executes
+/// says "in transaction" in replay, as from the server.
 #[tokio::test]
 async fn sync_after_flushed_execute_replays_the_recorded_transaction_status() {
     cursor_records_and_replays(b'T').await;
@@ -472,8 +472,8 @@ async fn flushed_prepare_error_waits_for_sync() {
 
 #[tokio::test]
 async fn answered_prepare_keeps_declared_parameter_types() {
-    // Regression: replay described every parameter as text, so a driver that declared uuid or
-    // int8 encoded its arguments as text. An undeclared type stays a counted guess until the
+    // Replay describes each parameter with its declared type, or a driver that declares uuid or
+    // int8 encodes its arguments as text. An undeclared type stays a counted guess until the
     // app binds the statement, which `reproit create` needs to trust a failure.
     let sql = "select n from t where id = $1 and big = $2 and name = $3";
     let step = PgStep { sql: sql.into(), params: vec![], execute: false };

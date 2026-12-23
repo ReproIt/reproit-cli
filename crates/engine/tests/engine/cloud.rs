@@ -49,8 +49,8 @@ async fn cloud_sink_fails_open_into_the_local_cache() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
-/// Regression: a failed upload returned before the quota check, so the cache grew past
-/// `max_bytes` while Cloud was down.
+/// A failed upload still runs the quota check, so the cache stays within `max_bytes` while
+/// Cloud is down.
 #[tokio::test]
 async fn failed_uploads_still_keep_the_cache_under_its_quota() {
     let cache = temp_dir("cloud-quota");
@@ -71,8 +71,8 @@ async fn failed_uploads_still_keep_the_cache_under_its_quota() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
-/// Regression: with Cloud hanging, the 64 uploads held every write slot and later captures were
-/// dropped, not even cached on this host.
+/// With Cloud hanging, 64 uploads hold every upload slot. A later capture must still be cached
+/// on this host, not dropped.
 #[tokio::test]
 async fn captures_past_the_upload_queue_stay_in_the_local_cache() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -182,8 +182,8 @@ fn drain(seen: &mut mpsc::UnboundedReceiver<String>) -> Vec<String> {
     std::iter::from_fn(|| seen.try_recv().ok()).collect()
 }
 
-/// Regression: a failed upload was never tried again, so a capture of a Cloud outage stayed on
-/// its host for good.
+/// A failed upload is tried again, so a capture of a Cloud outage does not stay on its host
+/// for good.
 #[tokio::test]
 async fn a_failed_upload_goes_once_at_the_next_retry() {
     let (cache, cipher) = (temp_dir("cloud-retry"), Cipher::generate());
@@ -209,7 +209,7 @@ async fn a_failed_upload_goes_once_at_the_next_retry() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
-/// Regression: a retry must not download a blob that the quota evicted, and must not drop one
+/// A retry must not download a blob that the quota evicted, and must not drop one
 /// that another key sealed.
 #[tokio::test]
 async fn a_retry_drops_the_marker_of_an_evicted_blob_only() {
@@ -226,7 +226,7 @@ async fn a_retry_drops_the_marker_of_an_evicted_blob_only() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
-/// Regression: a retry during an outage must cost one request, while a refusal of one capture
+/// A retry during an outage must cost one request, while a refusal of one capture
 /// must not hold back the others.
 #[tokio::test]
 async fn a_retry_stops_at_an_outage_and_passes_a_refused_capture() {
@@ -242,8 +242,8 @@ async fn a_retry_stops_at_an_outage_and_passes_a_refused_capture() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
-/// Regression: Cloud answers 409 for a capture that it has. That gave "no presigned URL", which
-/// failed the save and stopped every retry.
+/// Cloud answers 409 for a capture that it has. That is a success, so the save does not fail
+/// and the retries do not stop.
 #[tokio::test]
 async fn a_capture_that_cloud_has_counts_as_uploaded() {
     let (cache, cipher) = (temp_dir("cloud-409"), Cipher::generate());
@@ -266,8 +266,8 @@ async fn a_capture_that_cloud_has_counts_as_uploaded() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
-/// Regression: a download was cached before it was opened, so one bad blob broke that capture
-/// until someone cleared the cache.
+/// A download enters the cache only when it opens, so one bad blob cannot break that capture
+/// until someone clears the cache.
 #[tokio::test]
 async fn a_bad_blob_does_not_stay_in_the_cache() {
     let (cache, cipher) = (temp_dir("cloud-bad-blob"), Cipher::generate());

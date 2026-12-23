@@ -173,7 +173,7 @@ pub struct Proxy {
     pub amqp: String,
     pub kafka: String,
     pub no_proxy: String,
-    /// A PEM file of extra CA certificates for TLS to the real Postgres, Redis, and MySQL servers,
+    /// A PEM file of extra CA certificates for TLS to the real servers,
     /// relative to the project root. For a private CA. The system roots are always trusted.
     pub upstream_ca: Option<String>,
     /// TLS to the real Postgres server. Unset follows the URL, then `PGSSLMODE`. For a platform

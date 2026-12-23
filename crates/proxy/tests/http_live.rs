@@ -173,7 +173,7 @@ async fn a_hung_upstream_ends_when_the_client_gives_up_or_at_the_upstream_timeou
         for _ in 0..2 {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buf = vec![0u8; 4096];
-            // Read until the proxy closes the upstream socket. Before the fix it never did.
+            // Read until the proxy closes the upstream socket, which it must do.
             while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
         }
     });
@@ -198,9 +198,9 @@ async fn a_hung_upstream_ends_when_the_client_gives_up_or_at_the_upstream_timeou
     assert!(matches!(statuses[..], [Reply::Http { status: 504, .. }]), "{statuses:?}");
 }
 
-/// Regression: a call that got no upstream response stayed open in the engine, so op end
-/// waited for it. A 502 is recorded as what the app got. A response the proxy cannot follow is
-/// relayed raw and only releases the call.
+/// A call that gets no upstream response must end in the engine, or op end waits for it. A 502
+/// is recorded as what the app got. A response the proxy cannot follow is relayed raw and only
+/// releases the call.
 #[tokio::test]
 async fn an_attributed_call_ends_when_the_upstream_fails() {
     let closed_port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -265,9 +265,9 @@ async fn paced(parts: Vec<(u64, Vec<u8>)>) -> String {
     addr
 }
 
-/// Regression: the proxy held a response until the upstream closed, so server-sent events
-/// reached the app only at the end of the stream. Each event arrives as the upstream sends it,
-/// also past the upstream timeout, and the whole stream is still recorded.
+/// The proxy does not hold a response until the upstream closes. Each server-sent event reaches
+/// the app as the upstream sends it, also past the upstream timeout, and the whole stream is
+/// still recorded.
 #[tokio::test]
 async fn a_streamed_response_reaches_the_app_as_it_arrives() {
     reproit_proxy::set_upstream_timeout_ms(1000);
@@ -290,8 +290,8 @@ async fn a_streamed_response_reaches_the_app_as_it_arrives() {
     assert!(matches!(&bodies[..], [Reply::Http { status: 200, body, .. }] if *body == want));
 }
 
-/// Regression: a client that closed its write half after the request counted as gone, so it
-/// never got its response.
+/// A client that closes its write half after the request is not gone, so it still gets its
+/// response.
 #[tokio::test]
 async fn a_client_that_half_closes_still_gets_its_response() {
     let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok".to_vec();
@@ -307,7 +307,7 @@ async fn a_client_that_half_closes_still_gets_its_response() {
     assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("ok"), "{got:?}");
 }
 
-/// Regression: a request relayed raw (here an upgrade) took the proxy credentials on to the
+/// A request relayed raw (here an upgrade) must not take the proxy credentials on to the
 /// origin. The proxy headers go, and the body framing stays.
 #[tokio::test]
 async fn a_raw_relayed_request_does_not_send_proxy_headers_on() {

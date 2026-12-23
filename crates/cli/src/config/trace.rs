@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::is_service_name;
 
-/// Multi-service traces. See "Traces, jobs, and forced captures" in docs/protocol.md.
+/// Multi-service traces. See docs/traces.md.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Trace {

@@ -148,7 +148,7 @@ pub struct KafkaRecord {
 
 /// What the dependency sent back. Database and cache replies are the exact backend bytes, so
 /// that replay gives each driver the bytes it got in production. HTTP `trailers` are the HTTP/2
-/// trailers (gRPC sends `grpc-status` there). Captures without them load as before.
+/// trailers (gRPC sends `grpc-status` there). A capture without them loads with none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Print the LOC table: physical lines (wc -l) of .rs, .ts, .py, and .cs files, production versus
-# tests, per component. Examples, build output, and dependencies are not counted.
+# tests, per component. Examples, fixtures, build output, and dependencies are not counted.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

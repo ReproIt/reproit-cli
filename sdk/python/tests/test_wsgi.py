@@ -71,7 +71,7 @@ def test_wsgi_op_is_current_while_the_body_streams(ctl: FakeControl) -> None:
 def test_wsgi_end_is_sent_before_the_server_has_the_last_chunk(
     ctl: FakeControl, shape: str
 ) -> None:
-    """Regression: a server that SIGTERM ends right after its answer lost the capture."""
+    """A server that SIGTERM ends right after its answer must not lose the capture."""
 
     def app(environ: Any, start_response: Any) -> Any:
         headers = [] if shape == "list" else [("Content-Length", "2")]

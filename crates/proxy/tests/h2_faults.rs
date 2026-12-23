@@ -127,8 +127,8 @@ fn recorded(hub: &FakeHub) -> Vec<(Vec<u8>, u16)> {
     effects.iter().map(pair).collect()
 }
 
-/// Regression: a connection that had sent GOAWAY stayed in use while a stream was open on it,
-/// so each new call got 502, which was recorded as the server's reply.
+/// A connection that got GOAWAY takes no new stream, also while a stream is open on it. Else
+/// each new call gets 502, which is recorded as the server's reply.
 #[tokio::test]
 async fn after_goaway_new_streams_use_a_new_connection_and_old_ones_finish() {
     let (gone, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
@@ -242,8 +242,8 @@ async fn a_refused_stream_is_sent_once_more_and_other_resets_are_not() {
     assert_eq!(recorded(&hub), [(b"half and half".to_vec(), 200)]);
 }
 
-/// Regression: each direction had its own idle time, so a two-way stream was reset while the
-/// server still sent.
+/// Both directions share one idle time, so a two-way stream stays open while only the server
+/// sends.
 #[tokio::test]
 async fn a_quiet_client_keeps_a_stream_until_both_sides_are_idle() {
     let (up, _) = upstream(|tcp, _| {
@@ -269,7 +269,7 @@ async fn a_quiet_client_keeps_a_stream_until_both_sides_are_idle() {
     assert_eq!(recorded(&hub), []);
 }
 
-/// Regression: the response timer ran during the upload, which gave a false 504.
+/// The response timer does not run during the upload, so a long upload gets no false 504.
 #[tokio::test]
 async fn the_response_timer_starts_when_the_upload_ends() {
     let (up, _) = upstream(|tcp, _| streams(tcp, echo)).await;
@@ -319,8 +319,8 @@ async fn a_server_can_answer_before_the_upload_ends() {
     assert_eq!(hub.settled_open_calls().await, 0);
 }
 
-/// Regression: a reset by the app reached the server only when a timeout did. The call is not
-/// recorded: the app got no whole reply.
+/// A reset by the app reaches the server at once, not at a timeout. The call is not recorded:
+/// the app got no whole reply.
 #[tokio::test]
 async fn a_cancelled_call_is_reset_upstream_and_not_recorded() {
     let (event, mut events) = mpsc::unbounded_channel();

@@ -97,7 +97,7 @@ impl Outcome {
     }
 }
 
-/// Why a capture exists. Captures from before this field read as `Failed`.
+/// Why a capture exists. A capture without this field reads as `Failed`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureStatus {
@@ -108,7 +108,7 @@ pub enum CaptureStatus {
     ProcessCrashed,
 }
 
-/// Where a capture came from. Captures from before this field read as `Recorded`.
+/// Where a capture came from. A capture without this field reads as `Recorded`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
@@ -126,7 +126,7 @@ impl Origin {
     }
 }
 
-/// What a capture checks. Captures from before this field read as `Failure`.
+/// What a capture checks. A capture without this field reads as `Failure`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -166,7 +166,7 @@ pub struct Capture {
     pub status: CaptureStatus,
     /// The inbound request. For a job it is only `JOB /<name>`, with the rest in `job`.
     pub request: HttpRequest,
-    /// The queue message or cron run, for a job. Job captures from before this field hold the
+    /// The queue message or cron run, for a job. A job capture without this field holds the
     /// payload in `request.body`. Read both with [`Capture::inbound`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<JobTrigger>,
@@ -197,8 +197,8 @@ pub struct Capture {
     /// The backend variables that the recorded app got, by name. A value keeps only the
     /// `scheme://` and the path of the URL (no user, password, host, port, or query), such as
     /// `postgresql:///shop` or `mongodb:///orders`, and is empty for a value with no scheme.
-    /// Replay gives the app the same variables with the same scheme and database. `None` in
-    /// captures from before this field.
+    /// Replay gives the app the same variables with the same scheme and database. `None` when
+    /// the capture does not record them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_env: Option<BTreeMap<String, String>>,
 }

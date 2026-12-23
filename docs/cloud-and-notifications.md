@@ -1,32 +1,78 @@
-# Cloud, notifications, dedup, and storage
+# Cloud and notifications
 
-## Repro It Cloud
-
-Share captures with teammates and CI, group failures by fingerprint, and open Slack, Linear, and Jira tickets that close when a kept check passes on `main`.
-
-```sh
-reproit init --cloud     # [sink] kind = "cloud", cloud_url = "https://cloud.reproit.com", api_key_env = "REPROIT_API_KEY"
+```bash
+reproit init --cloud
 export REPROIT_API_KEY="reproit_live_..."
 ```
 
-| Action | What happens |
+Repro It Cloud shares captures with your team and CI. It groups failures, opens tickets in Slack, Linear, and Jira, and closes them when a reported check passes on `main`.
+
+`init --cloud` writes this to `.reproit/config.toml`:
+
+```toml
+[sink]
+kind = "cloud"
+cloud_url = "https://cloud.reproit.com"
+api_key_env = "REPROIT_API_KEY"
+```
+
+For a self-hosted server, run `reproit init --cloud https://reproit.example.com`.
+
+## API key scopes
+
+Create a key for each use in Settings (`https://cloud.reproit.com/app/settings`).
+
+| Scope | Use it for | It can | It cannot |
+|---|---|---|---|
+| `ingest` | Production apps | Upload captures, read tail-capture signals | List or download captures, report checks |
+| `ci` | CI jobs and coding agents | List and download captures, read the baseline, report checks | Upload, rename, or delete captures |
+| `admin` | Developer machines | Make every call | |
+
+Give each place the smallest scope. Cloud answers 403 to a call outside the scope of the key and changes nothing.
+
+| Command | Smallest scope |
 |---|---|
-| Record | Encrypts locally with `REPROIT_KEY`, caches in `.reproit/cache/`, uploads the sealed blob by presigned URL, posts only redacted metadata. A capture that Cloud already has is not sent again. Keys, headers, bodies, and calls never reach Cloud |
-| `list`, `<id>`, `trace`, `keep` | Fetch sealed blobs and decrypt locally. A blob enters `.reproit/cache/` only when it opens |
-| `check` (or `check --report`) | Posts results per commit and branch. Network errors and 5xx fail open with a warning. When Cloud refuses the key or the org (401, 402, 403), passing checks exit 2 |
-| `remove <id>` | Deletes in Cloud and the local cache. `--kept-only` removes only the kept check |
+| `reproit proxy`, `reproit create` | `ingest` |
+| `reproit list`, `reproit <id>`, `reproit trace`, `reproit keep`, `reproit check` | `ci` |
+| `reproit rename`, `reproit remove` | `admin` |
 
-A failed sink write prints a warning (at most once per 10 s) and counts in `sink_errors`.
+`reproit keep --name` with a `ci` key keeps the check and prints a warning, because only an `admin` key can set the name in Cloud.
 
-## Notifications without Cloud (`[notify]`)
+## What Cloud receives
+
+| Data | How Cloud gets it |
+|---|---|
+| Request, response, headers, bodies, database and API calls | Encrypted with `REPROIT_KEY`, in the capture |
+| Capture ID, status, HTTP status, error kind, error message, route | Not encrypted, redacted |
+| Error fingerprint, service name, trace ID, origin, kind, display name | Not encrypted. [Security](security.md#what-cloud-can-read) lists each field |
+| Size of the encrypted capture | Not encrypted |
+| Check results, commit, branch | Not encrypted |
+| `REPROIT_KEY` | Never sent |
+
+## What each command does
+
+| Command | With the Cloud sink |
+|---|---|
+| `reproit proxy` | Encrypts each capture, writes it to `.reproit/cache/`, uploads it to a presigned URL, then posts the metadata |
+| `list`, `<id>`, `trace`, `keep` | Download the encrypted captures and decrypt them on your machine |
+| `check` | Replays the kept checks, then reports the results with the commit and branch |
+| `remove <id>` | Deletes the capture in Cloud, in the cache, and in the kept checks. `--kept-only` deletes only the kept check |
+
+- **Report fails:** a network error or a 5xx prints a warning and does not change the exit code. If Cloud refuses the key or the org (401, 402, 403), passing checks exit 2.
+- **Upload fails:** the proxy prints a warning at most once every 10 seconds and counts the failure in `sink_errors`. The next `reproit proxy` sends the capture from the cache.
+- **Other sinks:** `reproit check --report` sends the results to Cloud with any `[sink] kind`.
+
+## Notifications without Cloud
 
 ```toml
 [notify]
-cooldown_secs = 300                 # default 300, max 1 week. Duplicates count in notify_suppressed
 slack_webhook_env = "SLACK_WEBHOOK_URL"
+cooldown_secs = 300
+
 [notify.linear]
 api_key_env = "LINEAR_API_KEY"
 team_id = "your-team-id"
+
 [notify.jira]
 url = "https://your-site.atlassian.net"
 project = "OPS"
@@ -34,18 +80,31 @@ email = "bot@example.com"
 token_env = "JIRA_TOKEN"
 ```
 
-Config holds only env var names. A notice holds the method, path, status, redacted error, and `reproit <id>`. Never bodies or headers.
+`reproit proxy` posts a notice for each new failure. Use only the tables that you need. The file holds the names of environment variables, never the secrets.
+
+- A notice holds the method, path, status, redacted error, and `reproit <id>`. It never holds a body or a header. The error text can name data of your app.
+- A failure of the same kind sends no second notice for `cooldown_secs`. These count in `notify_suppressed`.
 
 ## Dedup and storage
 
 ```toml
 [record]
-cooldown_secs = 60                  # 1 capture per failure shape per window (0 = all)
-sample_success_cooldown_secs = 0    # 1 sampled 2xx per route per window (0 = off)
-upstream_timeout_secs = 30          # HTTP upstream response timeout
+cooldown_secs = 60                 # one capture for each failure shape in this window (0 = all)
+sample_success_cooldown_secs = 0   # one sampled 2xx for each route in this window (0 = off)
 ignore_paths = ["/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics"]
+
 [store]
-max_bytes = 536870912               # default 512 MiB, min 1 MiB. Caps [sink] path and .reproit/cache/
+max_bytes = 536870912              # 512 MiB, for the local sink and .reproit/cache/
 ```
 
-Numeric, UUID, and long hex path segments become `:id`, so a storm on `/orders/1..1000` writes 1 capture (`suppressed_duplicates`). Ignored paths count in `ignored_requests`. Over quota, the oldest unkept captures go first (`evicted`). Kept checks are never evicted. The quota also holds while Cloud uploads fail. At most 64 uploads run at once. When they are full (for example, Cloud hangs), up to 192 more captures go to `.reproit/cache/` only, with a warning, and count in `sink_errors`. Past that, captures are dropped. The next `reproit proxy` uploads the cached captures that Cloud did not get.
+A failure shape is the method, route, status, error kind, and assert reason. Numeric, UUID, and long hex path segments become `:id`, so 1,000 failures on `/orders/1` to `/orders/1000` write one capture.
+
+| Event | Result | Counter |
+|---|---|---|
+| Same failure shape in the window | No capture | `suppressed_duplicates` |
+| Path in `ignore_paths` | Not recorded | `ignored_requests` |
+| Folder over `max_bytes` | Deletes its oldest captures | `evicted` |
+| 64 writes to the sink in progress | Drops the capture, with a warning | `sink_errors` |
+| The same, with the Cloud sink | Up to 192 more captures go only to the cache, then it drops them | `sink_errors` |
+
+Kept checks are in `.reproit/checks/`, so the quota never deletes them. `reproit proxy` prints all counters as one JSON line on stderr when it exits.

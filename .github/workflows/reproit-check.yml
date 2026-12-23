@@ -1,8 +1,8 @@
 # Three jobs on each push and pull request.
 # `ci` runs ./scripts/ci.sh, every check of this repository. `windows` runs scripts/ci.ps1, which
 # builds and tests the workspace natively on Windows and checks install.ps1 against a local mirror.
-# `check` replays every kept check in .reproit/checks. It runs only in a repository that has
-# kept checks. Replay starts the app from [app] command, so add the steps that install the app's
+# `check` replays every kept check in .reproit/checks. Its build and replay steps run only when
+# that folder exists. Replay starts the app from [app] command, so add the steps that install the app's
 # runtime and dependencies before the replay step.
 name: reproit check
 

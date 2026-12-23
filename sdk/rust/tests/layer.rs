@@ -177,7 +177,7 @@ async fn fails_open_without_a_server_and_on_garbage_replies() {
     }
 }
 
-/// Regression: a request whose client went away sent no `end`, and its op stayed in flight.
+/// A request whose client goes away must send `end`, or its op stays in flight.
 #[tokio::test]
 async fn a_dropped_request_ends_its_op_and_is_no_failure() {
     let (addr, frames) = fake(record_ok).await;

@@ -163,8 +163,8 @@ async fn child_concurrent() {
     b.await.unwrap().unwrap();
 }
 
-/// Regression: a job that a timeout dropped sent no `end`, so its op stayed in flight for good,
-/// and a drop in the middle of a large frame left half a line on the connection of all jobs.
+/// A job that a timeout drops must send `end`, or its op stays in flight for good. A drop in the
+/// middle of a large frame must not leave half a line on the connection of all jobs.
 #[tokio::test]
 async fn a_dropped_job_ends_its_op_and_keeps_the_connection() {
     let (addr, frames) = fake(record_ok).await;

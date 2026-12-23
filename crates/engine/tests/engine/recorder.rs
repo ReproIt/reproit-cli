@@ -313,8 +313,8 @@ async fn a_released_call_does_not_hold_a_closed_op_for_its_reply() {
     assert_eq!(recorder.stats().crashed, 1);
 }
 
-/// Regression: a request answered 200, then `reproit proxy` passed SIGTERM to the app, which
-/// ended before its shim sent `end`. The open op became a `process_crashed` failure capture.
+/// A request answers 200, then `reproit proxy` passes SIGTERM to the app, which ends before
+/// its shim sends `end`. The open op must not become a `process_crashed` failure capture.
 #[tokio::test]
 async fn an_op_open_after_a_stop_signal_is_dropped_not_a_crash() {
     let recorder = recorder();

@@ -151,7 +151,7 @@ test(
   },
 );
 
-/** It once ended with exit code 13 before the job ran, since the shim socket held nothing open. */
+/** Node must not exit while a shim reply is due. Else it exits with code 13 before the job. */
 test('cron script: Node stays up for the job, and replay runs it', async () => {
   buildPackage();
   const { tmp, project, run } = newProject(

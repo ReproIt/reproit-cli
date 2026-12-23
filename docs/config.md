@@ -1,118 +1,223 @@
 # Configuration reference
 
-`reproit init` writes `.reproit/config.toml`. Every key is optional. A missing key takes the default below. An unknown key or an out-of-range value stops the command before any process starts.
+```toml
+# .reproit/config.toml
+[app]
+command = ["node", "server.js"]
+
+[env]
+database = "DATABASE_URL"
+
+[sink]
+kind = "cloud"
+
+[trace]
+service = "shop"
+```
+
+`reproit init` writes this file. Every key is optional and has the default below. An unknown key or a value out of range stops the command before any process starts.
+
+| Section | Sets |
+|---|---|
+| [`[app]`](#app) | How replay starts your app |
+| [`[env]`](#env) | The variables that hold the backend URLs |
+| [`[proxy]`](#proxy) | Listen addresses and TLS |
+| [`[record]`](#record) | Which requests make a capture |
+| [`[redact]`](#redact) | Extra names to redact |
+| [`[trace]`](#trace) | Service name, peers, and tail capture |
+| [`[sink]`](#sink), [`[store]`](#store) | Where captures go, and the size quota |
+| [`[notify]`](#notify) | Slack, Linear, and Jira notices |
+| [`[check]`](#check) | Fields that the response diff skips |
 
 ## `[app]`
 
 | Key | Type | Default | Limits |
 |---|---|---|---|
-| `command` | list of strings | `[]` (init sets it) | No empty argument. Replay needs it |
-| `port_env` | string | `"PORT"` | Environment variable name. Replay sets it to a free port |
+| `command` | list of strings | `[]` (`init` sets it) | No empty argument. Replay needs it |
+| `port_env` | string | `"PORT"` | Variable name. Replay sets it to a free port |
 | `ready_timeout_ms` | integer | `30000` | 1 to 600000 |
 | `request_timeout_ms` | integer | `30000` | 1 to 600000 |
 
 ## `[env]`
 
-The names (strings) of the variables that hold the backend URLs: `database` (default `"DATABASE_URL"`), `redis` (`"REDIS_URL"`), `mysql` (`"MYSQL_URL"`), `mssql` (`"MSSQL_URL"`), `mongodb` (`"MONGODB_URL"`), `nats` (`"NATS_URL"`), `amqp` (`"AMQP_URL"`), and `kafka` (`"KAFKA_BROKERS"`, one bare `host:port`). Each must be an environment variable name. For RabbitMQ apps that read `RABBITMQ_URL`, set `amqp = "RABBITMQ_URL"`.
+Each value is the name of the environment variable that holds the URL, not the URL.
+
+| Key | Default | Value of the variable |
+|---|---|---|
+| `database` | `"DATABASE_URL"` | Postgres URL |
+| `mysql` | `"MYSQL_URL"` | MySQL URL |
+| `mssql` | `"MSSQL_URL"` | [SQL Server URL or ADO.NET string](#sql-server-values) |
+| `mongodb` | `"MONGODB_URL"` | MongoDB URL, `mongodb://` or `mongodb+srv://` |
+| `redis` | `"REDIS_URL"` | Redis URL, `redis://` or `rediss://` |
+| `nats` | `"NATS_URL"` | NATS URL |
+| `amqp` | `"AMQP_URL"` | RabbitMQ URL, `amqp://` or `amqps://` |
+| `kafka` | `"KAFKA_BROKERS"` | One `host:port`, not a list |
+
+For example, for a RabbitMQ app that reads `RABBITMQ_URL`:
+
+```toml
+[env]
+amqp = "RABBITMQ_URL"
+```
 
 ### SQL Server values
 
-`[env] mssql` takes a URL (`mssql://user:pass@host:port/db?...` or `sqlserver://...`, default port 1433) or an ADO.NET connection string.
+```bash
+MSSQL_URL="sqlserver://user:pass@host:1433/shop?encrypt=true"
+MSSQL_URL="Server=tcp:host,1433;Database=shop;User Id=app;Password=secret;Encrypt=True"
+```
 
-An ADO.NET string is `;`-separated `key=value` pairs. Keys are case-insensitive and spaces in them are ignored (`User ID`, `Initial Catalog`). A value may be quoted with `'` or `"` (a doubled quote is a literal quote) or braced as `{...}` (`}}` is a literal `}`). A quoted value may hold `;` and `=`.
+The variable takes a `mssql://` or `sqlserver://` URL, or an ADO.NET connection string. The default port is 1433.
 
-- The server key is `Server`, `Data Source`, `Address`, `Addr`, or `Network Address`. The value is `host`, `host,port`, or `tcp:host,port`. The default port is 1433. `(local)` and `.` mean `127.0.0.1`.
-- A named instance (`host\instance`) is refused, because the SQL Server Browser lookup is not supported. Give `host,port`. The prefixes `np:`, `lpc:`, and `via:` are refused too.
-- The app gets the same string with only the host and port of the server changed, written as `127.0.0.1,<port>`. The key spelling, the order, the `tcp:` prefix, and all other pairs stay byte for byte.
-- The proxy never offers TLS to the app. So the app string always says `Encrypt=False` (an existing `Encrypt` value is replaced, a missing one is appended). A URL gets `encrypt=false` in the same way. `TrustServerCertificate` stays as written.
-- The proxy uses TLS to the real server when `Encrypt` is `true`, `yes`, `mandatory`, or `strict` (URL: query `encrypt`). A missing `Encrypt` counts as off, and the proxy relays plaintext.
-- When `TrustServerCertificate` is `true` or `yes` (URL: `trustServerCertificate=true`), record mode accepts any server certificate, as the app would. With `Encrypt=Strict` it is always checked. Otherwise the certificate is checked against the system roots and `upstream_ca`.
+| Part of an ADO.NET string | Rule |
+|---|---|
+| Keys | Case and spaces are ignored, as in `User ID` and `Initial Catalog` |
+| Quoted value | Use `'`, `"`, or `{...}` around a value that holds `;` or `=`. Double the closing mark to write it |
+| Server key | `Server`, `Data Source`, `Address`, `Addr`, or `Network Address` |
+| Server value | `host`, `host,port`, or `tcp:host,port`. `(local)` and `.` mean `127.0.0.1` |
+| Refused | A named instance (`host\instance`), and the prefixes `np:`, `lpc:`, and `via:` |
+
+**TLS to the real server**
+
+| Setting | Result |
+|---|---|
+| `Encrypt` is `true`, `yes`, `mandatory`, or `strict` | TLS |
+| No `Encrypt` | Plaintext |
+| `TrustServerCertificate` is `true` or `yes` | Any certificate is accepted, except with `Encrypt=Strict` |
+| Other cases with TLS | The certificate is checked against the system roots and `upstream_ca` |
+
+The app gets the same value with the host and port of the proxy and with `Encrypt=False`, because the proxy offers no TLS to the app. All other pairs stay as you wrote them.
 
 ## `[proxy]`
 
 | Key | Type | Default | Limits |
 |---|---|---|---|
-| `control`, `http`, `postgres`, `redis`, `mysql`, `mongodb`, `nats`, `amqp`, `kafka`, `mssql` | string | `127.0.0.1:7410` to `7418` in that order, and `7419` for `mssql`. `init` writes free ports | `ip:port`. `control` must be a loopback address. Port 0 picks a free port at each start. A database, cache, or broker proxy runs in record mode only when its `[env]` variable is set |
-| `no_proxy` | string | `""` | Passed to the app as `NO_PROXY` in record mode |
-| `upstream_ca` | string | none | PEM file of extra CAs for TLS to real Postgres, Redis, MySQL, SQL Server, MongoDB, RabbitMQ (`amqps://`), and HTTPS upstreams. Path relative to the project root. Must exist |
-| `postgres_tls` | `"require"`, `"prefer"`, `"off"` | none | TLS to the real Postgres. It replaces the mode in the URL. See below |
+| `control` | string | `127.0.0.1:7410` | `ip:port` on a loopback address |
+| `http` | string | `127.0.0.1:7411` | `ip:port` |
+| `postgres` | string | `127.0.0.1:7412` | `ip:port` |
+| `redis` | string | `127.0.0.1:7413` | `ip:port` |
+| `mysql` | string | `127.0.0.1:7414` | `ip:port` |
+| `mongodb` | string | `127.0.0.1:7415` | `ip:port` |
+| `nats` | string | `127.0.0.1:7416` | `ip:port` |
+| `amqp` | string | `127.0.0.1:7417` | `ip:port` |
+| `kafka` | string | `127.0.0.1:7418` | `ip:port` |
+| `mssql` | string | `127.0.0.1:7419` | `ip:port` |
+| `no_proxy` | string | `""` | The app gets it as `NO_PROXY` in record mode |
+| `upstream_ca` | string | none | PEM file of extra CAs, relative to the project root. It must exist |
+| `postgres_tls` | string | none | `"require"`, `"prefer"`, or `"off"`. See [Postgres TLS](#postgres-tls) |
 | `idle_timeout_secs` | integer | `300` | 1 to 604800 |
 
-### Postgres TLS
+- `reproit init` writes free ports. Port 0 picks a free port at each start.
+- A database, cache, or broker proxy starts in record mode only when its `[env]` variable is set.
+- `upstream_ca` applies to Postgres, Redis, MySQL, SQL Server, MongoDB, RabbitMQ (`amqps://`), and HTTPS servers.
 
-The mode is `postgres_tls`, else `sslmode` (or `ssl`) in the URL, else `PGSSLMODE`, else `prefer`. An unknown `sslmode`, `ssl`, or `PGSSLMODE` is refused: the proxy warns and the app uses the database directly. `sslrootcert=system` (or `PGSSLROOTCERT=system`) counts as `verify-full`. `upstream_ca` turns on `require` with a certificate check, unless the mode is `disable` or `postgres_tls` is set to `off` or `prefer`.
+### Postgres TLS
 
 | Mode | Connection to the server |
 |---|---|
 | `disable`, `"off"` | Plaintext |
 | `prefer`, `allow` | TLS when the server offers it, else plaintext. The certificate is not checked |
-| `require` | TLS always. The certificate is not checked, unless `upstream_ca`, `sslrootcert`, `PGSSLROOTCERT`, or the Prisma `sslaccept=strict` is set |
+| `require` | TLS always. The certificate is not checked, except in the cases below |
 | `verify-ca`, `verify-full`, `ssl=true` | TLS always. The certificate must match the host and a trusted CA |
 
-An app that turns `ssl` on in code gets TLS from the proxy, with a certificate of the CA that `reproit init` made.
+The proxy takes the first of these that is set:
+
+1. `[proxy] postgres_tls`
+2. `sslmode` or `ssl` in the URL
+3. `PGSSLMODE`
+4. `prefer`
+
+- `require` checks the certificate if you also set `upstream_ca`, `sslrootcert`, `PGSSLROOTCERT`, or the Prisma option `sslaccept=strict`.
+- `sslrootcert=system` or `PGSSLROOTCERT=system` counts as `verify-full`.
+- `upstream_ca` turns on `require` with a certificate check, except with `disable`, `postgres_tls = "off"`, or `postgres_tls = "prefer"`.
+- For an unknown `sslmode`, `ssl`, or `PGSSLMODE`, the proxy prints a warning and the app uses the database directly.
+- An app that turns on `ssl` in code gets TLS from the proxy, with a certificate of the local CA.
 
 ## `[record]`
 
 | Key | Type | Default | Limits |
 |---|---|---|---|
-| `cooldown_secs` | integer | `60` | 0 to 604800. Repeats of the same failure shape in this window write no capture. 0 writes all |
-| `ignore_paths` | list of strings | `/health`, `/healthz`, `/ready`, `/readyz`, `/livez`, `/metrics` | At most 64. Each starts with `/`, has no `?`, `#`, or space, and is at most 256 bytes |
-| `sample_success_cooldown_secs` | integer | `0` (off) | 0 to 604800. At most one success capture per route in this window, for behavior checks |
-| `upstream_timeout_secs` | integer | `30` | 1 to 3600. Then the app gets a 504 |
+| `cooldown_secs` | integer | `60` | 0 to 604800. A repeated failure shape in this window writes no capture. 0 writes all |
+| `sample_success_cooldown_secs` | integer | `0` (off) | 0 to 604800. At most one success capture for each route in this window |
+| `ignore_paths` | list of strings | `/health`, `/healthz`, `/ready`, `/readyz`, `/livez`, `/metrics` | At most 64 exact paths. Each starts with `/`, has no `?`, `#`, or space, and is at most 256 bytes |
+| `upstream_timeout_secs` | integer | `30` | 1 to 3600. After it, the app gets a 504 |
 
 ## `[redact]`
 
-| Key | Type | Default |
-|---|---|---|
-| `headers` | list of strings | `[]`. Extra header names to mask |
-| `fields` | list of strings | `[]`. Extra JSON field names to mask |
-| `inbound` | boolean | `true` |
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `headers` | list of strings | `[]` | Extra header names to redact |
+| `fields` | list of strings | `[]` | Extra field names to redact in JSON, form bodies, the query, and quoted text |
+| `inbound` | boolean | `true` | Redact the inbound request |
 
-- **`inbound = true` (default):** credentials and sensitive fields in the inbound request are masked before the capture is encrypted. Use the `verifyAuth` hook ([sdks.md](sdks.md#hooks)) and almost all bugs replay. In rare cases a bug that depends on the exact value of a redacted field does not reproduce. Fields are matched by name in JSON, form bodies, the query, and quoted text.
-- **`inbound = false` (opt out):** the inbound request is kept exact, encrypted under your own key. Use it only when you must reproduce bugs inside auth or redacted fields and you accept that risk. In outbound calls only blocked headers and secrets already found elsewhere in the capture are replaced, so a password that the app sends from its own config stays exact in the sealed capture. See [security.md](security.md#redaction).
-- **Limit:** gRPC and protobuf bodies (by content type) are not searched or rewritten: they are stored exactly, inside the encrypted capture. Their headers are still redacted.
+| `inbound` | Inbound request in the capture | Use it when |
+|---|---|---|
+| `true` | Credentials and sensitive fields are redacted, then encrypted | Almost always, with the [`verifyAuth` hook](sdks.md#hooks) |
+| `false` | Exact, and encrypted with your key | You must reproduce a bug inside auth or a redacted field, and you accept the risk |
+
+With `true`, a bug that depends on the exact value of a redacted field does not reproduce. Both settings leave [some data exact](security.md#what-stays-exact-inside-the-encrypted-capture) inside the encrypted capture. The built-in names are in [Redaction](security.md#redaction).
 
 ## `[trace]`
 
 | Key | Type | Default | Limits |
 |---|---|---|---|
 | `service` | string | project folder name | 1 to 64 of `A-Z a-z 0-9 _ . -` |
-| `internal_hosts` | list of strings | `[]` | `host` or `host:port`. No empty entry, comma, space, or `/` |
+| `internal_hosts` | list of strings | `[]` | `host` or `host:port`, with no comma, space, or `/` |
 | `tail_capture_secs` | integer | `0` (off) | 0 to 300 |
 | `tail_buffer_mb` | integer | `32` | 1 to 1024 |
+
+The setup is in [Traces](traces.md).
 
 ## `[sink]`
 
 | Key | Type | Default | Limits |
 |---|---|---|---|
-| `kind` | `"local"`, `"s3"`, `"cloud"` | `"local"` | |
-| `path` | string | `".reproit/captures"` | Not empty when `kind = "local"` |
-| `bucket` | string | none | Required for `s3`. `bucket`, `endpoint`, `region` only with `s3` |
-| `endpoint` | string | `https://s3.<region>.amazonaws.com` | Starts with `http://` or `https://` |
-| `region` | string | `"us-east-1"` | |
-| `prefix` | string | `""` | |
-| `cloud_url` | string | `"https://cloud.reproit.com"` | `https://`, no user or password (`http://` only for localhost) |
-| `api_key_env` | string | `"REPROIT_API_KEY"` | Environment variable name |
+| `kind` | string | `"local"` | `"local"`, `"s3"`, or `"cloud"` |
+| `path` | string | `".reproit/captures"` | Not empty with `"local"` |
+| `bucket` | string | none | Required with `"s3"`, refused with the others |
+| `region` | string | `"us-east-1"` | Only with `"s3"` |
+| `endpoint` | string | `https://s3.<region>.amazonaws.com` | Only with `"s3"`. Starts with `http://` or `https://` |
+| `prefix` | string | `""` | Object name prefix in the bucket |
+| `cloud_url` | string | `"https://cloud.reproit.com"` | `https://` with no user or password. `http://` only for localhost |
+| `api_key_env` | string | `"REPROIT_API_KEY"` | Name of the variable that holds the Cloud key |
 
-S3 credentials come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN`. `reproit init --cloud` sets `kind = "cloud"`.
+`reproit init --cloud` sets the Cloud sink. For S3:
+
+```toml
+[sink]
+kind = "s3"
+bucket = "my-captures"
+region = "us-east-1"
+```
+
+The S3 credentials come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and the optional `AWS_SESSION_TOKEN`.
 
 ## `[store]`
 
-`max_bytes` (integer, default `536870912` = 512 MiB, at least `1048576`): the size quota of the local capture folder and the Cloud cache.
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `max_bytes` | integer | `536870912` (512 MiB) | Size quota of the local capture folder and the Cloud cache. At least 1048576 |
+| `cache_dir` | string | `.reproit/cache` | Folder of the Cloud cache and the temporary CA bundle, relative to the project root or absolute |
 
-`cache_dir` (string, default `.reproit/cache`, relative to the project root or absolute): the folder of the Cloud cache and the temporary CA bundle. Set it to a writable folder when the root filesystem is read-only. If git tracks that folder, ignore it.
+Set `cache_dir` to a writable folder when the root filesystem is read-only. If the folder is in your repository, add it to `.gitignore`.
 
 ## `[notify]`
 
 | Key | Type | Default | Limits |
 |---|---|---|---|
-| `cooldown_secs` | integer | `300` | 0 to 604800. Same-kind failures in this window send no notice |
+| `cooldown_secs` | integer | `300` | 0 to 604800. A failure of the same kind in this window sends no notice |
 | `slack_webhook_env` | string | none | Variable that holds the webhook URL |
-| `[notify.linear]` | `api_key_env`, `team_id`, `url` | `url = "https://api.linear.app/graphql"` | `api_key_env` and `team_id` required |
-| `[notify.jira]` | `url`, `project`, `email`, `token_env` | none | All four required |
+| `linear.api_key_env`, `linear.team_id` | string | none | Both are required for Linear |
+| `linear.url` | string | `"https://api.linear.app/graphql"` | Same URL rule as `cloud_url` |
+| `jira.url`, `jira.project`, `jira.email`, `jira.token_env` | string | none | All four are required for Jira |
 
-Secrets are named by variable, never stored in the file. `reproit proxy` stops if a named variable is not set. URLs follow the `cloud_url` rule.
+Secrets are named by variable, never stored in the file. `reproit proxy` stops if a named variable is not set. A [complete example](cloud-and-notifications.md#notifications-without-cloud) is in Cloud and notifications.
 
 ## `[check]`
 
-`ignore_response_fields` (list of strings, default `[]`, at most 1000): JSON paths such as `$.items[0].id` that the response diff skips, with all below them.
+```toml
+[check]
+ignore_response_fields = ["$.created_at", "$.items[0].id"]
+```
+
+`ignore_response_fields` is a list of at most 1,000 JSON paths. The response diff skips each path and all fields below it.

@@ -1,4 +1,4 @@
-//! The job trigger of a capture: its JSON, its limits, and captures from before it.
+//! The job trigger of a capture: its JSON, its limits, and captures without it.
 
 use reproit_record::{Body, Capture, JobTrigger, Limits, RecordError};
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ fn capture(request: &Value) -> Capture {
     Capture::from_json(&serde_json::to_vec(&json).unwrap()).unwrap()
 }
 
-/// What a shim sends in `start`, and what a capture from before the trigger holds.
+/// What a shim sends in `start`, and what a capture without a trigger holds.
 fn job_request() -> Value {
     json!({"method": "JOB", "target": "/charge", "headers": [["id", "m-1"]],
         "body": {"text": "{\"n\":1}"}})

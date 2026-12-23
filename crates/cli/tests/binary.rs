@@ -97,9 +97,9 @@ fn init_then_empty_list_and_check() {
     assert!(!base.join(format!("checks/{id}.cap")).exists());
 }
 
-/// Regression: a checkout or an image has `ca.pem` but not the git-ignored `ca.key`. HTTPS
-/// interception then went off without a word, and the app got no CA variables. Now the run makes
-/// a CA of its own, gives the app its bundle, says so, and removes the bundle when it ends.
+/// A checkout or an image has `ca.pem` but not the git-ignored `ca.key`. The run then makes its
+/// own CA, so that HTTPS interception stays on. It gives the app the bundle, says so, and
+/// removes the bundle when it ends.
 #[cfg(unix)]
 #[test]
 fn proxy_without_ca_key_uses_a_ca_of_its_own() {
@@ -123,8 +123,8 @@ fn proxy_without_ca_key_uses_a_ca_of_its_own() {
     assert!(!bundle.exists(), "the bundle is removed when the run ends");
 }
 
-/// Regression: on a read-only root filesystem `reproit proxy` could not write the temporary CA
-/// bundle or the record ID under `.reproit`, and did not start. `[store] cache_dir` takes both.
+/// On a read-only root filesystem, `[store] cache_dir` takes the temporary CA bundle and the
+/// record ID, which otherwise go under `.reproit`.
 /// Root ignores permissions, so there the test only proves where the files go.
 #[cfg(unix)]
 #[test]
@@ -159,8 +159,7 @@ fn proxy_on_a_read_only_project_writes_to_cache_dir() {
     assert!(cache.join("record-source").is_file());
 }
 
-/// Regression: `reproit proxy` with no `-- <argv>` printed the environment and ran no app.
-/// It now runs `[app] command` from the project root.
+/// `reproit proxy` with no `-- <argv>` runs `[app] command` from the project root.
 #[cfg(unix)]
 #[test]
 fn proxy_without_argv_runs_the_app_command() {

@@ -137,7 +137,7 @@ async fn srv_and_txt_records_give_a_plain_url() {
     assert_eq!(pinned, format!("mongodb://{host}/?loadBalanced=true&tls=true"));
 }
 
-/// Regression: each broken rule is an error that shows no part of the login or the query.
+/// Each broken rule is an error that shows no part of the login or the query.
 #[tokio::test]
 async fn bad_urls_and_records_are_errors_without_secrets() {
     let good = || srv(SRV_NAME, "a.ab.example.net.");

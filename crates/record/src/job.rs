@@ -2,7 +2,7 @@
 //!
 //! A shim sends a job as a `start` request with the method `JOB`, the target `/<name>`, the
 //! metadata as headers, and the payload as the body. A capture holds the same data as a
-//! [`JobTrigger`]. Captures from before the trigger keep it in the request, and every accessor
+//! [`JobTrigger`]. A capture without a trigger keeps it in the request, and every accessor
 //! here reads both.
 
 use serde::{Deserialize, Serialize};

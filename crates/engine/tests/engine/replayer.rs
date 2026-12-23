@@ -145,9 +145,9 @@ fn matching_and_divergence() {
     }
 }
 
-/// Regression: a fresh replay process of a `SQLAlchemy` request opens and rolls back a transaction
-/// when it connects, which used up the recorded BEGIN and ROLLBACK of the request. A plain BEGIN
-/// or ROLLBACK reuses its recorded reply. A COMMIT, a ROLLBACK TO, and other SQL do not.
+/// A fresh replay process of a `SQLAlchemy` request opens and rolls back a transaction when it
+/// connects. A plain BEGIN or ROLLBACK reuses its recorded reply, so the request keeps its own.
+/// A COMMIT, a ROLLBACK TO, and other SQL do not reuse a reply.
 #[test]
 fn begin_and_rollback_reuse_their_recorded_reply() {
     let tx = |sql: &str| {

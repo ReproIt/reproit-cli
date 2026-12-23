@@ -108,7 +108,7 @@ pub async fn find(services: &[ServiceSpec], trace: &TraceId) -> Result<Vec<Membe
         };
         let ids = ids.map_err(|e| anyhow!("{}: {e}", spec.name))?;
         // Services that share one key and one sink, or Cloud, list each other's captures. A
-        // capture with no service name predates the field and keeps matching every service.
+        // capture with no service name matches every service.
         let service = project.config.service_name(&project.root);
         let mut found = Vec::new();
         for id in ids.iter().rev().take(MAX_SCAN) {

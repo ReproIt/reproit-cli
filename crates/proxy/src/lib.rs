@@ -2,9 +2,9 @@
 //! call upstream and gives the engine each call with its reply through `Hub`. In replay mode a
 //! proxy never opens an upstream socket: every reply comes from `Hub::replay`.
 //!
-//! `WireProxy` is the extension point for more protocols. Postgres, Redis, MySQL, MongoDB, HTTP
-//! (HTTP/1.1 and HTTP/2 with gRPC), and the outbound publishes of NATS, AMQP 0-9-1, and Kafka
-//! ship.
+//! `WireProxy` is the extension point for more protocols. Postgres, Redis, MySQL, SQL Server,
+//! MongoDB, HTTP (HTTP/1.1 and HTTP/2 with gRPC), and the outbound publishes of NATS, AMQP 0-9-1,
+//! and Kafka ship.
 
 mod amqp;
 mod amqp_assemble;

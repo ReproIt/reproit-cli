@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { instrumentRedis } from '../src/index.ts';
 
-// Regression: node-redis 5 exports no `RedisClient`, and instrumentRedis threw at startup, so
-// the app did not start, even with Repro It off. Now the module is left as is, with a warning.
+// node-redis 5 exports no `RedisClient`. Startup must not throw for it, also with Repro It off,
+// so the module stays as is, with a warning.
 test('an unknown Redis module is left untagged and the app still starts', async () => {
   const warnings: string[] = [];
   const listen = (w: Error) => warnings.push(w.message);

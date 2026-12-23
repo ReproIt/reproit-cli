@@ -184,8 +184,6 @@ impl Recorder {
         }
     }
 
-    /// Writes one capture per failure shape in each `cooldown`, so that an outage storm cannot
-    /// flood the sink. Zero writes every failure. Only the first call counts.
     /// `reproit proxy` passed a stop signal to the app. From now on an op that is open when its
     /// shim connection closes is dropped, not captured as a crash: a deploy that stops the app
     /// can end it before the shim sends `end` for a request that already answered.
@@ -193,6 +191,8 @@ impl Recorder {
         self.shared.stopping.store(true, Ordering::Release);
     }
 
+    /// Writes one capture per failure shape in each `cooldown`, so that an outage storm cannot
+    /// flood the sink. Zero writes every failure. Only the first call counts.
     pub fn set_cooldown(&self, cooldown: Duration) {
         let _ = self.shared.dedup.set(Dedup::new(cooldown));
     }

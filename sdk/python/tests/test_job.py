@@ -121,7 +121,7 @@ def test_async_jobs_keep_separate_ops(ctl: FakeControl) -> None:
 
 
 def test_a_job_cancelled_while_it_starts_ends_its_op(ctl: FakeControl) -> None:
-    """Regression: the worker thread sent `start` after the cancel, and nothing sent `end`."""
+    """A cancel during the start must not leave an op with `start` and no `end`."""
 
     async def main() -> None:
         hangs = reproit.wrap_job("hangs", asyncio.sleep)

@@ -436,7 +436,7 @@ async fn replay_handshake_declarations_and_confirms_use_the_current_tag() {
     client.write_all(&amqp_method(5, 60, 20, &consume)).await.unwrap();
     assert_eq!(read_method(&mut client).await, (5, 60, 21, shortstr("ct")));
 
-    // Without confirm mode a publish gets no reply: the heartbeat-free next reply is the select.
+    // Without confirm mode a publish gets no reply, so the next reply is for the select.
     client.write_all(&publish(5, "ok", None, b"x", 8)).await.unwrap();
     client.write_all(&confirm_select(5)).await.unwrap();
     assert_eq!(read_method(&mut client).await, (5, 85, 11, vec![]));

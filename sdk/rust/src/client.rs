@@ -94,7 +94,7 @@ impl Client {
 mod tests {
     use super::*;
 
-    /// Regression: on Linux, an app that a signal ended lost each small `end` that the kernel held.
+    /// On Linux, a signal that ends the app loses each small `end` that the kernel still holds.
     #[tokio::test]
     async fn a_small_frame_is_not_held_back() {
         let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

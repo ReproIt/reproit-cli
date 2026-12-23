@@ -1,39 +1,147 @@
 # Security
 
+| Question | Answer |
+|---|---|
+| Who can open a capture? | Anyone with `REPROIT_KEY`. A sink holds only encrypted captures |
+| Does Cloud get the key? | No. `REPROIT_API_KEY` is a separate secret |
+| What can Cloud read? | The [metadata fields](#what-cloud-can-read), after redaction |
+| Is every secret redacted? | No. Redaction finds [known names and patterns](#redaction). Encryption covers the rest |
+
 ## Capture key
 
-Every capture is sealed before it leaves the process (XChaCha20-Poly1305, random nonce). Sinks hold only ciphertext. The key is 64 hex characters.
+```bash
+export REPROIT_KEY="<the 64 hex digits in .reproit/local.key>"
+```
+
+`reproit` seals each capture with XChaCha20-Poly1305 and a random nonce before it writes the capture to a sink.
 
 | Where | Key source |
 |---|---|
-| Development | `reproit init` writes `.reproit/local.key` (mode 0600, git-ignored). Never commit it |
-| Production, CI | `REPROIT_KEY`. It wins over the file |
-| Neither | `reproit` stops with an error. `init` never replaces a key |
+| Development | `.reproit/local.key`. `reproit init` writes it with mode 0600, and git ignores it |
+| Production and CI | `REPROIT_KEY`. It has priority over the file |
+| Neither | `reproit` stops with exit code 2 |
 
-- **Share:** anyone who replays needs the same key. Use a secret store (CI secret, password manager), never chat, email, or git. Cloud never gets the key. `REPROIT_API_KEY` is a separate Cloud secret.
-- **Rotate:** there is no rotate command and captures hold no key ID. Put a new `REPROIT_KEY` in the store. Old captures and kept checks open only with the old key: keep it, re-keep the checks from new captures, or delete old captures with `reproit remove <id>`.
+- **Share it safely.** Each person who replays needs the same key. Use a secret store or a password manager, never chat, email, or git.
+- **Do not make a second key.** `reproit init` never replaces a key. On a clone with no key, set `REPROIT_KEY` and do not run `init`.
+- **Keep it out of images.** Add `.reproit/local.key` and `.reproit/ca.key` to [`.dockerignore`](deploying.md#docker).
+
+### Rotate the key
+
+There is no rotate command, and a capture does not name its key. Old captures and kept checks open only with the old key.
+
+1. Put a new `REPROIT_KEY` in the secret store.
+2. Record the failures again and keep the new captures.
+3. Delete the old captures with `reproit remove <id>`, or keep the old key to open them.
+
+## API key scopes
+
+| Scope | Give it to | If it leaks |
+|---|---|---|
+| `ingest` | Production apps | Can upload captures and read the trace IDs of recent failures. Cannot read or delete a capture |
+| `ci` | CI jobs and coding agents | Can read metadata, download encrypted captures, and report check results |
+| `admin` | Developer machines | Can also rename and delete captures |
+
+No scope can decrypt a capture without `REPROIT_KEY`. Setup is in [Cloud and notifications](cloud-and-notifications.md#api-key-scopes).
+
+## What Cloud can read
+
+Cloud stores these fields without encryption. The SDKs that record in process send the same fields.
+
+| Field | Content |
+|---|---|
+| `id` | Capture ID, which holds the time of the failure |
+| `route` | Method and path, without the query. For a job, `job:<name>` |
+| `status`, `http_status` | `failed` or `process_crashed`, and the HTTP status |
+| `error_kind`, `error_message` | Exception type and message, at most 500 characters each |
+| `error_fingerprint` | Error kind with the first app frame, or with the route. At most 128 characters |
+| `service`, `trace_id` | Service name and trace ID |
+| `origin`, `kind`, `name` | How the capture was made, failure or success, and its display name |
+
+- Cloud also gets the size of each encrypted capture, and the commit, branch, and results of `reproit check`.
+- Before the upload, the CLI masks known secret patterns in the route, the error fields, and the name. Cloud masks them again before it stores them.
+- **Other data stays readable.** An email address, or an ID in a path or in an error message, matches no pattern. Do not put personal data in error messages.
+- Cloud sends the redacted summary to the Slack, Linear, and Jira integrations that you connect.
 
 ## Redaction
 
-On by default, before sealing. Masks auth headers, cookies (also in the JSON of a job or a body), JSON fields like `password` and `token`, bearer tokens, JWTs, AWS, Stripe, `sk-`, and `reproit_live_` keys, private keys, presigned URL signatures, and URL passwords.
+Redaction is on by default and runs before encryption. It covers captures, notices, Cloud metadata, and proxy warnings.
 
-- Each secret becomes `tok_<16 hex>` (per-capture HMAC). The same secret gets the same placeholder in the request and all outbound calls, and call keys are recomputed, so token lookups replay with no live token stored.
-- Applies to captures, notices, Cloud metadata, and proxy warnings.
-- Pattern based: a secret with no known shape in free text is not found. Encryption still covers it at rest.
-- Binary wire payloads are never changed. gRPC and protobuf bodies (by content type) are not searched or changed, only their headers are redacted. Secrets under 8 bytes are replaced only in their source field. Lookups by a hash of a redacted token diverge on replay.
-- `[redact] inbound = false` keeps the inbound request exact (still encrypted). Prefer the `verifyAuth` hook ([sdks.md](sdks.md#hooks)). See [config.md](config.md#redact) for the tradeoff and every other setting.
+| Found by | Examples |
+|---|---|
+| Header name | `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token`, `x-amz-security-token` |
+| Field name | `password`, `passwd`, `secret`, `token`, `apikey`, `accesskey`, `privatekey`, `credential`, `authorization`, `cardnumber`, `cvv`, `ssn` |
+| Pattern in text | Bearer tokens, JWTs, `AKIA...`, `sk_live_...`, `sk-...`, `reproit_live_...`, private keys, presigned URL signatures, URL passwords |
 
-## Local HTTPS CA
+A field matches when its name contains one of these words, without regard to case, `-`, `_`, or `.`. Fields are found in JSON, form bodies, the query, and quoted text.
 
-`reproit init` writes `.reproit/ca.pem`, `ca.key` (0600, git-ignored), and `ca-bundle.pem` (CA plus system roots). `reproit proxy` passes the bundle only to the app it starts, through `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE`. Never add it to a trust store (except below) and never share `ca.key`: it can mint certificates for any host. To replace it, delete `ca.pem` and `ca.key` and rerun `reproit init`.
+Add your own names in `.reproit/config.toml`:
 
-A checkout or a container image has `ca.pem` but not `ca.key`. Then each `reproit proxy` or replay run makes a CA of its own, writes its bundle to `.reproit/cache/`, gives that bundle to the app through the same variables, says so on stderr, and removes the bundle when it ends. An app that trusts only the committed `ca.pem` (for example through a system trust store) must get `ca.key` too.
+```toml
+[redact]
+headers = ["x-internal-token"]
+fields = ["national_id"]
+```
+
+### Placeholders
+
+Each secret becomes `tok_<16 hex>`, an HMAC under a random key that exists only while one capture is redacted. A secret gets the same placeholder everywhere in the capture, so a token lookup still replays.
+
+An app that verifies a token in process rejects the placeholder. Use the [`verifyAuth` hook](sdks.md#hooks), which records only the claims.
+
+### What stays exact inside the encrypted capture
+
+| Data | Reason |
+|---|---|
+| A secret that your app sends in an outbound call from its own config | Only blocked headers, and secrets found in the inbound request, HTTP replies, or recorded values, are replaced in outbound calls |
+| Reply bytes of databases, caches, and brokers | Wire data is never changed |
+| MongoDB commands, gRPC and protobuf bodies, and binary bodies | They are not searched. gRPC headers are redacted |
+| A secret under 8 bytes, outside the field that held it | A short value matches unrelated text |
+| A secret with no known name or pattern | Redaction cannot find it |
+
+- The proxy never records the login exchange of NATS, AMQP, and Kafka, or a MongoDB login.
+- A lookup by a hash of a redacted token diverges in replay.
+- `[redact] inbound = false` keeps the inbound request exact, still encrypted. See the [tradeoff](config.md#redact).
+
+## HTTPS interception
+
+`reproit init` makes a local certificate authority (CA), so that the proxy can record HTTPS calls.
+
+| File in `.reproit/` | Content | Commit it |
+|---|---|---|
+| `ca.pem` | CA certificate | Yes |
+| `ca-bundle.pem` | CA certificate and the system roots | Optional |
+| `ca.key` | CA private key, mode 0600 | Never. It can sign a certificate for any host |
+
+- `reproit proxy` gives the bundle only to the app that it starts, in `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE`.
+- **No `ca.key`, as in an image:** each run makes its own CA, writes the bundle to `.reproit/cache/`, says so on stderr, and removes the bundle when it ends.
+- **To replace the CA:** delete `ca.pem` and `ca.key`, then run `reproit init` again.
+- Do not add the CA to a trust store, except for .NET on macOS.
+
+| Client | Problem | Fix |
+|---|---|---|
+| .NET on macOS | It ignores `SSL_CERT_FILE`, and HTTPS fails with `PartialChain` | Trust the CA with the commands below. .NET on Linux needs nothing |
+| Rust `reqwest` | The default TLS backend can ignore `SSL_CERT_FILE` (502) | Use a backend that reads the system roots, or `ClientBuilder::add_root_certificate` with `.reproit/ca.pem` |
+
+```bash
+security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db .reproit/ca.pem
+security remove-trusted-cert .reproit/ca.pem   # when you are done
+```
+
+While the CA is trusted, every app of that user trusts it.
 
 ## TLS notes
 
-The app talks to the Postgres proxy on loopback, in plaintext or with a certificate of the local CA, and the proxy talks TLS to the server. As in libpq, `sslmode=require` and `prefer` do not check the certificate of the server. `verify-ca`, `verify-full`, `sslrootcert=system`, and `[proxy] upstream_ca` check it. `sslmode=disable` and `[proxy] postgres_tls = "off"` turn TLS off, also with `upstream_ca`, and `postgres_tls = "prefer"` turns the check off. When the app uses TLS to the proxy and the server is not checked, `reproit proxy` prints a warning. SCRAM channel binding (`SCRAM-SHA-256-PLUS`) cannot work across the two legs, so the proxy removes it from the server's offer, and the client uses plain `SCRAM-SHA-256`. The proxy changes `channel_binding` in the app's URL to `disable`. A client that requires it in code cannot connect.
+The app talks to the proxy on loopback. The proxy opens its own TLS connection to the real server.
 
-| Platform | Problem | Fix |
-|---|---|---|
-| .NET on macOS | Ignores `SSL_CERT_FILE`, HTTPS fails with `PartialChain` | `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db .reproit/ca.pem`. Every app of the user then trusts it, so remove it with `security remove-trusted-cert` when done. Linux .NET needs nothing |
-| Rust `reqwest` | Default TLS backend may ignore `SSL_CERT_FILE` (502) | Use a backend that reads system roots, or `ClientBuilder::add_root_certificate` with `.reproit/ca.pem` |
+| Postgres setting | Connection to the server |
+|---|---|
+| `sslmode=disable`, `[proxy] postgres_tls = "off"` | Plaintext, also with `upstream_ca` |
+| `sslmode=prefer`, `postgres_tls = "prefer"`, or no setting | TLS when the server offers it. The certificate is not checked |
+| `sslmode=require` | TLS. The certificate is not checked, as in libpq |
+| `sslmode=verify-ca`, `verify-full`, `sslrootcert=system`, `[proxy] upstream_ca` | TLS. The certificate is checked |
+
+- When the app uses TLS to the proxy and the proxy does not check the server, `reproit proxy` prints a warning.
+- SCRAM channel binding cannot pass through a proxy. The proxy removes `SCRAM-SHA-256-PLUS` from the offer of the server, and the client uses `SCRAM-SHA-256`.
+- The proxy sets `channel_binding=disable` in the URL of the app. A client that requires channel binding in code cannot connect.
+
+The exact mode rules are in [Postgres TLS](config.md#postgres-tls). SQL Server rules are in [SQL Server values](config.md#sql-server-values).

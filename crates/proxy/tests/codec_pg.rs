@@ -183,8 +183,8 @@ fn round_trips_and_named_statements() {
     assert!(Trip::default().feed(&mut unknown).is_err(), "bind of an unknown statement");
 }
 
-/// Regression: setup and reset SQL that drivers send on a pooled connection went to the op that
-/// was in flight, so a fresh replay process of a later request diverged on it.
+/// Setup and reset SQL that drivers send on a pooled connection is support. Else it goes to the
+/// op in flight, and a fresh replay process of a later request diverges on it.
 #[test]
 fn driver_session_sql_is_support_and_app_sql_is_not() {
     let session = [

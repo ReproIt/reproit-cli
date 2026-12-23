@@ -102,7 +102,7 @@ impl DepUrl {
     /// The real server needs TLS: `rediss://`, `amqps://`, MongoDB `tls=true` or `ssl=true`, a Postgres
     /// `sslmode` of `require`, `verify-ca`, or `verify-full`, or a MySQL `ssl-mode` of
     /// `REQUIRED`, `VERIFY_CA`, or `VERIFY_IDENTITY` (also `sslmode=require`, `ssl=true`, a JSON
-    /// `ssl={...}`, or a Prisma `sslaccept`). Postgres has more modes, see `upstream::postgres`.
+    /// `ssl={...}`, or a Prisma `sslaccept`). More Postgres modes: `upstream::postgres_tls_of`.
     #[must_use]
     pub fn wants_tls(&self) -> bool {
         if let Some(ado) = &self.ado {

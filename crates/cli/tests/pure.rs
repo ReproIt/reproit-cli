@@ -410,8 +410,8 @@ fn diverged_snippets_are_valid_answers_of_the_right_type() {
     assert_eq!(reproit_cli::output::call_line(&call), "SELECT 1");
 }
 
-/// Kutt reads the host to find a custom domain. Replay once sent `127.0.0.1:<port>`, so the app
-/// ran a query with another value and replay diverged.
+/// Kutt reads the host to find a custom domain. With `127.0.0.1:<port>` as the host, the app
+/// runs a query with another value and replay diverges.
 #[test]
 fn replay_request_keeps_the_recorded_host() {
     let op = OpId::try_from("op1".to_owned()).unwrap();

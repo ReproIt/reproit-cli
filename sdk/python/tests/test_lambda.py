@@ -164,7 +164,7 @@ def test_cookies_of_a_job_event_are_masked() -> None:
 
 
 def test_many_secrets_do_not_make_the_function_wait(cloud: FakeCloud) -> None:
-    """Regression: each secret was searched in the whole body, which took longer than the limit."""
+    """A search of the whole body for each secret takes longer than the limit."""
     event = {"items": [{"token": f"token-value-{n:06d}"} for n in range(20_000)]}
     event["items"].append({"note": "see token-value-000007"})
     handler = reproit.wrap_lambda(boom, cooldown_secs=0, timeout_secs=10)

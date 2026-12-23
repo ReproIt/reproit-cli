@@ -79,7 +79,7 @@ def test_a_reply_cut_at_any_byte_gives_the_same_frames(tape: _tape.Tape) -> None
 def test_a_large_reply_in_pieces_is_parsed_once(
     tape: _tape.Tape, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Regression: the whole buffer was parsed again on each read, which is quadratic."""
+    """A parse of the whole buffer on each read is quadratic."""
     items = 20_000
     stream = f"*{items}\r\n".encode() + b"$20\r\nabcdefghijklmnopqrst\r\n" * items
     lengths = []
@@ -102,7 +102,7 @@ def test_a_large_reply_in_pieces_is_parsed_once(
      (b"0" * 30 + b"5", 5), (b"f" * 30, 5), (b"", 5)],
 )  # fmt: skip
 def test_a_chunk_size_that_http_does_not_allow_is_refused(size: bytes, length: int) -> None:
-    """Regression: a negative size could parse the same line forever, and int() took the rest."""
+    """A negative size must not loop on one line, and int() alone accepts too much."""
     out: list[bytes | None] = []
     raw = size + b"\r\n" + b"x" * length + b"\r\n0\r\n\r\n"
     thread = threading.Thread(target=lambda: out.append(_http_tap._dechunk(raw)), daemon=True)
@@ -139,7 +139,7 @@ def test_a_text_reader_is_sent_as_without_the_tap(
     cloud: FakeCloud,
     echo: tuple[int, list[bytes]],
 ) -> None:
-    """Regression: the wrapper hid that the reader gives text, so the send raised TypeError."""
+    """The wrapper must not hide that the reader gives text, else the send raises TypeError."""
     port, got = echo
 
     def handler(event: Any, context: Any) -> Any:
@@ -216,7 +216,7 @@ def test_a_redirect_is_not_followed(
     cloud: FakeCloud,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Regression: urllib followed it and sent the API key to the new place."""
+    """A followed redirect sends the API key to the new place."""
     other = FakeCloud()
     cloud.answers["upload-url"] = (302, {"location": f"{other.url}/v1/captures"})
     seen: list[str] = []
@@ -251,7 +251,7 @@ def test_asyncpg_on_uvloop_makes_no_capture_and_says_so(
     cloud: FakeCloud,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Regression: the capture was uploaded with no queries."""
+    """A capture with no queries must not be uploaded."""
     import uvloop
 
     from reproit._asyncpg import AsyncpgConnection

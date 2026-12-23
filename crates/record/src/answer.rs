@@ -8,8 +8,8 @@
 //! - Every protocol: a fault, `{"error": "timeout"}` or `{"error": "connection_refused"}`. Replay
 //!   sends no reply and closes the connection, so the app's retry or fallback path runs at once.
 //!   `timeout` takes an optional `"after_ms"` (an integer, 0 to 60000, default 0) that it waits
-//!   before it closes. `connection_refused` closes at once. Both words are reserved: no other
-//!   key is allowed next to them, and Redis no longer answers them as an error message.
+//!   before it closes. `connection_refused` closes at once. Both words are reserved: only
+//!   `after_ms` can follow `timeout`, and Redis never reads them as an error message.
 //! - `pg`: `{"columns": ["id", "price"], "rows": [[1, null]], "command": "SELECT 1"}`, with an
 //!   optional `"types": ["int4", null]` (see [`PgType`]), or
 //!   `{"error": {"code": "23505", "message": "duplicate key"}}`, or `{"error": "message"}` for

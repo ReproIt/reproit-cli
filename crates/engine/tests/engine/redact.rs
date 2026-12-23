@@ -307,8 +307,8 @@ fn recorded_auth_claims_lose_their_secrets() {
     assert_eq!(norm(auth[0]["note"].as_str().unwrap()), "key tok_*");
 }
 
-/// Regression: each secret was searched in the whole body, so 40,000 of them took seconds, on a
-/// worker thread that also relays traffic.
+/// One search of the whole body per secret takes seconds for 40,000 of them, on a worker
+/// thread that also relays traffic.
 #[test]
 fn many_secrets_are_replaced_everywhere_in_one_pass() {
     let items: Vec<_> =
