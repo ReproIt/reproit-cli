@@ -82,7 +82,7 @@ The Linux binary is static, so one build runs on Alpine and Debian. Use the exec
 
 - Keep `.dockerignore`. Without it, `COPY . .` puts your private keys in the image.
 - The image must hold `.reproit/config.toml`, and the user of the app must be able to write to `.reproit/`.
-- To pin a release, set `REPROIT_VERSION=v0.4.4` next to `REPROIT_INSTALL_DIR`.
+- To pin a release, set `REPROIT_VERSION=v0.4.5` next to `REPROIT_INSTALL_DIR`.
 
 ## Docker Compose
 

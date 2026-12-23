@@ -81,7 +81,7 @@ Record mode takes upstream URLs from its own environment and relays startup and 
 ## Control frames
 
 ```json
-{"id":1,"t":"hello","sdk":"node","version":"0.4.4"}
+{"id":1,"t":"hello","sdk":"node","version":"0.4.5"}
 ```
 
 Frames are one JSON object per line (UTF-8, max 8 MiB). Each shim frame has an `id` unique on the connection, echoed in the reply.
