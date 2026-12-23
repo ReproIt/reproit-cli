@@ -7,11 +7,13 @@ Start in local dev or staging. Production capture is optional. Repro It redacts 
 ## Install
 
 ```bash
-npm install @reproit/node
+npm install @reproit/node express pg   # express and pg: for the quickstart
 curl -fsSL https://reproit.com/install.sh | sh   # the reproit CLI
 ```
 
 ## Quickstart
+
+Save this as `server.mjs`:
 
 ```js
 import express from 'express';
@@ -49,6 +51,10 @@ Without `REPROIT_CONTROL`, which the proxy sets, these adapters do nothing. See 
 
 ## Background jobs
 
+```bash
+npm install @reproit/node bullmq
+```
+
 ```js
 import { Worker } from 'bullmq';
 import { withReproitJob, replayJobs } from '@reproit/node';
@@ -62,6 +68,10 @@ new Worker('payments', (job) => charge(job.data, { id: job.id }),
 Give the queue its own URL variable, not `REDIS_URL`. See [background jobs](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#background-jobs).
 
 ## AWS Lambda and Vercel Functions
+
+```bash
+npm install @reproit/node pg
+```
 
 ```js
 import pg from 'pg';

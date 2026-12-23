@@ -42,6 +42,10 @@ Replace `node server.mjs` with your start command. `reproit init` saves it as `[
 
 ### Express and pg
 
+```bash
+npm install @reproit/node express pg
+```
+
 ```js
 import express from 'express';
 import pg from 'pg';
@@ -64,6 +68,10 @@ app.listen(process.env.PORT || 3000);
 
 ### Fastify
 
+```bash
+npm install @reproit/node fastify pg
+```
+
 ```js
 import Fastify from 'fastify';
 import pg from 'pg';
@@ -85,6 +93,10 @@ The plugin applies to every route of the app. It needs Fastify 5 or later.
 
 ### Hono and Next.js
 
+```bash
+npm install @reproit/node hono @hono/node-server pg
+```
+
 ```js
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
@@ -105,6 +117,10 @@ serve({ fetch: withReproit(app.fetch), port: Number(process.env.PORT || 3000) })
 `withReproit` wraps a Web `Request` to `Response` handler. For a Next.js route handler, use `export const POST = withReproit(handler)`.
 
 ### Prisma 7
+
+```bash
+npm install @reproit/node @prisma/client @prisma/adapter-pg pg
+```
 
 ```ts
 import pg from 'pg';
@@ -342,7 +358,11 @@ When requests overlap, each database and cache call must carry the op ID of its 
 
 ### Auto-taggers
 
-Turn one on once at startup, before the first query:
+Turn one on once at startup, before the first query. Install the drivers that your app imports:
+
+```bash
+npm install @reproit/node pg redis   # or ioredis
+```
 
 ```js
 import * as redis from 'redis'; // or: import Redis from 'ioredis'
@@ -378,6 +398,10 @@ instrumentRedis(redis); // with ioredis: instrumentRedis(Redis)
 ## Background jobs
 
 A queue worker or a cron script is recorded like a request. Register the handler, call the replay function, then start the consumer.
+
+```bash
+npm install @reproit/node bullmq
+```
 
 ```js
 import { Worker } from 'bullmq';
@@ -502,6 +526,10 @@ These functions have no place for the `reproit proxy` sidecar, so the SDK record
 
 ### Lambda with Node.js
 
+```bash
+npm install @reproit/node pg ioredis
+```
+
 ```ts
 import pg from 'pg';
 import Redis from 'ioredis';
@@ -544,8 +572,10 @@ Wrap each exported handler. Both signatures work.
 ### Lambda with Python
 
 ```bash
-uv add 'reproit[serverless]'
+uv add 'reproit[serverless]' 'psycopg[binary]' redis
 ```
+
+`reproit.PgConnection` needs `psycopg`, and `reproit.instrument_redis()` needs `redis`.
 
 ```python
 import os
@@ -566,7 +596,7 @@ def app(event, context):
 handler = reproit.wrap_lambda(app)  # with_lambda is the same
 ```
 
-This example needs the `psycopg` package. An ASGI app works through Mangum: `reproit.wrap_lambda(Mangum(asgi_app))`.
+An ASGI app works through Mangum: `reproit.wrap_lambda(Mangum(asgi_app))`.
 
 ### Secrets
 
@@ -682,6 +712,8 @@ Tested:
 
 ```ts
 import { withEdgeReproit, recordValue, verifyAuth, assert } from '@reproit/node/edge';
+// Placeholders: replace these two with the helpers of your app.
+import { loadFlags, verifyJwt } from './app-helpers.js';
 
 export default {
   fetch: withEdgeReproit(async (request, env, ctx) => {
@@ -695,9 +727,22 @@ export default {
 };
 ```
 
+`loadFlags()` and `verifyJwt()` are not part of the SDK. `loadFlags()` returns your feature flags. `verifyJwt(token)` returns the claims, here with an `id`. If your app does not need them, remove the two hooks.
+
+The example reads a D1 database through `env.DB`. Create the database and its table before you deploy:
+
 ```bash
-wrangler secret put REPROIT_KEY       # the 64 hex digits in .reproit/local.key
-wrangler secret put REPROIT_API_KEY   # an ingest key
+npx wrangler d1 create shop   # prints the database_id for wrangler.toml
+# After you add the [[d1_databases]] block below:
+npx wrangler d1 execute shop --remote \
+  --command "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, total_cents INTEGER NOT NULL)"
+```
+
+For `wrangler dev`, run the `execute` command again with `--local` in place of `--remote`.
+
+```bash
+npx wrangler secret put REPROIT_KEY       # the 64 hex digits in .reproit/local.key
+npx wrangler secret put REPROIT_API_KEY   # an ingest key
 ```
 
 ```toml
@@ -706,6 +751,11 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 REPROIT_CLOUD_URL = "https://cloud.reproit.com" # optional, this is the default
+
+[[d1_databases]]
+binding = "DB" # the code reads env.DB
+database_name = "shop"
+database_id = "<the database_id that wrangler d1 create printed>"
 ```
 
 A Worker cannot run the `reproit proxy` sidecar, so the adapter records in process. Without a valid `REPROIT_KEY` and an API key, it does not capture. `nodejs_compat` keeps concurrent requests apart.
