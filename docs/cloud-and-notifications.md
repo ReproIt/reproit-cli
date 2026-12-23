@@ -13,7 +13,7 @@ export REPROIT_API_KEY="reproit_live_..."
 |---|---|
 | Record | Encrypts locally with `REPROIT_KEY`, caches in `.reproit/cache/`, uploads the sealed blob by presigned URL, posts only redacted metadata. A capture that Cloud already has is not sent again. Keys, headers, bodies, and calls never reach Cloud |
 | `list`, `<id>`, `trace`, `keep` | Fetch sealed blobs and decrypt locally. A blob enters `.reproit/cache/` only when it opens |
-| `check` (or `check --report`) | Posts results per commit and branch. Network errors fail open |
+| `check` (or `check --report`) | Posts results per commit and branch. Network errors and 5xx fail open with a warning. When Cloud refuses the key or the org (401, 402, 403), passing checks exit 2 |
 | `remove <id>` | Deletes in Cloud and the local cache. `--kept-only` removes only the kept check |
 
 A failed sink write prints a warning (at most once per 10 s) and counts in `sink_errors`.

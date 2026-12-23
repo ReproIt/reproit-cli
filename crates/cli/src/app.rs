@@ -123,7 +123,7 @@ impl App {
     ///
     /// # Errors
     /// The app exits first or `timeout` passes.
-    pub async fn wait_ready(&mut self, port: u16, timeout: Duration) -> Result<()> {
+    pub async fn wait_ready(&mut self, port: u16, port_env: &str, timeout: Duration) -> Result<()> {
         // `tokio::time::timeout` takes a limit past the end of time (`--debug`) as none.
         let poll = async {
             while tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
@@ -134,8 +134,13 @@ impl App {
             }
             Ok(())
         };
-        let late =
-            || anyhow!("the app did not listen on port {port} within {} ms", timeout.as_millis());
+        let late = || {
+            anyhow!(
+                "the app did not listen on port {port} within {} ms. Make the app listen on \
+                 ${port_env}, or set [app] port_env or ready_timeout_ms.",
+                timeout.as_millis()
+            )
+        };
         tokio::time::timeout(timeout, poll).await.map_err(|_| late())?
     }
 

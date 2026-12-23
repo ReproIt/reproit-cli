@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, ensure};
 use futures_util::{StreamExt, stream};
-use reproit_engine::CheckReport;
+use reproit_engine::{CheckReport, EngineError};
 use reproit_record::{Answer, CallKey, CaptureId, TraceId, label};
 use serde_json::{Value, json};
 
@@ -22,6 +22,8 @@ use crate::{markdown, replay, report, system, trace};
 
 /// The most checks that `reproit check --jobs` replays at once.
 pub const MAX_JOBS: usize = 16;
+
+const NO_CHECKS: &str = r#"no checks found. Run "reproit keep <id>" and commit .reproit/checks."#;
 
 /// What `reproit check` does besides replay.
 #[derive(Clone, Copy, Debug)]
@@ -78,7 +80,14 @@ impl Run<'_> {
                 }) {
                     Ok(capture) => {
                         let answers = self.answers.clone();
-                        replay::replay(self.project, capture, answers, self.diff).await
+                        let report =
+                            replay::replay(self.project, capture, answers, self.diff).await;
+                        report.map(|mut report| {
+                            if !self.from_cloud {
+                                report.answer_into_kept_check();
+                            }
+                            report
+                        })
                     }
                     Err(err) => Err(err),
                 };
@@ -110,8 +119,8 @@ impl Run<'_> {
 /// Replays every kept check, and every kept trace with the services of the system, or with
 /// `opts.from_cloud` the Cloud success baseline of this service. `opts.jobs` checks run at
 /// once, and the output keeps the order of the checks. With the cloud sink or `opts.report`, it
-/// sends the results to Repro It Cloud, unless `values` is set. A failed report is printed and
-/// does not change the result.
+/// sends the results to Repro It Cloud, unless `values` is set. A failed report is printed. A
+/// report that Cloud refuses (401, 402, 403) also turns exit code 0 into 2.
 ///
 /// # Errors
 /// An answer does not load, the checks folder cannot be read, kept traces exist and the system
@@ -134,10 +143,13 @@ pub async fn check(
     if opts.from_cloud.is_none() {
         jobs.extend(kept_traces(project)?.into_iter().map(|(trace, dir)| Job::Trace(trace, dir)));
     }
-    let system = if jobs.iter().any(|job| matches!(job, Job::Trace(..))) {
-        system::load(&std::env::current_dir()?, services)?
-    } else {
-        Vec::new()
+    let first_trace = jobs.iter().find_map(|job| match job {
+        Job::Trace(trace, _) => Some(trace),
+        Job::Capture(_) => None,
+    });
+    let system = match first_trace {
+        Some(trace) => system::load(&std::env::current_dir()?, services, trace.as_str())?,
+        None => Vec::new(),
     };
     let (from_cloud, diff) = (opts.from_cloud.is_some(), opts.diff);
     let run = Run { project, values, answers, system, from_cloud, diff };
@@ -145,13 +157,16 @@ pub async fn check(
     let runs = stream::iter(&jobs).map(|job| run.check(job)).buffered(jobs_at_once);
     let (checked, reports): (Vec<Checked>, Vec<CheckReport>) =
         runs.collect::<Vec<_>>().await.into_iter().unzip();
-    let (result, code) = Tally::of(&checked).result();
+    let (result, mut code) = Tally::of(&checked).result();
     let mut lines = tally::lines(&checked);
-    if code == 0 {
+    if checked.is_empty() {
+        lines.push(NO_CHECKS.to_owned());
+    } else if code == 0 {
         lines.push(format!("PASS ({} checks)", checked.len()));
     }
     let results: Vec<Value> = checked.iter().map(Checked::json).collect();
-    let mut text = if opts.markdown { markdown::summary(&checked) } else { lines.join("\n") };
+    let markdown = opts.markdown && !checked.is_empty();
+    let mut text = if markdown { markdown::summary(&checked) } else { lines.join("\n") };
     let mut json = json!({"result": result, "checks": results});
     let report = opts.report || project.config.sink.kind == SinkKind::Cloud;
     // A `--value` run tests a change that is not in production, so its regressions must not
@@ -161,7 +176,17 @@ pub async fn check(
     } else if report {
         let sent = report::send(project, &reports, from_cloud).await;
         json["reported"] = json!(sent.is_ok());
-        text = format!("{text}\n{}", sent.unwrap_or_else(|err| format!("WARNING: {err:#}")));
+        let line = sent.unwrap_or_else(|err| match err.downcast_ref() {
+            // Cloud does not take this key, so CI must not stay green without reports.
+            Some(EngineError::Refused { status, text }) => {
+                let passed = if code == 0 { "checks passed, but " } else { "" };
+                code = if code == 0 { 2 } else { code };
+                json["report_error"] = json!(text);
+                format!("{passed}the report was refused ({status}): {text}")
+            }
+            _ => format!("WARNING: {err:#}"),
+        });
+        text = format!("{text}\n{line}");
     }
     Ok(Done { json, text, code })
 }

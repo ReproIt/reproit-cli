@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use reproit_engine::{Control, serve_control};
 use reproit_proxy::{
     AmqpProxy, Ca, HttpMode, HttpProxy, HttpUpstreamTls, Hub, KafkaProxy, LoopbackTls, Mode,
@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use crate::appenv::Addrs;
-use crate::config::EnvNames;
+use crate::config::{DIR, EnvNames};
 
 /// What to start. A database, cache, or broker proxy with no entry does not run.
 pub struct Spec<'a> {
@@ -75,7 +75,13 @@ impl Drop for Running {
 }
 
 async fn bind(name: &str, addr: &str) -> Result<TcpListener> {
-    TcpListener::bind(addr).await.with_context(|| format!("cannot listen for {name} on {addr}"))
+    match TcpListener::bind(addr).await {
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => bail!(
+            "{addr} is in use. Stop the other \"reproit proxy\", or change [proxy] {name} in \
+             {DIR}/config.toml."
+        ),
+        other => other.with_context(|| format!("cannot listen for {name} on {addr}")),
+    }
 }
 
 /// # Errors

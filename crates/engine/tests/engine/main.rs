@@ -1,6 +1,7 @@
 //! Engine tests, in one binary so that the shared builders compile once.
 
 mod cloud;
+mod cloud_errors;
 mod common;
 mod control;
 mod dedup;

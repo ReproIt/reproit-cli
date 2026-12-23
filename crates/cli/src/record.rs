@@ -96,6 +96,10 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     };
     let code = if argv.is_empty() {
         print_env(&env.set)?;
+        eprintln!(
+            "reproit: proxies are ready. Start the app with these variables, or run: reproit \
+             proxy -- <command>"
+        );
         signals.next().await;
         0
     } else {

@@ -1,5 +1,6 @@
 use reproit_capsule::CipherError;
 use reproit_record::RecordError;
+use reqwest::Method;
 use thiserror::Error;
 
 /// Why an engine operation failed.
@@ -19,6 +20,13 @@ pub enum EngineError {
     S3 { status: u16, message: String },
     #[error("Repro It Cloud refused the request with status {status}: {message}")]
     Cloud { status: u16, message: String },
+    /// Cloud refused the key or the org (401, 402, 403). See [`refusal`].
+    #[error("{text}")]
+    Refused { status: u16, text: String },
+    #[error("Cloud has no {0} (404). Check [sink] cloud_url.")]
+    NoRoute(String),
+    #[error("cannot reach {host}: {cause}. Check the network and [sink] cloud_url.")]
+    Unreachable { host: String, cause: String },
     /// A capture that never reached the sink: its write queue was full, or it was not valid.
     #[error("capture dropped: {0}")]
     Dropped(&'static str),
@@ -29,6 +37,64 @@ pub enum EngineError {
 /// A reqwest error never carries its URL, because a presigned URL holds a signature.
 impl From<reqwest::Error> for EngineError {
     fn from(err: reqwest::Error) -> Self {
-        Self::Transport(err.without_url().to_string())
+        let cause = root_cause(&err).map_or(String::new(), |cause| format!(": {cause}"));
+        Self::Transport(format!("{}{cause}", err.without_url()))
     }
+}
+
+/// The last source of a transport error: the DNS, refused, or TLS failure itself. The top
+/// error only says that the request failed.
+pub(crate) fn root_cause(err: &reqwest::Error) -> Option<String> {
+    let mut source = std::error::Error::source(err)?;
+    while let Some(next) = source.source() {
+        source = next;
+    }
+    Some(source.to_string())
+}
+
+/// What a 401, 402, or 403 of the Cloud API means and what fixes it. `None` for another cause,
+/// such as a 403 of a firewall in front of Cloud. `key_env` holds the API key, and `body` is
+/// the reply.
+pub(crate) fn refusal(
+    status: u16,
+    method: &Method,
+    path: &str,
+    body: &str,
+    (cloud_url, key_env): (&str, &str),
+) -> Option<String> {
+    let upload =
+        *method == Method::POST && matches!(path, "/v1/captures" | "/v1/captures/upload-url");
+    let settings = format!("{cloud_url}/app/settings");
+    Some(match status {
+        401 => format!("{key_env} is invalid or revoked (401). Create a new key at {settings}."),
+        402 => {
+            let effect =
+                if upload { "captures are not uploaded" } else { "Cloud refuses this call" };
+            format!(
+                "this org has no Team subscription (402), so {effect}. Subscribe at {settings}."
+            )
+        }
+        403 if body.contains("scope of this API key") => {
+            let scope = ["ci", "ingest"].into_iter();
+            let scope = scope.clone().find(|s| body.contains(&format!("the {s} scope")))?;
+            let read = *method == Method::GET && path.starts_with("/v1/captures");
+            let report = path == "/v1/checks/report";
+            match scope {
+                "ci" if upload => "a ci key cannot upload captures (403). Use an ingest key in \
+                                   production."
+                    .to_owned(),
+                "ingest" if read => {
+                    "an ingest key cannot read captures (403). Use a ci key in CI.".to_owned()
+                }
+                "ingest" if report => {
+                    "an ingest key cannot report check results (403). Use a ci key in CI."
+                        .to_owned()
+                }
+                _ => format!(
+                    "the {scope} key scope does not allow this call (403). Use an admin key."
+                ),
+            }
+        }
+        _ => return None,
+    })
 }

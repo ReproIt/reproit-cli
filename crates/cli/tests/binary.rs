@@ -73,7 +73,8 @@ fn init_then_empty_list_and_check() {
 
     let out = reproit(&sub, &["check"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert_eq!(stdout(&out).trim(), "PASS (0 checks)");
+    let want = r#"no checks found. Run "reproit keep <id>" and commit .reproit/checks."#;
+    assert_eq!(stdout(&out).trim(), want);
     assert_eq!(json_of(&sub, &["check", "--json"]), json!({"result": "pass", "checks": []}));
 
     // --cloud points [sink] at Cloud, keeps the other sections, and gives the next step.
@@ -296,7 +297,9 @@ async fn list_scopes_alias_and_ambiguity_warning() {
     assert_eq!(rows(&["list", "--kept", "--json"]), [(n.clone(), true), (c.clone(), true)]);
     assert_eq!(rows(&["bugs", "--all", "--json"]), [(n, true), (o, false), (c, true)]);
     let warning = "WARNING: 3 failed requests were dropped: untagged concurrent postgres and redis \
-        traffic made them ambiguous. Tag calls with the op ID (see docs/sdks.md#attribution).";
+        traffic made them ambiguous. Use instrumentPg(pg) or \
+        instrumentRedis(Redis) in Node, PgConnection or instrument_redis() in Python. See \
+        docs/sdks.md#attribution.";
     let json = json_of(dir, &["list", "--json"]);
     assert_eq!(json["warnings"], json!([warning]));
     let sdks = include_str!("../../../docs/sdks.md");

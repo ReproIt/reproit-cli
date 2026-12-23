@@ -52,7 +52,7 @@ fn details(report: &Report) -> Vec<String> {
     }
     if let Some(div) = &report.diverged {
         let key = div["actual"]["key"].as_str().unwrap_or("?");
-        return vec![format!("a call had no recorded reply: {key}")];
+        return vec![format!("the code made a call that production did not make: {key}")];
     }
     let status = report.status.map_or("no status".to_owned(), |s| format!("status {s}"));
     match &report.error {

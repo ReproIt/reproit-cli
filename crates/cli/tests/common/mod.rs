@@ -148,3 +148,32 @@ pub const NODE_BIND_ERROR: &str = "node:events:505\n      throw er; // Unhandled
     \x20   at Server.setupListenHandle [as _listen2] (node:net:2390:16)\n\
     Emitted 'error' event on Server instance at:\n{\n  code: 'EADDRINUSE',\n  errno: -98,\n\
     \x20 syscall: 'listen',\n  address: '127.0.0.1',\n  port: 33503\n}\n\nNode.js v24.24.0\n";
+
+/// A Cloud that answers every request with `status` and `body`. Returns its base URL.
+pub fn fake_cloud(status: u16, body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let head = read_head(&mut stream);
+            let len = head.lines().find_map(|l| l.strip_prefix("content-length: "));
+            let len = len.map_or(0, |n| n.trim().parse().unwrap());
+            stream.read_exact(&mut vec![0; len]).unwrap();
+            let size = body.len();
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\ncontent-length: {size}\r\nconnection: close\r\n\r\n{body}"
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    url
+}
+
+/// Replaces `from`, which must be there, in the project config.
+pub fn edit_config(dir: &Path, from: &str, to: &str) {
+    let path = dir.join(".reproit/config.toml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    assert!(config.contains(from), "no {from} in {config}");
+    std::fs::write(path, config.replacen(from, to, 1)).unwrap();
+}

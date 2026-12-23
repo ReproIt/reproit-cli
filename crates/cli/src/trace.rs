@@ -98,7 +98,7 @@ pub fn kept_services(dir: &Path) -> Result<Vec<String>> {
 /// # Errors
 /// A service does not load, its sink cannot be listed, or no capture has the trace.
 pub async fn find(services: &[ServiceSpec], trace: &TraceId) -> Result<Vec<Member>> {
-    let mut members = Vec::new();
+    let (mut members, mut unopened) = (Vec::new(), Vec::new());
     for spec in services {
         let project = spec.open()?;
         // The Cloud list stops at 200 captures, so Cloud finds the trace by its ID.
@@ -113,7 +113,11 @@ pub async fn find(services: &[ServiceSpec], trace: &TraceId) -> Result<Vec<Membe
         let mut found = Vec::new();
         for id in ids.iter().rev().take(MAX_SCAN) {
             // A capture this key cannot open belongs to no trace that this command can replay.
-            if let Ok(capture) = project.load_capture(id).await
+            let loaded = project.load_capture(id).await;
+            if let Err(err) = &loaded {
+                unopened.push(format!("{err:#}"));
+            }
+            if let Ok(capture) = loaded
                 && capture.trace_id.as_ref() == Some(trace)
                 && (capture.service.is_none() || capture.service == service)
             {
@@ -129,7 +133,10 @@ pub async fn find(services: &[ServiceSpec], trace: &TraceId) -> Result<Vec<Membe
     }
     if members.is_empty() {
         let names: Vec<_> = services.iter().map(|s| s.name.as_str()).collect();
-        bail!("no capture has trace {trace} in the sinks of {}", names.join(", "));
+        let failed = unopened.first().map_or(String::new(), |first| {
+            format!(". {} captures could not be opened: {first}", unopened.len())
+        });
+        bail!("no capture has trace {trace} in the sinks of {}{failed}", names.join(", "));
     }
     jobs_last(&mut members);
     Ok(members)

@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, ensure};
-use reproit_engine::{Cipher, Cloud, CloudSink, Redactor, S3Config, S3Sink, Sink, Store};
+use reproit_engine::{
+    Cipher, CipherError, Cloud, CloudSink, Redactor, S3Config, S3Sink, Sink, Store,
+};
 use reproit_proxy::Ca;
 use reproit_record::{Capture, CaptureId};
 
@@ -168,10 +170,11 @@ impl Project {
     pub fn read_sealed(&self, path: &Path) -> Result<Capture> {
         let sealed =
             std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-        let plain = self
-            .cipher
-            .open(&sealed)
-            .map_err(|err| anyhow!("cannot open {}: {err}", path.display()))?;
+        let plain =
+            self.cipher.open(&sealed).map_err(|err| match err.for_capture(&self.shown(path)) {
+                err @ CipherError::WrongKey(_) => anyhow!("{err}"),
+                err => anyhow!("cannot open {}: {err}", path.display()),
+            })?;
         Capture::from_json(&plain).with_context(|| format!("invalid capture in {}", path.display()))
     }
 
@@ -284,8 +287,14 @@ fn redactor(config: &Config) -> Redactor {
 fn cloud(config: &Config) -> Result<Cloud> {
     let name = &config.sink.api_key_env;
     let key = std::env::var(name).ok().filter(|k| !k.is_empty());
-    let key = key.with_context(|| format!("Repro It Cloud needs ${name} (an org API key)"))?;
-    Ok(Cloud::new(&config.sink.cloud_url, key))
+    let url = config.sink.cloud_url.trim_end_matches('/');
+    let key = key.with_context(|| {
+        format!(
+            "{name} is not set. Create a key at {url}/app/settings (ci for CI, ingest for \
+             production), then export it."
+        )
+    })?;
+    Ok(Cloud::new(url, key).with_key_env(name))
 }
 
 /// Where Cloud blobs are cached by default. Git ignores it.

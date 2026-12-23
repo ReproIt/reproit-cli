@@ -129,7 +129,8 @@ When `dropped_ambiguous > 0`, `reproit proxy` prints (on first occurrence per pr
 
 ```text
 WARNING: 3 failed requests were dropped: untagged concurrent redis traffic made them
-ambiguous. Tag calls with the op ID (see docs/sdks.md#attribution).
+ambiguous. Use instrumentPg(pg) or instrumentRedis(Redis) in Node, PgConnection or
+instrument_redis() in Python. See docs/sdks.md#attribution.
 ```
 
 Stats go to the sink as `stats-<record ID>.json.sealed` at start, at most every 5 s while ambiguity changes, and at exit. The record ID is random and stays in `.reproit/record-source`, so a restart clears its warning. Delete the object of a retired copy. With the Cloud sink, stats stay in the local cache and never reach Cloud. `reproit list` sums all stats objects that it can see and shows the same warning.
@@ -157,7 +158,7 @@ Stats go to the sink as `stats-<record ID>.json.sealed` at start, at most every 
 | `still_fails` | Status 500+, or an unhandled exception (`process_crashed` capture: also `app_exited` or `no_response` within `[app] request_timeout_ms`) | 1 |
 | `pass` | Success check: 2xx, no exception, no failed assert, no diff | 0 |
 | `regression` | Success check: anything else | 1 |
-| `diverged` | A call had no recorded reply. Also when that divergence then made the app exit, before or after it listened: the output keeps the call key and the `--answer` command | 3 |
+| `diverged` | The code made a call that has no recorded reply. Also when that divergence then made the app exit, before or after it listened: the output keeps the call key and the `--answer` command | 3 |
 | error | Config, key, capture, or app start problem. The message has the exit status and last stderr lines | 2 |
 | error (no verdict) | A job that the app never started, or a failure capture that replay cannot judge: a 401/403 to a request with masked inbound data, or a 2xx/3xx before the app made any of the recorded calls (a login redirect for a masked cookie, or missing in-memory state). A capture with no recorded calls gets a verdict as usual | 2 |
 
@@ -176,7 +177,7 @@ A success check with a recorded response is diffed. `--diff` reports the diff fo
 
 | Command | Contract |
 |---|---|
-| `check` | Replays `.reproit/checks/` with stored answers. `PASS [bug\|success] <id>` (exit 0) or `REGRESSION ...` (exit 1), divergence exit 3. `--markdown` prints a GitHub step summary |
+| `check` | Replays `.reproit/checks/` with stored answers. `PASS [bug\|success] <id>` (exit 0) or `REGRESSION ...` (exit 1), divergence exit 3. With no checks it says `no checks found` (exit 0). When Cloud refuses the report (401, 402, 403), passing checks exit 2. `--markdown` prints a GitHub step summary |
 | `keep <id>` | Writes `.reproit/checks/<id>.cap` only on `fixed` or `pass`. `--answer <key> <file>` (repeatable) is stored. `--update` starts from the kept check and adds or replaces answers. A warning on stderr names each `--answer` key that no replayed call used |
 | `remove <id>` | Deletes from sink and checks. `--kept-only` deletes only the check (`"removed_from_sink": false`) |
 | `list` | Newest first. `--kept`, `--all`, `--success`. JSON: `{"bugs", "traces", "unreadable", "warnings", "dropped_ambiguous", "ambiguous_by_protocol"}`, rows with `kept` |

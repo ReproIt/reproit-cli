@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
 
 use crate::config::{self, DIR, is_service_name};
@@ -82,16 +82,28 @@ fn has_drive(path: &str) -> bool {
 }
 
 /// The services from the flags, else from `system.toml` of the project at or above `cwd`.
+/// `trace` is the trace ID for the command that the error prints.
 ///
 /// # Errors
 /// No flags and no system file, or a name, path, or command is not valid.
-pub fn load(cwd: &Path, flags: &[String]) -> Result<Vec<ServiceSpec>> {
+pub fn load(cwd: &Path, flags: &[String], trace: &str) -> Result<Vec<ServiceSpec>> {
     let services = if flags.is_empty() {
-        let root = config::find_root(cwd)
-            .with_context(|| format!("no --service flags and no {DIR}/{SYSTEM_FILE} found"))?;
+        let missing = || {
+            format!(
+                "no {DIR}/{SYSTEM_FILE}. Create it (see [[service]] in docs/traces.md), or run: \
+                 reproit trace {trace} --service api=."
+            )
+        };
+        let root = config::find_root(cwd).with_context(missing)?;
         let path = root.join(DIR).join(SYSTEM_FILE);
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("no --service flags and cannot read {}", path.display()))?;
+        let text = std::fs::read_to_string(&path).map_err(|err| {
+            let context = match err.kind() {
+                std::io::ErrorKind::NotFound => missing(),
+                _ => format!("no --service flags and cannot read {}", path.display()),
+            };
+            let not_found = err.kind() == std::io::ErrorKind::NotFound;
+            if not_found { anyhow!(context) } else { anyhow::Error::new(err).context(context) }
+        })?;
         let file: SystemFile =
             toml::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
         let to_spec =
@@ -114,7 +126,7 @@ pub fn named(cwd: &Path, names: &[String]) -> Result<Vec<ServiceSpec>> {
     if let Some(bad) = names.iter().find(|n| n.contains(['=', ':'])) {
         bail!("service {bad:?}: give only a service name of {DIR}/{SYSTEM_FILE}, no = or :");
     }
-    let mut services = load(cwd, &[])?;
+    let mut services = load(cwd, &[], "<trace_id>")?;
     if let Some(bad) = names.iter().find(|n| !services.iter().any(|s| s.name == **n)) {
         bail!("service {bad:?} is not a service of {DIR}/{SYSTEM_FILE}");
     }

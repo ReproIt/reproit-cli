@@ -20,7 +20,7 @@ use serde_json::Value;
 /// The most bytes of one answer file, inline answer, or answer map (the body limit of a capture).
 pub const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 
-const KEY_SHAPE: &str = "<pg|redis|http|mysql|mongo|nats|amqp|kafka>:<verb>:<12 hex>";
+const KEY_SHAPE: &str = "<pg|redis|http|mysql|mssql|mongo|nats|amqp|kafka>:<verb>:<12 hex>";
 
 /// The answer flags as clap parses them. [`AnswerFlags::resolve`] checks and groups them. The
 /// clap derive cannot group the values of each `--answer`, so the `Args` impl is by hand.

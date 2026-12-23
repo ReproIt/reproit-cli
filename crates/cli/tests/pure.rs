@@ -309,7 +309,7 @@ fn key_resolution() {
     // Neither source: the error names both and asks for the shared key, never a new one.
     let err = format!("{:#}", key_hex(None, &found).unwrap_err());
     assert!(err.contains("export REPROIT_KEY=") && err.contains("local.key"), "{err}");
-    assert!(!err.contains("reproit init"), "{err}");
+    assert!(err.contains(r#"Do not run "reproit init""#), "{err}");
     // The file is found from the walked-up root.
     std::fs::write(root.join(".reproit/local.key"), format!("{KEY}\n")).unwrap();
     assert_eq!(key_hex(None, &found).unwrap(), KEY);
@@ -344,7 +344,10 @@ fn services_come_from_flags_or_system_toml_and_are_checked() {
     );
     for bad in [&["a=.", "a=b"][..], &["bad name=."], &[]] {
         let flags: Vec<String> = bad.iter().map(|f| (*f).to_owned()).collect();
-        assert!(load(std::path::Path::new("/nonexistent-reproit-dir"), &flags).is_err(), "{bad:?}");
+        assert!(
+            load(std::path::Path::new("/nonexistent-reproit-dir"), &flags, "t").is_err(),
+            "{bad:?}"
+        );
     }
 }
 

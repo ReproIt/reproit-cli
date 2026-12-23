@@ -11,6 +11,25 @@ pub enum CipherError {
     InvalidKey(String),
     #[error("cannot open sealed data: {0}")]
     Sealed(&'static str),
+    #[error(
+        "this REPROIT_KEY did not seal {0}. Export the key from the machine or secret store \
+         that recorded it."
+    )]
+    WrongKey(String),
+}
+
+const NOT_OPENED: &str = "wrong key, or the data was changed";
+
+impl CipherError {
+    /// The cipher cannot tell another key from changed data. For a known capture, another key
+    /// is the likely cause, so the error names the capture and the fix.
+    #[must_use]
+    pub fn for_capture(self, capture: &str) -> Self {
+        match self {
+            Self::Sealed(NOT_OPENED) => Self::WrongKey(capture.to_owned()),
+            other => other,
+        }
+    }
 }
 
 const MAGIC: &[u8] = b"RPIT1";
@@ -93,6 +112,6 @@ impl Cipher {
         let (nonce, body) = rest.split_at(NONCE_LEN);
         self.aead()
             .decrypt(XNonce::from_slice(nonce), body)
-            .map_err(|_| CipherError::Sealed("wrong key, or the data was changed"))
+            .map_err(|_| CipherError::Sealed(NOT_OPENED))
     }
 }

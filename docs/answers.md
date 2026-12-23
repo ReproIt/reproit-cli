@@ -7,14 +7,15 @@ An answer is the reply replay sends for one call. Use one when replay reports `d
 The `diverged` output prints a reply template for the protocol of the call. Copy it, edit the reply, and run it:
 
 ```
-reproit f-1797166490000-00000001 diverged: a call had no recorded reply
+reproit f-1797166490000-00000001 diverged: the code made a call that production did not make (changed SQL, URL, or parameters).
   expected: (no unused call of this protocol)
   actual:   pg:query:abc123abc123  SELECT id FROM users WHERE id = $1
-  give it a reply: reproit f-1797166490000-00000001 --answer pg:query:abc123abc123 answer.json
+  If you expect it, edit the reply and run:
   answer: reproit f-1797166490000-00000001 --answer 'pg:query:abc123abc123={"columns":["id"],"rows":[[1]]}'
+  or put the reply in a file: reproit f-1797166490000-00000001 --answer pg:query:abc123abc123 answer.json
 ```
 
-With `--json`, `diverged.answer_template` holds the same command.
+With `--json`, `diverged.answer_template` holds the same command. For a kept check (`check` and `keep --update`), the commands start with `reproit keep --update <id>`. They load the kept check, so they also work when the sink has no capture.
 
 | Form | Meaning |
 |---|---|

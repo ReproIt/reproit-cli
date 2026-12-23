@@ -47,8 +47,9 @@ fn divergence_text(id: &str, div: &Value) -> String {
     let answer = div["answer"].as_str().unwrap_or_default();
     let template = div["answer_template"].as_str().unwrap_or_default();
     format!(
-        "{id} diverged: a call had no recorded reply\n  expected: {}\n  actual:   {}\n  \
-         give it a reply: {answer}\n  answer: {template}",
+        "{id} diverged: the code made a call that production did not make (changed SQL, URL, \
+         or parameters).\n  expected: {}\n  actual:   {}\n  If you expect it, edit the reply \
+         and run:\n  answer: {template}\n  or put the reply in a file: {answer}",
         keyed_call_line(&div["expected"]),
         keyed_call_line(&div["actual"]),
     )
@@ -177,7 +178,8 @@ pub fn warning(stats: &RecordStats) -> Option<String> {
     (dropped > 0).then(|| {
         format!(
             "WARNING: {dropped} failed requests were dropped: untagged concurrent {traffic} \
-             traffic made them ambiguous. Tag calls with the op ID (see docs/sdks.md#attribution)."
+             traffic made them ambiguous. Use instrumentPg(pg) or instrumentRedis(Redis) in \
+             Node, PgConnection or instrument_redis() in Python. See docs/sdks.md#attribution."
         )
     })
 }

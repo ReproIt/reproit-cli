@@ -27,7 +27,8 @@ pub(crate) fn open_capture(
     sealed: &[u8],
     id: &CaptureId,
 ) -> Result<Capture, EngineError> {
-    let capture = Capture::from_json(&cipher.open(sealed)?)?;
+    let plain = cipher.open(sealed).map_err(|err| err.for_capture(id.as_str()))?;
+    let capture = Capture::from_json(&plain)?;
     // A renamed object must not pass as another capture.
     if capture.id != *id {
         return Err(EngineError::NotFound(id.to_string()));

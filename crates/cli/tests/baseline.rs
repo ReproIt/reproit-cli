@@ -200,7 +200,7 @@ fn from_cloud_fails_clearly_without_cloud_or_a_baseline() {
         text(&empty)
     );
     let no_key = common::reproit(dir, &[], &["check", "--from-cloud"]);
-    assert!(text(&no_key).contains("Repro It Cloud needs $REPROIT_API_KEY"), "{}", text(&no_key));
+    assert!(text(&no_key).contains("REPROIT_API_KEY is not set."), "{}", text(&no_key));
 }
 
 /// The app under replay. It answers `BODY_ENV`, or a zero total when replay sets the

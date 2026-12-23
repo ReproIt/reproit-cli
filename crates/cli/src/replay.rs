@@ -91,6 +91,21 @@ pub struct Report {
     pub unmatched_answers: Vec<CallKey>,
 }
 
+impl Report {
+    /// The printed answer commands load the sink capture. A kept check often has none (CI,
+    /// another machine), so its commands put the answer into the kept check.
+    pub(crate) fn answer_into_kept_check(&mut self) {
+        let Some(diverged) = &mut self.diverged else { return };
+        let from = format!("reproit {} ", self.id);
+        let to = format!("reproit keep --update {} ", self.id);
+        for field in ["answer", "answer_template"] {
+            if let Some(command) = diverged[field].as_str() {
+                diverged[field] = command.replacen(&from, &to, 1).into();
+            }
+        }
+    }
+}
+
 /// Runs the app against `capture` and reports the verdict. With `diff`, a bug capture gets its
 /// behavior diff too.
 ///
@@ -140,6 +155,7 @@ pub struct Service {
     running: Running,
     app: App,
     port: u16,
+    port_env: String,
     ready_timeout: Duration,
     request_timeout: Duration,
 }
@@ -210,6 +226,7 @@ impl Service {
             running,
             app,
             port,
+            port_env: cfg.app.port_env.clone(),
             ready_timeout,
             request_timeout,
         })
@@ -223,7 +240,8 @@ impl Service {
         if self.capture.is_job() {
             return Ok(());
         }
-        let Err(err) = self.app.wait_ready(self.port, self.ready_timeout).await else {
+        let ready = self.app.wait_ready(self.port, &self.port_env, self.ready_timeout).await;
+        let Err(err) = ready else {
             return Ok(());
         };
         Err(anyhow!("{err:#}{}", self.last_output().await))

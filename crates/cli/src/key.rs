@@ -23,14 +23,21 @@ pub fn key_hex(env_value: Option<String>, root: &Path) -> Result<String> {
             Ok(text) => (text, path.display().to_string()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 // A clone has the config but no key, and a new `init` key cannot open its checks.
-                bail!("no key in {}: export {ENV}=<the key your team shares>", path.display())
+                bail!(
+                    "no key in {}: export {ENV}=<the key your team shares>. Do not run \"reproit \
+                     init\": a new key cannot open existing captures.",
+                    path.display()
+                )
             }
             Err(err) => return Err(err).with_context(|| format!("cannot read {}", path.display())),
         },
     };
     let hex = hex.trim().to_owned();
     if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("the key in {source} is not 64 hex characters");
+        bail!(
+            "the key in {source} is not 64 hex characters. Copy the whole line from \
+             {DIR}/{FILE}."
+        );
     }
     Ok(hex)
 }

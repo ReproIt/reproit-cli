@@ -162,7 +162,10 @@ pub async fn keep(
         capture.name.clone_from(name);
     }
     capture.answers.extend(answers);
-    let report = replay::replay(project, capture.clone(), BTreeMap::new(), false).await?;
+    let mut report = replay::replay(project, capture.clone(), BTreeMap::new(), false).await?;
+    if mode == KeepMode::Update {
+        report.answer_into_kept_check();
+    }
     warn_unmatched(&supplied, &report.unmatched_answers);
     let mut done = done(&report);
     if !matches!(report.result, Verdict::Fixed | Verdict::Pass) {
@@ -255,7 +258,7 @@ pub(crate) fn with_values(
 pub async fn keep_trace(trace: &TraceId, services: &[String], name: Option<&str>) -> Result<Done> {
     let name = name.map(clean_name).transpose()?;
     let project = Project::open()?;
-    let system = system::load(&std::env::current_dir()?, services)?;
+    let system = system::load(&std::env::current_dir()?, services, trace.as_str())?;
     let members = trace::find(&system, trace).await?;
     let run = trace::replay(trace, &members, &BTreeMap::new()).await?;
     let fixed = run.verdict == Verdict::Fixed;

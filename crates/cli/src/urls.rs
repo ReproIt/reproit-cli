@@ -412,7 +412,7 @@ fn split_host_port(hostport: &str) -> Result<(&str, Option<u16>)> {
             text.parse::<u16>()
                 .ok()
                 .filter(|p| *p != 0)
-                .context("bad port: give a number from 1 to 65535")?,
+                .context("bad port. If the password has / # or ?, percent-encode it.")?,
         ),
     };
     Ok((host, port))

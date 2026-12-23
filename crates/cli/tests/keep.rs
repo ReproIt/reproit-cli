@@ -12,7 +12,7 @@ use reproit_record::{Body, Call, CaptureId, Effect, Reply};
 use serde_json::{Value, json};
 
 mod common;
-use common::{read_head, text};
+use common::{edit_config, fake_cloud, read_head, text};
 
 /// The token that the app sends on every outbound call. No output may hold it.
 const SECRET: &str = "sk_test_secret123";
@@ -190,6 +190,10 @@ fn fake_app() {
             std::process::exit(1);
         }
         common::serve(MAX_CONNECTIONS, |_| (200, Some(json!({"status": 200})), String::new()));
+        return;
+    }
+    if calls == "no_listen" {
+        std::thread::sleep(std::time::Duration::from_secs(30));
         return;
     }
     if calls == "boot_miss" {
@@ -382,4 +386,85 @@ async fn keep_update_warns_about_an_answer_that_no_call_used() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("warning") && err.contains(stale) && err.contains("never used"), "{err}");
+}
+
+/// The sink capture of a kept check is often gone (CI, another machine), so the printed command
+/// must load the kept check. This runs that command.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_command_for_a_diverged_kept_check_works_without_the_sink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let id = project(dir, &["/a"]).await.1.to_string();
+    assert_eq!(reproit(dir, "/a", &["keep", &id]).status.code(), Some(0));
+    std::fs::remove_dir_all(dir.join(".reproit/captures")).unwrap();
+    let check = reproit(dir, "/a,/new", &["check"]);
+    assert_eq!(check.status.code(), Some(3), "{check:?}");
+    let shown = text(&check);
+    assert!(shown.contains("made a call that production did not make (changed SQL"), "{shown}");
+    let command = shown.lines().find_map(|l| l.strip_prefix("  answer: ")).expect(&shown);
+    let bin = Path::new(env!("CARGO_BIN_EXE_reproit")).parent().unwrap().display();
+    let path = format!("{bin}:{}", std::env::var("PATH").unwrap());
+    let out = std::process::Command::new("sh")
+        .args(["-c", command])
+        .current_dir(dir)
+        .env_remove("REPROIT_KEY")
+        .envs([("PATH", path.as_str()), (CALLS_ENV, "/a,/new")])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{command}: {}", text(&out));
+    assert_eq!(reproit(dir, "/a,/new", &["check"]).status.code(), Some(0));
+}
+
+#[tokio::test]
+async fn a_refused_check_report_fails_the_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let id = project(dir, &["/a"]).await.1.to_string();
+    assert_eq!(reproit(dir, "/a", &["keep", &id]).status.code(), Some(0));
+    let git = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "c"]] {
+        let status = std::process::Command::new("git")
+            .args(git)
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let mut url = "http://127.0.0.1:1".to_owned();
+    edit_config(dir, "kind = \"local\"", &format!("kind = \"local\"\ncloud_url = \"{url}\""));
+    let scope = r#"{"error":"the ingest scope of this API key does not allow this request"}"#;
+    // Cloud status and body, the replayed calls, the exit code, and the text.
+    let cases = [
+        (401, "", "/a", 2, "checks passed, but the report was refused (401): REPROIT_API_KEY"),
+        (402, "", "/a", 2, "checks passed, but the report was refused (402): this org has no"),
+        (403, scope, "/a", 2, "an ingest key cannot report check results (403)"),
+        (401, "", "/a,/new", 3, "\nthe report was refused (401): REPROIT_API_KEY"),
+        (500, "", "/a", 0, "WARNING: cannot report to Repro It Cloud"),
+    ];
+    for (status, body, calls, code, want) in cases {
+        let next = fake_cloud(status, body);
+        edit_config(dir, &url, &next);
+        url = next;
+        let env = [(CALLS_ENV, calls), ("REPROIT_API_KEY", "reproit_live_x")];
+        let out = common::reproit(dir, &env, &["check", "--report"]);
+        let shown = text(&out);
+        assert_eq!(out.status.code(), Some(code), "{status}: {shown}");
+        assert!(shown.contains(want), "{status}: {shown}");
+        assert!(code != 3 || !shown.contains("checks passed"), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_never_listens_names_the_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let id = project(dir, &[]).await.1.to_string();
+    edit_config(dir, "ready_timeout_ms = 30000", "ready_timeout_ms = 300");
+    edit_config(dir, "port_env = \"PORT\"", "port_env = \"HTTP_PORT\"");
+    let out = reproit(dir, "no_listen", &[&id]);
+    let want = "within 300 ms. Make the app listen on $HTTP_PORT, or set [app] port_env or \
+                ready_timeout_ms.";
+    assert!(text(&out).contains(want), "{}", text(&out));
 }

@@ -345,7 +345,7 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::Trace { id, services, answer, values, .. } => {
             let trace = TraceId::try_from(id).map_err(|e| anyhow::anyhow!("{e}"))?;
             let values = values::collect(values)?;
-            let system = system::load(&std::env::current_dir()?, &services)?;
+            let system = system::load(&std::env::current_dir()?, &services, trace.as_str())?;
             commands::trace(&trace, &system, &answer.resolve()?, &values).await?
         }
         Command::Create { spec, name, success, .. } => {

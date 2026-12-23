@@ -11,6 +11,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use crate::EngineError;
+use crate::error::{refusal, root_cause};
 use crate::s3::read_bounded;
 use crate::sink::{MAX_FLUSHES, check_name, list_dir, local};
 use crate::store::open_capture;
@@ -39,6 +40,8 @@ pub struct CheckReport {
 pub struct Cloud {
     url: String,
     api_key: String,
+    /// The variable that holds the key, to name it when Cloud refuses it.
+    key_env: String,
     client: Result<reqwest::Client, String>,
 }
 
@@ -59,7 +62,27 @@ impl Cloud {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string());
-        Self { url: url.trim_end_matches('/').to_owned(), api_key, client }
+        let url = url.trim_end_matches('/').to_owned();
+        Self { url, api_key, key_env: "REPROIT_API_KEY".to_owned(), client }
+    }
+
+    /// The variable of `[sink] api_key_env`, when it is not `REPROIT_API_KEY`.
+    #[must_use]
+    pub fn with_key_env(mut self, name: &str) -> Self {
+        name.clone_into(&mut self.key_env);
+        self
+    }
+
+    /// Names the host only: a URL can hold userinfo, and a path can hold a query.
+    fn unreachable(&self, err: &reqwest::Error) -> EngineError {
+        let url = reqwest::Url::parse(&self.url).ok();
+        let host = url.as_ref().and_then(|u| {
+            let port = u.port().map_or(String::new(), |port| format!(":{port}"));
+            u.host_str().map(|host| format!("{host}{port}"))
+        });
+        let host = host.unwrap_or_else(|| "Repro It Cloud".to_owned());
+        let cause = root_cause(err).unwrap_or_else(|| "the request failed".to_owned());
+        EngineError::Unreachable { host, cause }
     }
 
     fn client(&self) -> Result<&reqwest::Client, EngineError> {
@@ -75,7 +98,7 @@ impl Cloud {
         body: Option<&Value>,
         timeout: Option<Duration>,
     ) -> Result<Value, EngineError> {
-        let mut request = self.client()?.request(method, format!("{}{path}", self.url));
+        let mut request = self.client()?.request(method.clone(), format!("{}{path}", self.url));
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
@@ -83,16 +106,21 @@ impl Cloud {
         if let Some(body) = body {
             request = request.header("content-type", "application/json").body(body.to_string());
         }
-        let response = request.send().await?;
+        let response = request.send().await.map_err(|err| self.unreachable(&err))?;
         let status = response.status().as_u16();
         let bytes = read_bounded(response, MAX_API_BYTES).await?;
+        let message = || String::from_utf8_lossy(&bytes).chars().take(300).collect::<String>();
         match status {
             200..=299 => Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null)),
-            404 => Err(EngineError::NotFound(path.to_owned())),
-            _ => Err(EngineError::Cloud {
-                status,
-                message: String::from_utf8_lossy(&bytes).chars().take(300).collect(),
-            }),
+            404 => Err(EngineError::NoRoute(path.to_owned())),
+            401..=403 => {
+                let cloud = (self.url.as_str(), self.key_env.as_str());
+                let text = refusal(status, &method, path, &message(), cloud).unwrap_or_else(|| {
+                    EngineError::Cloud { status, message: message() }.to_string()
+                });
+                Err(EngineError::Refused { status, text })
+            }
+            _ => Err(EngineError::Cloud { status, message: message() }),
         }
     }
 
@@ -202,7 +230,8 @@ impl Cloud {
     /// Cloud cannot be reached, or does not hold the capture.
     pub async fn rename(&self, id: &CaptureId, name: Option<&str>) -> Result<(), EngineError> {
         let path = format!("/v1/captures/{id}");
-        self.api(Method::PATCH, &path, Some(&json!({"name": name})), None).await.map(drop)
+        let reply = self.api(Method::PATCH, &path, Some(&json!({"name": name})), None).await;
+        reply.map(drop).map_err(|err| missing(err, id.as_str()))
     }
 
     async fn download(&self, id: &str) -> Result<Vec<u8>, EngineError> {
@@ -240,6 +269,14 @@ impl Cloud {
             self.api(Method::POST, "/v1/checks/report", Some(&body), None).await?;
         }
         Ok(())
+    }
+}
+
+/// A 404 on the path of one capture means that Cloud does not hold it.
+fn missing(err: EngineError, id: &str) -> EngineError {
+    match err {
+        EngineError::NoRoute(_) => EngineError::NotFound(id.to_owned()),
+        other => other,
     }
 }
 
@@ -333,7 +370,7 @@ impl CloudSink {
                 }
                 // Cloud refused this one capture. The others can still go.
                 Err(
-                    EngineError::NotFound(_) | EngineError::Cloud { status: 400 | 413 | 422, .. },
+                    EngineError::NoRoute(_) | EngineError::Cloud { status: 400 | 413 | 422, .. },
                 ) => {}
                 // An outage, a bad key, or a rate limit would fail them all, so stop here.
                 Err(err) => return Err(err),
@@ -370,10 +407,8 @@ impl CloudSink {
             return Ok(capture);
         }
         let fresh = async {
-            let sealed = self.inner.0.download(id.as_str()).await.map_err(|err| match err {
-                EngineError::NotFound(_) => EngineError::NotFound(id.to_string()),
-                other => other,
-            })?;
+            let sealed = self.inner.0.download(id.as_str()).await;
+            let sealed = sealed.map_err(|err| missing(err, id.as_str()))?;
             let capture = open_capture(cipher, &sealed, id)?;
             crate::sink::write_atomic(self.cache(), &name, &sealed).await?;
             Ok(capture)
@@ -391,7 +426,7 @@ impl CloudSink {
         let path = format!("/v1/captures/{id}");
         let deleted = match self.inner.0.api(Method::DELETE, &path, None, None).await {
             Ok(_) => Ok(()),
-            Err(EngineError::NotFound(_)) => Err(EngineError::NotFound(id.to_owned())),
+            Err(EngineError::NoRoute(_)) => Err(EngineError::NotFound(id.to_owned())),
             Err(other) => return Err(other),
         };
         match tokio::fs::remove_file(self.cache().join(name)).await {
