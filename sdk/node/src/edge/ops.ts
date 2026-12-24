@@ -161,7 +161,11 @@ async function edgeFetch(op: Op, real: typeof fetch, input: Request | string | U
     return real(input, init);
   }
   const copy = req.clone();
-  const res = await real(req);
+  const res = await real(req).catch((err: unknown) => {
+    // Replay has no reply to give for this call, so the capture would diverge.
+    op.lost = true;
+    throw err;
+  });
   const fill = slot(op);
   recordFetch(fill, req, copy, res.clone()).catch(() => fill());
   return res;

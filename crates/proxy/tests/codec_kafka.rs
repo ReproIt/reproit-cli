@@ -397,7 +397,7 @@ fn init_producer_reply(corr: i32) -> Vec<u8> {
 
 fn synth_expect_v0() -> Vec<u8> {
     let mut body = vec![0, 0, 0, 4, 0, 0, 0, 0, 0, 4];
-    for (key, min, max) in [(0i16, 3i16, 8i16), (3, 0, 8), (18, 0, 3), (22, 0, 1)] {
+    for (key, min, max) in [(0i16, 3i16, 8i16), (3, 0, 8), (18, 0, 4), (22, 0, 1)] {
         body.extend([key, min, max].map(i16::to_be_bytes).concat());
     }
     with_size(&body)

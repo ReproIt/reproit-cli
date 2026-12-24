@@ -445,3 +445,54 @@ fn date_answers_encode_to_exact_tds_bytes() {
     let rows = [0xD1, 3, days[0], days[1], days[2], 0xD1, 0];
     assert_eq!(&tokens[head.len()..head.len() + rows.len()], &rows[..]);
 }
+
+/// The bytes of an `nvarchar(max)` cell: the total length, one chunk, and the terminator.
+fn plp(text: &str) -> Vec<u8> {
+    let data: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut out = (data.len() as u64).to_le_bytes().to_vec();
+    if !data.is_empty() {
+        out.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
+        out.extend(data);
+    }
+    out.extend([0; 4]);
+    out
+}
+
+#[test]
+fn every_cell_of_a_column_with_a_long_text_is_framed_as_max() {
+    let text = |s: &str| MssqlCell::Text(s.to_owned());
+    // 4,000 UTF-16 units still fit `nvarchar(4000)`, and one more does not.
+    let (long, full) = ("x".repeat(4001), "y".repeat(4000));
+    let answer = Answer::MssqlRows {
+        columns: ["l", "s"].map(String::from).to_vec(),
+        types: vec![MssqlType::Nvarchar; 2],
+        rows: vec![
+            vec![text(&long), text(&full)],
+            vec![text("ab"), text("c")],
+            vec![text(""), text("")],
+            vec![MssqlCell::Null, MssqlCell::Null],
+        ],
+    };
+    let tokens = encode_answer(&answer, &Context::default()).unwrap();
+    // The maximum length of each column in `COLMETADATA`.
+    assert_eq!((&tokens[10..12], &tokens[27..29]), (&[0xFF, 0xFF][..], &8000u16.to_le_bytes()[..]));
+    let full: Vec<u8> = full.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let rows = [
+        &[0xD1][..],
+        &plp(&long),
+        &8000u16.to_le_bytes(),
+        &full,
+        &[0xD1],
+        &plp("ab"),
+        &[2, 0, b'c', 0],
+        &[0xD1],
+        &plp(""),
+        &[0, 0],
+        &[0xD1],
+        &[0xFF; 8],
+        &[0xFF; 2],
+        &[0xFD],
+    ]
+    .concat();
+    assert!(tokens[37..].starts_with(&rows), "rows are not framed per column");
+}

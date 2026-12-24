@@ -10,6 +10,7 @@ import pytest
 
 import reproit
 from fake_control import FakeControl
+from reproit._op import MAX_BODY_BYTES
 from test_shim import call, make_app
 
 
@@ -139,3 +140,117 @@ def test_wsgi_without_control_is_a_passthrough(monkeypatch: pytest.MonkeyPatch) 
         return [environ["wsgi.input"].read()]
 
     assert wsgi_call(reproit.ReproItWsgiMiddleware(app), "POST", body=b"x") == ("200 OK", b"x")
+
+
+class Unreadable(io.RawIOBase):
+    """A raw socket that has no more bytes: a read would block, so it fails the test."""
+
+    def read(self, size: int = -1) -> bytes:
+        pytest.fail("the middleware read wsgi.input")
+
+
+class Pieces:
+    """A server stream that ends at the end of the body and returns short reads."""
+
+    def __init__(self, body: bytes, error: Exception | None = None) -> None:
+        self._body, self._error = io.BytesIO(body), error
+        self.served = 0
+
+    def read(self, size: int) -> bytes:
+        assert size > 0, "an unbounded read buffers the whole body"
+        piece = self._body.read(min(size, 70_000))
+        if not piece and self._error:
+            raise self._error
+        self.served += len(piece)
+        return piece
+
+
+def chunked_call(app: Any, stream: Any, **extra: Any) -> None:
+    """A POST as a server passes a chunked request: no `CONTENT_LENGTH`."""
+    environ = {"REQUEST_METHOD": "POST", "PATH_INFO": "/x", "wsgi.input": stream}
+    environ |= {"HTTP_TRANSFER_ENCODING": "Chunked", **extra}
+    list(reproit.ReproItWsgiMiddleware(app)(environ, lambda *_: None))
+
+
+def test_wsgi_chunked_body_reaches_the_app_and_is_recorded(ctl: FakeControl) -> None:
+    body = b"x" * 200_000
+    got: list[bytes] = []
+
+    def app(environ: Any, start_response: Any) -> list[bytes]:
+        got.append(environ["wsgi.input"].read())
+        start_response("200 OK", [])
+        return [b"ok"]
+
+    chunked_call(app, Pieces(body), **{"wsgi.input_terminated": True})
+    assert got == [body]
+    assert ctl.wait_for("start")[0]["req"]["body"] == {"text": body.decode()}
+
+
+@pytest.mark.parametrize("how", ["read", "sized", "readline", "readlines", "iter"])
+def test_wsgi_body_over_the_cap_reaches_the_app_whole_and_unrecorded(
+    ctl: FakeControl, how: str
+) -> None:
+    body = b"line\n" * (MAX_BODY_BYTES // 5) + b"tail" * 100_000
+    stream = Pieces(body)
+    got: list[bytes] = []
+
+    def app(environ: Any, start_response: Any) -> list[bytes]:
+        assert stream.served == MAX_BODY_BYTES + 1  # The rest is still on the server's side.
+        source = environ["wsgi.input"]
+        match how:
+            case "read":
+                got.append(source.read())
+            case "sized":
+                got.extend(iter(lambda: source.read(65_537), b""))
+            case "readline":
+                got.extend(iter(source.readline, b""))
+            case "readlines":
+                got.extend(source.readlines())
+            case "iter":
+                got.extend(source)
+        return []
+
+    chunked_call(app, stream, **{"wsgi.input_terminated": True})
+    assert b"".join(got) == body
+    assert not [f for f in ctl.frames if f["t"] == "start"]
+
+
+def test_wsgi_read_error_reaches_the_app_after_the_bytes_already_read(ctl: FakeControl) -> None:
+    gone = OSError("client disconnected")
+    got: list[bytes] = []
+
+    def app(environ: Any, start_response: Any) -> list[bytes]:
+        got.append(environ["wsgi.input"].read(150_000))
+        for _ in range(2):  # A later read must not report a clean end of the body.
+            with pytest.raises(OSError) as raised:
+                environ["wsgi.input"].read()
+            assert raised.value is gone
+        return []
+
+    chunked_call(app, Pieces(b"x" * 150_000, gone), **{"wsgi.input_terminated": True})
+    assert got == [b"x" * 150_000]
+    assert not [f for f in ctl.frames if f["t"] == "start"]
+
+
+def test_wsgi_chunked_body_on_a_raw_socket_is_left_to_the_app(ctl: FakeControl) -> None:
+    stream = Unreadable()
+    seen: list[Any] = []
+
+    def app(environ: Any, start_response: Any) -> list[bytes]:
+        seen.append(environ["wsgi.input"])
+        return []
+
+    chunked_call(app, stream)
+    assert seen == [stream]
+    assert not [f for f in ctl.frames if f["t"] == "start"]
+
+
+def test_wsgi_request_without_a_body_is_never_read(ctl: FakeControl) -> None:
+    def app(environ: Any, start_response: Any) -> list[bytes]:
+        assert environ["wsgi.input"].read() == b""
+        start_response("200 OK", [])
+        return [b"ok"]
+
+    environ = {"REQUEST_METHOD": "GET", "PATH_INFO": "/x", "wsgi.input": Unreadable()}
+    list(reproit.ReproItWsgiMiddleware(app)(environ, lambda *_: None))
+    assert ctl.wait_for("start")[0]["req"]["body"] == {"text": ""}

@@ -126,6 +126,7 @@ pub fn capture(effects: Vec<Effect>, boot: Vec<Effect>, support: Vec<Effect>) ->
         answers: std::collections::BTreeMap::new(),
         name: None,
         backend_env: None,
+        timezone: None,
     }
 }
 

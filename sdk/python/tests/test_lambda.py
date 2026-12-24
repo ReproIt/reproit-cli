@@ -215,11 +215,15 @@ def test_effect_and_body_limits(extra: int) -> None:
     assert _capture.valid(capture) is (extra == 0)
 
 
-def test_a_batch_item_failure_and_an_assert_are_captured(cloud: FakeCloud) -> None:
+def test_a_batch_item_failure_and_an_assert_are_captured(
+    cloud: FakeCloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", ":UTC")  # As Lambda sets it.
     handler = reproit.wrap_lambda(lambda e, c: {"batchItemFailures": [{"itemIdentifier": "1"}]})
     invoke(handler, {"Records": []})
     assert only(cloud)["outcome"]["capture_reason"] == "the batch response reports failed items"
     assert only(cloud)["outcome"]["status"] == 200
+    assert only(cloud)["timezone"] == "UTC"
 
 
 def test_a_call_that_cannot_be_recorded_makes_no_capture(cloud: FakeCloud) -> None:

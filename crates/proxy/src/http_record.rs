@@ -30,8 +30,8 @@ async fn open_upstream(ctx: &Ctx, target: &Target) -> Result<Box<dyn Io>, ProxyE
 }
 
 /// A call that `attribute` opened in the engine, which waits for open calls at op end. Every
-/// path ends it exactly once: `record` with the reply the app got, or `release` on drop when the
-/// app got none (it closed first, an I/O error, or a raw relay).
+/// path ends it exactly once: `record` with the reply the app got, `lose` when the call happened
+/// and cannot be recorded, or `release` on drop (the app closed first).
 pub(crate) struct OpenCall<'a> {
     ctx: &'a Ctx,
     attribution: Option<Attribution>,
@@ -49,16 +49,19 @@ impl<'a> OpenCall<'a> {
         }
     }
 
-    pub(crate) fn release(&mut self) {
+    /// Ends a call that the capture of its op now misses.
+    pub(crate) fn lose(&mut self) {
         if let Some(attribution) = self.attribution.take() {
-            self.ctx.hub.release(attribution);
+            self.ctx.hub.release_lost(attribution);
         }
     }
 }
 
 impl Drop for OpenCall<'_> {
     fn drop(&mut self) {
-        self.release();
+        if let Some(attribution) = self.attribution.take() {
+            self.ctx.hub.release(attribution);
+        }
     }
 }
 
@@ -95,14 +98,17 @@ pub(crate) async fn exchange(
         Some((up, Ok((head, kind)))) => {
             (Some(up), head.status, clean_headers(&head.headers).1, kind)
         }
-        Some((_, Err(ProxyError::Io(err)))) => return Err(err.into()),
+        Some((_, Err(ProxyError::Io(err)))) => {
+            open.lose();
+            return Err(err.into());
+        }
         // The proxy's own status is what the app got, so replay gives it too.
         None => (None, 502, Vec::new(), empty),
         Some((_, Err(ProxyError::Timeout))) => (None, 504, Vec::new(), empty),
         Some((mut up, Err(_))) => {
             // Not followable: `up.buf` holds every byte of the response so far, so pass them
             // on and relay the rest unchanged. The relay can last long, and the call ends now.
-            drop(open);
+            open.lose();
             ctx.stats.add_fail_open();
             conn.io.write_all(&up.buf).await?;
             relay_pair(&mut conn.io, &mut up.io, None).await?;
@@ -119,7 +125,7 @@ pub(crate) async fn exchange(
     let (payload, tail) = match &mut up {
         Some(up) => {
             conn.io.write_all(&head).await?;
-            // A body cut short ends the connection, which tells the app, and records nothing.
+            // A body cut short ends the connection, which tells the app, and loses the call.
             let Some(streamed) = stream_body(ctx, (conn, up), kind, framing, &mut open).await?
             else {
                 return Ok(false);
@@ -137,7 +143,7 @@ pub(crate) async fn exchange(
 
 /// Passes a response body on as each read arrives, so that a stream (server-sent events, a long
 /// poll, a download) reaches the app live, with no deadline but the idle time. Keeps the payload
-/// for the recording up to the frame limit, and past it releases the call unrecorded. Returns
+/// for the recording up to the frame limit, and past it ends the call as lost. Returns
 /// the payload and the last bytes for the app, which go out after the call is recorded, or
 /// `None` when the body was cut short.
 async fn stream_body(
@@ -155,7 +161,7 @@ async fn stream_body(
         if open.attribution.is_some() && payload.len() + piece.len() > MAX_FRAME_BYTES {
             // Too large to record, as in a fail-open relay, but the app still gets all of it.
             payload = Vec::new();
-            open.release();
+            open.lose();
             ctx.stats.add_fail_open();
         }
         if open.attribution.is_some() {
@@ -164,6 +170,7 @@ async fn stream_body(
         encode_piece(framing, &piece, &mut out);
         piece.clear();
         if fed.is_err() {
+            open.lose();
             return Ok(None);
         }
         if follow.ended() {
@@ -175,7 +182,10 @@ async fn stream_body(
         up.buf.reserve(READ_CHUNK);
         match act.read(&mut up.io, &mut up.buf).await {
             Ok(0) if follow.ends_at_close() => break,
-            Ok(0) | Err(_) => return Ok(None),
+            Ok(0) | Err(_) => {
+                open.lose();
+                return Ok(None);
+            }
             Ok(_) => {}
         }
     }
@@ -248,17 +258,19 @@ pub(crate) async fn read_response(up: &mut Conn, method: &str) -> Result<Respons
 }
 
 /// Relays what the proxy does not record to the upstream as it is, then both ways until either
-/// side closes. With `raw_head` that is a request it cannot record (upgrade, oversize body,
-/// unknown framing, or a connection over the cap). Without it, it is a `CONNECT` with no CA: a
-/// raw byte tunnel that gets its 200 first and never uses TLS.
+/// side closes. With `raw_head`, which comes with the op tag of that head, that is a request it
+/// cannot record (upgrade, oversize body, unknown framing, or a connection over the cap). Without
+/// it, it is a `CONNECT` with no CA: a raw byte tunnel that gets its 200 first and never uses TLS.
 pub(crate) async fn tunnel(
     ctx: &Ctx,
     conn: &mut Conn,
     target: &Target,
-    raw_head: Option<&[u8]>,
+    raw_head: Option<(&[u8], Option<&OpId>)>,
 ) -> Result<(), ProxyError> {
     ctx.stats.add_fail_open();
-    let mut up = if let Some(head) = raw_head {
+    let mut up = if let Some((head, tag)) = raw_head {
+        // The relay can last long, so the call ends before it starts.
+        OpenCall::new(ctx, tag).lose();
         let mut up = open_upstream(ctx, target).await?;
         // Proxy credentials are for this proxy only, never for the origin.
         up.write_all(&without_proxy_headers(head)).await?;

@@ -42,6 +42,7 @@ fn capture(token: &str) -> Capture {
         answers: BTreeMap::new(),
         name: None,
         backend_env: None,
+        timezone: None,
     }
 }
 

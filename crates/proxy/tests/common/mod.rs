@@ -32,6 +32,8 @@ pub struct FakeHub {
     open_calls: AtomicI64,
     /// Times a proxy said that it could not record every call.
     pub lost: AtomicI64,
+    /// The calls that a proxy ended as happened but not recorded.
+    pub lost_calls: Mutex<Vec<Attribution>>,
 }
 
 impl Hub for FakeHub {
@@ -48,6 +50,11 @@ impl Hub for FakeHub {
     fn release(&self, attribution: Attribution) {
         let op = matches!(attribution, Attribution::Op(_));
         self.open_calls.fetch_sub(i64::from(op), Ordering::SeqCst);
+    }
+
+    fn release_lost(&self, attribution: Attribution) {
+        self.lost_calls.lock().unwrap().push(attribution.clone());
+        self.release(attribution);
     }
 
     fn lost(&self) {

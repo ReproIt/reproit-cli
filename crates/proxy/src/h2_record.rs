@@ -214,7 +214,7 @@ pub(crate) async fn stream(
         Outcome::Reply { .. } => None,
     };
     let (Some(reply), Some(body)) = (reply, upload.copy) else {
-        open.release();
+        open.lose();
         ctx.stats.add_fail_open();
         return;
     };

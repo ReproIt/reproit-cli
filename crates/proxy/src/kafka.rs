@@ -226,7 +226,7 @@ impl Direction for Replayer {
         let (id, version) = (head.correlation_id, head.version);
         let in_range = |max: i16| (0..=max).contains(&version);
         match head.api_key {
-            API_API_VERSIONS if in_range(3) => out.extend(synth_api_versions(id, version)),
+            API_API_VERSIONS if version >= 0 => out.extend(synth_api_versions(id, version)),
             API_INIT_PRODUCER_ID if in_range(MAX_INIT_PRODUCER_ID) => {
                 out.extend(synth_init_producer_id(id));
             }

@@ -6,7 +6,7 @@ from __future__ import annotations
 import base64
 import io
 import os
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Buffer, Callable, Iterable, Iterator
 from typing import Any
 from urllib.parse import quote
 
@@ -25,18 +25,75 @@ from ._op import MAX_BODY_BYTES
 Environ = dict[str, Any]
 StartResponse = Callable[..., Any]
 _PATH_SAFE = "/%:@!$&'()*+,;=-._~"
+_PIECE_BYTES = 64 * 1024
+
+
+class _Rest(io.RawIOBase):
+    """A body too large to record: the bytes already read, then the live rest of the stream."""
+
+    def __init__(self, head: io.BytesIO, source: Any, error: Exception | None) -> None:
+        self._head, self._source, self._error = head, source, error
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Buffer) -> int:
+        view = memoryview(buffer)
+        if count := self._head.readinto(view):
+            return count
+        # A read after a failed one can report a clean end, which would hide the truncation.
+        if self._error is not None:
+            raise self._error
+        piece = self._source.read(len(view))
+        view[: len(piece)] = piece
+        return len(piece)
+
+
+def _read_to_end(environ: Environ) -> bytes | None:
+    """The body of a stream that the server ends, such as a chunked one. None means that it does
+    not fit or a read failed, and the app gets all of it from `wsgi.input`."""
+    source = environ["wsgi.input"]
+    head = io.BytesIO()
+    error: Exception | None = None
+    try:
+        while (room := MAX_BODY_BYTES + 1 - head.tell()) > 0:
+            if not (piece := source.read(min(room, _PIECE_BYTES))):
+                environ["wsgi.input"] = io.BytesIO(head.getvalue())
+                return head.getvalue()
+            head.write(piece)
+    except Exception as exc:
+        error = exc  # The app gets it from its own read.
+    head.seek(0)
+    environ["wsgi.input"] = io.BufferedReader(_Rest(head, source, error))
+    return None
+
+
+def _buffer_body(environ: Environ) -> bytes | None:
+    """The whole body, which the app can still read. None means run unrecorded."""
+    declared = environ.get("CONTENT_LENGTH")
+    if declared:
+        try:
+            length = int(declared)
+        except ValueError:
+            return None
+        if length < 0 or length > MAX_BODY_BYTES:
+            return None
+        body: bytes = environ["wsgi.input"].read(length) if length else b""
+    elif environ.get("wsgi.input_terminated"):
+        return _read_to_end(environ)
+    elif "chunked" in environ.get("HTTP_TRANSFER_ENCODING", "").lower():
+        # A raw socket does not end with the body, so a read here can block forever.
+        return None
+    else:
+        body = b""
+    environ["wsgi.input"] = io.BytesIO(body)
+    return body
 
 
 def _read_request(environ: Environ) -> dict[str, Any] | None:
     """Buffer the body for the app and describe the request. None means run unrecorded."""
-    try:
-        length = int(environ.get("CONTENT_LENGTH") or 0)
-    except ValueError:
+    if (body := _buffer_body(environ)) is None:
         return None
-    if length < 0 or length > MAX_BODY_BYTES:
-        return None
-    body = environ["wsgi.input"].read(length) if length else b""
-    environ["wsgi.input"] = io.BytesIO(body)
     path = quote(environ.get("SCRIPT_NAME", "") + environ.get("PATH_INFO", ""), safe=_PATH_SAFE)
     target = path + (f"?{environ['QUERY_STRING']}" if environ.get("QUERY_STRING") else "")
     try:

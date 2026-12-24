@@ -17,6 +17,8 @@ MAX_REASON_BYTES = 4_000
 MAX_SERVICE_BYTES = 64
 MAX_TEXT = 500
 MAX_FINGERPRINT = 128
+# `is_timezone` in crates/record.
+TIMEZONE = re.compile(r"[A-Za-z0-9+_,.<>-][A-Za-z0-9+_/,.:<>-]{0,127}")
 # Unicode White_Space, which Rust splits on. `str.split` also splits on \x1c to \x1f.
 _SPACE = "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
 _SPACES = re.compile(f"[{_SPACE}]+")

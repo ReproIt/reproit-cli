@@ -124,6 +124,7 @@ fn capture() -> Capture {
         answers: std::collections::BTreeMap::new(),
         name: None,
         backend_env: None,
+        timezone: None,
     }
 }
 
@@ -330,4 +331,20 @@ fn backend_env_refuses_logins_and_hosts() {
     capture.backend_env = None;
     let old = capture.to_json().unwrap();
     assert!(!String::from_utf8(old).unwrap().contains("backend_env"), "old captures stay alike");
+}
+
+/// Replay puts the timezone in the environment of the app, so only a timezone may be there.
+#[test]
+fn timezone_is_a_name_or_a_rule_and_old_captures_have_none() {
+    let mut capture = capture();
+    assert!(!String::from_utf8(capture.to_json().unwrap()).unwrap().contains("timezone"));
+    for good in ["UTC", "UTC0", "UTC+8", "America/Los_Angeles", "<+03>-3", "PST8PDT,M3.2.0,M11.1.0"]
+    {
+        capture.timezone = Some(good.to_owned());
+        assert_eq!(Capture::from_json(&capture.to_json().unwrap()).unwrap(), capture);
+    }
+    for bad in ["", "/etc/passwd", ":UTC", "UTC\n", "a b", &"a".repeat(129)] {
+        capture.timezone = Some(bad.to_owned());
+        assert!(capture.validate(Limits::DEFAULT).is_err(), "{bad:?}");
+    }
 }

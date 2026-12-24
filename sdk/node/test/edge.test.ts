@@ -73,6 +73,7 @@ test('a 500 is sealed as RPIT1, redacted, and uploaded with its ticks, values, a
   const cap = await stored();
   assert.equal(cap.format, 1);
   assert.equal(cap.service, 'shop');
+  assert.equal(cap.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone);
   assert.equal(cap.outcome.status, 500);
   assert.equal(cap.request.method, 'POST');
   assert.equal(cap.ticks.clock.length, 1);
@@ -122,6 +123,20 @@ test('it fails open: a down Cloud, no key, and a bad key never change the respon
   }
   await drain();
   assert.equal(blobs.size, 0);
+});
+
+test('a fetch that gets no reply reaches the app as it is and drops the capture', async () => {
+  reset();
+  const down = http.createServer();
+  const url = `http://127.0.0.1:${await listen(down)}/`;
+  await new Promise((r) => down.close(r));
+  const h = withEdgeReproit<typeof env>(async () => {
+    const failed = await fetch(url).then(() => 'answered', (err: Error) => err.constructor.name);
+    return new Response(failed, { status: 500 });
+  }, { cooldownSecs: 0 });
+  assert.equal(await (await h(new Request('http://w.local/down'), env, ctx)).text(), 'TypeError');
+  await drain();
+  assert.equal(blobs.size, 0, 'replay has no reply for the call, so the capture would diverge');
 });
 
 test('globals are restored after the request, and the cooldown keeps one capture per shape', async () => {

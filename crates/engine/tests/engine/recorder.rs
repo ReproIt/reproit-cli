@@ -340,3 +340,22 @@ async fn an_op_that_ran_while_a_proxy_stopped_recording_writes_no_capture() {
     let stats = recorder.stats();
     assert_eq!((stats.captures, stats.dropped_incomplete, stats.dropped_too_large), (1, 1, 0));
 }
+
+#[tokio::test]
+async fn a_call_released_as_lost_drops_only_its_op() {
+    let recorder = recorder();
+    recorder.start(op("a"), request(), TraceLink::default());
+    recorder.start(op("b"), request(), TraceLink::default());
+    let lost = recorder.attribute(Protocol::Http, Some(&op("a")));
+    let kept = recorder.attribute(Protocol::Redis, Some(&op("b")));
+    recorder.release_lost(lost);
+    recorder.record(kept, redis(&["GET", "k"], "v"), false);
+    recorder.end(op("a"), outcome(500), Ticks::default());
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.dropped_incomplete), (0, 1));
+    recorder.end(op("b"), outcome(500), Ticks::default());
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.dropped_incomplete), (1, 1));
+}

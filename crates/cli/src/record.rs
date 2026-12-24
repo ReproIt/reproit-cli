@@ -20,6 +20,7 @@ use crate::output;
 use crate::project::Project;
 use crate::servers::{self, Spec};
 use crate::tail;
+use crate::timezone;
 use crate::upstream;
 
 /// How long a stopped app may leave ops in flight before their crash captures are given up.
@@ -157,6 +158,9 @@ fn recorder(project: &Project) -> Result<Arc<Recorder>> {
     recorder.set_tail_capture(Duration::from_secs(trace.tail_capture_secs), tail_bytes);
     if let Some(service) = config.service_name(&project.root) {
         recorder.set_service(service);
+    }
+    if let Some(timezone) = timezone::host() {
+        recorder.set_timezone(timezone);
     }
     Ok(recorder)
 }

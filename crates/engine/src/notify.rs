@@ -87,10 +87,11 @@ impl Notifier {
         targets: Vec<Target>,
         cooldown: Duration,
     ) -> Result<Option<Arc<Self>>, EngineError> {
-        let client = Client::builder().connect_timeout(TIMEOUT).timeout(TIMEOUT).build()?;
+        // Before the client, which needs system CA certificates that a slim image does not have.
         if targets.is_empty() {
             return Ok(None);
         }
+        let client = Client::builder().connect_timeout(TIMEOUT).timeout(TIMEOUT).build()?;
         let (slots, redactor) = (Arc::new(Semaphore::new(MAX_POSTS)), Arc::clone(&to.redactor));
         let (errors, suppressed) = (AtomicU64::default(), AtomicU64::default());
         let dedup = Dedup::new(cooldown);

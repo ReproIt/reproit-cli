@@ -1,6 +1,7 @@
 //! The app as a child process. On Unix it runs in its own process group so that `reproit` can
-//! signal or kill the app together with any workers it starts. Windows has no such group: the app
-//! shares the console, so Ctrl+C reaches it directly.
+//! signal or kill the app together with any workers it starts. On Windows a job object holds the
+//! app and its workers and ends them when `reproit` ends. The app shares the console there, so
+//! Ctrl+C reaches it directly.
 
 #[cfg(unix)]
 use std::io::IsTerminal;
@@ -10,6 +11,8 @@ use std::os::windows::io::AsHandle;
 #[cfg(unix)]
 use std::os::{fd::AsFd, unix::process::ExitStatusExt};
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -24,6 +27,8 @@ use nix::unistd::{Pid, getpgrp, tcsetpgrp};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::task::JoinHandle;
+#[cfg(windows)]
+use win32job::{ExtendedLimitInfo, Job, JobError};
 
 const READY_POLL: Duration = Duration::from_millis(50);
 /// The stderr kept to explain a failed replay: enough for the last lines of a traceback.
@@ -52,6 +57,9 @@ pub struct App {
     /// The app's process group. Windows has none.
     #[cfg(unix)]
     group: Pid,
+    /// Closing the job ends every process in it.
+    #[cfg(windows)]
+    job: Option<Job>,
     tail: Arc<Mutex<Vec<u8>>>,
     reader: Option<JoinHandle<()>>,
     /// The app's group is the terminal's foreground group until `kill` gives it back.
@@ -69,7 +77,10 @@ impl App {
                  in .reproit/config.toml"
             );
         };
+        #[cfg(unix)]
         let mut command = command(program, out);
+        #[cfg(windows)]
+        let mut command = Command::new(shim(program, dir).unwrap_or_else(|| program.into()));
         command
             .args(rest)
             .current_dir(dir)
@@ -88,6 +99,8 @@ impl App {
             command.spawn().with_context(|| format!("cannot start the app {program:?}"))?;
         #[cfg(unix)]
         let group = process_group_of(&child)?;
+        #[cfg(windows)]
+        let job = job_of(&mut child);
         let tail = Arc::default();
         let reader = child.stderr.take().map(|err| tokio::spawn(copy_tail(err, Arc::clone(&tail))));
         #[cfg(unix)]
@@ -103,6 +116,8 @@ impl App {
             child,
             #[cfg(unix)]
             group,
+            #[cfg(windows)]
+            job,
             tail,
             reader,
             #[cfg(unix)]
@@ -179,7 +194,7 @@ impl App {
         // has no softer signal to send, so a terminate request ends the app.
         #[cfg(windows)]
         if stop == Stop::Terminate {
-            let _ = self.child.start_kill();
+            self.end();
         }
     }
 
@@ -189,12 +204,20 @@ impl App {
         Ok(self.child.wait().await?)
     }
 
-    /// Kills the app and its process group, and reaps the app.
+    /// Ends the app and every process that it started.
+    #[cfg(windows)]
+    fn end(&mut self) {
+        // The app may already be gone, which is the wanted end state.
+        let _ = self.child.start_kill();
+        drop(self.job.take());
+    }
+
+    /// Kills the app and its workers, and reaps the app.
     pub async fn kill(mut self) {
         #[cfg(unix)]
         let _ = killpg(self.group, Signal::SIGKILL);
         #[cfg(windows)]
-        let _ = self.child.start_kill();
+        self.end();
         let _ = self.child.wait().await;
         #[cfg(unix)]
         if self.terminal {
@@ -219,7 +242,52 @@ fn command(program: &str, out: Output) -> Command {
     command
 }
 
-#[cfg(not(target_os = "linux"))]
+/// A job that holds the app and ends with `reproit`. A launcher such as `uv run` starts the real
+/// app as its own child, which would else keep running and hold the stderr of `reproit` open.
+/// A process that the app starts before it is in the job stays outside. A launcher needs far
+/// longer than that to start one. Without a job the app still runs, so recording fails open.
+#[cfg(windows)]
+fn job_of(child: &mut Child) -> Option<Job> {
+    let handle = child.raw_handle()? as isize;
+    let assign = || -> Result<Job, JobError> {
+        let mut limits = ExtendedLimitInfo::new();
+        let job = Job::create_with_limit_info(limits.limit_kill_on_job_close())?;
+        job.assign_process(handle)?;
+        Ok(job)
+    };
+    match assign() {
+        Ok(job) => Some(job),
+        // An app that has already exited cannot join a job. Its exit is reported later.
+        Err(_) if matches!(child.try_wait(), Ok(Some(_))) => None,
+        Err(err) => {
+            eprintln!("reproit: processes that the app starts can outlive it: {err}");
+            None
+        }
+    }
+}
+
+/// The `.cmd` or `.bat` file for a program such as `npm`, which Windows starts by name in a shell
+/// but not here, where only an `.exe` is found. `None` when there is an `.exe` or no script.
+#[cfg(windows)]
+fn shim(program: &str, dir: &Path) -> Option<PathBuf> {
+    if Path::new(program).extension().is_some() {
+        return None;
+    }
+    let dirs: Vec<PathBuf> = if program.contains(['/', '\\']) {
+        vec![dir.to_path_buf()]
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH")?).collect()
+    };
+    let find = |ext: &str| {
+        dirs.iter().map(|d| d.join(format!("{program}.{ext}"))).find(|path| path.is_file())
+    };
+    if find("exe").is_some() {
+        return None;
+    }
+    find("cmd").or_else(|| find("bat"))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 fn command(program: &str, _out: Output) -> Command {
     Command::new(program)
 }

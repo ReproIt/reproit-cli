@@ -11,7 +11,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use crate::EngineError;
-use crate::error::{refusal, root_cause};
+use crate::error::{refusal, root_cause, transport_text};
 use crate::s3::read_bounded;
 use crate::sink::{MAX_FLUSHES, check_name, list_dir, local};
 use crate::store::open_capture;
@@ -61,7 +61,7 @@ impl Cloud {
             .timeout(Duration::from_secs(300))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| e.to_string());
+            .map_err(transport_text);
         let url = url.trim_end_matches('/').to_owned();
         Self { url, api_key, key_env: "REPROIT_API_KEY".to_owned(), client }
     }

@@ -23,6 +23,11 @@ impl Recorder {
         let _ = self.backend_env.set(env);
     }
 
+    /// Puts the timezone that the app runs in into every capture. Only the first call counts.
+    pub fn set_timezone(&self, timezone: String) {
+        let _ = self.timezone.set(timezone);
+    }
+
     /// The capture of `held`, or `None` when it is deduplicated, dropped, or too large.
     pub(super) fn seal(&self, held: Held, status: CaptureStatus) -> Option<Capture> {
         let Held { op, request, outcome, effects, ticks, link } = held;
@@ -47,6 +52,7 @@ impl Recorder {
             parent_op_id: link.parent,
             service: self.service.get().cloned(),
             backend_env: self.backend_env.get().cloned(),
+            timezone: self.timezone.get().cloned(),
             origin: Origin::Recorded,
             kind: if failure { Kind::Failure } else { Kind::Success },
             answers: BTreeMap::new(),

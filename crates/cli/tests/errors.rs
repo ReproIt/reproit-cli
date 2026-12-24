@@ -34,6 +34,25 @@ fn key_errors_say_what_not_to_do_and_what_to_copy() {
     assert!(bad.ends_with("Copy the whole line from .reproit/local.key."), "{bad}");
 }
 
+/// Windows editors and PowerShell 5.1 add a byte order mark that no editor shows.
+#[test]
+fn a_key_file_with_a_byte_order_mark_opens_or_names_the_encoding() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join(".reproit")).unwrap();
+    let file = tmp.path().join(".reproit/local.key");
+    let key = "ab".repeat(32);
+    std::fs::write(&file, format!("\u{feff}{key}\r\n")).unwrap();
+    assert_eq!(key_hex(None, tmp.path()).unwrap(), key);
+    let units = || format!("\u{feff}{key}\r\n").encode_utf16().collect::<Vec<_>>();
+    let little: Vec<u8> = units().into_iter().flat_map(u16::to_le_bytes).collect();
+    let big: Vec<u8> = units().into_iter().flat_map(u16::to_be_bytes).collect();
+    for bytes in [little, big] {
+        std::fs::write(&file, bytes).unwrap();
+        let err = key_hex(None, tmp.path()).unwrap_err().to_string();
+        assert!(err.contains("local.key is saved as UTF-16. Save it as UTF-8."), "{err}");
+    }
+}
+
 #[test]
 fn a_missing_api_key_names_the_configured_variable_and_the_page() {
     let tmp = tempfile::tempdir().unwrap();

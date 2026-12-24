@@ -19,7 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import _event, _http_tap, _op, _tape
 from ._asgi import error_identity
-from ._capture import body_of, dumps, metadata, route_shape, seal, valid
+from ._capture import TIMEZONE, body_of, dumps, metadata, route_shape, seal, valid
 from ._client import VERSION
 from ._hooks import install_hooks
 from ._redact import Redactor, mask
@@ -188,6 +188,10 @@ class _Recorder:
         urls = ((n, _shapes(os.environ.get(n, ""))) for n in ("DATABASE_URL", "REDIS_URL"))
         if backends := {name: shape for name, shape in urls if shape}:
             capture["backend_env"] = backends
+        # Lambda sets `:UTC`. Replay runs the app in this timezone.
+        timezone = os.environ.get("TZ", "").lstrip(":") or "UTC"
+        if TIMEZONE.fullmatch(timezone):
+            capture["timezone"] = timezone
         return json.loads(dumps(capture))  # type: ignore[no-any-return]  # A private copy.
 
     def finish(

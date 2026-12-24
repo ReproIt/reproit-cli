@@ -201,6 +201,10 @@ pub struct Capture {
     /// the capture does not record them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_env: Option<BTreeMap<String, String>>,
+    /// The timezone of the recorded app, as `TZ` holds it: an IANA name or a POSIX rule. Replay
+    /// runs the app in it. `None` for a capture of an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
 }
 
 /// The most variables in [`Capture::backend_env`], and the longest name or value.
@@ -317,6 +321,9 @@ impl Capture {
             && clean_name(name)?.as_ref() != Some(name)
         {
             return Err(RecordError::invalid("name", name.clone()));
+        }
+        if let Some(timezone) = self.timezone.as_ref().filter(|tz| !crate::is_timezone(tz)) {
+            return Err(RecordError::invalid("timezone", timezone.clone()));
         }
         let backends = self.backend_env.iter().flatten();
         RecordError::check_size("backend_env", backends.clone().count(), MAX_BACKEND_VARS)?;

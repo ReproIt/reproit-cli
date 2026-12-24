@@ -76,6 +76,39 @@ test('golden flow: record, replay offline, fix, keep, check', async (t) => {
   }
 });
 
+// `pg` writes a `Date` in the timezone of the process, so the call key depends on it.
+test('a capture recorded in UTC replays on a machine in another timezone', async (t) => {
+  if (['initdb', 'redis-server'].some((c) => spawnSync('which', [c]).status)) return t.skip('no db');
+  buildPackage();
+  const buggy = fixture('audit.mjs');
+  const { tmp, project, run } = newProject('reproit-tz-', 'app.mjs', buggy);
+  const svc = path.join(tmp, 'svc');
+  try {
+    const url = startServices(svc);
+    const db = new pg.Client({ connectionString: url['DATABASE_URL'] });
+    await db.connect();
+    await db.query('CREATE TABLE audits (at timestamptz not null, coupon text)');
+    await db.end();
+    initProject(run, project);
+    await runProxy(project, { ...process.env, ...url, TZ: 'UTC' }, async (port) => {
+      assert.equal((await fetch(`http://127.0.0.1:${port}/audit`)).status, 500);
+    });
+    stopServices(svc);
+    const id = bugs(run)[0]!.id;
+    const { DATABASE_URL, REDIS_URL, ...offline } = process.env;
+    const replay = () => {
+      const report = JSON.parse(run([id, '--json'], { ...offline, TZ: 'America/Los_Angeles' }).stdout);
+      return [report.result, report.upstream_sockets];
+    };
+    assert.deepEqual(replay(), ['still_fails', 0]);
+    fs.writeFileSync(path.join(project, 'app.mjs'), buggy.replace('coupon.trim()', "(coupon ?? '').trim()"));
+    assert.deepEqual(replay(), ['fixed', 0]);
+  } finally {
+    stopServices(svc);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 type Step = { sql: string; execute: boolean; params: { text?: string }[] };
 type Capture = { effects: { call: { postgres?: { steps: Step[] } } }[] };
 

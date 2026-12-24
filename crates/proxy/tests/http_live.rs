@@ -194,6 +194,8 @@ async fn a_hung_upstream_ends_when_the_client_gives_up_or_at_the_upstream_timeou
     assert!(closed.is_ok(), "the proxy kept a hung upstream socket open");
     // The client close releases its call, and the 504 the app got is recorded as its reply.
     assert_eq!(hub.settled_open_calls().await, 0, "an attributed call stayed open");
+    // The app gave up on the first call, so its capture misses nothing.
+    assert_eq!(*hub.lost_calls.lock().unwrap(), []);
     let statuses: Vec<_> = hub.effects().into_iter().map(|(_, e, _)| e.reply).collect();
     assert!(matches!(statuses[..], [Reply::Http { status: 504, .. }]), "{statuses:?}");
 }

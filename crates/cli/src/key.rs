@@ -19,8 +19,8 @@ pub fn key_hex(env_value: Option<String>, root: &Path) -> Result<String> {
     let path = root.join(DIR).join(FILE);
     let (hex, source) = match env_value {
         Some(value) => (value, ENV.to_owned()),
-        None => match std::fs::read_to_string(&path) {
-            Ok(text) => (text, path.display().to_string()),
+        None => match std::fs::read(&path) {
+            Ok(bytes) => (text_of(&bytes, &path)?, path.display().to_string()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 // A clone has the config but no key, and a new `init` key cannot open its checks.
                 bail!(
@@ -40,6 +40,20 @@ pub fn key_hex(env_value: Option<String>, root: &Path) -> Result<String> {
         );
     }
     Ok(hex)
+}
+
+/// The text of a key file. PowerShell 5.1 writes UTF-16 with `>` and a BOM with
+/// `Set-Content -Encoding utf8`, and an editor shows neither.
+fn text_of(bytes: &[u8], path: &Path) -> Result<String> {
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        bail!(
+            "{} is saved as UTF-16. Save it as UTF-8. In PowerShell, write it with Set-Content \
+             -Encoding ascii, not with \">\".",
+            path.display()
+        );
+    }
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    String::from_utf8(text.to_vec()).with_context(|| format!("cannot read {}", path.display()))
 }
 
 /// # Errors

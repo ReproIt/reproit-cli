@@ -75,11 +75,13 @@ fn tokens(answer: &Answer, context: &Context<'_>) -> Option<Vec<u8>> {
             [error(*number, message), done(DONE_ERROR, 0, 0)].concat()
         }
         Answer::MssqlRows { columns, types, rows } => {
-            let mut out = metadata(columns, types, rows, context.column_encryption);
+            // `COLMETADATA` picks the framing of a column, so its cells must all follow it.
+            let long = max_columns(types, rows);
+            let mut out = metadata(columns, types, &long, context.column_encryption);
             for row in rows {
                 out.push(0xD1);
-                for (cell, kind) in row.iter().zip(types) {
-                    value(&mut out, *kind, cell, wide(types, rows, row, cell));
+                for ((cell, kind), long) in row.iter().zip(types).zip(&long) {
+                    value(&mut out, *kind, cell, *long);
                 }
             }
             out.extend(done(DONE_COUNT, CMD_SELECT, rows.len() as u64));
@@ -90,28 +92,22 @@ fn tokens(answer: &Answer, context: &Context<'_>) -> Option<Vec<u8>> {
 }
 
 /// True when the text of `cell` needs `nvarchar(max)`.
-fn wide(_: &[MssqlType], _: &[Vec<MssqlCell>], _: &[MssqlCell], cell: &MssqlCell) -> bool {
+fn wide(cell: &MssqlCell) -> bool {
     matches!(cell, MssqlCell::Text(t) if t.encode_utf16().count() > NVARCHAR_UNITS)
 }
 
 /// The columns that hold a text longer than `NVARCHAR_UNITS`.
 fn max_columns(types: &[MssqlType], rows: &[Vec<MssqlCell>]) -> Vec<bool> {
-    (0..types.len()).map(|i| rows.iter().any(|r| wide(types, rows, r, &r[i]))).collect()
+    (0..types.len()).map(|i| rows.iter().any(|r| wide(&r[i]))).collect()
 }
 
-fn metadata(
-    columns: &[String],
-    types: &[MssqlType],
-    rows: &[Vec<MssqlCell>],
-    key_table: bool,
-) -> Vec<u8> {
-    let long = max_columns(types, rows);
+fn metadata(columns: &[String], types: &[MssqlType], long: &[bool], key_table: bool) -> Vec<u8> {
     let mut out = vec![0x81];
     out.extend(u16::try_from(columns.len()).unwrap_or(0).to_le_bytes());
     if key_table {
         out.extend(0u16.to_le_bytes());
     }
-    for ((name, kind), long) in columns.iter().zip(types).zip(long) {
+    for ((name, kind), &long) in columns.iter().zip(types).zip(long) {
         out.extend(0u32.to_le_bytes());
         out.extend(0x0009u16.to_le_bytes()); // Nullable and updateable.
         out.extend(type_info(*kind, long));

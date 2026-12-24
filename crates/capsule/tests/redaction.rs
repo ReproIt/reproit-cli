@@ -64,6 +64,7 @@ fn capture(target: &str, headers: Vec<(String, String)>, body: &str) -> Capture 
         answers: BTreeMap::new(),
         name: None,
         backend_env: None,
+        timezone: None,
     }
 }
 

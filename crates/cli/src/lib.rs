@@ -27,6 +27,7 @@ pub mod servers;
 pub mod system;
 pub mod tail;
 pub mod tally;
+pub mod timezone;
 pub mod trace;
 pub mod upstream;
 pub mod urls;

@@ -38,6 +38,8 @@ service = "shop"
 | `ready_timeout_ms` | integer | `30000` | 1 to 600000 |
 | `request_timeout_ms` | integer | `30000` | 1 to 600000 |
 
+On Windows, a `command` such as `npm`, `npx`, `yarn`, or `pnpm` runs its `.cmd` or `.bat` file, so one config works on each OS. When `reproit` ends the app on Windows, it also ends every process that the app started.
+
 ## `[env]`
 
 Each value is the name of the environment variable that holds the URL, not the URL.

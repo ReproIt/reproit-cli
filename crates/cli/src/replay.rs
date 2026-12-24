@@ -22,6 +22,7 @@ use crate::portclash::{is_addr_in_use, output_is_addr_in_use};
 use crate::project::Project;
 use crate::request;
 use crate::servers::{self, Running, Spec};
+use crate::timezone;
 
 /// How long replay waits for the shim's `end` after the response.
 const END_WAIT: Duration = Duration::from_secs(2);
@@ -209,6 +210,7 @@ impl Service {
         let inherited = |name: &str| std::env::var(name).ok();
         let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle.as_deref())?;
         env.set.extend(trace_env(&cfg.trace, capture.is_job().then_some(&capture)));
+        env.set.extend(timezone::replay_env(capture.timezone.as_deref()));
         let out = if cfg.app.debug { Output::Terminal } else { Output::Stderr };
         let argv = replay_argv(&cfg.app.command, &cfg.app.port_env, port);
         let app = App::spawn(&argv, &project.root, &env, out)?;
@@ -380,7 +382,8 @@ impl Service {
             .divergence()
             .map(|d| d.masked(&self.redactor))
             .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
-            .transpose()?;
+            .transpose()?
+            .map(|d| timezone::with_hint(d, &self.capture));
         // A crash capture is fixed only by a real answer, so it needs a 2xx status. So does a
         // success check, which must keep its happy path.
         let success = self.capture.kind == Kind::Success;

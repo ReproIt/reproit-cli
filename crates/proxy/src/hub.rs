@@ -42,6 +42,13 @@ pub trait Hub: Send + Sync + 'static {
     /// The default is for hubs that do not count open calls.
     fn release(&self, _attribution: Attribution) {}
 
+    /// Record mode. As `release`, for a call that happened and that the proxy did not record
+    /// (too large, cut short, or relayed raw). The capture of its op misses an effect, so it
+    /// is not complete. No other op is affected.
+    fn release_lost(&self, attribution: Attribution) {
+        self.release(attribution);
+    }
+
     /// Record mode. A connection stopped being recorded, or the app sent more over one that
     /// did. Each op in flight can miss a call, so no capture of it is complete.
     fn lost(&self) {}

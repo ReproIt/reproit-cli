@@ -37,9 +37,23 @@ pub enum EngineError {
 /// A reqwest error never carries its URL, because a presigned URL holds a signature.
 impl From<reqwest::Error> for EngineError {
     fn from(err: reqwest::Error) -> Self {
-        let cause = root_cause(&err).map_or(String::new(), |cause| format!(": {cause}"));
-        Self::Transport(format!("{}{cause}", err.without_url()))
+        Self::Transport(transport_text(err))
     }
+}
+
+/// The error with its cause, and with the fix when the host has no CA certificates, as in a
+/// `-slim` image.
+pub(crate) fn transport_text(err: reqwest::Error) -> String {
+    let cause = root_cause(&err).map_or(String::new(), |cause| format!(": {cause}"));
+    with_ca_fix(format!("{}{cause}", err.without_url()))
+}
+
+fn with_ca_fix(text: String) -> String {
+    if !text.contains("No CA certificates were loaded") {
+        return text;
+    }
+    let text = text.trim_end_matches('.');
+    format!("{text}. Install the ca-certificates package on this host or in this image.")
 }
 
 /// The last source of a transport error: the DNS, refused, or TLS failure itself. The top
@@ -97,4 +111,18 @@ pub(crate) fn refusal(
         }
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_host_without_ca_certificates_gets_the_fix() {
+        let text = "builder error: No CA certificates were loaded from the system";
+        let fixed = super::with_ca_fix(text.to_owned());
+        assert_eq!(
+            fixed,
+            format!("{text}. Install the ca-certificates package on this host or in this image.")
+        );
+        assert_eq!(super::with_ca_fix("connection refused".to_owned()), "connection refused");
+    }
 }

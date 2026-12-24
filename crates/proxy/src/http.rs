@@ -270,7 +270,7 @@ async fn request(
     if ctx.relay_only || upgrade {
         // An upgrade switches the protocol, so its connection stays with this upstream.
         let raw = if upgrade { raw } else { closing(&raw) };
-        return unrecordable(ctx, conn, &raw, target, 502).await;
+        return unrecordable(ctx, conn, (&raw, head), target, 502).await;
     }
     if header_has(&head.headers, "expect", "100-continue") {
         conn.io.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
@@ -282,7 +282,7 @@ async fn request(
     let body = match body {
         Ok(body) => body,
         Err(ProxyError::Io(err)) => return Err(err.into()),
-        Err(_) => return unrecordable(ctx, conn, &closing(&raw), target, 413).await,
+        Err(_) => return unrecordable(ctx, conn, (&closing(&raw), head), target, 413).await,
     };
     let close = header_has(&head.headers, "connection", "close")
         || header_has(&head.headers, "proxy-connection", "close")
@@ -313,12 +313,15 @@ async fn request(
 async fn unrecordable(
     ctx: &Ctx,
     conn: &mut Conn,
-    raw: &[u8],
+    (raw, head): (&[u8], &RequestHead),
     target: &Target,
     status: u16,
 ) -> Result<bool, ProxyError> {
     match ctx.proxy.mode {
-        HttpMode::Record => http_record::tunnel(ctx, conn, target, Some(raw)).await?,
+        HttpMode::Record => {
+            let tag = clean_headers(&head.headers).0;
+            http_record::tunnel(ctx, conn, target, Some((raw, tag.as_ref()))).await?;
+        }
         HttpMode::Replay => conn.write_status(status).await?,
     }
     Ok(false)

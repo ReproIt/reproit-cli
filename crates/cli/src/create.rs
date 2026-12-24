@@ -115,6 +115,7 @@ pub fn build(spec: &Spec, id: CaptureId, now_ms: u64, service: Option<String>) -
         answers,
         name: None,
         backend_env: None,
+        timezone: crate::timezone::host(),
     };
     capture.validate(Limits::DEFAULT).context("invalid spec")?;
     Ok(capture)

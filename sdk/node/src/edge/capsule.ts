@@ -13,6 +13,8 @@ const MAX_REASON_BYTES = 4_000;
 const MAX_SERVICE_BYTES = 64;
 const MAX_TEXT = 500;
 const MAX_FINGERPRINT = 128;
+/** `is_timezone` in crates/record. */
+export const TIMEZONE = /^[A-Za-z0-9+_,.<>-][A-Za-z0-9+_/,.:<>-]{0,127}$/;
 const MAGIC = new TextEncoder().encode('RPIT1');
 
 export type Body = { text: string } | { b64: string };
@@ -45,6 +47,7 @@ export interface Capture {
   trace_id?: string;
   parent_op_id?: string;
   service?: string;
+  timezone?: string;
 }
 
 const enc = new TextEncoder();
@@ -103,6 +106,7 @@ export function validCapture(c: Capture): boolean {
   if (!(o.status >= 100 && o.status <= 599)) return false;
   if (byteLength(o.capture_reason ?? '') > MAX_REASON_BYTES) return false;
   if (c.service !== undefined && (c.service === '' || byteLength(c.service) > MAX_SERVICE_BYTES)) return false;
+  if (c.timezone !== undefined && !TIMEZONE.test(c.timezone)) return false;
   const effects = [...c.effects, ...c.boot, ...c.support];
   if (effects.length > MAX_EFFECTS || !validBody(r.body)) return false;
   if (c.job && (!validValueName(c.job.name) || !validBody(c.job.payload))) return false;

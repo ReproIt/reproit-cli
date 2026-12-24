@@ -71,12 +71,22 @@ A `mongodb+srv://` URL or a host list becomes one host, the primary at start. Re
 | Variable | Value |
 |---|---|
 | `PORT` (`[app] port_env`) | Replay only: a free port for the app |
+| `TZ` | Replay only: the timezone of the capture host, when this machine has another one |
 | `REPROIT_INTERNAL_HOSTS` | Comma-separated `[trace] internal_hosts`. Empty means none |
 | `REPROIT_REPLAY_JOB`, `REPROIT_REPLAY_OP` | Job replay only: the job name and recorded op ID |
 
 Replay also puts the port in the app command: `$PORT`, `${PORT}`, and the number in `--port N`, `-p N`, `--bind host:N`, `-b host:N`, and `--urls http://host:N`.
 
 Record mode takes upstream URLs from its own environment and relays startup and auth bytes unchanged.
+
+### Timezone
+
+Drivers such as Node `pg` write a `Date` in the timezone of the process, so the same instant has other bytes in another timezone.
+
+- Record keeps the timezone of the app in the optional capture field `timezone`: `TZ`, else the IANA name from the OS, else the POSIX rule in `/etc/localtime`, such as `UTC0`.
+- Replay sets `TZ` to it. The recorded timezone wins over a `TZ` in your shell. To use another one, put it in the app command: `["env", "TZ=Asia/Tokyo", "node", "server.js"]`.
+- A capture from before `v0.4.7` has no timezone. When its calls differ only in the UTC offset of a timestamp, the `diverged` output has a `hint` with the command to run, such as `TZ=UTC reproit <id>`.
+- On Windows, Node.js reads an IANA name in `TZ`. Python reads only `UTC` or a POSIX rule, and .NET ignores `TZ`.
 
 ## Control frames
 
@@ -249,6 +259,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 - HTTP/2 is h2c with prior knowledge on the proxy port or inside `CONNECT`, or TLS ALPN `h2`. Record offers `h2` only when the origin does.
 - HTTP/2 uses the same call key as HTTP/1.1. gRPC binary messages and `grpc-status` trailers replay exactly.
 - Streams share one upstream connection.
+- An HTTP/1.1 response that is over the size limit, cut short, reset, or relayed raw makes the capture of its op incomplete, so it is dropped (`dropped_incomplete`). HTTP/2 does the same for a stream that passes on unrecorded.
 
 ### NATS
 
@@ -270,7 +281,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 - `Metadata` replies point every broker at the proxy, so the client never bypasses it.
 - The record header `reproit-op` or `x-reproit-op` tags the produce.
 - Consumer and SASL APIs (`Fetch`, `JoinGroup`, `SyncGroup`, `Heartbeat`, offsets, `SaslHandshake`), compressed batches, and other versions fail open.
-- Replay answers `ApiVersions`, `Metadata` (one partition per topic), and `InitProducerId` itself.
+- Replay answers `ApiVersions` (v0 to v4, and error 35 with the offered versions for a newer one), `Metadata` (one partition per topic), and `InitProducerId` itself.
 
 ### All proxies
 

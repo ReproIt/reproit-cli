@@ -60,7 +60,7 @@ impl S3Sink {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(300))
             .build()
-            .map_err(|e| e.to_string());
+            .map_err(crate::error::transport_text);
         let inner =
             Inner { origin: format!("{scheme}://{host}"), host: host.to_owned(), config, client };
         Self { inner: Box::new(inner) }

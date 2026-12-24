@@ -142,6 +142,7 @@ pub struct Recorder {
     notifier: OnceLock<Arc<Notifier>>,
     service: OnceLock<String>,
     backend_env: OnceLock<BTreeMap<String, String>>,
+    timezone: OnceLock<String>,
     ignore_paths: OnceLock<Vec<String>>,
     sampler: OnceLock<Sampler>,
     tail: OnceLock<Tail>,
@@ -159,6 +160,7 @@ impl Recorder {
             notifier: OnceLock::new(),
             service: OnceLock::new(),
             backend_env: OnceLock::new(),
+            timezone: OnceLock::new(),
             ignore_paths: OnceLock::new(),
             sampler: OnceLock::new(),
             tail: OnceLock::new(),
@@ -462,6 +464,15 @@ impl Hub for Recorder {
             && let Some(flight) = self.state().in_flight.get_mut(&op)
         {
             flight.open_calls = flight.open_calls.saturating_sub(1);
+        }
+    }
+
+    fn release_lost(&self, attribution: Attribution) {
+        if let Attribution::Op(op) = attribution
+            && let Some(flight) = self.state().in_flight.get_mut(&op)
+        {
+            flight.open_calls = flight.open_calls.saturating_sub(1);
+            flight.lost = true;
         }
     }
 

@@ -297,6 +297,8 @@ impl EdgeOp {
             answers: BTreeMap::new(),
             name: None,
             backend_env: None,
+            // Workers always run in UTC.
+            timezone: Some("UTC".to_owned()),
         };
         let redactor = Redactor::new(&[], &[]);
         redactor.redact_with_key(&mut capture, try_random()?);

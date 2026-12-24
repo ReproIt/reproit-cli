@@ -11,7 +11,7 @@ use crate::kafka_codec::{
 pub const MAX_PRODUCE: i16 = 8;
 pub const MAX_METADATA: i16 = 8;
 pub const MAX_INIT_PRODUCER_ID: i16 = 1;
-const MAX_API_VERSIONS: i16 = 3;
+const MAX_API_VERSIONS: i16 = 4;
 
 const UNSUPPORTED_VERSION: i16 = 35;
 /// The value of "no authorized operations known".
@@ -118,12 +118,16 @@ pub fn rewrite_metadata(
     Ok(with_size(&out))
 }
 
-/// A synthesized `ApiVersions` reply frame for a request of `version` (0 to 3).
+/// A synthesized `ApiVersions` reply frame for a request of `version`. A version that replay
+/// does not know gets what a broker sends: error 35 in the v0 layout, with the offered versions,
+/// so the client retries with one of them (KIP-511).
 #[must_use]
 pub fn synth_api_versions(correlation_id: i32, version: i16) -> Vec<u8> {
     let mut out = Vec::new();
     out.put_i32(correlation_id);
-    out.put_i16(0);
+    let (error, version) =
+        if version > MAX_API_VERSIONS { (UNSUPPORTED_VERSION, 0) } else { (0, version) };
+    out.put_i16(error);
     let compact = version >= 3;
     if compact {
         out.put_uvarint(OFFERED_COUNT + 1);

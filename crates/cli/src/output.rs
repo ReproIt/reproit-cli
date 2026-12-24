@@ -46,9 +46,10 @@ pub fn report_text(report: &Report) -> String {
 fn divergence_text(id: &str, div: &Value) -> String {
     let answer = div["answer"].as_str().unwrap_or_default();
     let template = div["answer_template"].as_str().unwrap_or_default();
+    let hint = div["hint"].as_str().map_or(String::new(), |hint| format!("\n  hint: {hint}"));
     format!(
         "{id} diverged: the code made a call that production did not make (changed SQL, URL, \
-         or parameters).\n  expected: {}\n  actual:   {}\n  If you expect it, edit the reply \
+         or parameters).\n  expected: {}\n  actual:   {}{hint}\n  If you expect it, edit the reply \
          and run:\n  answer: {template}\n  or put the reply in a file: {answer}",
         keyed_call_line(&div["expected"]),
         keyed_call_line(&div["actual"]),

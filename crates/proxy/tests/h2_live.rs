@@ -302,6 +302,8 @@ async fn an_h2_stream_over_the_limit_passes_on_unrecorded() {
     assert!(got.body == body, "the app gets every byte");
     assert_eq!(hub.effects(), []);
     assert_eq!(hub.settled_open_calls().await, 0);
+    let op = Attribution::Op(OpId::try_from("op7".to_owned()).unwrap());
+    assert_eq!(*hub.lost_calls.lock().unwrap(), [op]);
     assert_eq!(stats.snapshot().fail_open, 1);
     // Replay cannot key a body over the limit, so it refuses the call and opens no socket.
     let (addr, stats) = start(http_proxy(HttpMode::Replay, None), &FakeHub::replaying(&hub)).await;

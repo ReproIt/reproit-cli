@@ -139,7 +139,7 @@ fn redaction_matches_the_engine() {
         "ticks": {"clock": sdk.ticks.clock, "rand": sdk.ticks.rand, "uuid": sdk.ticks.uuid,
             "env": {}, "auth": [{"sub": "u1"}],
             "values": {"flags": [{"api_key": FLAG, "on": true}]}},
-        "trace_id": "trace1", "service": "api"});
+        "trace_id": "trace1", "service": "api", "timezone": "UTC"});
     let mut engine: Capture = serde_json::from_value(raw).unwrap();
     Redactor::new(&[], &[]).redact(&mut engine);
     engine.validate(reproit_record::Limits::DEFAULT).unwrap();
