@@ -91,7 +91,7 @@ Drivers such as Node `pg` write a `Date` in the timezone of the process, so the 
 ## Control frames
 
 ```json
-{"id":1,"t":"hello","sdk":"node","version":"0.4.6"}
+{"id":1,"t":"hello","sdk":"node","version":"0.4.7"}
 ```
 
 Frames are one JSON object per line (UTF-8, max 8 MiB). Each shim frame has an `id` unique on the connection, echoed in the reply.

@@ -1,6 +1,6 @@
 {
   "name": "@reproit/node",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "description": "Repro It shim for Node.js and the edge: records and replays failed requests through the reproit proxies, or in process on AWS Lambda, Vercel, and Cloudflare Workers.",
   "type": "module",
   "license": "MIT",

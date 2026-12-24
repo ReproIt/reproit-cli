@@ -83,7 +83,7 @@ The Linux binary is static, so one build runs on Alpine and Debian. Use the exec
 - Keep `ca-certificates` in a `-slim` image. Without it, Cloud and S3 sinks and notices fail with `No CA certificates were loaded from the system`.
 - Keep `.dockerignore`. Without it, `COPY . .` puts your private keys in the image.
 - The image must hold `.reproit/config.toml`, and the user of the app must be able to write to `.reproit/`.
-- To pin a release, set `REPROIT_VERSION=v0.4.6` next to `REPROIT_INSTALL_DIR`.
+- To pin a release, set `REPROIT_VERSION=v0.4.7` next to `REPROIT_INSTALL_DIR`.
 
 ## Docker Compose
 
