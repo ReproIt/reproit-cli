@@ -55,8 +55,10 @@ fn details(report: &Report) -> Vec<String> {
         return vec![format!("the code made a call that production did not make: {key}")];
     }
     let status = report.status.map_or("no status".to_owned(), |s| format!("status {s}"));
-    match &report.error {
-        Some(ErrorIdentity { kind, message, .. }) => vec![format!("{status}: {kind}: {message}")],
-        None => vec![status],
-    }
+    let status = match &report.error {
+        Some(ErrorIdentity { kind, message, .. }) => format!("{status}: {kind}: {message}"),
+        None => status,
+    };
+    let warning = report.warning.as_ref().map(|why| format!("WARNING: {why}"));
+    std::iter::once(status).chain(warning).collect()
 }

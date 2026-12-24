@@ -125,6 +125,7 @@ fn capture() -> Capture {
         name: None,
         backend_env: None,
         timezone: None,
+        python_hash_seed: None,
     }
 }
 

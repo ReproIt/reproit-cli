@@ -28,6 +28,11 @@ impl Recorder {
         let _ = self.timezone.set(timezone);
     }
 
+    /// Puts the `PYTHONHASHSEED` of the app into every capture. Only the first call counts.
+    pub fn set_python_hash_seed(&self, seed: u32) {
+        let _ = self.python_hash_seed.set(seed);
+    }
+
     /// The capture of `held`, or `None` when it is deduplicated, dropped, or too large.
     pub(super) fn seal(&self, held: Held, status: CaptureStatus) -> Option<Capture> {
         let Held { op, request, outcome, effects, ticks, link } = held;
@@ -53,6 +58,7 @@ impl Recorder {
             service: self.service.get().cloned(),
             backend_env: self.backend_env.get().cloned(),
             timezone: self.timezone.get().cloned(),
+            python_hash_seed: self.python_hash_seed.get().copied(),
             origin: Origin::Recorded,
             kind: if failure { Kind::Failure } else { Kind::Success },
             answers: BTreeMap::new(),

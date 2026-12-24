@@ -316,6 +316,7 @@ fn type_oid(ty: PgType) -> (u32, i16) {
         PgType::Jsonb => (3802, -1),
         PgType::Numeric => (1700, -1),
         PgType::Timestamptz => (1184, 8),
+        PgType::Timestamp => (1114, 8),
     }
 }
 

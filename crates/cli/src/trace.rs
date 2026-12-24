@@ -357,9 +357,11 @@ fn summary<'a>(
     for (member, report) in members.iter().zip(reports) {
         let from = caller(member).unwrap_or("client");
         let status = report.status.map_or("no response".to_owned(), |s| s.to_string());
-        let (shown, result) = (label(report.name.as_deref(), &report.id), report.result.name());
+        let shown = label(report.name.as_deref(), &report.id);
+        let result = output::verdict_text(report);
         lines.push(format!("{from} -> {}: {status} -> {result}  capture {shown}", member.name));
-        if report.result != Verdict::Fixed && report.result != Verdict::NotCalled {
+        let passed = matches!(report.result, Verdict::Fixed | Verdict::NotCalled);
+        if !passed || report.warning.is_some() {
             lines.push(format!("  {}", output::report_text(report)));
         }
         services.push(json!({"service": member.name, "caller": from, "report": report}));

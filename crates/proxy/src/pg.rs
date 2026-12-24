@@ -363,7 +363,10 @@ impl Direction for ClientSide {
 }
 
 /// Server to client: forwards each message at once, and records the round trip's bytes where
-/// its `ReplyEnd` says.
+/// its `ReplyEnd` says. Only an error waits for its `ReadyForQuery`, which Postgres can send some
+/// microseconds later: an app that fails on the error could end its operation in between, and the
+/// capture would miss the query that failed. The error stays unread in the pump until then, so a
+/// server that closes instead (a fatal error) still gets it to the app.
 struct ServerSide {
     rec: Arc<Recorder>,
     reply: Vec<u8>,
@@ -376,6 +379,25 @@ struct ServerSide {
     held: Option<Vec<u8>>,
 }
 
+impl ServerSide {
+    /// True when the client already sent a Sync or a Query, so that the server ends its reply with
+    /// `ReadyForQuery`, also after an error.
+    fn ready_follows(&self) -> bool {
+        lock(&self.ends).iter().any(|end| matches!(end, ReplyEnd::Ready { .. }))
+    }
+}
+
+/// True when `buf` holds a complete `ReadyForQuery`.
+fn holds_ready(mut buf: &[u8]) -> Result<bool, ProxyError> {
+    while let Some((frame, used)) = pg_frame(buf)? {
+        if frame.tag == b'Z' {
+            return Ok(true);
+        }
+        buf = &buf[used..];
+    }
+    Ok(false)
+}
+
 /// Backend messages of the query phase. COPY responses and anything else fail open.
 const BACKEND_TAGS: &[u8] = b"123ACDEIKNnRSsTtVZv";
 
@@ -386,6 +408,9 @@ impl Direction for ServerSide {
             return Err(ProxyError::Unsupported("postgres backend message"));
         }
         check_size(self.reply.len() + used)?;
+        if frame.tag == b'E' && self.ready_follows() && !holds_ready(&buf[used..])? {
+            return Ok(Step::More);
+        }
         let bytes = &buf[..used];
         self.reply.extend_from_slice(bytes);
         let mut ends = lock(&self.ends);

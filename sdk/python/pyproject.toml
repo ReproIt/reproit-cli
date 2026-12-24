@@ -32,6 +32,9 @@ dev = [
   "django>=6.1.4",
   "mangum>=0.22.0",
   "uvloop>=0.22 ; sys_platform != 'win32'",
+  "pandas>=2.2",
+  "pendulum>=3.1",
+  "djangorestframework>=3.16",
 ]
 
 [build-system]

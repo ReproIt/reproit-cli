@@ -50,6 +50,14 @@ const isBlocked = (fields: string[], name: string): boolean => {
   return fields.some((f) => form.includes(f));
 };
 
+/** A count such as `max_tokens: 100` or `token_version: 1`, which only the built-in `token`
+ *  matches. A name that ends in `token` can hold a one-time code, so it stays blocked. */
+function isTokenCount(fields: string[], name: string, value: Json): boolean {
+  const form = fieldForm(name);
+  const hits = fields.filter((f) => form.includes(f));
+  return typeof value === 'number' && !form.endsWith('token') && hits.length === 1 && hits[0] === 'token';
+}
+
 /** The end of a quoted value whose opening quote follows `depth` backslashes: the quote with the
  *  same escaping, a quote of an outer string, or the end of the line, so an unterminated value is
  *  masked too. */
@@ -251,7 +259,7 @@ export class Redactor {
           changed ||= JSON.stringify(clean) !== JSON.stringify(x);
           obj[k] = clean;
         } else if (!isBlocked(this.fields, k)) walk(x);
-        else if (x !== null && x !== '') {
+        else if (x !== null && x !== '' && !isTokenCount(this.fields, k, x)) {
           obj[k] = this.token(typeof x === 'string' ? x : JSON.stringify(x));
           changed = true;
         }

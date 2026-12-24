@@ -226,6 +226,16 @@ fn is_blocked_field(fields: &[String], name: &str) -> bool {
     fields.iter().any(|f| form.contains(f.as_str()))
 }
 
+/// True for a number whose name only mentions a token, such as `token_count` or `token_version`:
+/// it counts or describes one. A name that ends in `token` can hold a one-time code, so its number
+/// stays a secret, as does one that a field of the user blocks, also a `token` of the user.
+fn describes_token(fields: &[String], name: &str, value: &Value) -> bool {
+    let form = field_form(name);
+    value.is_number()
+        && !form.ends_with("token")
+        && fields.iter().filter(|f| form.contains(f.as_str())).eq(["token"])
+}
+
 /// Rewrites blocked JSON fields in place with `with`. Returns whether anything changed.
 fn blocked_fields(
     fields: &[String],
@@ -240,7 +250,10 @@ fn blocked_fields(
                     changed |= cookie_field(key, value, with);
                 } else if !is_blocked_field(fields, key) {
                     changed |= blocked_fields(fields, value, with);
-                } else if !value.is_null() && value.as_str() != Some("") {
+                } else if !value.is_null()
+                    && value.as_str() != Some("")
+                    && !describes_token(fields, key, value)
+                {
                     let secret = value.as_str().map_or_else(|| value.to_string(), Into::into);
                     *value = Value::String(with(&secret));
                     changed = true;

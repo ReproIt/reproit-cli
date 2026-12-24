@@ -74,6 +74,8 @@ Redaction is on by default and runs before encryption. It covers captures, notic
 
 A field matches when its name contains one of these words, without regard to case, `-`, `_`, or `.`. Fields are found in JSON, form bodies, the query, and quoted text.
 
+A JSON number stays when only `token` matches its name and the name does not end in `token`, such as `max_tokens`, `token_count`, or `token_version`. To replace these too, add `token` or the full name to `fields`. A name that ends in `token` can hold a one-time code, so its number is replaced.
+
 Add your own names in `.reproit/config.toml`:
 
 ```toml

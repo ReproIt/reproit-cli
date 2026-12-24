@@ -116,6 +116,7 @@ pub fn build(spec: &Spec, id: CaptureId, now_ms: u64, service: Option<String>) -
         name: None,
         backend_env: None,
         timezone: crate::timezone::host(),
+        python_hash_seed: None,
     };
     capture.validate(Limits::DEFAULT).context("invalid spec")?;
     Ok(capture)
@@ -154,7 +155,9 @@ pub async fn create(
     let service = project.config.service_name(&project.root);
     let mut capture = build(&spec, id, now, service)?;
     capture.name = name;
-    let report = replay::replay(project, capture.clone(), BTreeMap::new(), false).await?;
+    let mut report = replay::replay(project, capture.clone(), BTreeMap::new(), false).await?;
+    // The outcome of `capture` is still a placeholder, so there is no failure to compare with.
+    (report.different_failure, report.warning) = (None, None);
     let got = output::outcome_summary(report.status, report.error.as_ref());
     if report.result == Verdict::Diverged {
         return Ok(diverged(&report));

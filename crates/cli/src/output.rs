@@ -27,20 +27,34 @@ pub fn outcome_summary(status: Option<u16>, error: Option<&ErrorIdentity>) -> St
 #[must_use]
 pub fn report_text(report: &Report) -> String {
     let id = &label(report.name.as_deref(), &report.id);
-    match (report.result, &report.diverged) {
-        (Verdict::Diverged, Some(div)) => divergence_text(id, div),
-        (verdict, _) => {
-            let name = verdict.name();
-            let summary = outcome_summary(report.status, report.error.as_ref());
-            let crashed = match report.capture_status {
-                CaptureStatus::ProcessCrashed => " (recorded as process_crashed)",
-                CaptureStatus::Failed => "",
-            };
-            let items = report.behavior.iter().flat_map(Behavior::items);
-            let items = items.fold(String::new(), |all, item| all + "\n  " + &item);
-            format!("{id} {name}: {summary}{crashed}{items}")
-        }
+    if let (Verdict::Diverged, Some(div)) = (report.result, &report.diverged) {
+        return divergence_text(id, div);
     }
+    let name = verdict_text(report);
+    let summary = outcome_summary(report.status, report.error.as_ref());
+    let crashed = match report.capture_status {
+        CaptureStatus::ProcessCrashed => " (recorded as process_crashed)",
+        CaptureStatus::Failed => "",
+    };
+    let items = report.behavior.iter().flat_map(Behavior::items);
+    let items = items.fold(String::new(), |all, item| all + "\n  " + &item);
+    format!("{id} {name}: {summary}{crashed}{}{items}", warning_line(report))
+}
+
+/// The result name, with the status of a `fixed` that is a new client error. `fixed` alone reads
+/// as a clean 2xx.
+#[must_use]
+pub fn verdict_text(report: &Report) -> String {
+    match (report.result, report.status, &report.warning) {
+        (Verdict::Fixed, Some(status), Some(_)) => format!("fixed (status {status}, client error)"),
+        (verdict, _, _) => verdict.name().to_owned(),
+    }
+}
+
+/// The warning of a report as an indented line of its own, or nothing.
+#[must_use]
+pub fn warning_line(report: &Report) -> String {
+    report.warning.as_ref().map_or(String::new(), |why| format!("\n  WARNING: {why}"))
 }
 
 fn divergence_text(id: &str, div: &Value) -> String {

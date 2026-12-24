@@ -127,6 +127,7 @@ pub fn capture(effects: Vec<Effect>, boot: Vec<Effect>, support: Vec<Effect>) ->
         name: None,
         backend_env: None,
         timezone: None,
+        python_hash_seed: None,
     }
 }
 

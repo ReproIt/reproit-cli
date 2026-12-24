@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 
 import reproit
 
-reproit.install()  # before the app imports datetime, uuid, or an HTTP client
+reproit.install()  # before the app imports time, uuid4, or an HTTP client
 
 import asyncpg
 import uvicorn
@@ -83,7 +83,7 @@ uv add 'reproit[serverless]'
 ```python
 import reproit
 
-reproit.install()  # before imports that bind datetime or random functions
+reproit.install()  # before imports that bind time, uuid4, or random functions
 
 
 def app(event, context): ...

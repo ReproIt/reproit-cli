@@ -1,5 +1,5 @@
-"""Repro It shim. Call `install()` before the app imports `from datetime import datetime`
-(that binds the class at import time), and add `ReproItMiddleware` to an ASGI app
+"""Repro It shim. Call `install()` before the app imports names such as `from time import time`
+(that binds the function at import time), and add `ReproItMiddleware` to an ASGI app
 (`ReproItWsgiMiddleware` for WSGI).
 With `REPROIT_CONTROL` unset everything here is a passthrough."""
 

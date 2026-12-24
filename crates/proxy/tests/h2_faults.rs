@@ -365,4 +365,45 @@ async fn a_cancelled_call_is_reset_upstream_and_not_recorded() {
     }
     assert_eq!(hub.settled_open_calls().await, 0);
     assert_eq!(recorded(&hub), []);
+    assert_eq!(*hub.lost_calls.lock().unwrap(), [], "the app gave the calls up itself");
+}
+
+/// The app sees a reset that replay cannot give it, so the op misses a call.
+#[tokio::test]
+async fn a_stream_that_the_upstream_cuts_is_a_lost_call() {
+    let (up, _) = upstream(|tcp, n| async move {
+        if n > 0 {
+            // The connection ends in the middle of a body.
+            let mut conn = h2::server::handshake(tcp).await.unwrap();
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let mut tx = respond.send_response(Response::new(()), false).unwrap();
+            put(&mut tx, "part", false);
+            let _ = timeout(Duration::from_millis(200), conn.accept()).await;
+            return;
+        }
+        streams(tcp, |req, mut respond| async move {
+            if req.uri().path() == "/head" {
+                return respond.send_reset(Reason::INTERNAL_ERROR);
+            }
+            let mut tx = respond.send_response(Response::new(()), false).unwrap();
+            put(&mut tx, "part", false);
+            sleep(Duration::from_millis(50)).await;
+            tx.send_reset(Reason::INTERNAL_ERROR);
+        })
+        .await;
+    })
+    .await;
+    let (send, hub) = connect().await;
+    let (other, other_hub) = connect().await;
+    for (send, hub, path) in
+        [(&send, &hub, "head"), (&send, &hub, "mid"), (&other, &other_hub, "closed")]
+    {
+        let before = hub.lost_calls.lock().unwrap().len();
+        let (response, mut tx) = post(send, format!("http://{up}/{path}"), true).await;
+        put(&mut tx, "q", true);
+        assert!(answer(response).await.is_err(), "{path}");
+        assert_eq!(hub.settled_open_calls().await, 0, "{path}");
+        assert_eq!(hub.lost_calls.lock().unwrap().len(), before + 1, "{path}");
+        assert_eq!(recorded(hub), [], "{path}");
+    }
 }

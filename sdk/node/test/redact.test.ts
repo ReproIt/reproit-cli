@@ -106,3 +106,20 @@ test('adversarial input is redacted in linear time', () => {
     assert.ok(took < 500, `${unit} x ${size}: ${took} ms`);
   }
 });
+
+test('a token count stays a number, unless an extra field names it', () => {
+  const body = '{"token_count":3,"token_version":1,"max_tokens":100,"token":482913,"otp_token":482913,'
+    + '"token_ok":true,"tokens":"abc","cvv":123}';
+  const redact = (fields: string[]): Record<string, unknown> => {
+    const c = capture('/', [], body);
+    new Redactor({ fields }).redact(c);
+    return JSON.parse(norm(text(c.request.body))) as Record<string, unknown>;
+  };
+  const secret = 'tok_*';
+  const want = { token_count: 3, token_version: 1, max_tokens: 100, token: secret,
+    otp_token: secret, token_ok: secret, tokens: secret, cvv: secret };
+  assert.deepEqual(redact([]), want);
+  assert.deepEqual(redact(['token_count']), { ...want, token_count: secret });
+  const all = { token_count: secret, token_version: secret, max_tokens: secret };
+  assert.deepEqual(redact(['token']), { ...want, ...all });
+});

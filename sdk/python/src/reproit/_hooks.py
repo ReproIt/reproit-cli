@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import gc
 import http.client
 import os
 import random
@@ -15,7 +16,6 @@ from typing import Any
 from . import _op
 
 HEADER = "x-reproit-op"
-_REAL_DATETIME = _dt.datetime
 _real_time_ns = time.time_ns
 
 
@@ -28,37 +28,49 @@ def _ms() -> float | None:
     return op.now_ms()
 
 
-def _time() -> float:
-    ms = _ms()
-    return _op.real_time() if ms is None else ms / 1000.0
+class _Clock:
+    """`time.time` and `time.time_ns` as bound methods. A plain function binds `self` when a class
+    keeps it as an attribute, as DRF does with `timer = time.time`. The builtins do not bind."""
 
-
-def _time_ns() -> int:
-    ms = _ms()
-    return _real_time_ns() if ms is None else int(ms * 1_000_000)
-
-
-class _DateTimeMeta(type):
-    """Code that binds `datetime` after install() gets `_DateTime`. The op clock, C drivers,
-    and parsers still make real datetimes, so `isinstance` must accept them (python-jose
-    relies on it)."""
-
-    def __instancecheck__(cls, obj: object) -> bool:
-        return isinstance(obj, _REAL_DATETIME)
-
-    def __subclasscheck__(cls, sub: type) -> bool:
-        return issubclass(sub, _REAL_DATETIME)
-
-
-class _DateTime(_REAL_DATETIME, metaclass=_DateTimeMeta):
-    @classmethod
-    def now(cls, tz: _dt.tzinfo | None = None) -> Any:
+    def time(self) -> float:
         ms = _ms()
-        return super().now(tz) if ms is None else _REAL_DATETIME.fromtimestamp(ms / 1000.0, tz)
+        return _op.real_time() if ms is None else ms / 1000.0
 
-    @classmethod
-    def utcnow(cls) -> Any:
-        return cls.now(_dt.UTC).replace(tzinfo=None)
+    def time_ns(self) -> int:
+        ms = _ms()
+        return _real_time_ns() if ms is None else int(ms * 1_000_000)
+
+
+_clock = _Clock()
+_time, _time_ns = _clock.time, _clock.time_ns
+
+
+def _patch_datetime() -> None:
+    """Replace `now` and `utcnow` on the real `datetime` class, which stays in place. A Python
+    subclass in its place crashes C extensions such as pandas that subclass it: their traverse slot
+    and the one of the subclass call each other until the stack overflows. A subclass with its own
+    metaclass also breaks classes such as `pydantic_extra_types.pendulum_dt.DateTime`."""
+    import ctypes  # Some small Python builds have none.
+
+    cls, modified = _dt.datetime, ctypes.pythonapi.PyType_Modified
+    # The class is immutable to `setattr`. This is the dict behind its read-only `__dict__`.
+    namespace: dict[str, Any] = gc.get_referents(cls.__dict__)[0]
+    real_now, real_utcnow = namespace["now"], namespace["utcnow"]
+
+    def now(kind: type[_dt.datetime], tz: _dt.tzinfo | None = None) -> _dt.datetime:
+        if (ms := _ms()) is None:
+            return real_now.__get__(None, kind)(tz)  # type: ignore[no-any-return]
+        return kind.fromtimestamp(ms / 1000.0, tz)
+
+    def utcnow(kind: type[_dt.datetime]) -> _dt.datetime:
+        if (ms := _ms()) is None:
+            return real_utcnow.__get__(None, kind)()  # type: ignore[no-any-return]
+        return kind.fromtimestamp(ms / 1000.0, _dt.UTC).replace(tzinfo=None)
+
+    for function in (now, utcnow):
+        function.__qualname__ = f"datetime.{function.__name__}"
+        namespace[function.__name__] = classmethod(function)
+    modified(ctypes.py_object(cls))  # Drops the cached lookups.
 
 
 class _OpRandom(random.Random):
@@ -140,7 +152,11 @@ def install_hooks() -> None:
         return
     time.time = _time
     time.time_ns = _time_ns
-    _dt.datetime = _DateTime  # type: ignore[misc]
+    try:
+        _patch_datetime()
+    except (ImportError, AttributeError, IndexError, KeyError, TypeError) as err:
+        # Another interpreter can keep its types in another way. The app must still start.
+        print(f"reproit: datetime.now() keeps the real clock: {err!r}", file=sys.stderr)
     inst = _OpRandom()
     for name in random.__all__:
         if callable(value := getattr(inst, name, None)) and not isinstance(

@@ -22,10 +22,12 @@ pub enum PgType {
     Numeric,
     /// Only from `"types"`: an RFC 3339 string. Cells hold the UTC text form that Postgres sends.
     Timestamptz,
+    /// Only from `"types"`: the same string with no offset, as a column without time zone has it.
+    Timestamp,
 }
 
 impl PgType {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Int4,
         Self::Int8,
         Self::Float8,
@@ -34,6 +36,7 @@ impl PgType {
         Self::Jsonb,
         Self::Numeric,
         Self::Timestamptz,
+        Self::Timestamp,
     ];
 
     #[must_use]
@@ -47,6 +50,7 @@ impl PgType {
             Self::Jsonb => "jsonb",
             Self::Numeric => "numeric",
             Self::Timestamptz => "timestamptz",
+            Self::Timestamp => "timestamp",
         }
     }
 
@@ -90,8 +94,9 @@ impl PgType {
             (Self::Text | Self::Jsonb, other) => Some(other.to_string()),
             (Self::Numeric, Value::String(s)) if is_decimal(s) => Some(s.clone()),
             (Self::Timestamptz, Value::String(s)) => {
-                timestamptz_micros(s).and_then(timestamptz_text)
+                timestamptz_micros(s).and_then(timestamp_text).map(|text| text + "+00")
             }
+            (Self::Timestamp, Value::String(s)) => timestamp_micros(s).and_then(timestamp_text),
             _ => None,
         }
     }
@@ -195,9 +200,17 @@ pub fn timestamptz_micros(text: &str) -> Option<i64> {
     (nanos % 1000 == 0).then(|| i64::try_from(nanos / 1000 - PG_EPOCH_MICROS).ok())?
 }
 
-/// The text form of a `timestamptz` that Postgres sends with `TimeZone` UTC and the ISO
-/// `DateStyle` (replay reports both): `2026-01-05 10:00:00.25+00`.
-fn timestamptz_text(micros: i64) -> Option<String> {
+/// Microseconds since 2000-01-01 (the binary `timestamp`) of a time with no offset, such as
+/// `2026-01-05T10:00:00` or `2026-01-05 10:00:00.25`. An offset is refused: Postgres ignores it in
+/// this type, so the column would not hold the instant that the text names.
+#[must_use]
+pub fn timestamp_micros(text: &str) -> Option<i64> {
+    timestamptz_micros(&format!("{text}Z"))
+}
+
+/// The text form of a `timestamp` that Postgres sends with the ISO `DateStyle`, which replay
+/// reports: `2026-01-05 10:00:00.25`. A `timestamptz` adds `+00`, for `TimeZone` UTC.
+fn timestamp_text(micros: i64) -> Option<String> {
     let at =
         OffsetDateTime::from_unix_timestamp_nanos((i128::from(micros) + PG_EPOCH_MICROS) * 1000)
             .ok()?;
@@ -206,5 +219,5 @@ fn timestamptz_text(micros: i64) -> Option<String> {
     if at.microsecond() != 0 {
         out.push_str(format!(".{:06}", at.microsecond()).trim_end_matches('0'));
     }
-    Some(out + "+00")
+    Some(out)
 }

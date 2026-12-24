@@ -43,11 +43,13 @@ export function install(): boolean {
 
 /**
  * Reads the request body without consuming it: the bytes are pushed back so the app sees the
- * same stream. Returns null when the body is over the limit or the client went away.
+ * same stream. An empty body is not read, because a read ends the stream and Express 4 body
+ * parsers refuse an ended stream. Returns null when the body is over the limit or the client
+ * went away.
  */
 export function collectBody(req: IncomingMessage): Promise<Buffer | null> {
   const h = req.headers;
-  if (h['content-length'] === undefined && h['transfer-encoding'] === undefined) {
+  if (h['transfer-encoding'] === undefined && !Number(h['content-length'] ?? 0)) {
     return Promise.resolve(Buffer.alloc(0));
   }
   return new Promise((resolve) => {
@@ -61,15 +63,22 @@ export function collectBody(req: IncomingMessage): Promise<Buffer | null> {
     };
     const onClose = (): void => finish(null);
     const onReadable = (): void => {
-      for (let c = req.read() as Buffer | null; c !== null; c = req.read() as Buffer | null) {
+      // `req.complete` with no buffered bytes means that the next `read` ends the stream.
+      for (let c: Buffer | null; (!req.complete || req.readableLength > 0)
+        && (c = req.read() as Buffer | null) !== null;) {
         chunks.push(c);
         size += c.length;
         if (size > MAX_BODY_BYTES) return finish(null);
       }
       if (req.complete) finish(Buffer.concat(chunks));
     };
-    req.on('readable', onReadable);
-    req.on('close', onClose);
+    // `on('readable')` schedules a read of its own, which also ends an empty stream. The parser
+    // can still hold the last chunk of this packet, so let it finish before the decision.
+    process.nextTick(() => {
+      if (req.complete && req.readableLength === 0) return resolve(Buffer.alloc(0));
+      req.on('readable', onReadable);
+      req.on('close', onClose);
+    });
   });
 }
 

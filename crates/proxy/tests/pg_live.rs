@@ -276,27 +276,28 @@ async fn replay_encodes_typed_answers_in_text_and_binary() {
     typed_round_trip(json, &fields, vec![cells(&text)], vec![cells(&binary)]).await;
 }
 
-/// `numeric` and `timestamptz` answers: text as Postgres sends it with `TimeZone` UTC, and binary
-/// bytes equal to Postgres 17 `numeric_send` and `timestamptz_send` for the same values.
+/// `numeric`, `timestamptz`, and `timestamp` answers: text as Postgres sends it in UTC, and binary
+/// bytes equal to Postgres 17 `numeric_send`, `timestamptz_send`, and `timestamp_send`.
 #[tokio::test]
 async fn replay_encodes_numeric_and_timestamptz_in_text_and_binary() {
     let values = ["0", "12.50", "-0.0001", "123456789.123", "10000", "NaN", ".5", "007.10", "-3"];
     let at = "2026-01-05T10:00:00.25+02:00";
-    let rows: Vec<_> = values.iter().map(|v| serde_json::json!([v, at])).collect();
-    let json = serde_json::json!({"columns": ["n", "at"], "types": ["numeric", "timestamptz"],
-        "rows": rows});
-    let at_text = b"2026-01-05 08:00:00.25+00".as_slice();
-    let text = values.iter().map(|v| cells(&[Some(v.as_bytes()), Some(at_text)])).collect();
+    let [tz, ts] = ["2026-01-05 08:00:00.25+00", "2026-01-05 08:00:00.25"];
+    let rows: Vec<_> = values.iter().map(|v| serde_json::json!([v, at, ts])).collect();
+    let json = serde_json::json!({"columns": ["n", "a", "b"],
+        "types": ["numeric", "timestamptz", "timestamp"], "rows": rows});
+    let row = |v: &&str| [v, tz, ts].map(|cell| Some(cell.as_bytes().to_vec())).to_vec();
+    let text = values.iter().map(row).collect();
     let numeric_send = "0000000000000000 0002000000000002000c1388 0001ffff400000040001 \
         0004000200000003000109291a8504ce 00010001000000000001 00000000c0000000 \
         0001ffff000000011388 0002000000000002000703e8 00010000400000000003";
     let hex = |h: &str| -> Vec<u8> {
         (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect()
     };
-    let at = hex("0002ea9e36e6d090");
-    let binary =
-        numeric_send.split_whitespace().map(|n| vec![Some(hex(n)), Some(at.clone())]).collect();
-    typed_round_trip(json, &[("n", 1700, -1), ("at", 1184, 8)], text, binary).await;
+    let at = Some(hex("0002ea9e36e6d090"));
+    let row = |n| vec![Some(hex(n)), at.clone(), at.clone()];
+    let binary = numeric_send.split_whitespace().map(row).collect();
+    typed_round_trip(json, &[("n", 1700, -1), ("a", 1184, 8), ("b", 1114, 8)], text, binary).await;
 }
 
 #[tokio::test]

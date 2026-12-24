@@ -3,8 +3,10 @@
 //! Both bodies pass on as they arrive, so a gRPC stream reaches the app live, and a copy of each
 //! is kept up to the frame limit.
 
+use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 
 use bytes::Bytes;
 use h2::client::{ResponseFuture, SendRequest};
@@ -100,7 +102,10 @@ enum Outcome {
     },
     /// The proxy answered itself: 502 or 504. Replay gives the app the same status.
     Own(u16),
-    /// A side reset the stream or closed in the middle. The app saw that, and nothing is kept.
+    /// The app reset the stream, so it needs no reply.
+    Cancelled,
+    /// The upstream reset the stream, closed in the middle, or went quiet. The app saw that, and
+    /// replay has no reply that does the same, so the op misses this call.
     Cut,
 }
 
@@ -150,7 +155,8 @@ impl Upload {
 }
 
 /// Forwards one stream and records it. A stream the server did not process is sent once more.
-/// A stream the app cancels is reset upstream and not recorded, since it got no reply.
+/// A stream the app cancels is reset upstream and not recorded, since it got no reply. One that
+/// the upstream cuts is a lost call, so the capture of its op is dropped as incomplete.
 pub(crate) async fn stream(
     ctx: Ctx,
     (pool, origin): (Arc<Pool>, Target),
@@ -191,17 +197,18 @@ pub(crate) async fn stream(
             Ok(Err(err)) if !last && unprocessed(&err) => {}
             _ => {
                 let _ = send_status(&mut respond, 502).await;
-                break (Outcome::Own(502), upload.send(None, &act).await.is_ok());
+                // Only the app sends here, so an error is its own reset.
+                let read = upload.send(None, &act).await;
+                break (read.map_or(Outcome::Cancelled, |()| Outcome::Own(502)), true);
             }
         }
         last = true;
     };
-    // A stream cut on either side ends its call unrecorded, when `open` drops.
-    if !uploaded {
-        return;
-    }
     let reply = match outcome {
-        Outcome::Cut => return,
+        // The call ends unrecorded when `open` drops.
+        Outcome::Cancelled => return,
+        _ if !uploaded => return open.lose(),
+        Outcome::Cut => return open.lose(),
         Outcome::Reply { status, headers, body: Some(body), trailers, early: false } => {
             let (headers, trailers) = (to_pairs(&headers), to_pairs(&trailers));
             Some(Reply::Http { status, headers, body: Body::from_bytes(&body), trailers })
@@ -242,8 +249,8 @@ async fn exchange(
     let head = loop {
         tokio::select! {
             biased;
-            _ = std::future::poll_fn(|cx| respond.poll_reset(cx)) => {
-                return Some((Outcome::Cut, false));
+            _ = poll_fn(|cx| respond.poll_reset(cx)) => {
+                return Some((Outcome::Cancelled, false));
             }
             sent = &mut body, if uploaded.is_none() => {
                 uploaded = Some(sent.is_ok());
@@ -305,15 +312,18 @@ async fn forward_response(
     let mut out = Response::new(());
     *out.status_mut() = parts.status;
     *out.headers_mut() = headers.clone();
-    let Ok(mut tx) = respond.send_response(out, ended) else { return Outcome::Cut };
+    let Ok(mut tx) = respond.send_response(out, ended) else {
+        return Outcome::Cancelled;
+    };
     let (mut copy, mut trailers) = (Some(Vec::new()), HeaderMap::new());
     if !ended {
         let passed = pass(&mut body, Some(&mut tx), &mut copy, act, true).await;
         match passed.and_then(|last| finish(&mut tx, last.clone()).map(|()| last)) {
             Ok(last) => trailers = last,
             Err(err) => {
+                let cancelled = poll_fn(|cx| Poll::Ready(tx.poll_reset(cx).is_ready())).await;
                 tx.send_reset(err.reason().unwrap_or(Reason::CANCEL));
-                return Outcome::Cut;
+                return if cancelled { Outcome::Cancelled } else { Outcome::Cut };
             }
         }
     }
@@ -335,7 +345,7 @@ async fn pass(
             chunk = next_data(rx, act) => chunk?,
             reason = async {
                 match &mut tx {
-                    Some(tx) if cancel => std::future::poll_fn(|cx| tx.poll_reset(cx)).await,
+                    Some(tx) if cancel => poll_fn(|cx| tx.poll_reset(cx)).await,
                     _ => std::future::pending().await,
                 }
             } => return Err(reason?.into()),

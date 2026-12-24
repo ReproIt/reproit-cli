@@ -116,3 +116,25 @@ def test_adversarial_input_is_redacted_in_linear_time() -> None:
         Redactor().redact(capture("/", [], text))
         took = time.monotonic() - start
         assert took < 1.0, f"{unit} x {size}: {took}"
+
+
+def test_a_token_count_stays_a_number_unless_a_configured_field_names_it() -> None:
+    sent = {"token_count": 3, "max_tokens": 100, "token": True, "otp_token": 482913}
+    for fields, kept in ((), ["token_count", "max_tokens"]), (["token_count"], ["max_tokens"]):
+        failed = capture("/", [], json.dumps(sent))
+        Redactor(fields=fields).redact(failed)
+        got = json.loads(failed["request"]["body"]["text"])
+        assert [name for name in sent if got[name] == sent[name]] == kept
+
+
+def test_numbers_that_count_tokens_stay_and_one_time_codes_do_not() -> None:
+    sent = (
+        '{"access_token":"a-b-c","max_tokens":100,"password":123456,"token":482913,'
+        '"token_count":3,"token_version":1.5}'
+    )
+    failed = capture("/", typed("application/x-www-form-urlencoded"), sent)
+    Redactor().redact(failed)
+    assert norm(failed["request"]["body"]["text"]) == (
+        '{"access_token":"tok_*","max_tokens":100,"password":"tok_*","token":"tok_*",'
+        '"token_count":3,"token_version":1.5}'
+    )

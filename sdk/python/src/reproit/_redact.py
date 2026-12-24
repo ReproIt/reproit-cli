@@ -88,6 +88,14 @@ def _is_blocked(fields: list[str], name: str) -> bool:
     return any(f in form for f in fields)
 
 
+def _is_count(fields: list[str], name: str, value: Any) -> bool:
+    """A number such as `max_tokens` or `token_count`, which only the built-in `token` matches. A
+    name that ends with `token` can hold a one-time code, so it stays blocked."""
+    form = _field_form(name)
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    return number and not form.endswith("token") and [f for f in fields if f in form] == ["token"]
+
+
 def _value_end(text: str, start: int, quote: str, depth: int) -> int:
     """The end of a quoted value whose opening quote follows `depth` backslashes: the quote with the
     same escaping, a quote of an outer string, or the end of the line, so an unterminated value is
@@ -249,7 +257,7 @@ class Redactor:
                 changed |= clean != item
                 value[key] = clean
             elif isinstance(key, str) and _is_blocked(self._fields, key):
-                if item is not None and item != "":
+                if item is not None and item != "" and not _is_count(self._fields, key, item):
                     value[key] = self._token(item if isinstance(item, str) else dumps(item))
                     changed = True
             elif isinstance(item, (dict, list)):

@@ -123,7 +123,7 @@ Error:
 | `columns` | Column names. Required unless `error` is given |
 | `rows` | Rows with one value per column |
 | `command` | Default `SELECT <rows>`. Use `INSERT 0 1`, `UPDATE 3`, and so on |
-| `types` | One per column: `int4`, `int8`, `float8`, `bool`, `text`, `jsonb`, `numeric`, `timestamptz`, or `null` (infer) |
+| `types` | One per column: `int4`, `int8`, `float8`, `bool`, `text`, `jsonb`, `numeric`, `timestamptz`, `timestamp`, or `null` (infer) |
 | `error` | `code` (SQLSTATE) and `message`, or a message string (SQLSTATE `XX000`). Sends an `ErrorResponse` |
 
 Other keys are refused. `BEGIN`, `COMMIT`, `ROLLBACK`, and `ROLLBACK TO` in `command` set the transaction status that replay reports, as a real server does. MySQL answers do the same for `BEGIN`, `START TRANSACTION`, `COMMIT`, and `ROLLBACK`.
@@ -140,15 +140,17 @@ Without `types`, the type comes from the values. `null` does not change it.
 | Objects, arrays | `jsonb` (3802) | object | `dict`/`list` | `str` | `String` |
 | Decimal string or number, `"numeric"` set | `numeric` (1700) | `string` | `Decimal` | `Decimal` | `Decimal` |
 | RFC 3339 string, `"timestamptz"` set | `timestamptz` (1184) | `Date` | `datetime` | `datetime` | `DateTime` (UTC) |
+| The same with no offset, `"timestamp"` set | `timestamp` (1114) | `Date` | `datetime` | `datetime` | `DateTime` |
 
 - A column that mixes int4 and int8 is `int8`. A column that mixes integers and fractions is `float8`.
 - Other mixes and integers past int8 are refused.
 - A value must fit its `types` entry: `int4` refuses `5000000000`, and `bool` refuses `1`. `text` takes anything (`true` as `t`). `jsonb` takes anything.
 - Set `"int8"` for a real `bigint` column, so that node-postgres gives a string as in production.
 - Replay sends text or binary, as the driver asks.
-- `numeric` and `timestamptz` are never inferred. Set them in `types`.
+- `numeric`, `timestamptz`, and `timestamp` are never inferred. Set them in `types`.
 - A `numeric` value is a decimal string (`"19.99"`, `"-3"`, `"NaN"`) or a JSON number. Use a string to keep trailing zeros and exact digits.
 - A `timestamptz` value is an RFC 3339 string with an offset (`"2026-01-05T10:00:00Z"`, `"2026-01-05 10:00:00.25+02:00"`). Replay sends it in UTC, as a server with `TimeZone` UTC does.
+- A `timestamp` value has no offset (`"2026-01-05T10:00:00"`, `"2026-01-05 10:00:00.25"`). Use it for a column without time zone, because a typed driver such as `sqlx` refuses a `timestamptz` there.
 - A `pg:prepare:` key (asyncpg) takes the same `columns` and `types`. Its rows are not sent.
 - With Npgsql and `reproit create`, set `ServerCompatibilityMode = NoTypeLoading` in the connection string.
 

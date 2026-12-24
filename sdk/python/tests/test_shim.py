@@ -358,7 +358,7 @@ def test_isinstance_holds_for_patched_datetime_class(ctl: FakeControl) -> None:
     # Code that binds `datetime` after install() (python-jose does) checks
     # `isinstance(value, datetime)`. The op clock and C libraries make real datetimes, so the
     # check must accept them. Else JWT claims are not encoded, and a 201 turns into a 500.
-    from reproit._hooks import _REAL_DATETIME as real
+    real = type(datetime.datetime.min)
 
     def check(request: Request) -> JSONResponse:
         patched = datetime.datetime
@@ -372,9 +372,10 @@ def test_isinstance_holds_for_patched_datetime_class(ctl: FakeControl) -> None:
             }
         )
 
-    assert real is not datetime.datetime
+    assert real is datetime.datetime  # install() patches the class and does not replace it.
     seen = call(make_app(check)).json()
     assert seen == {"now": True, "real": True, "sub": True, "date": False}
+    assert len(ctl.wait_for("end")[0]["ticks"]["clock"]) == 1  # `now` read the op clock.
 
 
 def test_verify_auth_record_stores_claims_not_token(ctl: FakeControl) -> None:

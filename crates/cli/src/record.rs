@@ -16,6 +16,8 @@ use tokio::task::JoinHandle;
 
 use crate::app::{self, App, Output, Stop};
 use crate::appenv::{self, EnvMode};
+use crate::config::Config;
+use crate::hash_seed;
 use crate::output;
 use crate::project::Project;
 use crate::servers::{self, Spec};
@@ -85,7 +87,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let mode = EnvMode::Record { no_proxy: &config.proxy.no_proxy };
     let mut env =
         appenv::app_env(&mode, &running.addrs, &config.env, &inherited, bundle.as_deref())?;
-    env.set.extend(appenv::trace_env(&config.trace, None));
+    env.set.extend(run_env(config, &recorder, shell(hash_seed::NAME).as_deref()));
     recorder.set_backend_env(appenv::backend_env(&running.addrs, &config.env, &inherited)?);
     // Handlers go in before the spawn: a child inherits an ignored SIGINT (as in a background
     // shell job), and Python, for one, then never stops on the forwarded signal.
@@ -163,6 +165,16 @@ fn recorder(project: &Project) -> Result<Arc<Recorder>> {
         recorder.set_timezone(timezone);
     }
     Ok(recorder)
+}
+
+/// The trace variables, and a hash seed that the captures of this run keep.
+fn run_env(config: &Config, recorder: &Recorder, seed: Option<&str>) -> Vec<(String, String)> {
+    let mut env = appenv::trace_env(&config.trace, None);
+    if let Some(seed) = hash_seed::for_record(seed) {
+        recorder.set_python_hash_seed(seed);
+        env.push(hash_seed::env(seed));
+    }
+    env
 }
 
 fn print_env(env: &[(String, String)]) -> Result<()> {

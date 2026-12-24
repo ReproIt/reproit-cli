@@ -295,3 +295,77 @@ test('typed answers: node-postgres gets numbers, booleans, null, and jsonb', asy
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// Fastify runs `onRequest` first, and NestJS runs its middleware there. Its query must be recorded.
+const HOOK_APP = `
+import Fastify from 'fastify';
+import pg from 'pg';
+import { fastifyPlugin, instrumentPg } from '@reproit/node';
+
+instrumentPg(pg);
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+const app = Fastify();
+await app.register(fastifyPlugin);
+app.addHook('onRequest', async (request) => {
+  request.workspace = (await pool.query('SELECT 7 AS id')).rows[0];
+});
+app.get('/pages', async (request) => {
+  const { rows } = await pool.query('SELECT $1::int AS workspace', [request.workspace.id]);
+  throw new Error('no page in workspace ' + rows[0].workspace);
+});
+await app.listen({ port: Number(process.env.PORT), host: '127.0.0.1' });
+`;
+
+test('fastify: a query in an onRequest hook is recorded and replays', async (t) => {
+  if (['initdb', 'redis-server'].some((c) => spawnSync('which', [c]).status)) return t.skip('no db');
+  buildPackage();
+  const { tmp, project, run } = newProject('reproit-hook-', 'app.mjs', HOOK_APP);
+  const svc = path.join(tmp, 'svc');
+  try {
+    const url = startServices(svc);
+    initProject(run, project);
+    const log = await runProxy(project, { ...process.env, ...url }, async (port) => {
+      assert.equal((await fetch(`http://127.0.0.1:${port}/pages`)).status, 500);
+    });
+    const stats = recordStats(log) as ReturnType<typeof recordStats> & { dropped_unattributed: number };
+    assert.deepEqual([stats.captures, stats.dropped_unattributed], [1, 0], JSON.stringify(stats));
+    stopServices(svc);
+    const { DATABASE_URL, REDIS_URL, ...offline } = process.env;
+    const report = JSON.parse(run([bugs(run)[0]!.id, '--json'], offline).stdout);
+    assert.deepEqual([report.result, report.upstream_sockets], ['still_fails', 0], JSON.stringify(report));
+  } finally {
+    stopServices(svc);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// Replay adds `content-length: 0` to a GET, and Express 4 then parses that empty body.
+const EXPRESS4_APP = `
+import express from 'express4';
+import { expressErrors, expressMiddleware } from '@reproit/node';
+
+const app = express();
+app.use(expressMiddleware());
+app.use(express.json());
+app.get('/x', () => { throw new TypeError('route bug'); });
+app.use(expressErrors());
+app.listen(Number(process.env.PORT), '127.0.0.1');
+`;
+
+test('express 4: a GET with a JSON content type replays its own error', async () => {
+  assert.ok(fs.existsSync(bin), `reproit binary missing at ${bin}: cargo build -p reproit-cli`);
+  buildPackage();
+  const { tmp, project, run } = newProject('reproit-express4-', 'app.mjs', EXPRESS4_APP);
+  try {
+    initProject(run, project);
+    await runProxy(project, process.env, async (port) => {
+      const headers = { 'content-type': 'application/json' };
+      assert.equal((await fetch(`http://127.0.0.1:${port}/x`, { headers })).status, 500);
+    });
+    const report = JSON.parse(run([bugs(run)[0]!.id, '--json']).stdout);
+    const got = [report.result, report.error?.kind, report.error?.message];
+    assert.deepEqual(got, ['still_fails', 'TypeError', 'route bug'], JSON.stringify(report));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

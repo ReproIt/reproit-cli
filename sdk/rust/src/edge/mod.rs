@@ -299,6 +299,7 @@ impl EdgeOp {
             backend_env: None,
             // Workers always run in UTC.
             timezone: Some("UTC".to_owned()),
+            python_hash_seed: None,
         };
         let redactor = Redactor::new(&[], &[]);
         redactor.redact_with_key(&mut capture, try_random()?);

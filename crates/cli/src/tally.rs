@@ -67,6 +67,10 @@ impl Checked {
             Replayed::Capture(Err(message)) | Replayed::Trace(Err(message)) => {
                 vec![format!("ERROR {label}: {message}")]
             }
+            Replayed::Capture(Ok(report)) if self.passed() && report.warning.is_some() => {
+                let warning = output::warning_line(report);
+                vec![format!("PASS {label}: {}{warning}", output::verdict_text(report))]
+            }
             _ if self.passed() => vec![format!("PASS {label}")],
             Replayed::Capture(Ok(report)) if diverged => vec![output::report_text(report)],
             Replayed::Trace(Ok(run)) if diverged => vec![run.text()],
@@ -74,7 +78,9 @@ impl Checked {
                 let summary = output::outcome_summary(report.status, report.error.as_ref());
                 let items = report.behavior.iter().flat_map(Behavior::items);
                 let items = items.map(|item| format!("  {item}"));
-                std::iter::once(format!("REGRESSION {label}: {summary}")).chain(items).collect()
+                let warning = output::warning_line(report);
+                let first = format!("REGRESSION {label}: {summary}{warning}");
+                std::iter::once(first).chain(items).collect()
             }
             Replayed::Trace(Ok(run)) => vec![format!("REGRESSION {label}: {}", run.summary)],
         }

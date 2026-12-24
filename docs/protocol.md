@@ -72,6 +72,7 @@ A `mongodb+srv://` URL or a host list becomes one host, the primary at start. Re
 |---|---|
 | `PORT` (`[app] port_env`) | Replay only: a free port for the app |
 | `TZ` | Replay only: the timezone of the capture host, when this machine has another one |
+| `PYTHONHASHSEED` | Record: the seed in your shell, else a random one for the run. Replay: the recorded seed |
 | `REPROIT_INTERNAL_HOSTS` | Comma-separated `[trace] internal_hosts`. Empty means none |
 | `REPROIT_REPLAY_JOB`, `REPROIT_REPLAY_OP` | Job replay only: the job name and recorded op ID |
 
@@ -87,6 +88,14 @@ Drivers such as Node `pg` write a `Date` in the timezone of the process, so the 
 - Replay sets `TZ` to it. The recorded timezone wins over a `TZ` in your shell. To use another one, put it in the app command: `["env", "TZ=Asia/Tokyo", "node", "server.js"]`.
 - A capture from before `v0.4.7` has no timezone. When its calls differ only in the UTC offset of a timestamp, the `diverged` output has a `hint` with the command to run, such as `TZ=UTC reproit <id>`.
 - On Windows, Node.js reads an IANA name in `TZ`. Python reads only `UTC` or a POSIX rule, and .NET ignores `TZ`.
+
+### Python hash seed
+
+Python orders a `set` of strings by a hash seed that is random in each process. A query that lists a `set` (Django `get_for_models`) then has other bytes in each replay, and replay diverges.
+
+- `reproit proxy` sets `PYTHONHASHSEED` for the app and keeps it in the optional capture field `python_hash_seed`. Replay sets it again. The recorded seed wins over the one in your shell.
+- Without a seed in your shell, each run of `reproit proxy` draws a new random seed. Tradeoff: all Python processes of one run share that seed, where Python alone gives each process its own.
+- `wrap_lambda` records inside a process that already has a seed, so its captures have none. Captures from before this field and authored captures also have none. For these, sort the `set` in the app.
 
 ## Control frames
 
@@ -259,7 +268,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 - HTTP/2 is h2c with prior knowledge on the proxy port or inside `CONNECT`, or TLS ALPN `h2`. Record offers `h2` only when the origin does.
 - HTTP/2 uses the same call key as HTTP/1.1. gRPC binary messages and `grpc-status` trailers replay exactly.
 - Streams share one upstream connection.
-- An HTTP/1.1 response that is over the size limit, cut short, reset, or relayed raw makes the capture of its op incomplete, so it is dropped (`dropped_incomplete`). HTTP/2 does the same for a stream that passes on unrecorded.
+- An HTTP/1.1 response that is over the size limit, cut short, reset, or relayed raw makes the capture of its op incomplete, so it is dropped (`dropped_incomplete`). HTTP/2 does the same for a stream that the upstream resets or cuts short, or that passes on unrecorded. A stream that the app cancels is not recorded, and the capture stays.
 
 ### NATS
 
@@ -375,6 +384,8 @@ The result is:
 | error (no verdict) | Replay cannot judge the run. See below | 2 |
 
 - A `process_crashed` capture is also `still_fails` on `app_exited` or `no_response` within `[app] request_timeout_ms`.
+- `still_fails` says that the replay failed, not that it failed for the recorded reason. When the status, the error kind, or the error message differs from the recorded one, the text output adds `WARNING: different failure: ...` and the JSON has `different_failure`. The result and the exit code stay. Digits, IDs, masked secrets, and the code location do not count as a difference.
+- `fixed` with a 4xx that production did not answer prints `fixed (status 422, client error)` and a warning. The app now refuses the request, which can be the right fix or a sign that it still does not work. The exit code stays 0.
 - A divergence that makes the app exit, before or after it listens, is still `diverged`. The output keeps the call key and the `--answer` command.
 - No verdict: the app never started a job.
 - No verdict: a failure capture gets a 401/403 to a request with masked inbound data.
@@ -410,6 +421,7 @@ A success check with a recorded response is diffed. `--diff` reports the diff fo
 - `keep --answer <key> <file>` (repeatable) is stored. `--update` starts from the kept check and adds or replaces answers. A warning on stderr names each `--answer` key that no replayed call used.
 - `list --json` gives `{"bugs", "traces", "unreadable", "warnings", "dropped_ambiguous", "ambiguous_by_protocol"}`, with `kept` on each row.
 - `<id> --json` gives `result`, `id`, `name`, `capture_status`, `status`, `error`, `upstream_sockets`, `kind` (`failure`/`success`), `diverged`, and `behavior`.
+- It also gives `warning` (one sentence) and `different_failure` (`recorded` and `replayed`, each with `status` and `error`) when they apply. `check --json` and the trace report have the same fields.
 
 ### Notices
 

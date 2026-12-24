@@ -87,7 +87,8 @@ fn pg_answer_types_are_inferred_or_set() {
     };
     let Ok(Answer::Rows { types, .. }) = one(json!(["jsonb"]), json!([null])) else { panic!() };
     assert_eq!(types, [Jsonb]);
-    let names = "use one of int4, int8, float8, bool, text, jsonb, numeric, timestamptz, or null";
+    let names = "use one of int4, int8, float8, bool, text, jsonb, numeric, timestamptz, \
+        timestamp, or null";
     for (types, row, want) in [
         (json!(["integer"]), json!([1]), names),
         (json!([1]), json!([1]), names),
@@ -145,6 +146,26 @@ fn pg_answer_numeric_and_timestamptz() {
     // Replay encodes a binary cell from the stored text, which has the Postgres `+00` offset.
     assert_eq!(micros("2026-01-05 08:00:00.25+00"), Some(0x0002_ea9e_36e6_d090));
     assert_eq!(micros("2026-01-05T10:00:00.1234567Z"), None);
+}
+
+/// A `timestamp` column has no offset. `sqlx` refuses a `timestamptz` for a `NaiveDateTime`.
+#[test]
+fn pg_answer_timestamp_without_time_zone() {
+    let parse = |at: &str| {
+        let value = json!({"columns": ["at"], "types": ["timestamp"], "rows": [[at]]});
+        Answer::parse(Protocol::Postgres, &value).map_err(|err| err.to_string())
+    };
+    for (at, want) in [
+        ("2026-01-05T10:00:00.25", "2026-01-05 10:00:00.25"),
+        ("2026-01-05 10:00:00", "2026-01-05 10:00:00"),
+    ] {
+        let Ok(Answer::Rows { types, rows, .. }) = parse(at) else { panic!("{at}") };
+        assert_eq!((types, rows), (vec![PgType::Timestamp], vec![vec![Some(want.to_owned())]]));
+    }
+    for at in ["2026-01-05T10:00:00Z", "2026-01-05 10:00:00+00", "2026-01-05T10:00:00+02:00", "x"] {
+        let err = parse(at).unwrap_err();
+        assert!(err.contains("does not fit timestamp"), "{at}: {err}");
+    }
 }
 
 /// A Redis object answer that is not `{"status"}` or `{"error"}` names both keys and the plain

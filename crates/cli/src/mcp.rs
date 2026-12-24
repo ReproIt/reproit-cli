@@ -109,7 +109,9 @@ fn tools() -> Value {
              "all": {"type": "boolean"}, "success": {"type": "boolean"}}}},
         {"name": "replay", "description":
             "Replay a capture offline. result is fixed, still_fails, or diverged (pass or \
-            regression for a success check). behavior lists the response and write differences.",
+            regression for a success check). behavior lists the response and write differences. \
+            Read warning when it is set: the replay failed for another reason than the recorded \
+            one (different_failure), or the fix answers 4xx.",
          "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id,
              "answers": answers, "values": values, "diff": diff}}},
         {"name": "keep", "description":

@@ -96,7 +96,7 @@ def main() -> None:
     if len(sys.argv) != 2 or "." not in sys.argv[1]:
         raise SystemExit("usage: python -m reproit.lambda_run module.handler")
     _tape.runner = True
-    install()  # Before the import, which may bind `datetime`.
+    install()  # Before the import, which may bind `time` or `uuid4`.
     # Replay answers AWS calls, so the SDK needs no real credentials and must trust the proxy.
     for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
         os.environ.setdefault(name, "reproit")

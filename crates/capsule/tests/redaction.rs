@@ -65,6 +65,7 @@ fn capture(target: &str, headers: Vec<(String, String)>, body: &str) -> Capture 
         name: None,
         backend_env: None,
         timezone: None,
+        python_hash_seed: None,
     }
 }
 
@@ -120,6 +121,18 @@ fn form_bodies_and_queries_are_masked_by_field_name() {
             assert_eq!(norm(&cap.request.target), format!("/cb?{want}"), "{input}");
             assert!(masked_inbound(&cap));
         }
+    }
+}
+
+/// The shared cases hold the default rule. A field that the user adds still blocks its number.
+#[test]
+fn a_configured_field_masks_a_number_that_mentions_a_token() {
+    let (one, all) = (r#""tok_*","token_version":1"#, r#""tok_*","token_version":"tok_*""#);
+    for (field, want) in [("token_count", one), ("token", all)] {
+        let mut cap = capture("/", Vec::new(), r#"{"token_count":3,"token_version":1}"#);
+        Redactor::new(&[], &[field.to_owned()]).redact(&mut cap);
+        let body = norm(cap.request.body.as_text().unwrap());
+        assert_eq!(body, format!(r#"{{"token_count":{want}}}"#), "{field}");
     }
 }
 

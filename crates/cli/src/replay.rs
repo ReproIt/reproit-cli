@@ -18,6 +18,8 @@ use serde_json::Value;
 use crate::app::{App, Output};
 use crate::appenv::{EnvMode, app_env, mongo_db, replay_argv, trace_env, used_protocols};
 use crate::behavior::{self, Behavior};
+use crate::caveat::{self, DifferentFailure};
+use crate::hash_seed;
 use crate::portclash::{is_addr_in_use, output_is_addr_in_use};
 use crate::project::Project;
 use crate::request;
@@ -79,6 +81,12 @@ pub struct Report {
     pub status: Option<u16>,
     pub error: Option<reproit_record::ErrorIdentity>,
     pub upstream_sockets: u64,
+    /// The replay failed, but not with the recorded failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub different_failure: Option<DifferentFailure>,
+    /// What the result alone does not say. See `caveat.rs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diverged: Option<Value>,
     /// What differs from the recorded response and writes. See `behavior.rs`.
@@ -211,6 +219,7 @@ impl Service {
         let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle.as_deref())?;
         env.set.extend(trace_env(&cfg.trace, capture.is_job().then_some(&capture)));
         env.set.extend(timezone::replay_env(capture.timezone.as_deref()));
+        env.set.extend(capture.python_hash_seed.map(hash_seed::env));
         let out = if cfg.app.debug { Output::Terminal } else { Output::Stderr };
         let argv = replay_argv(&cfg.app.command, &cfg.app.port_env, port);
         let app = App::spawn(&argv, &project.root, &env, out)?;
@@ -412,6 +421,14 @@ impl Service {
             (None, None) => Verdict::NotCalled,
         };
         let status = outcome.as_ref().map(|o| o.status);
+        let mask = |error| caveat::mask_error(&self.redactor, error);
+        let different_failure = outcome
+            .as_ref()
+            .filter(|_| result == Verdict::StillFails)
+            .and_then(|o| caveat::different_failure(&self.capture, o, mask));
+        let recorded = self.capture.outcome.status;
+        let refused = status.filter(|s| caveat::is_new_client_error(result, recorded, Some(*s)));
+        let warning = caveat::warning(different_failure.as_ref(), refused);
         let unmatched_answers = self.replayer.unmatched_answers();
         Ok(Report {
             result,
@@ -420,8 +437,10 @@ impl Service {
             capture_status: self.capture.status,
             kind: self.capture.kind,
             status,
-            error: outcome.and_then(|o| o.shown_error()).map(|e| mask_error(&self.redactor, e)),
+            error: outcome.and_then(|o| o.shown_error()).map(mask),
             upstream_sockets,
+            different_failure,
+            warning,
             diverged,
             behavior,
             guessed_unbound,
@@ -464,17 +483,6 @@ fn refuse_unjudged(
         );
     }
     Ok(())
-}
-
-/// The exception text comes from the live app, so it can hold a secret that record-time
-/// redaction never saw. Text, JSON, and MCP output all print it.
-fn mask_error(redactor: &Redactor, mut error: ErrorIdentity) -> ErrorIdentity {
-    redactor.text(&mut error.kind);
-    redactor.text(&mut error.message);
-    if let Some(frame) = &mut error.frame {
-        redactor.text(frame);
-    }
-    error
 }
 
 /// The app never started the recorded job, so replay has no verdict on it.

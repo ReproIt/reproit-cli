@@ -4,13 +4,15 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{FakeHub, exchange, pg_bind, pg_parse, pg_startup_message, scripted, start};
 use reproit_proxy::{
     Backend, Mode, PostgresProxy, encode_msg, error_response, parse_frontend, pg_frame,
 };
 use reproit_record::{Call, Reply};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 fn session(secret: u32) -> Vec<u8> {
     let ok = encode_msg(b'R', &0u32.to_be_bytes());
@@ -76,6 +78,56 @@ async fn a_failed_statement_in_a_pipeline_does_not_shift_later_replies() {
         assert_eq!(&exchange(&mut client, send, reply).await, reply);
     }
     assert_eq!(stats.snapshot().divergent_replies, 0);
+}
+
+/// Logs in through a record proxy and sends a failing query. The upstream has answered with
+/// `error` only, and its socket comes back with the one of the app.
+async fn failing_query(error: &[u8]) -> (TcpStream, TcpStream, Arc<FakeHub>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap().to_string();
+    let hub = Arc::new(FakeHub::default());
+    let (addr, _) = start(PostgresProxy::new(Mode::Record { upstream, tls: None }), &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(&pg_startup_message()).await.unwrap();
+    let (mut server, _) = listener.accept().await.unwrap();
+    server.read_exact(&mut vec![0; pg_startup_message().len()]).await.unwrap();
+    server.write_all(&session(7)).await.unwrap();
+    client.read_exact(&mut vec![0; session(7).len()]).await.unwrap();
+    let query = statement("select 1/0", b'S');
+    client.write_all(&query).await.unwrap();
+    server.read_exact(&mut vec![0; query.len()]).await.unwrap();
+    server.write_all(error).await.unwrap();
+    (client, server, hub)
+}
+
+/// Postgres can send an error and its `ReadyForQuery` apart. An app that fails on the error ends
+/// its operation at once, so it must not see the error before the failed query is recorded.
+#[tokio::test]
+async fn an_error_reaches_the_app_only_after_its_query_is_recorded() {
+    let error = error_response("22012", "division by zero");
+    let (mut client, mut server, hub) = failing_query(&error).await;
+    let mut first = [0; 1];
+    let early = tokio::time::timeout(Duration::from_millis(300), client.read(&mut first)).await;
+    assert!(early.is_err(), "the app got the error before the query was recorded");
+    server.write_all(&Backend::ready(b'I')).await.unwrap();
+    client.read_exact(&mut first).await.unwrap();
+    let calls = calls(&hub);
+    assert_eq!(calls.last().unwrap().0, "select 1/0", "{calls:?}");
+    let mut rest = vec![0; error.len() + Backend::ready(b'I').len() - 1];
+    client.read_exact(&mut rest).await.unwrap();
+    assert_eq!([&first[..], &rest].concat(), [error, Backend::ready(b'I')].concat());
+}
+
+/// A fatal error has no `ReadyForQuery`: the server closes, and the app still gets the error.
+#[tokio::test]
+async fn a_fatal_error_reaches_the_app_when_the_server_closes() {
+    let error = error_response("57P01", "terminating connection");
+    let (mut client, server, _) = failing_query(&error).await;
+    drop(server);
+    let mut got = Vec::new();
+    let end = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut got)).await;
+    end.expect("the proxy closes the connection").unwrap();
+    assert_eq!(got, error);
 }
 
 /// A capture never holds the secret that cancels queries of the live session.

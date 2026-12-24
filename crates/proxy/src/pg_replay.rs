@@ -313,6 +313,7 @@ fn binary_cell(ty: PgType, text: &str) -> Option<Vec<u8>> {
         // The binary jsonb format is a version byte (1), then the JSON text.
         PgType::Jsonb => [&[1], text.as_bytes()].concat(),
         PgType::Timestamptz => reproit_record::timestamptz_micros(text)?.to_be_bytes().to_vec(),
+        PgType::Timestamp => reproit_record::timestamp_micros(text)?.to_be_bytes().to_vec(),
         PgType::Numeric => binary_numeric(text)?,
     })
 }

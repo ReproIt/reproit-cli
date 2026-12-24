@@ -91,6 +91,8 @@ await app.listen({ port: Number(process.env.PORT || 3000) });
 
 The plugin applies to every route of the app. It needs Fastify 5 or later.
 
+It starts the operation in an `onRequest` hook, and Fastify runs hooks in the order in which you add them. Register `fastifyPlugin` before every plugin or hook that queries a database or calls a service in `onRequest`. The plugin reads the request body (up to 4 MiB) before later hooks run, also for a request that a later hook refuses.
+
 ### Hono and Next.js
 
 ```bash
@@ -148,7 +150,7 @@ from contextlib import asynccontextmanager
 
 import reproit
 
-reproit.install()  # before the app imports datetime, uuid, or an HTTP client
+reproit.install()  # before the app imports time, uuid4, or an HTTP client
 
 import asyncpg
 from fastapi import FastAPI
@@ -586,7 +588,7 @@ import os
 
 import reproit
 
-reproit.install()  # before imports that bind datetime or random functions
+reproit.install()  # before imports that bind time, uuid4, or random functions
 reproit.instrument_redis()
 
 database = reproit.PgConnection.connect(os.environ["DATABASE_URL"], autocommit=True)

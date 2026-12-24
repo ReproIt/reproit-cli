@@ -205,6 +205,11 @@ pub struct Capture {
     /// runs the app in it. `None` for a capture of an older version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
+    /// The `PYTHONHASHSEED` that `reproit proxy` gave the app. A Python app that builds SQL from a
+    /// `set` of strings sends another order under another seed. `None` when the app was not
+    /// started with a known seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python_hash_seed: Option<u32>,
 }
 
 /// The most variables in [`Capture::backend_env`], and the longest name or value.
