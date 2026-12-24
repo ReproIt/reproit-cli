@@ -8,20 +8,34 @@ set -euo pipefail
 cmd="${1:?usage: e2e-services.sh start|stop DIR}"
 dir="${2:?usage: e2e-services.sh start|stop DIR}"
 
+# A port below the ranges that the OS hands out, so no connection or `listen(0)` of a parallel test
+# takes it before the server binds it. The Node.js tests own 10000 and up.
 free_port() {
-  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'
+  python3 - <<'PY'
+import random, socket
+for port in random.sample(range(2000, 10000), 200):
+    with socket.socket() as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+    print(port)
+    break
+else:
+    raise SystemExit("no free port from 2000 to 9999")
+PY
 }
 
 case "$cmd" in
 start)
   mkdir -p "$dir"
-  pg_port="$(free_port)"
-  redis_port="$(free_port)"
   printf 'secret\n' >"$dir/pwfile"
   initdb -D "$dir/pg" -U app --auth=scram-sha-256 --pwfile="$dir/pwfile" >"$dir/initdb.log" 2>&1
+  pg_port="$(free_port)"
   pg_ctl -D "$dir/pg" -l "$dir/pg.log" -w \
     -o "-p $pg_port -k $dir -c listen_addresses=127.0.0.1" start >/dev/null
   PGPASSWORD=secret createdb -h 127.0.0.1 -p "$pg_port" -U app shop
+  redis_port="$(free_port)"
   redis-server --port "$redis_port" --bind 127.0.0.1 --save '' --appendonly no \
     --daemonize yes --pidfile "$dir/redis.pid" --logfile "$dir/redis.log"
   for _ in $(seq 1 50); do
