@@ -50,6 +50,7 @@ reproit-engine.workspace = true
 reproit-record.workspace = true
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio"] }
 tokio = { version = "1", features = ["full"] }
 tokio-postgres = "0.7"
 tower = { version = "0.5", features = ["util"] }

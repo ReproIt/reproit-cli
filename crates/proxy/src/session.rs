@@ -25,6 +25,9 @@ const SHOW_SETTINGS: &[&str] = &[
     "time zone",
     "session authorization",
 ];
+/// The catalogs that drivers read to learn types: asyncpg and Npgsql `pg_type`, and `sqlx` also
+/// the labels of an enum, the fields of a composite, and the element of a range.
+const TYPE_CATALOGS: &[&str] = &["pg_type", "pg_enum", "pg_attribute", "pg_range"];
 const SHOW_STATE: &str =
     "warnings errors status processlist tables databases grants events triggers profiles";
 
@@ -48,8 +51,10 @@ fn is_session_statement(statement: &str, tagged: bool) -> bool {
         let one_word = !rest.contains(' ') && !SHOW_STATE.split(' ').any(|word| word == rest);
         return one_word || SHOW_SETTINGS.iter().any(|form| rest.starts_with(form));
     }
-    // A type lookup (asyncpg, Npgsql): the catalog changes only with the schema.
-    if (s.starts_with("select ") || s.starts_with("with ")) && s.contains("pg_type") {
+    // A type lookup: the catalog changes only with the schema.
+    if (s.starts_with("select ") || s.starts_with("with "))
+        && TYPE_CATALOGS.iter().any(|catalog| s.contains(catalog))
+    {
         return true;
     }
     let values = s.starts_with("set ") || s.contains("set_config(");

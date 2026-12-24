@@ -7,8 +7,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use common::{FakeHub, start};
-use reproit_proxy::{Mode, MongoProxy};
+use common::{FakeHub, pg_startup_message, start};
+use reproit_proxy::{Mode, MongoProxy, PostgresProxy, encode_msg};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -72,4 +72,24 @@ fn the_warning_names_the_protocol_and_reason_and_no_payload() {
     assert!(warnings[0].contains("Mongo: stopped recording"), "{stderr}");
     assert!(warnings[0].contains("OP_COMPRESSED"), "{stderr}");
     assert!(!stderr.contains("fake-secret"), "{stderr}");
+}
+
+/// An app that drops a request while its pool still logs in resets that socket. The connection
+/// never carried a call, so the other ops in flight miss nothing.
+#[tokio::test]
+async fn a_reset_during_the_postgres_login_loses_no_op() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap().to_string();
+    let hub = Arc::new(FakeHub::default());
+    let (addr, stats) = start(PostgresProxy::new(Mode::Record { upstream, tls: None }), &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(&pg_startup_message()).await.unwrap();
+    let (mut server, _) = listener.accept().await.unwrap();
+    server.write_all(&encode_msg(b'R', &3u32.to_be_bytes())).await.unwrap(); // Asks for a password.
+    client.read_exact(&mut [0; 9]).await.unwrap();
+    client.set_zero_linger().unwrap();
+    drop(client);
+    // The proxy closes its side once it is done with the connection.
+    while server.read(&mut [0; 1024]).await.is_ok_and(|n| n > 0) {}
+    assert_eq!((hub.lost.load(Ordering::SeqCst), stats.snapshot().fail_open), (0, 0));
 }

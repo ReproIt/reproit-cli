@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reproit_proxy::Replayed;
-use reproit_record::{Answer, Call, CallKey, Capture, Effect, answer_template};
+use reproit_proxy::{Replayed, TxStatement};
+use reproit_record::{Answer, Body, Call, CallKey, Capture, Effect, Reply, answer_template};
 use serde::Serialize;
+use sha1::{Digest, Sha1};
 
 /// Where replay is relative to the replayed request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +68,8 @@ impl Matcher {
     }
 
     /// The reply for `call` in `phase`, in protocol order: an `--answer`, the first unused
-    /// effect of the phase list, then a reusable support effect.
+    /// effect of the phase list, a reusable support effect, then a call that a fresh process
+    /// sends in another form or in addition.
     pub fn lookup(&mut self, phase: Phase, call: &Call) -> Lookup {
         let key = call.key();
         if let Some(answer) = self.answers.get(&key) {
@@ -86,13 +88,42 @@ impl Matcher {
         if let Some(effect) = self.capture.support.iter().find(|e| e.key == key) {
             return Lookup::Hit(Replayed::Recorded(effect.reply.clone()));
         }
+        if let Some(sha) = eval_sha1(call)
+            && let Some(index) =
+                (0..list.len()).find(|&i| !used[i] && ran_script(&list[i], call, &sha))
+        {
+            used[index] = true;
+            return Lookup::Hit(Replayed::Recorded(list[index].reply.clone()));
+        }
+        if let Some(key) = prepared_key(call)
+            && let Some(index) = (0..list.len()).find(|&i| !used[i] && list[i].key == key)
+            && let Reply::Postgres { wire } = &list[index].reply
+            && let Ok(wire) = wire.to_bytes()
+        {
+            used[index] = true;
+            let wire = Body::from_bytes(&[PARSE_COMPLETE, &wire].concat());
+            return Lookup::Hit(Replayed::Recorded(Reply::Postgres { wire }));
+        }
         // A fresh replay process can open and roll back a transaction that the warm recorded
         // connection did not (`SQLAlchemy` checks settings in one when it connects). A plain
         // BEGIN or ROLLBACK returns no data, so its recorded reply serves it again.
-        if opens_or_rolls_back(call)
+        let tx = TxStatement::of(call);
+        if matches!(tx, Some(TxStatement::Begin | TxStatement::Rollback))
             && let Some(effect) = list.iter().find(|e| e.key == key)
         {
             return Lookup::Hit(Replayed::Recorded(effect.reply.clone()));
+        }
+        // The capture can hold none: a dropped `sqlx` transaction rolls back after the op ended,
+        // and `SQLAlchemy` with psycopg looks up `hstore` inside a savepoint when it connects.
+        let command = match tx {
+            Some(TxStatement::Rollback) => Some("ROLLBACK"),
+            Some(TxStatement::Savepoint) => Some("SAVEPOINT"),
+            Some(TxStatement::Release) => Some("RELEASE"),
+            _ => None,
+        };
+        if let Some(command) = command.map(str::to_owned) {
+            let (columns, types, rows) = (vec![], vec![], vec![]);
+            return Lookup::Hit(Replayed::Answer(Answer::Rows { columns, types, rows, command }));
         }
         let protocol = call.protocol();
         let expected = list
@@ -136,19 +167,38 @@ impl Matcher {
     }
 }
 
-/// A Postgres `BEGIN`, `START TRANSACTION`, `ROLLBACK`, or `ABORT` without parameters: not
-/// `ROLLBACK TO`, and not `COMMIT`, which can fail on deferred constraints.
-fn opens_or_rolls_back(call: &Call) -> bool {
-    let Call::Postgres { steps } = call else { return false };
-    let [step] = steps.as_slice() else { return false };
-    let sql = step.sql.trim().trim_end_matches(';').to_ascii_lowercase();
-    let mut words = sql.split_whitespace();
-    let first = words.next().unwrap_or_default();
-    let rest: Vec<&str> = words.collect();
-    step.params.is_empty()
-        && match first {
-            "begin" | "start" => true,
-            "rollback" | "abort" => !rest.contains(&"to"),
-            _ => false,
-        }
+const PARSE_COMPLETE: &[u8] = b"1\0\0\0\x04";
+
+/// The key of a call that parses and runs a statement, without the parse: the form of a statement
+/// that the recorded connection had prepared before. A fresh replay process has none, and the
+/// Node.js tagger runs a named statement unnamed, which an older SDK and serverless do not.
+fn prepared_key(call: &Call) -> Option<CallKey> {
+    let Call::Postgres { steps } = call else { return None };
+    let [parse, run] = steps.as_slice() else { return None };
+    let same = !parse.execute && parse.params.is_empty() && run.execute && parse.sql == run.sql;
+    same.then(|| Call::Postgres { steps: vec![run.clone()] }.key())
+}
+
+/// The SHA-1 of the script of an `EVAL` call, as `EVALSHA` names it.
+fn eval_sha1(call: &Call) -> Option<String> {
+    let Call::Redis { args } = call else { return None };
+    let [name, script, ..] = args.as_slice() else { return None };
+    let is_eval = name.to_bytes().ok()?.eq_ignore_ascii_case(b"EVAL");
+    is_eval.then(|| script.to_bytes().ok().map(|text| hex::encode(Sha1::digest(text))))?
+}
+
+/// True when `effect` is an `EVALSHA` that ran the script `sha` with the arguments of `eval`.
+/// ioredis sends `EVAL` first on each connection and `EVALSHA` after that, so a warm recorded
+/// connection and a fresh replay process differ. A `NOSCRIPT` reply means that nothing ran.
+fn ran_script(effect: &Effect, eval: &Call, sha: &str) -> bool {
+    let (Call::Redis { args }, Call::Redis { args: eval }) = (&effect.call, eval) else {
+        return false;
+    };
+    let is = |i: usize, want: &str| {
+        let arg = args.get(i).and_then(|arg| arg.to_bytes().ok());
+        arg.is_some_and(|arg| arg.eq_ignore_ascii_case(want.as_bytes()))
+    };
+    let missing = matches!(&effect.reply, Reply::Redis { wire }
+        if wire.to_bytes().is_ok_and(|wire| wire.starts_with(b"-NOSCRIPT")));
+    is(0, "EVALSHA") && is(1, sha) && args.get(2..) == eval.get(2..) && !missing
 }

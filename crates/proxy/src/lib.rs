@@ -92,6 +92,7 @@ pub use pg_codec::{
     startup_frame, strip_sql_tag,
 };
 pub use pg_trip::{Trip, TripCall};
+pub use pg_tx::TxStatement;
 pub use pump::{set_idle_timeout_ms, set_upstream_timeout_ms};
 pub use redis::RedisProxy;
 pub use resp::{ReplyFrame, encode_value, parse_command, reply_frame};

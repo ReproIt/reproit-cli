@@ -128,6 +128,15 @@ def test_server_sees_tagged_statements_only_inside_an_op(
         pg.execute("TRUNCATE t")
     workload()
     outside = logged(log)[mark + 1 :]
+    # The op has ended, so the proxy drops these calls and leaves the ops in flight alone.
+    assert outside and all(tag in s for s in outside), outside
+
+    connections.close_all()  # No op has used the next connection.
+    mark = len(logged(log))
+    with psycopg.connect(url, autocommit=True) as pg:
+        pg.execute("TRUNCATE t")
+    workload()
+    outside = logged(log)[mark + 1 :]
     assert outside
     assert not any("reproit:" in s for s in outside), outside
 

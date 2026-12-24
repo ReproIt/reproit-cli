@@ -222,7 +222,8 @@ impl Flow {
         proxy.args(["proxy", "--", self.app.to_str().unwrap()]).current_dir(&self.proj);
         proxy.env("DATABASE_URL", &self.db_url).env("REDIS_URL", &self.redis_url);
         proxy.env("MOCK_URL", mock_url).env("PORT", port.to_string());
-        self.rig.proxy = Some(proxy.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let log = fs::File::create(self.tmp.join("proxy.log")).unwrap();
+        self.rig.proxy = Some(proxy.stdout(Stdio::null()).stderr(log).spawn().unwrap());
         wait_for("the app port", || TcpStream::connect(("127.0.0.1", port)).is_ok());
         port
     }
@@ -270,6 +271,53 @@ fn golden_flow_record_replay_fix_keep_check() {
         check.status.code() == Some(1)
             && String::from_utf8_lossy(&check.stdout).contains("REGRESSION")
     );
+    fs::remove_dir_all(&flow.tmp).unwrap();
+}
+
+/// Drivers write transaction statements without a tag. Concurrent transactions must keep every
+/// capture, and each capture must replay in a fresh process, whose connections are all new.
+#[test]
+fn concurrent_transactions_keep_every_capture_and_replay() {
+    const KINDS: [&str; 6] = ["commit", "drop", "abort", "tokio", "ok", "hang"];
+    let Some(mut flow) = Flow::new("tx") else { return };
+    sh("psql", &[&flow.db_url, "-q", "-c", "CREATE TABLE marks (id int)"]);
+    let config = flow.proj.join(".reproit/config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{text}\n[record]\ncooldown_secs = 0\n")).unwrap();
+    let port = flow.record("-");
+    thread::scope(|scope| {
+        for (worker, kind) in KINDS.iter().cycle().take(12).enumerate() {
+            scope.spawn(move || {
+                for id in (0..5).map(|round| 100 * worker + round) {
+                    let path = format!("/tx/{kind}/{id}");
+                    if *kind == "hang" {
+                        let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                        write!(sock, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+                        thread::sleep(Duration::from_millis(60));
+                        continue; // The client disconnects during the query.
+                    }
+                    let want = if *kind == "ok" { 200 } else { 500 };
+                    assert_eq!(get_status(port, &path), Some(want), "{path}");
+                }
+            });
+        }
+    });
+    sh("kill", &["-TERM", &flow.rig.proxy.as_ref().unwrap().id().to_string()]);
+    flow.end_record();
+    let log = fs::read_to_string(flow.tmp.join("proxy.log")).unwrap();
+    let stats = log.lines().find(|l| l.starts_with('{') && l.contains("\"record\"")).unwrap();
+    let stats: Value = serde_json::from_str(stats).unwrap();
+    let got = (&stats["record"]["captures"], &stats["record"]["dropped_ambiguous"]);
+    assert_eq!(got, (&40.into(), &0.into()), "{stats}");
+
+    let bugs = json_of(&flow.run("-", &["bugs", "--json"]));
+    let bugs = bugs["bugs"].as_array().unwrap();
+    assert_eq!(bugs.len(), 40);
+    for bug in bugs {
+        let replay = json_of(&flow.run("-", &[bug["id"].as_str().unwrap(), "--json"]));
+        let want = (&"still_fails".into(), &0.into());
+        assert_eq!((&replay["result"], &replay["upstream_sockets"]), want, "{bug} {replay}");
+    }
     fs::remove_dir_all(&flow.tmp).unwrap();
 }
 

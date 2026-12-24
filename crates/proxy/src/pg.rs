@@ -187,6 +187,9 @@ async fn record(
         }
         // Authentication failed or the server closed: nothing to record.
         Ok(None) => return relay_both(client, server, &cbuf, &sbuf, None).await,
+        // A socket broke, for example because the app dropped a request while its pool logged in.
+        // The connection never carried a call, so no op misses one.
+        Err(ProxyError::Io(err)) => return Err(err),
         Err(err) => {
             rec.stop(reason(&err));
             return relay_both(client, server, &cbuf, &sbuf, Some(&rec)).await;

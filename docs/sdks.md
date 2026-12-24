@@ -214,7 +214,7 @@ application = reproit.ReproItWsgiMiddleware(get_wsgi_application())
 
 Serve the app with a threaded server, such as gunicorn `-k gthread`. Read the database address from `DATABASE_URL`, because the proxy rewrites that variable.
 
-- The backend tags ORM queries, `BEGIN`, `COMMIT`, savepoints, and the `DECLARE`, `FETCH`, and `CLOSE` of named cursors. Outside an operation the SQL is unchanged.
+- The backend tags ORM queries, `BEGIN`, `COMMIT`, savepoints, and the `DECLARE`, `FETCH`, and `CLOSE` of named cursors. SQL that a connection sends after its operation has ended keeps the tag of that operation. SQL on a connection that no operation has used is unchanged.
 - After a database error, Django sends `SELECT 1` when the response closes, to check the connection. The request has ended by then, so the call is not in the capture. `dropped_unattributed` counts it.
 - `QuerySet.iterator()` works under load.
 - `CONN_MAX_AGE` 0 and 60 both work.
@@ -385,12 +385,15 @@ instrumentRedis(redis); // with ioredis: instrumentRedis(Redis)
 |---|---|
 | `instrumentPg` | Pools, clients, `pg.Query`, `pg-cursor`, `pg-query-stream`, Drizzle, `@prisma/adapter-pg` |
 | `instrumentRedis` | ioredis, and node-redis 6.4 or later (also `createClientPool`) |
-| `PgConnection`, `PgAsyncConnection` | psycopg 3 |
+| `PgConnection`, `PgAsyncConnection` | psycopg 3, also the `reset=` callback of `psycopg_pool` |
 | `AsyncpgConnection` | Pass it as `connection_class=` |
 | `instrument_redis` | redis-py, sync and asyncio |
 
 ### Attribution limits
 
+- Named `pg` statements run unnamed while `reproit proxy` records, because the tag changes with every operation. Postgres then parses the statement again on each call.
+- Rust: `tag_sql` cannot reach the `BEGIN`, `COMMIT`, `ROLLBACK`, and savepoints that `sqlx` and `tokio-postgres` write themselves. The proxy gives a commit or a savepoint to the operation of the last tagged statement on that connection. Tag every query in a transaction.
+- SQLAlchemy with psycopg: a `stream()` query does not replay, because SQLAlchemy names its cursor after a memory address. Use asyncpg for these queries.
 - Redis taggers send `REPROIT.OP <op>` before each command. The proxy answers it and never forwards it.
 - Not tagged: pipelines, `MULTI`, pub/sub, and ioredis commands sent before `ready`.
 - StackExchange.Redis (.NET) cannot be tagged. It mixes the commands of all requests on one connection, so a tag can meet the command of another request.

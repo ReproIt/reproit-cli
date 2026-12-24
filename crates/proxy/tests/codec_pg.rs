@@ -183,6 +183,40 @@ fn round_trips_and_named_statements() {
     assert!(Trip::default().feed(&mut unknown).is_err(), "bind of an unknown statement");
 }
 
+/// `sqlx` and `tokio-postgres` write transaction statements themselves, without a tag. The end and
+/// the savepoints go to the op that used the connection, and BEGIN and ROLLBACK are support.
+#[test]
+fn untagged_transaction_statements_take_the_op_of_their_transaction() {
+    let cases = [
+        ("SAVEPOINT s", None, true),
+        ("COMMIT", None, false),
+        ("BEGIN", None, true),
+        ("/*reproit:a*/ INSERT INTO t VALUES (1)", Some("a"), false),
+        ("SAVEPOINT s", Some("a"), false),
+        ("ROLLBACK TO SAVEPOINT s", Some("a"), false),
+        ("RELEASE SAVEPOINT s", Some("a"), false),
+        ("COMMIT", Some("a"), false),
+        ("START TRANSACTION READ ONLY", None, true),
+        ("SAVEPOINT s", None, true),
+        ("/*reproit:b*/ SELECT 1", Some("b"), false),
+        ("ROLLBACK", None, true),
+        // A tagged statement keeps its own op, and other SQL gets none.
+        ("/*reproit:c*/ ROLLBACK", Some("c"), false),
+        ("SELECT 1", None, false),
+        ("BEGIN; DELETE FROM t", None, false),
+        ("ROLLBACK; DELETE FROM t", None, false),
+        ("ROLLBACK PREPARED 'x'", None, false),
+        ("COMMIT PREPARED 'x'", None, false),
+        ("/*reproit:d*/ BEGIN", Some("d"), false),
+        ("COMMIT;", Some("d"), false),
+    ];
+    let query = |sql: &str| encode_msg(b'Q', format!("{sql}\0").as_bytes());
+    let messages: Vec<_> = cases.iter().map(|(sql, ..)| query(sql)).collect();
+    for ((sql, tag, support), got) in cases.iter().zip(run_trips(&messages)) {
+        assert_eq!((got.1.as_deref(), got.2), (*tag, *support), "{sql}");
+    }
+}
+
 /// Setup and reset SQL that drivers send on a pooled connection is support. Else it goes to the
 /// op in flight, and a fresh replay process of a later request diverges on it.
 #[test]
@@ -199,6 +233,9 @@ fn driver_session_sql_is_support_and_app_sql_is_not() {
         "/* driver */ DEALLOCATE ALL",
         "SHOW server_version",
         "show transaction isolation level",
+        "SELECT enumlabel FROM pg_catalog.pg_enum WHERE enumtypid = $1 ORDER BY enumsortorder",
+        "SELECT attname, atttypid FROM pg_catalog.pg_attribute WHERE attrelid = $1",
+        "SELECT rngsubtype FROM pg_catalog.pg_range WHERE rngtypid = $1",
     ];
     for sql in session {
         assert!(is_session_sql(sql, false), "{sql}");

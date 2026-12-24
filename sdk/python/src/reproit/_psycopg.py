@@ -26,12 +26,19 @@ from . import _psycopg_tap, _tape
 from ._op import tag_sql
 
 
-def tag_query(query: Query) -> Any:  # Any: psycopg types a str and a Template call apart
-    if isinstance(query, str):
-        return tag_sql(query)
+def tag_query(conn: Any, query: Query) -> Any:  # Any: psycopg types a str and a Template apart
+    """Tags `query` with the current op, or outside an op with the last op of `conn`: a worker of
+    `psycopg_pool` runs the `reset=` callback on a returned connection with no op. The proxy drops
+    a call of an ended op, but an untagged call makes all ops in flight ambiguous."""
     prefix = tag_sql("")
-    if not prefix:
+    if prefix:
+        conn._reproit_tag = prefix
+    else:
+        prefix = getattr(conn, "_reproit_tag", "")
+    if not prefix or (isinstance(query, str) and query.startswith("/*reproit:")):
         return query
+    if isinstance(query, str):
+        return prefix + query
     if isinstance(query, bytes):
         return prefix.encode() + query
     return sql.SQL(prefix) + query if isinstance(query, sql.Composable) else query
@@ -39,30 +46,30 @@ def tag_query(query: Query) -> Any:  # Any: psycopg types a str and a Template c
 
 class PgCursor(Cursor[Row]):
     def execute(self, query: Query, params: Params | None = None, **kw: Any) -> Self:
-        return super().execute(tag_query(query), params, **kw)
+        return super().execute(tag_query(self._conn, query), params, **kw)
 
     def executemany(self, query: Query, params_seq: Iterable[Params], **kw: Any) -> None:
-        super().executemany(tag_query(query), params_seq, **kw)
+        super().executemany(tag_query(self._conn, query), params_seq, **kw)
 
 
 class PgAsyncCursor(AsyncCursor[Row]):
     async def execute(self, query: Query, params: Params | None = None, **kw: Any) -> Self:
-        return await super().execute(tag_query(query), params, **kw)
+        return await super().execute(tag_query(self._conn, query), params, **kw)
 
     async def executemany(self, query: Query, params_seq: Iterable[Params], **kw: Any) -> None:
-        await super().executemany(tag_query(query), params_seq, **kw)
+        await super().executemany(tag_query(self._conn, query), params_seq, **kw)
 
 
 class PgServerCursor(ServerCursor[Row]):
     """A named cursor sends DECLARE from `execute`. FETCH and CLOSE go through the connection."""
 
     def execute(self, query: Query, params: Params | None = None, **kw: Any) -> Self:
-        return super().execute(tag_query(query), params, **kw)
+        return super().execute(tag_query(self._conn, query), params, **kw)
 
 
 class PgAsyncServerCursor(AsyncServerCursor[Row]):
     async def execute(self, query: Query, params: Params | None = None, **kw: Any) -> Self:
-        return await super().execute(tag_query(query), params, **kw)
+        return await super().execute(tag_query(self._conn, query), params, **kw)
 
 
 class _Tagged:
@@ -72,7 +79,7 @@ class _Tagged:
 
     def _exec_command(self, command: Any, *args: Any, **kw: Any) -> Any:
         # Server-side cursors pass `result_format` and send DECLARE, FETCH, and CLOSE here too.
-        run = super()._exec_command(tag_query(command), *args, **kw)  # type: ignore[misc]
+        run = super()._exec_command(tag_query(self, command), *args, **kw)  # type: ignore[misc]
         if not _tape.enabled():
             return run
         text = command.as_string() if isinstance(command, sql.Composable) else command

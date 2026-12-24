@@ -323,13 +323,32 @@ def test_int_array_pool_keeps_captures_and_replays_warm_offline(
     assert report["error"]["kind"] == "IndexError", report
 
 
-def test_sqlalchemy_reused_statements_take_the_current_op(
+def test_pool_reset_callback_keeps_every_capture(
     tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
+) -> None:
+    # The pool runs `reset=` in a worker with no op, while other requests are in flight.
+    source = (SDK / "tests/fixtures/reset_app.py").read_text()
+    project, env = init_project(tmp_path, stack[0], source, dedup=False)
+    paths = [f"/{'fail' if n % 2 else 'ok'}/{n}" for n in range(80)]
+    stats = run_paths(project, env, paths, workers=8)
+    assert (stats["dropped_ambiguous"], stats["captures"]) == (0, 40), stats
+    bugs = json.loads(reproit(project, "bugs", "--json", env=env).stdout)["bugs"]
+    for bug in bugs:
+        calls = json.dumps(capture_calls(project, bug["id"]))
+        assert re.findall(r"mark\d+", calls) == [f"mark{bug['target'].rsplit('/', 1)[1]}"], calls
+
+
+@pytest.mark.parametrize("driver", ["asyncpg", "psycopg"])
+def test_sqlalchemy_reused_statements_take_the_current_op(
+    tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]], driver: str
 ) -> None:
     # The SQLAlchemy asyncpg dialect caches each prepared statement per connection. A reused
     # statement must take the tag of the current op. With the tag of an earlier op, its Bind
-    # and Execute go to that old op or to none (`dropped_unattributed`).
+    # and Execute go to that old op or to none (`dropped_unattributed`). With psycopg, SQLAlchemy
+    # looks up `hstore` inside a savepoint on each new connection, so a fresh replay process sends
+    # SAVEPOINT and RELEASE calls that the capture of a warm connection does not hold.
     urls, stop_upstreams = stack
+    urls = {**urls, "DRIVER": driver}
     project, env = init_project(
         tmp_path, urls, (SDK / "tests/fixtures/sqla_app.py").read_text(), dedup=False
     )
@@ -349,8 +368,10 @@ def test_sqlalchemy_reused_statements_take_the_current_op(
         sql = [q for q in pg_sql(project, bug["id"]) if "orders" in q]
         assert len(sql) == 1, sql
     stop_upstreams()
-    report = json.loads(reproit(project, bugs[0]["id"], "--json", env=offline(env)).stdout)
-    assert (report["result"], report["upstream_sockets"]) == ("still_fails", 0), report
+    # SQLAlchemy names a psycopg server-side cursor after a memory address, so `/stream` diverges.
+    for bug in [b for b in bugs if driver == "asyncpg" or "/item/" in b["target"]][:3]:
+        report = json.loads(reproit(project, bug["id"], "--json", env=offline(env)).stdout)
+        assert (report["result"], report["upstream_sockets"]) == ("still_fails", 0), report
 
 
 def create_answering(project: Path, env: dict[str, str], spec: dict[str, Any]) -> Any:

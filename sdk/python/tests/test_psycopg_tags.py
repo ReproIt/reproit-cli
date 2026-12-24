@@ -46,9 +46,29 @@ def test_server_cursor_execute_tags_its_declare(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(psycopg.ServerCursor, "execute", fake)
     monkeypatch.setattr(psycopg.ServerCursor, "__del__", lambda self: None)  # Built without a conn.
     cur = object.__new__(reproit.PgServerCursor)
+    cur._conn = object.__new__(reproit.PgConnection)
     token = _op.context.set(_op.Op(OP, None, "t" * 32))
     try:
         cur.execute("SELECT 1")
     finally:
         _op.context.reset(token)
     assert seen == [f"/*reproit:{OP}*/ SELECT 1"]
+
+
+def test_a_query_outside_an_op_keeps_the_last_op_of_its_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        psycopg.Connection, "_exec_command", lambda self, command, *a, **kw: seen.append(command)
+    )
+    used, unused = (object.__new__(reproit.PgConnection) for _ in range(2))
+    token = _op.context.set(_op.Op(OP, None, "t" * 32))
+    try:
+        used._exec_command(b"BEGIN")
+    finally:
+        _op.context.reset(token)
+    used._exec_command(b"COMMIT")
+    unused._exec_command(b"COMMIT")
+    tag = f"/*reproit:{OP}*/ ".encode()
+    assert seen == [tag + b"BEGIN", tag + b"COMMIT", b"COMMIT"]

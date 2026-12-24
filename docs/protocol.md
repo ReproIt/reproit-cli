@@ -199,7 +199,7 @@ Every field is optional.
    - Cloud gets the route `job:<name>`.
 8. **`captureNow(reason)`.** Marks the op (first reason wins) and sends it as `capture_reason`, even on 2xx. No effect outside an op.
 
-Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attribution)). Node skips named statements. Python skips t-strings, `copy()`, and `stream()`. Any shim or socket error in record mode runs the handler as if Repro It were absent.
+Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attribution)). Node sends a named statement unnamed. Python skips t-strings, `copy()`, and `stream()`. Any shim or socket error in record mode runs the handler as if Repro It were absent.
 
 ## Wire proxies
 

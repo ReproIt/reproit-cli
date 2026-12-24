@@ -94,7 +94,7 @@ export function instrumentPg<T extends PgModule>(pg: T): T {
   patchPg(pg, (sql) => {
     const op = current();
     return op && !sql.startsWith('/*reproit:') ? `/*reproit:${op.id}*/ ${sql}` : sql;
-  });
+  }, true);
   ownNamed(pg);
   return pg;
 }

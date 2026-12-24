@@ -33,7 +33,7 @@ app.get('/o/:id', async (req, res) => {
   // A barrier: no request queries before both have started, so the two operations overlap.
   await new Promise((go) => {
     waiting.push(go);
-    if (waiting.length >= 2) waiting.forEach((f) => f());
+    if (waiting.length >= (process.env.SOLO ? 1 : 2)) waiting.forEach((f) => f());
   });
   const adapter = await new PrismaPg(pool).connect();
   // Prisma's adapter has no type for the `void` that pg_sleep returns, so the query casts it.
@@ -52,7 +52,17 @@ app.get('/o/:id', async (req, res) => {
     for await (const _ of stream);
     client.release();
   };
+  // Named statements, whose text is the same in every request. The config is frozen, as a shared
+  // constant can be.
+  const text = "SELECT pg_sleep(0.1)::text, $1::text AS named";
+  const values = [`param${id}`];
   await Promise.all([
+    pool.query(Object.freeze({ name: 'by-config', text, values })),
+    new Promise((done, fail) => {
+      const query = new pg.Query({ name: 'by-query', text, values });
+      query.on('end', done).on('error', fail);
+      pool.connect().then((c) => c.query(query).on('end', () => c.release()), fail);
+    }),
     viaCursor(),
     pool.query(new Statement(id)),
     viaStream(),

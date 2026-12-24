@@ -147,7 +147,8 @@ fn matching_and_divergence() {
 
 /// A fresh replay process of a `SQLAlchemy` request opens and rolls back a transaction when it
 /// connects. A plain BEGIN or ROLLBACK reuses its recorded reply, so the request keeps its own.
-/// A COMMIT, a ROLLBACK TO, and other SQL do not reuse a reply.
+/// A COMMIT, a ROLLBACK TO, and other SQL do not reuse a reply. ROLLBACK, SAVEPOINT, and RELEASE
+/// also get a reply when the capture has none.
 #[test]
 fn begin_and_rollback_reuse_their_recorded_reply() {
     let tx = |sql: &str| {
@@ -167,6 +168,59 @@ fn begin_and_rollback_reuse_their_recorded_reply() {
         let want = again.then(|| Replayed::Recorded(effect.reply.clone()));
         assert_eq!(replayer.replay(&effect.call), want, "{:?}", effect.call);
     }
+
+    let replayer = Replayer::new(capture(vec![], vec![], vec![]), BTreeMap::new());
+    drop(replayer.start(op("op1"), request(), TraceLink::default()));
+    let made_up =
+        [("ROLLBACK", "ROLLBACK"), ("SAVEPOINT \"_pg3_1\"", "SAVEPOINT"), ("RELEASE s", "RELEASE")];
+    for (sql, command) in made_up {
+        let (columns, types, rows) = (vec![], vec![], vec![]);
+        let want = Answer::Rows { columns, types, rows, command: command.to_owned() };
+        assert_eq!(replayer.replay(&tx(sql).call), Some(Replayed::Answer(want)), "{sql}");
+    }
+    assert!(replayer.divergence().is_none());
+    for sql in ["BEGIN", "COMMIT", "ROLLBACK TO s", "ROLLBACK; SELECT 1"] {
+        assert_eq!(replayer.replay(&tx(sql).call), None, "{sql}");
+    }
+}
+
+/// A named statement that the recorded connection had prepared has no Parse. A process that parses
+/// it again gets the recorded reply after a `ParseComplete`.
+#[test]
+fn a_parsed_statement_takes_the_reply_of_its_prepared_form() {
+    let effect = crate::common::pg("SELECT $1", "7");
+    let Call::Postgres { steps: run } = effect.call.clone() else { panic!("not postgres") };
+    let parse = |sql: &str| {
+        let step = reproit_record::PgStep { sql: sql.into(), params: vec![], execute: false };
+        Call::Postgres { steps: [vec![step], run.clone()].concat() }
+    };
+    let replayer = Replayer::new(capture(vec![effect], vec![], vec![]), BTreeMap::new());
+    drop(replayer.start(op("op1"), request(), TraceLink::default()));
+    assert_eq!(replayer.replay(&parse("SELECT 2")), None, "another statement");
+    let wire = Body::from_bytes(b"1\0\0\0\x04Z");
+    let want = Some(Replayed::Recorded(Reply::Postgres { wire }));
+    assert_eq!(replayer.replay(&parse("SELECT $1")), want);
+    assert_eq!(replayer.replay(&parse("SELECT $1")), None, "each recorded call serves one call");
+}
+
+/// ioredis sends a `defineCommand` script as `EVAL` first on each connection, then as `EVALSHA`.
+/// A warm recorded connection holds the second form, and a fresh replay process sends the first.
+#[test]
+fn eval_takes_the_reply_of_the_recorded_evalsha() {
+    const SHA: &str = "e0e1f9fabfc9d4800c877a703b823ac0578ff8db"; // Of `return 1`.
+    let effects = vec![
+        redis(&["evalsha", SHA, "1", "k:7"], "-NOSCRIPT No matching script.\r\n"),
+        redis(&["evalsha", SHA, "1", "k:8"], ":8\r\n"),
+        redis(&["evalsha", SHA, "1", "k:7"], ":7\r\n"),
+    ];
+    let replayer = Replayer::new(capture(effects, vec![], vec![]), BTreeMap::new());
+    drop(replayer.start(op("op1"), request(), TraceLink::default()));
+    let eval = |script, key| replayer.replay(&redis_call(&["eval", script, "1", key]));
+    let want = Reply::Redis { wire: Body::Text(":7\r\n".into()) };
+    assert_eq!(eval("return 1", "k:7"), Some(Replayed::Recorded(want)));
+    assert!(replayer.divergence().is_none());
+    assert_eq!(eval("return 1", "k:7"), None, "each recorded call serves one call");
+    assert_eq!(eval("return 2", "k:8"), None, "another script");
 }
 
 #[test]

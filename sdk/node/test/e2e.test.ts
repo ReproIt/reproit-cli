@@ -76,7 +76,8 @@ test('golden flow: record, replay offline, fix, keep, check', async (t) => {
   }
 });
 
-type Capture = { effects: { call: { postgres?: { steps: { sql: string; execute: boolean }[] } } }[] };
+type Step = { sql: string; execute: boolean; params: { text?: string }[] };
+type Capture = { effects: { call: { postgres?: { steps: Step[] } } }[] };
 
 // A sealed capture is `RPIT1`, a 24-byte nonce, then XChaCha20-Poly1305 data. The dev key is hex.
 function openCapture(project: string, id: string): Capture {
@@ -115,6 +116,15 @@ test('concurrent requests: the pg tagger keeps every capture, without it they dr
       const mine = sql.filter((s) => s.execute && s.sql.includes(`mark${n}`));
       assert.equal(mine.length, 6, `pg, class config, Drizzle, Prisma, cursor, stream: ${n}`);
       assert.ok(!sql.some((s) => s.sql.includes(`mark${3 - Number(n)}`)), 'no foreign query');
+      const named = sql.filter((s) => s.execute && s.sql.includes('AS named'));
+      const params = named.map((s) => s.params[0]?.text);
+      assert.deepEqual(params, [`param${n}`, `param${n}`], 'both named statements, and no others');
+    }
+    stopServices(svc);
+    const { DATABASE_URL, REDIS_URL, ...offline } = process.env;
+    for (const { id } of list) {
+      const report = JSON.parse(run([id, '--json'], { ...offline, SOLO: '1' }).stdout);
+      assert.deepEqual([report.result, report.upstream_sockets], ['still_fails', 0], JSON.stringify(report));
     }
   } finally {
     stopServices(svc);

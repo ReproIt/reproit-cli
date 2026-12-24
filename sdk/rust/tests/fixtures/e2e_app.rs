@@ -8,9 +8,11 @@ use axum::{Json, Router};
 use redis::AsyncCommands;
 use reproit::ReproitLayer;
 use serde_json::{Value, json};
+use sqlx::{Connection, PgPool};
 
 struct App {
     pg: tokio_postgres::Client,
+    sqlx: PgPool,
     redis: redis::aio::MultiplexedConnection,
     http: reqwest::Client,
     mock: String,
@@ -61,6 +63,42 @@ async fn discount(State(app): State<Arc<App>>, Path(id): Path<i32>) -> Json<Valu
     Json(json!({ "id": id, "percent": percent, "rate": rate["rate"] }))
 }
 
+/// Transactions, whose `BEGIN`, savepoints, `COMMIT`, and `ROLLBACK` the driver writes without a
+/// tag. `ok` commits. `commit` fails after its commit, `drop` drops an open transaction, `abort`
+/// fails on an SQL error, `tokio` drops one of `tokio-postgres`, and `hang` waits for the client
+/// to disconnect.
+async fn transaction(
+    State(app): State<Arc<App>>,
+    Path((kind, id)): Path<(String, i32)>,
+) -> Json<i32> {
+    let insert = reproit::tag_sql("INSERT INTO marks VALUES ($1)");
+    if kind == "tokio" {
+        let url = std::env::var("DATABASE_URL").unwrap();
+        let (mut pg, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(conn);
+        let committed = pg.transaction().await.unwrap();
+        committed.execute(&insert, &[&id]).await.unwrap();
+        committed.commit().await.unwrap();
+        let dropped = pg.transaction().await.unwrap();
+        dropped.execute(&insert, &[&id]).await.unwrap();
+        panic!("tokio {id}");
+    }
+    let mut tx = app.sqlx.begin().await.unwrap();
+    let mut nested = tx.begin().await.unwrap();
+    sqlx::query(&insert).bind(id).execute(&mut *nested).await.unwrap();
+    nested.commit().await.unwrap();
+    let sql = match kind.as_str() {
+        "abort" => "SELECT pg_sleep(0.02)::text, 1 / 0",
+        "hang" => "SELECT pg_sleep(0.5)::text",
+        _ => "SELECT pg_sleep(0.02)::text",
+    };
+    sqlx::query(&reproit::tag_sql(sql)).execute(&mut *tx).await.unwrap();
+    assert!(kind != "drop", "drop {id}");
+    tx.commit().await.unwrap();
+    assert!(kind != "commit", "commit {id}");
+    Json(id)
+}
+
 #[tokio::main]
 async fn main() {
     let var = |name: &str| std::env::var(name).unwrap();
@@ -71,6 +109,7 @@ async fn main() {
     // reqwest honors HTTP_PROXY from the environment, loopback targets included.
     let app = App {
         pg,
+        sqlx: PgPool::connect_lazy(&var("DATABASE_URL")).unwrap(),
         redis: redis.get_multiplexed_async_connection().await.unwrap(),
         http: reqwest::Client::new(),
         mock: var("MOCK_URL"),
@@ -79,6 +118,7 @@ async fn main() {
         .route("/orders/{id}", get(order))
         .route("/crash/{id}", get(crash))
         .route("/discount/{id}", get(discount))
+        .route("/tx/{kind}/{id}", get(transaction))
         .with_state(Arc::new(app))
         .layer(ReproitLayer::from_env());
     let listener =

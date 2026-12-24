@@ -69,7 +69,7 @@ async fn notices_are_exact_redacted_and_never_block_recording() {
     let notifier = Notifier::attach(&recorder, targets, DEFAULT_COOLDOWN).unwrap().unwrap();
     let mut req = request();
     let path = format!("/orders/{}", "1".repeat(300));
-    req.target = format!("{path}?card=4111");
+    req.target = format!("{path}?card=card-secret");
     req.headers.push(("x-trace".to_owned(), "trace-secret".to_owned()));
     req.body = Body::Text("body-secret".to_owned());
     let started = Instant::now();
@@ -109,7 +109,7 @@ async fn notices_are_exact_redacted_and_never_block_recording() {
     assert_eq!((&got[1].2, &got[2].2), (&json!({"fields": fields}), &json!({"text": slack})));
     for (_, head, body) in &got {
         assert_eq!(header(head, "content-type").as_deref(), Some("application/json"));
-        for secret in ["4111", "trace-secret", "body-secret", "sekrit"] {
+        for secret in ["card-secret", "trace-secret", "body-secret", "sekrit"] {
             assert!(!head.contains(secret) && !body.to_string().contains(secret), "{secret}");
         }
     }

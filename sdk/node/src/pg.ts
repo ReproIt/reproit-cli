@@ -25,26 +25,29 @@ interface Submittable {
 
 const PATCHED = Symbol.for('reproit.pg');
 
-// A named statement is left alone: node-postgres rejects the same name with other text, and the
-// tag changes with every operation. The proxy still attributes it when one operation is in
-// flight.
 function isTaggable(v: unknown): v is Config {
   if (typeof v !== 'object' || v === null) return false;
   const c = v as Partial<Config>;
-  return typeof c.text === 'string' && !c.name && c.submit === undefined;
+  return typeof c.text === 'string' && c.submit === undefined;
 }
 
 /**
- * A copy of a config object with the tagged text. The copy keeps the prototype and the own
- * properties, as node-postgres's own clone does, so a class-based config (for example from
- * `sql-template-strings`, with `text` as a getter) keeps working. The caller's object is not
+ * A copy of a config object with the tagged text and no statement name: node-postgres rejects the
+ * same name with other text, and the tag changes with every operation. The copy keeps the prototype
+ * and the own properties, as node-postgres's own clone does, so a class-based config (for example
+ * from `sql-template-strings`, with `text` as a getter) keeps working. The caller's object is not
  * changed, because it can be reused outside the operation.
  */
 function tagConfig(config: Config, tag: Tag): Config {
+  const tagged = tag(config.text);
+  if (tagged === config.text) return config;
   const proto = Object.getPrototypeOf(config) as object | null;
-  const copy = Object.create(proto, Object.getOwnPropertyDescriptors(config)) as Config;
-  const text = { value: tag(config.text), enumerable: true, writable: true };
-  return Object.defineProperty(copy, 'text', { ...text, configurable: true });
+  const own = { enumerable: true, writable: true, configurable: true };
+  return Object.create(proto, {
+    ...Object.getOwnPropertyDescriptors(config),
+    text: { value: tagged, ...own },
+    name: { value: undefined, ...own },
+  }) as Config;
 }
 
 function isSubmittable(v: unknown): v is Submittable {
@@ -57,9 +60,10 @@ function isSubmittable(v: unknown): v is Submittable {
  * and reads rows or events from it. `pg-query-stream` keeps its text in an inner cursor.
  */
 function tagSubmittable(query: Submittable, tag: Tag): void {
-  if (query.name) return;
   if (typeof query.text === 'string') {
-    query.text = tag(query.text);
+    const tagged = tag(query.text);
+    if (tagged !== query.text) query.name = undefined; // As in `tagConfig`.
+    query.text = tagged;
   } else if (isSubmittable(query.cursor)) {
     tagSubmittable(query.cursor, tag);
   }
@@ -88,8 +92,9 @@ export function instrumentPg<T extends PgModule>(pg: T): T {
   return pg;
 }
 
-/** Makes every `query` of `pg` tag its SQL with `tag`, once. */
-export function patchPg(pg: PgModule, tag: Tag): void {
+/** Makes every `query` of `pg` tag its SQL with `tag`, once. With `keepNamed`, a named statement
+ * keeps its name and gets no tag: the serverless tap knows its operation in another way. */
+export function patchPg(pg: PgModule, tag: Tag, keepNamed = false): void {
   // `Pool.query` is tagged on entry too. When no client is free it waits, and the pool then runs
   // the client query in the async context of the request that released a client, which holds
   // another operation. The tag made on entry belongs to the caller and is not replaced.
@@ -98,7 +103,8 @@ export function patchPg(pg: PgModule, tag: Tag): void {
     if (!proto || Object.hasOwn(proto, PATCHED)) continue;
     const real = proto.query;
     proto.query = function (this: unknown, first?: unknown, ...rest: unknown[]) {
-      return Reflect.apply(real, this, [tagFirst(first, tag), ...rest]);
+      const skip = keepNamed && Boolean((first as Partial<Config> | null | undefined)?.name);
+      return Reflect.apply(real, this, [skip ? first : tagFirst(first, tag), ...rest]);
     };
     Object.defineProperty(proto, PATCHED, { value: true });
   }
