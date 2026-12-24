@@ -13,7 +13,7 @@ from typing import Any
 
 from ._aconn import AsyncConn, encode_frame
 
-VERSION = "0.4.5"
+VERSION = "0.4.6"
 MAX_LINE_BYTES = 8 * 1024 * 1024
 CONNECT_TIMEOUT_S = 2.0
 RETRY_AFTER_S = 1.0
