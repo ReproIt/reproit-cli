@@ -229,6 +229,8 @@ Serve the app with a threaded server, such as gunicorn `-k gthread`. Read the da
 
 ### Axum
 
+`ReproitLayer` needs axum 0.8.
+
 ```rust
 use std::sync::Arc;
 
@@ -337,6 +339,7 @@ Set `[env] mssql` to the variable that holds the ADO.NET string or `sqlserver://
 - HTTPS through the proxy needs the dev CA.
 - .NET on macOS ignores `SSL_CERT_FILE`, and Rust `reqwest` can ignore it. See [HTTPS interception](security.md#https-interception).
 - A capture is dropped when the proxy stops recording a connection that the request uses (for example a compressed Kafka batch or MongoDB `OP_COMPRESSED`). The proxy prints a warning and counts `dropped_incomplete`.
+- A capture is also dropped, and counted in the same way, when a call of the request got no whole reply: the dependency hung, or the app timed out or stopped reading. Replay could not give that call a reply.
 - Full apps for each language are in [examples/](../examples).
 
 ## Attribution
@@ -522,6 +525,8 @@ captureNow('stale price served');                           // captures even on 
 
 - **Auth:** redaction turns tokens into `tok_<16 hex>` placeholders, which fail real verification. Without `verifyAuth`, a 401 or 403 on replay makes `reproit` refuse a verdict (exit 2).
 - **Auth in Rust:** `verify_auth` returns `Result<T, AuthError<E>>`. The claims must be `Serialize + DeserializeOwned`.
+- **Auth claims:** return plain JSON data. Claims with no exact JSON form (a cycle, or a `datetime` or a custom object in Python) are recorded as `null`, and replay then treats the check as failed. The live request is not affected.
+- **Async in .NET:** the function can return `Task<T>`. A `ValueTask<T>` is recorded as `null`, because it can be read only once.
 - **Value:** override a recorded value with [`--value`](verification.md#feature-flags---value).
 - **Forced capture:** call it before the response ends or the job returns, because the outcome is sent then.
 

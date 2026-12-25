@@ -106,7 +106,7 @@ Python orders a `set` of strings by a hash seed that is random in each process. 
 
 Frames are one JSON object per line (UTF-8, max 8 MiB). Each shim frame has an `id` unique on the connection, echoed in the reply.
 
-A shim uses one loopback TCP connection per process. The Python ASGI middleware uses one more for each running event loop. The `start` and `end` of an op always go on the same connection.
+A shim uses one loopback TCP connection per process. The Python ASGI middleware uses one more for each running event loop. A forked Python child opens its own connection. The `start` and `end` of an op always go on the same connection.
 
 | Shim sends | Record reply | Replay reply |
 |---|---|---|
@@ -132,7 +132,8 @@ A shim uses one loopback TCP connection per process. The Python ASGI middleware 
 
 A shim sends `skip` in place of `start` for a request or job that it cannot record.
 
-- `reason` is `too_large` (a body over 4 MiB, or a frame over 8 MiB) or `unreadable` (a body that the shim could not read to its end, or a payload that is not JSON).
+- `reason` is `too_large` (a body over 4 MiB, or a frame over 8 MiB) or `unreadable` (a body that the shim could not read to its end or in time, or a payload that is not JSON).
+- **Body wait.** In record, the Rust and .NET shims read at most 4 MiB ahead. They stop after 250 ms with no new bytes, or after 2 s in all, and the rest of the body then streams to the handler. So a paused or slow upload works but makes no capture.
 - The request runs as an op with tagged calls, and the shim sends `end`. So its calls never go to another op in flight.
 - It never becomes a capture. A failure counts in `dropped_too_large` or `dropped_incomplete`.
 - A skipped job inside another op sends nothing, and that op keeps the calls.
@@ -145,18 +146,21 @@ A shim sends `skip` in place of `start` for a request or job that it cannot reco
 | `trace`, `parent` | Optional on `start`. A trace ID is 1 to 64 chars of `[A-Za-z0-9_-]`. Shims make 32 lowercase hex from the OS random source |
 | `payload`, `metadata` | In job replay, the `ticks` reply also holds `"payload":{"text":"..."}` and, when recorded, `"metadata":[["id","7"]]` |
 | Bodies | `{"text":"..."}` for UTF-8, else `{"b64":"..."}`, max 4 MiB. Over the limit the shim sends `skip` |
-| `capture_response` | A record `start` reply may add `true`. Only then does the shim buffer that response (replay always does) |
+| `capture_response` | A record `start` reply may add `true`. Only then does the shim copy that response (replay always does) |
 | `outcome.response` | `{"status":200,"headers":[[...]],"body":{"text":"..."}}`. Over 4 MiB, the shim sends no `response` |
 | `capture_reason` | Optional on an outcome, max 1,000 chars, cut by the shim. It makes the op a failure like a 5xx |
 
 ### Waiting and ending
 
 - The shim waits for the `start` reply before the handler runs. Record waits at most 2 s, then runs without Repro It (fail open).
+- **Engine that hangs.** In record, one missed deadline makes the shim skip the engine for 30 s: requests and jobs run at once and make no capture. Then one op tries the engine again. An op whose `start` timed out still gets an `end`, with status 499, so that it does not stay open in the engine. Replay never skips.
 - Replay fails the request with 500 if ticks do not come (fail closed).
+- **Open calls.** When a failed op ends with a call that has no reply, the engine waits at most 1 s for it. Then it drops the capture and counts it in `dropped_incomplete`.
 - `end` is fire-and-forget. Record sends the ticks that were read. Replay sends `"ticks":{}`.
 - The shim sends `end` before the last byte of the response, or before the job function returns. A signal can end the process as soon as the client or the queue has the result.
 - Only a streamed response in Node.js can end before its `end`.
 - When the app drops an op (a timeout, a cancelled task), the shim still sends `end`: status 500 for a job, and 499 in Rust for a request whose client went away.
+- An `end` that is over 8 MiB or is not valid JSON costs the capture and never the request.
 - On exit, the engine reads a closed connection to its end, also when its replies no longer reach the app. So no `end` that the app sent before it exited is lost.
 
 ### Connection close
@@ -212,8 +216,8 @@ Every field is optional.
 3. **Ticks** (only inside an op): clock, random, UUID v4, and `env(name)`.
    - Record appends. Replay serves in order.
    - When a list runs out, clock repeats its last value and env reads the real variable. Random and UUID come from a PRNG seeded with the op ID.
-4. **Verify-auth.** Record runs the check and appends its claims (never the token), or `null`. Replay returns the next claims without calling the check. `null` or an empty list throws the auth replay error of the shim.
-5. **Record-value.** Record calls `f` and appends its JSON result (`null` if not serializable) to `values[name]`.
+4. **Verify-auth.** Record runs the check and appends its claims (never the token), or `null`. The claims are copied to JSON at the call. Claims with no JSON form, such as a cycle, count as `null`. Replay returns the next claims without calling the check. `null` or an empty list throws the auth replay error of the shim.
+5. **Record-value.** Record calls `f` and appends its JSON result to `values[name]`. It is `null` when the result has no JSON form or has more than 100 levels in Node.js and Python. The app always gets its own value or error.
    - Replay returns the next value without calling `f`. A spent list or unknown name calls `f`.
    - .NET checks the value against `T` and falls back to `f`.
    - Outside an op it only calls `f`. Values travel in `start` and `end`, with no extra frame.
@@ -286,7 +290,8 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 - HTTP/2 is h2c with prior knowledge on the proxy port or inside `CONNECT`, or TLS ALPN `h2`. Record offers `h2` only when the origin does.
 - HTTP/2 uses the same call key as HTTP/1.1. gRPC binary messages and `grpc-status` trailers replay exactly.
 - Streams share one upstream connection.
-- An HTTP/1.1 response that is over the size limit, cut short, reset, or relayed raw makes the capture of its op incomplete, so it is dropped (`dropped_incomplete`). HTTP/2 does the same for a stream that the upstream resets or cuts short, or that passes on unrecorded. A stream that the app cancels is not recorded, and the capture stays.
+- An HTTP/1.1 response that is over the size limit, cut short, reset, or relayed raw makes the capture of its op incomplete, so it is dropped (`dropped_incomplete`). HTTP/2 does the same for a stream that the upstream resets or cuts short, or that passes on unrecorded. A call that the app gives up, such as a timeout, an abandoned body, or a cancelled stream, does the same.
+- **Head that the proxy cannot record.** A header value that is not UTF-8 or more than 128 headers goes on with its own bytes, in both directions. The call is not recorded, and the capture of its op is dropped (`dropped_incomplete`). A request head over 64 KiB gets a 431.
 
 ### NATS
 
@@ -317,7 +322,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
   - Postgres follows libpq modes ([config.md](config.md#postgres-tls)). `require` does not check the certificate, and fails with `08001` if the server answers `N`.
   - An app that sends `SSLRequest` gets `S` and a certificate of the local CA, or `N` when TLS is only preferred and the server has none.
 - Replay never opens upstream sockets.
-- **Idle.** `[proxy] idle_timeout_secs` (default 300) closes a connection with no bytes either way.
+- **Idle.** `[proxy] idle_timeout_secs` (default 300) closes a connection with no bytes either way. An HTTP body that is cut this way reaches the app as a transfer error, never as a complete body.
 - **Fail open.** A frame that the proxy cannot parse stops the recording of that connection and relays its bytes.
 
 ### Call keys and support
@@ -325,11 +330,14 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 - **Brokers.** A key covers the subject (NATS), exchange and routing key (AMQP), or topic and record keys (Kafka), and the payload. It leaves out headers, partitions, reply inboxes, timestamps, and producer IDs. A changed payload diverges. A publish that replay never makes is a missing write.
 - **MongoDB.** A key leaves out `lsid`, `$clusterTime`, `txnNumber`, `$readPreference`, `recoveryToken`, `readConcern.afterClusterTime`, and the tag, and sets every `ObjectId` to zero. Calls with the same key replay in recorded order.
 - **`support` list** (reusable in replay):
-  - Postgres prepare-only trips. `messages` of a step (`P` Parse, `B` Bind, `D` Describe) tells two trips with one key apart.
-  - Redis setup: `HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`, `INFO`.
-  - MySQL prepares and greeting.
+  - Postgres prepare-only trips without a literal or a parameter value. `messages` of a step (`P` Parse, `B` Bind, `D` Describe) tells two trips with one key apart.
+  - Redis setup: `HELLO`, `AUTH`, `SELECT`, `PING` without a message, `READONLY`, `INFO`, and the `CLIENT` forms that set up a connection. `CLIENT SETNAME` is not recorded.
+  - MySQL prepares without a literal, and the greeting.
+  - A prepare with a literal goes only into captures whose op runs the same SQL.
   - MongoDB `hello`, `isMaster`, `ping`, `buildInfo`, `connectionStatus`, `endSessions`. Replay gives the recorded reply, or a plain `ok` without one. MongoDB logins are not recorded.
-  - Driver session SQL: `SELECT @@max_allowed_packet`, `SELECT version()`, `SHOW`, `pg_type` lookups, `DISCARD`, `DEALLOCATE`, `RESET`, `UNLISTEN`, `CLOSE ALL`, and untagged `SET`/`set_config`.
+  - Driver session SQL: `SELECT @@max_allowed_packet`, `SELECT version()`, `SHOW`, `pg_type` lookups, `DISCARD`, `DEALLOCATE`, `RESET`, `UNLISTEN *`, `CLOSE ALL`, and an untagged `SET` or `set_config` of a known driver setting with a plain value, such as `client_encoding` or `TimeZone`.
+- **Values of a request never go into `support`.** Any other `SET`, such as `search_path`, `role`, `application_name`, or `app.user_id`, stays with its op. Replay answers a `SET` that the capture does not have, unless the op sets the same name to another value. The serverless recorders use the same list of settings on a warm connection.
+- **Postgres notifications** reach the app and are never recorded, so replay sends none.
 
 ## Attribution in record mode
 
@@ -338,7 +346,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 | Tagged with an in-flight op | That op |
 | Tagged with an op that is not in flight | Dropped (`dropped_unattributed`) |
 | Untagged, one op in flight and no ignored request | That op |
-| Untagged, none in flight | `boot` before the first op, else dropped (`dropped_unattributed`) |
+| Untagged, none in flight | `boot` before the first op when no ignored request is in flight, else dropped (`dropped_unattributed`) |
 | Untagged, two or more in flight, or one beside an ignored request | All in-flight ops become ambiguous: no capture, `dropped_ambiguous`, and `ambiguous_by_protocol` |
 
 When `dropped_ambiguous > 0`, `reproit proxy` prints a warning, on the first occurrence per protocol and after the exit stats:

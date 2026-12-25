@@ -97,6 +97,7 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 | A secret that your app sends in an outbound call from its own config | Only blocked headers, and secrets found in the inbound request, HTTP replies, or recorded values, are replaced in outbound calls |
 | Reply bytes of databases, caches, and brokers | Wire data is never changed |
 | MongoDB commands, gRPC and protobuf bodies, and binary bodies | They are not searched. gRPC headers are redacted |
+| Environment values read with the `env(name)` hook | They are not searched. Do not read a secret through this hook. Read it from the environment directly |
 | A secret under 8 bytes, outside the field that held it | A short value matches unrelated text |
 | A secret with no known name or pattern | Redaction cannot find it |
 
