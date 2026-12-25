@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -146,6 +147,19 @@ def record(project: Path, env: dict[str, str]) -> None:
     run_proxy(project, env, drive)
 
 
+def free_port() -> int:
+    """A port for the app, from the range of `free_port` in scripts/e2e-services.sh: the OS never
+    gives it to a `listen(0)` of the proxy or to a connection before the app binds it."""
+    for port in random.sample(range(2000, 10000), 200):
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    pytest.fail("no free port from 2000 to 9999")
+
+
 def init_project(
     tmp_path: Path, urls: dict[str, str], source: str, dedup: bool = True
 ) -> tuple[Path, dict[str, str]]:
@@ -160,10 +174,7 @@ def init_project(
     pattern = r'(control|http|postgres|redis) = "127\.0\.0\.1:\d+"'
     toml = re.sub(pattern, r'\1 = "127.0.0.1:0"', config.read_text())
     config.write_text(toml if dedup else toml + "\n[record]\ncooldown_secs = 0\n")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    return project, {**base, **urls, "PORT": str(port)}
+    return project, {**base, **urls, "PORT": str(free_port())}
 
 
 def test_golden_flow(tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]) -> None:

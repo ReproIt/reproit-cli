@@ -37,11 +37,24 @@ public sealed class E2eTests(Xunit.Abstractions.ITestOutputHelper output)
         return (process.ExitCode, stdout());
     }
 
+    /// <summary>From the range of <c>free_port</c> in scripts/e2e-services.sh: the OS never gives it to a
+    /// <c>listen(0)</c> of the proxy or to a connection before the app binds it.</summary>
     private static int FreePort()
     {
-        using var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        return ((IPEndPoint)probe.LocalEndpoint).Port;
+        for (var tries = 0; tries < 200; tries++)
+        {
+            using var probe = new TcpListener(IPAddress.Loopback, Random.Shared.Next(2000, 10000));
+            try
+            {
+                probe.Start();
+                return ((IPEndPoint)probe.LocalEndpoint).Port;
+            }
+            catch (SocketException)
+            {
+                // In use, so try another one.
+            }
+        }
+        throw new InvalidOperationException("no free port from 2000 to 9999");
     }
 
     [Fact]

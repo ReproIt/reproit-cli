@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -17,7 +16,7 @@ import pytest
 import redis
 
 from fake_cloud import API_KEY, FakeCloud
-from test_e2e import LIMIT_S, SDK, capture_calls, offline, reproit, stack  # noqa: F401
+from test_e2e import LIMIT_S, SDK, capture_calls, free_port, offline, reproit, stack  # noqa: F401
 
 Stack = tuple[dict[str, str], Callable[[], None]]
 
@@ -76,10 +75,7 @@ def project_of(tmp_path: Path, urls: dict[str, str], source: str) -> tuple[Path,
     config = project / ".reproit/config.toml"
     pattern = r'(control|http|postgres|redis) = "127\.0\.0\.1:\d+"'
     config.write_text(re.sub(pattern, r'\1 = "127.0.0.1:0"', config.read_text()))
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    return project, {**env, **urls, "PORT": str(port)}
+    return project, {**env, **urls, "PORT": str(free_port())}
 
 
 def invoke(
