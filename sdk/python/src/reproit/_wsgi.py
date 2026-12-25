@@ -92,19 +92,23 @@ def _buffer_body(environ: Environ) -> bytes | None:
 
 def _read_request(environ: Environ) -> dict[str, Any] | None:
     """Buffer the body for the app and describe the request. None means run unrecorded."""
+    headers = [
+        [(k[5:] if k.startswith("HTTP_") else k).lower().replace("_", "-"), str(v)]
+        for k, v in environ.items()
+        if (k.startswith("HTTP_") or k in ("CONTENT_TYPE", "CONTENT_LENGTH")) and v != ""
+    ]
     if (body := _buffer_body(environ)) is None:
         return None
+    if body and not environ.get("CONTENT_LENGTH"):
+        # Django reads no byte without a length. Replay sends the same body with this framing.
+        environ["CONTENT_LENGTH"] = str(len(body))
+        environ.pop("HTTP_TRANSFER_ENCODING", None)
     path = quote(environ.get("SCRIPT_NAME", "") + environ.get("PATH_INFO", ""), safe=_PATH_SAFE)
     target = path + (f"?{environ['QUERY_STRING']}" if environ.get("QUERY_STRING") else "")
     try:
         text = {"text": body.decode("utf-8")}
     except UnicodeDecodeError:
         text = {"b64": base64.b64encode(body).decode("ascii")}
-    headers = [
-        [(k[5:] if k.startswith("HTTP_") else k).lower().replace("_", "-"), str(v)]
-        for k, v in environ.items()
-        if (k.startswith("HTTP_") or k in ("CONTENT_TYPE", "CONTENT_LENGTH")) and v != ""
-    ]
     return {"method": environ["REQUEST_METHOD"], "target": target, "headers": headers, "body": text}
 
 

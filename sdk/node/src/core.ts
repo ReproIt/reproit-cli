@@ -42,6 +42,16 @@ export function install(): boolean {
 }
 
 /**
+ * True when the whole body has arrived, also while bytes of it are still buffered. Fastify's
+ * `inject` passes a plain stream that has no `complete`, and only the stream state shows its end.
+ */
+function arrived(req: IncomingMessage): boolean {
+  const { complete, _readableState: state } =
+    req as { complete?: boolean; _readableState?: { ended?: boolean } };
+  return complete ?? state?.ended === true;
+}
+
+/**
  * Reads the request body without consuming it: the bytes are pushed back so the app sees the
  * same stream. An empty body is not read, because a read ends the stream and Express 4 body
  * parsers refuse an ended stream. Returns null when the body is over the limit or the client
@@ -63,19 +73,19 @@ export function collectBody(req: IncomingMessage): Promise<Buffer | null> {
     };
     const onClose = (): void => finish(null);
     const onReadable = (): void => {
-      // `req.complete` with no buffered bytes means that the next `read` ends the stream.
-      for (let c: Buffer | null; (!req.complete || req.readableLength > 0)
+      // `arrived` with no buffered bytes means that the next `read` ends the stream.
+      for (let c: Buffer | null; (!arrived(req) || req.readableLength > 0)
         && (c = req.read() as Buffer | null) !== null;) {
         chunks.push(c);
         size += c.length;
         if (size > MAX_BODY_BYTES) return finish(null);
       }
-      if (req.complete) finish(Buffer.concat(chunks));
+      if (arrived(req)) finish(Buffer.concat(chunks));
     };
     // `on('readable')` schedules a read of its own, which also ends an empty stream. The parser
     // can still hold the last chunk of this packet, so let it finish before the decision.
     process.nextTick(() => {
-      if (req.complete && req.readableLength === 0) return resolve(Buffer.alloc(0));
+      if (arrived(req) && req.readableLength === 0) return resolve(Buffer.alloc(0));
       req.on('readable', onReadable);
       req.on('close', onClose);
     });

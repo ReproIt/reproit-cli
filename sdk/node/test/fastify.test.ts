@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { Readable } from 'node:stream';
 import { after, before, test } from 'node:test';
 import { createGunzip, gzipSync } from 'node:zlib';
-import Fastify from 'fastify';
+import Fastify, { type InjectOptions } from 'fastify';
 import { useFake, type FakeControl, type Json } from './fake.ts';
 
 const fake: FakeControl = await useFake({ mode: 'record' });
@@ -106,4 +107,30 @@ test('a reply from a later onRequest hook ends the operation once', async () => 
   assert.equal((await fake.frame('end', ends + 1))['outcome'].status, 401);
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(fake.of('end').length, ends + 1);
+});
+
+// `inject` runs the app without a socket. Its request is not an `IncomingMessage`.
+test('inject answers, and its body is recorded and reaches the handler', { timeout: 5_000 }, async () => {
+  const json = { 'content-type': 'application/json' };
+  const chunked = { ...json, 'transfer-encoding': 'chunked' };
+  const split = { end: true, split: true, error: false, close: false };
+  const cases: [InjectOptions, unknown, string][] = [
+    [{ payload: { a: 1 } }, { a: 1 }, '{"a":1}'],
+    [{ payload: '{"a":2}', headers: json, simulate: split }, { a: 2 }, '{"a":2}'],
+    [{ payload: Readable.from(['{"a"', ':3}'].map((x) => Buffer.from(x))), headers: chunked },
+      { a: 3 }, '{"a":3}'],
+    [{ payload: Readable.from([]), headers: { ...chunked, 'content-type': 'text/plain' } }, null, ''],
+    [{}, null, ''],
+  ];
+  for (const [options, body, raw] of cases) {
+    const starts = fake.of('start').length;
+    const res = await app.inject({ method: 'POST', url: '/echo', ...options });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.deepEqual(res.json<Json>()['body'] || null, body);
+    const start = await fake.frame('start', starts + 1);
+    assert.deepEqual(start['req'].body, { text: raw });
+    inOp(res.json<Json>()['id'], start['op']);
+  }
+  const big = await app.inject({ method: 'POST', url: '/echo', payload: { a: 'x'.repeat(100) } });
+  assert.equal(big.statusCode, 413);
 });

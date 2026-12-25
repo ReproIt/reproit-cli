@@ -17,13 +17,13 @@ import pytest
 from django.conf import settings
 from django.core.handlers.wsgi import WSGIHandler
 from django.db import ProgrammingError, connections, transaction
-from django.http import HttpResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.urls import path
 
 import reproit
 from fake_control import FakeControl
 from reproit import _op
-from test_wsgi import wsgi_call
+from test_wsgi import Pieces, chunked_call, wsgi_call
 
 OP = "0123456789abcdef"
 SERVICES = Path(__file__).resolve().parents[3] / "scripts/e2e-services.sh"
@@ -147,7 +147,33 @@ def bad_query(request: Any) -> HttpResponse:
     return HttpResponse("no", status=500)
 
 
-urlpatterns = [path("x", bad_query)]
+def echo(request: HttpRequest) -> HttpResponse:
+    form = request.POST.dict()  # Read first: Django parses a form from the live stream.
+    seen.append((form, request.body.decode(), request.headers.get("Transfer-Encoding")))
+    return JsonResponse({})
+
+
+seen: list[tuple[dict[str, Any], str, str | None]] = []
+urlpatterns = [path("x", bad_query), path("echo", echo)]
+
+
+@pytest.mark.parametrize("body", ["a=1&b=" + "x" * 200_000, ""])
+def test_a_chunked_body_reaches_a_django_view(
+    ctl: FakeControl, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    """Django reads only as many bytes as `CONTENT_LENGTH` says, and a chunked request has none."""
+    configure()
+    monkeypatch.setattr(settings, "ROOT_URLCONF", __name__, raising=False)
+    monkeypatch.setattr(settings, "ALLOWED_HOSTS", ["*"])
+    seen.clear()
+    form = {"CONTENT_TYPE": "application/x-www-form-urlencoded", "HTTP_HOST": "shop.test"}
+    extra = {"PATH_INFO": "/echo", "wsgi.input_terminated": True, **form}
+    chunked_call(WSGIHandler(), Pieces(body.encode()), **extra)
+    want = {"a": "1", "b": "x" * 200_000} if body else {}
+    # The body is decoded, so the header that says "chunked" must not stay next to a length.
+    assert seen == [(want, body, None if body else "Chunked")]
+    req = ctl.wait_for("start")[0]["req"]
+    assert req["body"] == {"text": body} and ["transfer-encoding", "Chunked"] in req["headers"]
 
 
 def test_the_connection_check_after_a_database_error_is_tagged(
