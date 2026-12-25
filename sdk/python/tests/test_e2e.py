@@ -48,11 +48,12 @@ class Mock(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def fetch(port: int, path: str) -> int:
-    """The status of a GET to the app, bypassing any proxy in the test environment."""
+def fetch(port: int, path: str, body: bytes | None = None) -> int:
+    """The status of a GET, or a POST of `body`, to the app, bypassing any proxy in the test
+    environment."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        return opener.open(f"http://127.0.0.1:{port}{path}", timeout=30).status
+        return opener.open(f"http://127.0.0.1:{port}{path}", body, timeout=30).status
     except urllib.error.HTTPError as err:
         return err.code
 
@@ -236,6 +237,35 @@ def test_concurrent_requests_need_the_tagger(
         sql = pg_sql(project, bug["id"])
         assert len([q for q in sql if mark in q]) == 2, sql
         assert not any(other in q for q in sql), sql
+
+
+def test_an_oversized_upload_never_leaks_into_another_capture(
+    tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
+) -> None:
+    project, env = init_project(
+        tmp_path, stack[0], (SDK / "tests/fixtures/upload_app.py").read_text(), dedup=False
+    )
+    rounds = 5
+
+    def drive(port: int) -> None:
+        big = b"x" * (4 * 1024 * 1024 + 1)
+        with ThreadPoolExecutor(2) as pool:
+            for n in range(rounds):
+                failed = pool.submit(fetch, port, f"/fail/{n}")
+                assert fetch(port, f"/upload/{n}", big) == 200
+                assert failed.result() == 500
+        assert fetch(port, "/upload/9?error=1", big) == 500
+
+    stats = record_stats(run_proxy(project, env, drive))
+    bugs = json.loads(reproit(project, "bugs", "--json", env=env).stdout)["bugs"]
+    held = {b["target"]: json.dumps(capture_calls(project, b["id"])) for b in bugs}
+    assert sorted(held) == [f"/fail/{n}" for n in range(rounds)]
+    for n in range(rounds):
+        text = held[f"/fail/{n}"]
+        assert len(set(re.findall(rf"fail{n}", text))) == 1 and "upload" not in text, text
+    # Each capture survives, and the failed upload is counted.
+    assert (stats["captures"], stats["dropped_ambiguous"]) == (rounds, 0), stats
+    assert stats["dropped_too_large"] == 1, stats
 
 
 def run_checkouts(project: Path, env: dict[str, str]) -> dict[str, Any]:

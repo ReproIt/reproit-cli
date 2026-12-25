@@ -23,6 +23,7 @@ app --NATS_URL, AMQP_URL,->  broker proxies    /
 
 - `proxy` starts the app with the environment below: the `-- <argv>` when given, else `[app] command` from the project root. With neither, it prints that environment.
 - `<id>` starts `[app] command`, sends the recorded request, and reports.
+- The request keeps its recorded framing: a `content-length`, a chunked body, or neither. A recorded body with neither header (HTTP/2) goes chunked, as one chunk. An authored request has a `content-length`.
 
 ## Environment given to the app
 
@@ -111,6 +112,7 @@ A shim uses one loopback TCP connection per process. The Python ASGI middleware 
 |---|---|---|
 | `hello` | `{"id":1,"t":"hello","mode":"record"}` | The same with `"replay"` |
 | `start` | `{"id":2,"t":"ok"}` | `{"id":2,"t":"ticks","ticks":{...}}` |
+| `skip` | `{"id":2,"t":"ok"}` | An error |
 | `end` | `{"id":3,"t":"ok"}` | The same |
 | Anything invalid | `{"id":n,"t":"error","message":"..."}` | The same |
 
@@ -122,13 +124,27 @@ A shim uses one loopback TCP connection per process. The Python ASGI middleware 
 {"id":3,"t":"end","op":"<op>","outcome":{"status":500,"error":{"kind":"TypeError","message":"...","frame":"server.js:22"}},"ticks":{}}
 ```
 
+```json
+{"id":4,"t":"skip","op":"<op>","target":"/upload","reason":"too_large"}
+```
+
+### Skipped requests
+
+A shim sends `skip` in place of `start` for a request or job that it cannot record.
+
+- `reason` is `too_large` (a body over 4 MiB, or a frame over 8 MiB) or `unreadable` (a body that the shim could not read to its end, or a payload that is not JSON).
+- The request runs as an op with tagged calls, and the shim sends `end`. So its calls never go to another op in flight.
+- It never becomes a capture. A failure counts in `dropped_too_large` or `dropped_incomplete`.
+- A skipped job inside another op sends nothing, and that op keeps the calls.
+- An engine before this frame answers with an error, and the request then runs without an op.
+
 ### Fields
 
 | Field | Rule |
 |---|---|
 | `trace`, `parent` | Optional on `start`. A trace ID is 1 to 64 chars of `[A-Za-z0-9_-]`. Shims make 32 lowercase hex from the OS random source |
 | `payload`, `metadata` | In job replay, the `ticks` reply also holds `"payload":{"text":"..."}` and, when recorded, `"metadata":[["id","7"]]` |
-| Bodies | `{"text":"..."}` for UTF-8, else `{"b64":"..."}`, max 4 MiB. Over the limit the shim sends no `start` and the request runs unrecorded |
+| Bodies | `{"text":"..."}` for UTF-8, else `{"b64":"..."}`, max 4 MiB. Over the limit the shim sends `skip` |
 | `capture_response` | A record `start` reply may add `true`. Only then does the shim buffer that response (replay always does) |
 | `outcome.response` | `{"status":200,"headers":[[...]],"body":{"text":"..."}}`. Over 4 MiB, the shim sends no `response` |
 | `capture_reason` | Optional on an outcome, max 1,000 chars, cut by the shim. It makes the op a failure like a 5xx |

@@ -20,7 +20,7 @@ from ._asgi import (
     started_op,
 )
 from ._client import Client
-from ._op import MAX_BODY_BYTES
+from ._op import MAX_BODY_BYTES, TOO_LARGE, UNREADABLE
 
 Environ = dict[str, Any]
 StartResponse = Callable[..., Any]
@@ -49,9 +49,9 @@ class _Rest(io.RawIOBase):
         return len(piece)
 
 
-def _read_to_end(environ: Environ) -> bytes | None:
-    """The body of a stream that the server ends, such as a chunked one. None means that it does
-    not fit or a read failed, and the app gets all of it from `wsgi.input`."""
+def _read_to_end(environ: Environ) -> tuple[bytes, str | None]:
+    """The body of a stream that the server ends, such as a chunked one. When it does not fit or a
+    read failed, the reason comes back and the app gets all of it from `wsgi.input`."""
     source = environ["wsgi.input"]
     head = io.BytesIO()
     error: Exception | None = None
@@ -59,46 +59,46 @@ def _read_to_end(environ: Environ) -> bytes | None:
         while (room := MAX_BODY_BYTES + 1 - head.tell()) > 0:
             if not (piece := source.read(min(room, _PIECE_BYTES))):
                 environ["wsgi.input"] = io.BytesIO(head.getvalue())
-                return head.getvalue()
+                return head.getvalue(), None
             head.write(piece)
     except Exception as exc:
         error = exc  # The app gets it from its own read.
     head.seek(0)
     environ["wsgi.input"] = io.BufferedReader(_Rest(head, source, error))
-    return None
+    return b"", TOO_LARGE if error is None else UNREADABLE
 
 
-def _buffer_body(environ: Environ) -> bytes | None:
-    """The whole body, which the app can still read. None means run unrecorded."""
+def _buffer_body(environ: Environ) -> tuple[bytes, str | None]:
+    """The whole body, which the app can still read, or why it cannot be recorded."""
     declared = environ.get("CONTENT_LENGTH")
     if declared:
         try:
             length = int(declared)
         except ValueError:
-            return None
+            return b"", UNREADABLE
         if length < 0 or length > MAX_BODY_BYTES:
-            return None
+            return b"", UNREADABLE if length < 0 else TOO_LARGE
         body: bytes = environ["wsgi.input"].read(length) if length else b""
     elif environ.get("wsgi.input_terminated"):
         return _read_to_end(environ)
     elif "chunked" in environ.get("HTTP_TRANSFER_ENCODING", "").lower():
         # A raw socket does not end with the body, so a read here can block forever.
-        return None
+        return b"", UNREADABLE
     else:
         body = b""
     environ["wsgi.input"] = io.BytesIO(body)
-    return body
+    return body, None
 
 
-def _read_request(environ: Environ) -> dict[str, Any] | None:
-    """Buffer the body for the app and describe the request. None means run unrecorded."""
+def _read_request(environ: Environ) -> tuple[dict[str, Any], str | None]:
+    """Buffer the body for the app and describe the request. The second item says why the request
+    cannot be recorded."""
     headers = [
         [(k[5:] if k.startswith("HTTP_") else k).lower().replace("_", "-"), str(v)]
         for k, v in environ.items()
         if (k.startswith("HTTP_") or k in ("CONTENT_TYPE", "CONTENT_LENGTH")) and v != ""
     ]
-    if (body := _buffer_body(environ)) is None:
-        return None
+    body, skip = _buffer_body(environ)
     if body and not environ.get("CONTENT_LENGTH"):
         # Django reads no byte without a length. Replay sends the same body with this framing.
         environ["CONTENT_LENGTH"] = str(len(body))
@@ -109,17 +109,20 @@ def _read_request(environ: Environ) -> dict[str, Any] | None:
         text = {"text": body.decode("utf-8")}
     except UnicodeDecodeError:
         text = {"b64": base64.b64encode(body).decode("ascii")}
-    return {"method": environ["REQUEST_METHOD"], "target": target, "headers": headers, "body": text}
+    method = environ["REQUEST_METHOD"]
+    return {"method": method, "target": target, "headers": headers, "body": text}, skip
 
 
-def _start(client: Client, request: dict[str, Any]) -> tuple[_op.Op | None, int]:
+def _start(client: Client, request: dict[str, Any], skip: str | None) -> tuple[_op.Op | None, int]:
     """The op, or None plus a status to answer with (0 means run the app without Repro It)."""
     try:
         replay = client.connect() == "replay"
     except OSError:
         replay = os.environ.get("REPROIT_MODE") == "replay"
+    if replay and skip:
+        return None, 0  # Not the recorded request, which was read whole.
     refuse = 500 if replay else 0
-    started = start_request(request, replay)
+    started = start_request(request, replay, skip)
     if started is None or not client.mode:
         return None, refuse
     op_id, trace, frame = started
@@ -207,8 +210,7 @@ class ReproItWsgiMiddleware:
         from . import get_client
 
         client = get_client()
-        request = _read_request(environ) if client is not None else None
-        op, refuse = _start(client, request) if client is not None and request else (None, 0)
+        op, refuse = _start(client, *_read_request(environ)) if client is not None else (None, 0)
         if op is None or client is None:
             if refuse:
                 start_response("500 Internal Server Error", [("Content-Type", "text/plain")])

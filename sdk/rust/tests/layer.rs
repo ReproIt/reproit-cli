@@ -95,20 +95,29 @@ async fn record_sends_hello_start_end_and_keeps_the_body() {
         (&end[0]["op"], &end[0]["outcome"]),
         (&start[0]["op"], &json!({"status": 200, "error": null}))
     );
-    // A chunked body past 4 MiB reaches the app whole and is not recorded.
+    // A chunked body past 4 MiB reaches the app whole and is not recorded, but it has an op.
     let chunk = futures::stream::iter((0..5).map(|_| Ok::<_, std::io::Error>(vec![b'x'; 1 << 20])));
     let big = Request::post("/echo").body(Body::from_stream(chunk)).unwrap();
     assert_eq!(call(&router, big).await.1.len(), 5 << 20);
+    // So does a body of NUL bytes, whose JSON line is over the 8 MiB that the engine reads.
+    let nul = Request::post("/echo").body(Body::from(vec![0; 2 << 20])).unwrap();
+    assert_eq!(call(&router, nul).await.1.len(), 2 << 20);
     assert_eq!(frames_of(&frames, "start", 1).await.len(), 1, "only the small request started");
+    let (skips, skipped_ends) =
+        (frames_of(&frames, "skip", 2).await, frames_of(&frames, "end", 3).await);
+    for (skip, end) in skips.iter().zip(&skipped_ends[1..]) {
+        assert_eq!((&skip["target"], &skip["reason"]), (&json!("/echo"), &json!("too_large")));
+        assert_eq!(skip["op"], end["op"]);
+    }
     // A panic is a 500 with its identity, and a 5xx response alone is a failure.
     assert_eq!(call(&router, get_req("/boom", None)).await.0, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(call(&router, get_req("/five", None)).await.0, StatusCode::SERVICE_UNAVAILABLE);
-    let ends = frames_of(&frames, "end", 3).await;
-    let error = &ends[1]["outcome"]["error"];
+    let ends = frames_of(&frames, "end", 5).await;
+    let error = &ends[3]["outcome"]["error"];
     assert_eq!((&error["kind"], &error["message"]), (&json!("panic"), &json!("boom")));
     let frame = error["frame"].as_str().unwrap();
     assert!(!frame.starts_with('/') && frame.contains("tests/layer.rs:"), "{frame}");
-    assert_eq!(ends[2]["outcome"], json!({"status": 503, "error": null}));
+    assert_eq!(ends[4]["outcome"], json!({"status": 503, "error": null}));
 }
 
 #[tokio::test]

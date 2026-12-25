@@ -8,9 +8,8 @@ import struct
 from collections.abc import Generator
 from typing import Any
 
-from psycopg import Error, pq
+from psycopg import Error, ServerCursor, pq
 from psycopg._cursor_base import BaseCursor
-from psycopg._server_cursor_base import ServerCursorMixin
 
 from . import _tape
 from ._capture import body_of
@@ -187,7 +186,8 @@ def _patch_cursor() -> None:
     cursor._maybe_prepare_gen, cursor._check_results = _maybe_prepare_gen, _check_results
     refuse(BaseCursor, "_start_copy_gen")
     refuse(BaseCursor, "_stream_send_gen")
-    refuse(ServerCursorMixin, "_declare_gen")
+    # The sync and async server cursors share this mixin. Its private module moved in psycopg 3.2.8.
+    refuse(next(c for c in ServerCursor.__mro__ if "_declare_gen" in vars(c)), "_declare_gen")
 
 
 _patch_cursor()

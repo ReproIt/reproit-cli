@@ -13,6 +13,8 @@ import contextlib
 import json
 from typing import Any, cast
 
+from ._op import TOO_LARGE, skip_frame
+
 MAX_LINE_BYTES = 8 * 1024 * 1024
 # A server that stops reading must not make the app buffer without bound. A write on top of a
 # backlog of this size aborts the connection, and the app runs as if Repro It were absent. One
@@ -23,9 +25,13 @@ FLUSH_TIMEOUT_S = 2.0
 
 def encode_frame(frame_id: int, msg: dict[str, Any]) -> bytes:
     """One line. Text stays UTF-8: a `\\uXXXX` escape makes a Cyrillic body three times as large,
-    and the engine refuses a line over MAX_LINE_BYTES. A lone surrogate has no UTF-8 form."""
+    and the engine refuses a line over MAX_LINE_BYTES. A lone surrogate has no UTF-8 form.
+    A `start` over that limit, such as a body full of NUL bytes, goes as a `skip` of the same op."""
     text = json.dumps({"id": frame_id, **msg}, separators=(",", ":"), ensure_ascii=False)
-    return text.encode("utf-8", "replace") + b"\n"
+    line = text.encode("utf-8", "replace") + b"\n"
+    if msg.get("t") == "start" and len(line) > MAX_LINE_BYTES:
+        return encode_frame(frame_id, skip_frame(msg["op"], msg["req"]["target"], TOO_LARGE))
+    return line
 
 
 class AsyncConn(asyncio.Protocol):

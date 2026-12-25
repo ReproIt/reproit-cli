@@ -17,14 +17,14 @@ use serde_json::{Value, json};
 use tower_layer::Layer;
 use tower_service::Service;
 
-use crate::client::Client;
+use crate::client::{Client, TOO_LARGE, skip_frame};
 use crate::op::{Mode, OP, Op, Ticks, new_id, valid_id};
 use crate::{OP_HEADER, PARENT_HEADER, TRACE_HEADER};
 
 /// Record never waits long for the engine. Replay waits, and its cap only ends a hung engine.
 const RECORD_SECS: u64 = 2;
 const REPLAY_SECS: u64 = 3600;
-/// The capture limit. A larger body runs unrecorded.
+/// The capture limit. A larger body runs as an op with no capture.
 pub(crate) const MAX_BODY: usize = 4 * 1024 * 1024;
 
 /// What the app or the job gets when the engine has nothing to replay.
@@ -144,18 +144,21 @@ impl Drop for Open {
     }
 }
 
-/// Sends `start` and makes the op from the reply. `None` when the engine gave no usable reply.
+/// Sends `start`, a `start` or `skip` frame, and makes the op from the reply. `None` when the engine gave no usable reply.
 pub(crate) async fn begin(
     client: &Arc<Client>,
     mode: Mode,
     (id, trace, parent): (String, String, Option<String>),
-    req: Value,
+    mut start: Value,
     dropped: Option<Dropped>,
 ) -> Option<(Open, Value)> {
     let wait = Duration::from_secs(if mode == Mode::Replay { REPLAY_SECS } else { RECORD_SECS });
-    let mut start = json!({"t": "start", "op": id, "trace": trace, "req": req});
-    if let Some(parent) = parent {
-        start["parent"] = parent.into();
+    start["op"] = id.clone().into();
+    if start["t"] == "start" {
+        start["trace"] = trace.clone().into();
+        if let Some(parent) = parent {
+            start["parent"] = parent.into();
+        }
     }
     // Before the wait: the app can drop the op while the engine already has the `start`.
     let op = Arc::new(Op::new(id.clone(), trace.clone(), None));
@@ -253,17 +256,21 @@ where
     (Response::from_parts(parts, R::from(bytes)), copy)
 }
 
-fn capture(parts: &http::request::Parts, bytes: &Bytes) -> Value {
+/// The `start` frame of a request, or its `skip` frame when the body is over the limit.
+fn start_frame(parts: &http::request::Parts, bytes: &Bytes) -> Value {
+    let target = parts.uri.path_and_query().map_or("/", http::uri::PathAndQuery::as_str);
+    if bytes.len() > MAX_BODY {
+        return skip_frame(target, TOO_LARGE);
+    }
     let headers = parts
         .headers
         .iter()
         .map(|(k, v)| (k.as_str(), String::from_utf8_lossy(v.as_bytes()).into_owned()));
     let body = body_json(bytes);
-    let target = parts.uri.path_and_query().map_or("/", http::uri::PathAndQuery::as_str);
-    json!({
+    json!({"t": "start", "req": {
         "method": parts.method.as_str(), "target": target,
         "headers": headers.collect::<Vec<_>>(), "body": body,
-    })
+    }})
 }
 
 async fn handle<S, B, R>(
@@ -291,13 +298,15 @@ where
     };
     let trace = header(TRACE_HEADER).filter(|t| valid_id(t)).or_else(|| new_id(32));
     let parent = header(PARENT_HEADER).filter(|p| valid_id(p));
-    let (Some(op_id), Some(trace)) = (op_id.filter(|_| bytes.len() <= MAX_BODY), trace) else {
+    // A large body in replay is not the recorded request, which was within the limit.
+    let runs = mode == Mode::Record || bytes.len() <= MAX_BODY;
+    let (Some(op_id), Some(trace)) = (op_id.filter(|_| runs), trace) else {
         return inner.call(Request::from_parts(parts, B::from(bytes))).await;
     };
     let ids = (op_id, trace, parent);
     // A replay that gives up on a request reports that it got no answer, so it wants no `end`.
     let dropped = (mode == Mode::Record).then_some(CLIENT_GONE);
-    let started = begin(&client, mode, ids, capture(&parts, &bytes), dropped).await;
+    let started = begin(&client, mode, ids, start_frame(&parts, &bytes), dropped).await;
     let req = Request::from_parts(parts, B::from(bytes));
     let Some((open, reply)) = started else {
         return match mode {

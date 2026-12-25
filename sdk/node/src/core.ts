@@ -9,6 +9,8 @@ import { hookOutbound, newCtx, patchGlobals, type OpCtx, type Ticks } from './co
 const RECORD_WAIT_MS = 2_000;
 const REPLAY_WAIT_MS = 60_000;
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
+/** Why a request or job cannot be recorded: the `reason` of its `skip` frame. */
+export type Skip = 'too_large' | 'unreadable';
 export const NO_REPLAY = 'reproit: replay has no recorded data for this request. Run it with "reproit <id>".';
 const OP_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 // A CommonJS bundle has no `import.meta.url`. The app must still load, so no path matches then.
@@ -54,10 +56,10 @@ function arrived(req: IncomingMessage): boolean {
 /**
  * Reads the request body without consuming it: the bytes are pushed back so the app sees the
  * same stream. An empty body is not read, because a read ends the stream and Express 4 body
- * parsers refuse an ended stream. Returns null when the body is over the limit or the client
+ * parsers refuse an ended stream. Returns the reason when the body is over the limit or the client
  * went away.
  */
-export function collectBody(req: IncomingMessage): Promise<Buffer | null> {
+export function collectBody(req: IncomingMessage): Promise<Buffer | Skip> {
   const h = req.headers;
   if (h['transfer-encoding'] === undefined && !Number(h['content-length'] ?? 0)) {
     return Promise.resolve(Buffer.alloc(0));
@@ -65,20 +67,20 @@ export function collectBody(req: IncomingMessage): Promise<Buffer | null> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    const finish = (body: Buffer | null): void => {
+    const finish = (body: Buffer | Skip): void => {
       req.off('readable', onReadable);
       req.off('close', onClose);
       if (chunks.length) req.unshift(Buffer.concat(chunks));
       resolve(body);
     };
-    const onClose = (): void => finish(null);
+    const onClose = (): void => finish('unreadable');
     const onReadable = (): void => {
       // `arrived` with no buffered bytes means that the next `read` ends the stream.
       for (let c: Buffer | null; (!arrived(req) || req.readableLength > 0)
         && (c = req.read() as Buffer | null) !== null;) {
         chunks.push(c);
         size += c.length;
-        if (size > MAX_BODY_BYTES) return finish(null);
+        if (size > MAX_BODY_BYTES) return finish('too_large');
       }
       if (arrived(req)) finish(Buffer.concat(chunks));
     };
@@ -126,12 +128,12 @@ function cleanTicks(raw: unknown): Ticks | undefined {
   };
 }
 
-/** The parts of a request that `start` sends. A null body was over the limit or lost. */
+/** The parts of a request that `start` sends. One without its body sends `skip`. */
 export interface StartReq {
   method: string;
   target: string;
   headers: [string, string][];
-  body: Buffer | null;
+  body: Buffer | Skip;
 }
 /** The IDs of one operation. A null result means that replay has no usable op ID. */
 export type Ids = (mode: Mode) => { op: string; trace: string; parent: string | undefined } | null;
@@ -140,7 +142,7 @@ export const newId = (bytes: number): string => randomBytes(bytes).toString('hex
 export const validId = (v: unknown): string | undefined =>
   typeof v === 'string' && OP_PATTERN.test(v) ? v : undefined;
 
-export function nodeStart(req: IncomingMessage, body: Buffer | null): StartReq {
+export function nodeStart(req: IncomingMessage, body: Buffer | Skip): StartReq {
   const headers: [string, string][] = [];
   for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) {
     headers.push([(req.rawHeaders[i] ?? '').toLowerCase(), req.rawHeaders[i + 1] ?? '']);
@@ -161,13 +163,15 @@ function inboundIds(headers: [string, string][]): Ids {
 
 /**
  * Starts an operation: asks the engine and decides to run, pass through, or fail the request.
- * A job replay also gets the recorded payload JSON text and metadata.
+ * A job replay also gets the recorded payload JSON text and metadata. A request that cannot be
+ * recorded still gets an op, or the engine would give its calls to another request in flight.
  */
 export async function begin(req: StartReq, ids = inboundIds(req.headers)): Promise<Begin> {
   const ctl = control;
-  const body = req.body;
-  if (!ctl || body === null || body.length > MAX_BODY_BYTES) return PASS;
+  const { body } = req;
   const replayEnv = process.env['REPROIT_MODE'] === 'replay';
+  // In replay this is not the recorded request, which was read whole.
+  if (!ctl || (typeof body === 'string' && replayEnv)) return PASS;
   const deadline = performance.now() + (replayEnv ? REPLAY_WAIT_MS : RECORD_WAIT_MS);
   const up = await ctl.ready(deadline - performance.now());
   const mode: Mode | undefined = up ? ctl.mode : undefined;
@@ -176,8 +180,8 @@ export async function begin(req: StartReq, ids = inboundIds(req.headers)): Promi
   if (!id) return mode === 'replay' ? FAIL : PASS;
   const { op, trace, parent } = id;
   const { method, target, headers } = req;
-  const start: Frame = { t: 'start', op, trace, parent,
-    req: { method, target, headers, body: bodyJson(body) } };
+  const start: Frame = typeof body === 'string' ? { t: 'skip', op, target, reason: body }
+    : { t: 'start', op, trace, parent, req: { method, target, headers, body: bodyJson(body) } };
   const reply = await ctl.call(start, Math.max(1, deadline - performance.now()));
   if (mode === 'record') {
     if (reply?.t !== 'ok') return PASS;

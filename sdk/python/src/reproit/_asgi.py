@@ -15,7 +15,7 @@ from . import _op
 from ._aconn import AsyncConn
 from ._client import Client
 from ._hooks import HEADER
-from ._op import MAX_BODY_BYTES
+from ._op import MAX_BODY_BYTES, TOO_LARGE, UNREADABLE
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -43,18 +43,23 @@ def error_identity(exc: BaseException) -> dict[str, Any]:
 
 async def _read_request(
     scope: Scope, receive: Receive, buffered: deque[Message]
-) -> dict[str, Any] | None:
-    """Buffer the body for the app and describe the request. None means run unrecorded."""
+) -> tuple[dict[str, Any], str | None]:
+    """Buffer the body for the app and describe the request. The second item says why the request
+    cannot be recorded. Its body is then empty."""
     body = b""
     more = True
+    skip = None
     while more and len(body) <= MAX_BODY_BYTES:
         buffered.append(msg := await receive())
         if msg["type"] != "http.request":
-            return None
+            skip = UNREADABLE
+            break
         body += msg.get("body", b"")
         more = msg.get("more_body", False)
-    if more or len(body) > MAX_BODY_BYTES:
-        return None
+    if skip is None and len(body) > MAX_BODY_BYTES:
+        skip = TOO_LARGE
+    if skip:
+        body = b""
     target = (scope.get("raw_path") or scope["path"].encode()).decode("latin-1")
     if scope.get("query_string"):
         target += "?" + scope["query_string"].decode("latin-1")
@@ -63,23 +68,28 @@ async def _read_request(
     except UnicodeDecodeError:
         text = {"b64": base64.b64encode(body).decode("ascii")}
     headers = [[k.decode("latin-1"), v.decode("latin-1")] for k, v in scope["headers"]]
-    return {"method": scope["method"], "target": target, "headers": headers, "body": text}
+    request = {"method": scope["method"], "target": target, "headers": headers, "body": text}
+    return request, skip
 
 
-def start_request(request: dict[str, Any], replay: bool) -> tuple[str, str, dict[str, Any]] | None:
-    """The op ID, trace ID, and start frame of a request. None when replay finds no valid op ID.
-    Shared by the ASGI and WSGI middleware."""
+def start_request(
+    request: dict[str, Any], replay: bool, skip: str | None
+) -> tuple[str, str, dict[str, Any]] | None:
+    """The op ID, trace ID, and start or skip frame of a request. None when replay finds no valid
+    op ID. Shared by the ASGI and WSGI middleware."""
     headers = {k.lower(): v for k, v in request["headers"]}
     op_id = _op.valid_id(headers.get(HEADER) if replay else os.urandom(8).hex())
     if op_id is None:
         return None
     trace = _op.valid_id(headers.get(_op.TRACE_HEADER)) or os.urandom(16).hex()
     parent = _op.valid_id(headers.get(_op.PARENT_HEADER))
+    if skip:
+        return op_id, trace, _op.skip_frame(op_id, request["target"], skip)
     return op_id, trace, _op.start_frame(op_id, request, trace, parent)
 
 
 def started_op(reply: Any, op_id: str, trace: str, replay: bool) -> _op.Op | None:
-    """The op that a reply to `start` begins, or None when the reply does not fit the mode."""
+    """The op that a reply to `start` or `skip` begins. None when it does not fit the mode."""
     if replay and reply.get("t") == "ticks":
         op = _op.Op(op_id, reply["ticks"], trace)
         op.resp = bytearray()  # Replay always captures.
@@ -92,7 +102,7 @@ def started_op(reply: Any, op_id: str, trace: str, replay: bool) -> _op.Op | Non
 
 
 async def _start(
-    client: Client, request: dict[str, Any]
+    client: Client, request: dict[str, Any], skip: str | None
 ) -> tuple[_op.Op | None, int, AsyncConn | None]:
     """The op and the connection it runs on, or None plus a status to answer with (0 means run
     the app without Repro It)."""
@@ -102,8 +112,10 @@ async def _start(
         replay = conn.mode == "replay"
     except OSError:
         replay = os.environ.get("REPROIT_MODE") == "replay"
+    if replay and skip:
+        return None, 0, None  # Not the recorded request, which was read whole.
     refuse = 500 if replay else 0
-    started = start_request(request, replay)
+    started = start_request(request, replay, skip)
     if started is None or conn is None:
         return None, refuse, None
     op_id, trace, frame = started
@@ -130,12 +142,12 @@ class ReproItMiddleware:
         if scope["type"] != "http" or client is None:
             return await self.app(scope, receive, send)
         buffered: deque[Message] = deque()
-        request = await _read_request(scope, receive, buffered)
+        request, skip = await _read_request(scope, receive, buffered)
 
         async def replay_receive() -> Message:
             return buffered.popleft() if buffered else await receive()
 
-        op, refuse, conn = await _start(client, request) if request else (None, 0, None)
+        op, refuse, conn = await _start(client, request, skip)
         if op is not None and conn is not None:
             return await self._run(conn, op, scope, replay_receive, send)
         if refuse:

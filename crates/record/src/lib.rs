@@ -23,7 +23,7 @@ pub use capture::{
     Capture, CaptureId, CaptureStatus, ErrorIdentity, FORMAT, HttpRequest, HttpResponse, Kind,
     Limits, MAX_NAME_CHARS, OpId, Origin, Outcome, TraceId, clean_name, label,
 };
-pub use control::{EngineFrame, EngineMsg, Mode, ShimFrame, ShimMsg, TraceLink};
+pub use control::{EngineFrame, EngineMsg, Mode, ShimFrame, ShimMsg, SkipReason, TraceLink};
 pub use effect::{Call, CallKey, Effect, KafkaRecord, PgStep, Protocol, Reply, collapse_sql};
 pub use error::RecordError;
 pub use job::{JOB_METHOD, JobTrigger};

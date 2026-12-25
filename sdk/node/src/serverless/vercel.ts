@@ -40,7 +40,7 @@ function afterResponse(work: Promise<void>): Promise<void> | undefined {
 async function bodyOfRequest(req: IncomingMessage & { body?: unknown }): Promise<Body | undefined> {
   if (!req.readableDidRead) {
     const bytes = await collectBody(req);
-    return bytes ? bodyOf(bytes) : undefined;
+    return typeof bytes === 'string' ? undefined : bodyOf(bytes);
   }
   const parsed = req.body;
   if (parsed === undefined || parsed === null) return { text: '' };
@@ -73,7 +73,7 @@ function nodeHandler(handler: NodeHandler, opts: ServerlessOptions, seen: Seen):
       const body = cfg && !isIgnored(opts, req.url ?? '/') ? await bodyOfRequest(req) : undefined;
       if (body) {
         recordNodeHttp();
-        const { method, target, headers } = nodeStart(req, null);
+        const { method, target, headers } = nodeStart(req, 'unreadable');
         request = { method: method.toUpperCase(), target, headers, body };
         op = await beginOp((name) => headers.find(([k]) => k === name)?.[1], opts);
         const query = (req as { query?: unknown }).query;

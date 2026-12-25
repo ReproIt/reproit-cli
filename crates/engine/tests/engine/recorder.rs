@@ -2,17 +2,18 @@ use std::sync::Arc;
 
 use reproit_engine::{Cipher, Control, RecordStats, Recorder, Redactor, Sink, Store};
 use reproit_proxy::{Attribution, Hub};
-use reproit_record::{Limits, Protocol, Ticks, TraceLink};
+use reproit_record::{Limits, Protocol, SkipReason, Ticks, TraceLink};
 
 use crate::common::{
     capture, fail, http, local_store, op, outcome, recorder, recorder_over, redis, request,
     request_to, temp_dir,
 };
-use Step::{Call, End, Start};
+use Step::{Call, End, Skip, Start};
 
 #[derive(Clone, Copy)]
 enum Step {
     Start(&'static str),
+    Skip(&'static str),
     End(&'static str, u16),
     /// Attribute a call with this tag, check where it went, and record it there.
     Call(Option<&'static str>, Want),
@@ -72,6 +73,25 @@ const CASES: &[(&str, usize, &[Step], Stats)] = &[
         &[Start("a"), Call(None, Want::Op("a")), Call(None, Want::Op("a")), End("a", 500)],
         (0, 0, 0, 1, 1),
     ),
+    // An upload over the body limit. Without its own op, its calls went to the other request.
+    (
+        "tagged call of a skipped op stays out of the other op",
+        10,
+        &[Start("a"), Skip("b"), Call(Some("b"), Want::Op("b")), End("b", 200), End("a", 500)],
+        (1, 0, 0, 0, 2),
+    ),
+    (
+        "untagged call beside a skipped op drops the other op",
+        10,
+        &[Start("a"), Skip("b"), Call(None, Want::Dropped), End("b", 200), End("a", 500)],
+        (0, 1, 0, 0, 2),
+    ),
+    (
+        "a failed skipped op is counted as too large",
+        10,
+        &[Skip("a"), Call(None, Want::Op("a")), End("a", 500)],
+        (0, 0, 0, 1, 1),
+    ),
 ];
 
 #[tokio::test]
@@ -82,6 +102,7 @@ async fn attribution_follows_the_protocol_rules() {
         for step in *steps {
             match *step {
                 Start(id) => drop(recorder.start(op(id), request(), TraceLink::default())),
+                Skip(id) => drop(recorder.skip(op(id), "/up", SkipReason::TooLarge)),
                 End(id, status) => drop(recorder.end(op(id), outcome(status), Ticks::default())),
                 Call(tag, expect) => {
                     let tag = tag.map(op);
@@ -272,6 +293,8 @@ async fn ignored_path_opens_no_op_and_writes_no_capture() {
         recorder.start(op("h"), request_to(target), TraceLink::default());
         recorder.end(op("h"), outcome(500), Ticks::default());
     }
+    recorder.skip(op("h"), "/health?deep=1", SkipReason::TooLarge);
+    recorder.end(op("h"), outcome(500), Ticks::default());
     recorder.start(op("c"), request_to("/checkout"), TraceLink::default());
     recorder.end(op("c"), outcome(500), Ticks::default());
     // Only an exact path matches.
@@ -279,7 +302,7 @@ async fn ignored_path_opens_no_op_and_writes_no_capture() {
     recorder.end(op("d"), outcome(500), Ticks::default());
     recorder.flush().await;
     let want =
-        RecordStats { captures: 2, ops_started: 2, ignored_requests: 2, ..Default::default() };
+        RecordStats { captures: 2, ops_started: 2, ignored_requests: 3, ..Default::default() };
     assert_eq!(recorder.stats(), want);
 }
 

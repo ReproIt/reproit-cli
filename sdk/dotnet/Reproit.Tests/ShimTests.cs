@@ -91,7 +91,15 @@ public sealed class ShimTests
         Assert.Equal(Convert.ToBase64String(bytes), (string?)h.Engine.Of("start").Single()["req"]!["body"]!["b64"]);
         var big = new byte[(4 * 1024 * 1024) + 1];
         Assert.Equal(Convert.ToBase64String(big), await h.SendAsync("/b", body: new ByteArrayContent(big)));
+        // Under the limit, but the JSON line of a body of NUL bytes is over the 8 MiB that the engine reads.
+        await h.SendAsync("/b", body: new ByteArrayContent(new byte[2 * 1024 * 1024]));
         Assert.Single(h.Engine.Of("start"));
+        // Each one still has an op, or the engine would give its calls to another request in flight.
+        var ends = await h.Engine.EndsAsync(3);
+        var skips = h.Engine.Of("skip");
+        Assert.Equal(2, skips.Count);
+        Assert.All(skips, s => Assert.Equal(("/b", "too_large"), ((string?)s["target"], (string?)s["reason"])));
+        Assert.Equal(skips.Select(s => (string?)s["op"]), ends.Skip(1).Select(e => (string?)e["op"]));
     }
 
     // A 6-byte escape for each letter makes a 9 MiB line, which the engine refuses.

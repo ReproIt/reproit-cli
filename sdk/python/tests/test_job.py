@@ -89,6 +89,15 @@ def test_arguments_that_are_not_json_or_too_large_run_plain(ctl: FakeControl) ->
     assert big() == 1
     assert same(1) == 1
     assert [f["req"]["target"] for f in ctl.wait_for("start")] == ["/plain"]
+    skips = [(f["target"], f["reason"]) for f in ctl.wait_for("skip", 3)]
+    assert skips == [("/plain", "unreadable"), ("/plain", "too_large"), ("/big", "too_large")]
+
+
+def test_a_job_that_cannot_be_recorded_keeps_the_op_around_it(ctl: FakeControl) -> None:
+    inner = reproit.wrap_job("inner", lambda value: reproit.current())
+    outer = reproit.wrap_job("outer", lambda: inner(object()) is reproit.current())
+    assert outer() is True
+    assert not [f for f in ctl.frames if f["t"] == "skip"]
 
 
 def test_invalid_name_is_refused() -> None:

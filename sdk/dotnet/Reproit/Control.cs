@@ -12,6 +12,14 @@ internal sealed class Control(string? address, string? modeHint)
 {
     public const string SdkVersion = "0.4.7";
 
+    // The reasons of a `skip` frame, which opens an op for a request or job that cannot be recorded. The
+    // engine keeps the calls of that op out of the other ops in flight and writes no capture.
+    public const string TooLarge = "too_large";
+    public const string Unreadable = "unreadable";
+
+    // The longest line that the engine reads.
+    private const int MaxLineBytes = 8 * 1024 * 1024;
+
     // The default encoder escapes all text outside ASCII, which makes a Cyrillic body three times as
     // large, and the engine refuses a line over 8 MiB. No browser reads a frame, so this is safe.
     private static readonly JsonWriterOptions Wire = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -96,9 +104,21 @@ internal sealed class Control(string? address, string? modeHint)
         frame["id"] = id;
         try
         {
-            using var line = new MemoryStream();
-            using (var json = new Utf8JsonWriter(line, Wire)) frame.WriteTo(json);
-            line.WriteByte((byte)'\n');
+            using var line = Encode(frame);
+            if (line.Length > MaxLineBytes && (string?)frame["t"] == "start")
+            {
+                // The engine refuses the line. Its op must still open, or its calls go to other ops.
+                using var skip = Encode(new JsonObject
+                {
+                    ["id"] = id,
+                    ["t"] = "skip",
+                    ["op"] = (string?)frame["op"],
+                    ["target"] = (string?)frame["req"]!["target"],
+                    ["reason"] = TooLarge,
+                });
+                line.SetLength(0);
+                skip.WriteTo(line);
+            }
             lock (link) link.Tcp.GetStream().Write(line.GetBuffer().AsSpan(0, (int)line.Length));
         }
         catch
@@ -107,6 +127,14 @@ internal sealed class Control(string? address, string? modeHint)
             link.Tcp.Dispose();
             throw;
         }
+    }
+
+    private static MemoryStream Encode(JsonObject frame)
+    {
+        var line = new MemoryStream();
+        using (var json = new Utf8JsonWriter(line, Wire)) frame.WriteTo(json);
+        line.WriteByte((byte)'\n');
+        return line;
     }
 
     private static async Task ReadLoopAsync(Link link)

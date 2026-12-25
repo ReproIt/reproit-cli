@@ -175,6 +175,8 @@ async def order(order_id: int):
     return dict(row) if row else None
 ```
 
+FastAPI apps: add `ReproItMiddleware` last, after all other `add_middleware` calls, so that it wraps the outer JSON parsing errors.
+
 `ReproItMiddleware` records each request, and `AsyncpgConnection` tags each query. With SQLAlchemy async, pass `connect_args={"connection_class": reproit.AsyncpgConnection}` to `create_async_engine`.
 
 `PgConnection` and `PgAsyncConnection` tag psycopg 3 and need the `psycopg` package. Without it, `reproit.PgConnection` raises an `AttributeError` that names the package.

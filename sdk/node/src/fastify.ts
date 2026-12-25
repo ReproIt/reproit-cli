@@ -11,10 +11,9 @@ export const fastifyPlugin: FastifyPluginCallback = (app, _opts, done) => {
   app.addHook('onRequest', (request, reply, next) => {
     const raw = request.raw;
     const go = async (): Promise<void> => {
-      const body = await collectBody(raw);
-      const b = body ? await begin(nodeStart(raw, body)) : null;
-      if (b?.kind === 'fail') return next(new Error(NO_REPLAY));
-      if (b?.kind !== 'run') return next();
+      const b = await begin(nodeStart(raw, await collectBody(raw)));
+      if (b.kind === 'fail') return next(new Error(NO_REPLAY));
+      if (b.kind !== 'run') return next();
       const { ctx } = b;
       const res = reply.raw;
       beforeResponseEnds(res, () => finish(ctx, res.statusCode, caught.get(raw), nodeHeaders(res)));

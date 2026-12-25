@@ -14,6 +14,8 @@ use crate::common::{capture, local_store, op, pg, recorder_over};
 const START: &str = r#"{"id":2,"t":"start","op":"op1","req":{"method":"GET","target":"/x?a=1","headers":[["host","a"]],"body":{"text":""}}}"#;
 const END: &str = r#"{"id":3,"t":"end","op":"op1","outcome":{"status":500,"error":{"kind":"TypeError","message":"m","frame":"server.js:22"}},"ticks":{}}"#;
 
+const SKIP: &[u8] = br#"{"id":4,"t":"skip","op":"op2","target":"/x","reason":"unreadable"}"#;
+
 type Shared = Arc<dyn Control>;
 
 async fn serve(control: Arc<dyn Control>) -> BufReader<TcpStream> {
@@ -64,6 +66,8 @@ async fn ndjson_frames_get_replies_with_their_ids() {
             br#"{"id":9,"t":"end","op":"a b","outcome":{"status":500,"error":null}}"#,
             json!({"id":9,"t":"error"}),
         ),
+        ("record skip", &recorder, SKIP, json!({"id":4,"t":"ok"})),
+        ("replay skip", &replayer, SKIP, json!({"id":4,"t":"error"})),
         ("line over 8 MiB", &recorder, &too_long, json!({"id":0,"t":"error"})),
     ];
     let mut conns = [serve(Arc::clone(&recorder)).await, serve(Arc::clone(&replayer)).await];

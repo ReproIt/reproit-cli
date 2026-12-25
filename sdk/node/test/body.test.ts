@@ -127,15 +127,21 @@ for (const [name, express] of [['express 4', express4], ['express 5', express5]]
       assert.deepEqual(pipelined, [empty, 'ok']);
     });
 
-    test('a body over the cap passes through whole, and no operation starts', async () => {
+    test('a body over the cap passes through whole, and its op is skipped', async () => {
       const big = 'x'.repeat(5 * 1024 * 1024);
       const starts = fake.of('start').length;
+      const skips = fake.of('skip').length;
       for (const chunked of [false, true]) {
         const body = chunked ? new Blob([big]).stream() : big;
         const res = await fetch(`http://127.0.0.1:${port}/iter`, { method: 'POST', body, duplex: 'half' });
         assert.equal(((await res.json()) as Json)['body'].length, big.length);
       }
       assert.equal(fake.of('start').length, starts);
+      for (const n of [1, 2]) {
+        const { op, target, reason } = await fake.frame('skip', skips + n);
+        assert.deepEqual([target, reason], ['/iter', 'too_large']);
+        assert.ok(fake.of('end').some((e) => e.op === op), 'the op ends');
+      }
     });
 
     test('a client that goes away mid body starts no operation and harms no later one', async () => {

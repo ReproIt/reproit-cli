@@ -33,6 +33,10 @@ pub enum ShimMsg {
         #[serde(default, flatten)]
         link: TraceLink,
     },
+    /// An inbound request or job started that the shim cannot record. It opens an op like `start`,
+    /// so that its calls never go to another op, but the op writes no capture. An engine that does
+    /// not know this frame answers with an error, and the shim then runs without Repro It.
+    Skip { op: OpId, target: String, reason: SkipReason },
     /// The inbound request ended. In record mode `ticks` holds every value the operation read.
     End {
         op: OpId,
@@ -40,6 +44,16 @@ pub enum ShimMsg {
         #[serde(default)]
         ticks: Ticks,
     },
+}
+
+/// Why a shim sent `skip` and not `start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// The body is over the capture limit, or its frame is over the line limit.
+    TooLarge,
+    /// The shim could not read or encode the whole body.
+    Unreadable,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

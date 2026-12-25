@@ -115,10 +115,10 @@ async fn child_record() {
     assert_eq!(reproit::job("unserializable", tuple_keys).run((), []).await.unwrap().len(), 1);
     let huge = |(), _| async { Ok::<_, Infallible>("x".repeat(4 << 20)) };
     assert_eq!(reproit::job("huge", huge).run((), []).await.unwrap().len(), 4 << 20);
-    // Payload plus metadata over 4 MiB runs unrecorded.
+    // Payload plus metadata over 4 MiB runs with an op that writes no capture.
     let note = "x".repeat(4 << 20);
     let big = reproit::job("big", echo).run(json!({}), [("note", note.as_str())]).await;
-    assert_eq!(big.unwrap()["op"], Value::Null);
+    assert!(big.unwrap()["op"].is_string());
     // Record mode does nothing here.
     unit.replay().await;
 }

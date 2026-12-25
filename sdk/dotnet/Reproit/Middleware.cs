@@ -62,17 +62,35 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
 
     private static async Task<OpContext> BeginAsync(HttpContext ctx, Control control)
     {
-        var body = await ReadBodyAsync(ctx.Request);
+        byte[]? body = null;
+        var reason = Control.TooLarge;
+        try
+        {
+            body = await ReadBodyAsync(ctx.Request);
+        }
+        catch (Exception) when (!control.IsReplay)
+        {
+            // The app gets the same error from its own read.
+            reason = Control.Unreadable;
+        }
+        if (body is null && control.IsReplay)
+            throw new InvalidOperationException("body over the 4 MiB capture limit");
         var trace = ctx.Request.Headers["x-reproit-trace"].ToString();
         var parent = ctx.Request.Headers["x-reproit-parent"].ToString();
-        var req = CaptureRequest(ctx, body);
+        var target = ctx.Features.Get<IHttpRequestFeature>()?.RawTarget ?? ctx.Request.Path + ctx.Request.QueryString;
+        var start = body is null ? SkipFrame(target, reason) : StartFrame(CaptureRequest(ctx, target, body));
         return (await StartAsync(control, replay => replay ? ctx.Request.Headers["x-reproit-op"].ToString() : OpContext.NewId(8),
-            OpContext.ValidId(trace) ? trace : OpContext.NewId(16), OpContext.ValidId(parent) ? parent : null, req)).Op;
+            OpContext.ValidId(trace) ? trace : OpContext.NewId(16), OpContext.ValidId(parent) ? parent : null, start)).Op;
     }
 
-    // Connects, picks the op ID for the mode the engine reports, and sends start. Inbound requests and jobs share it.
+    internal static JsonObject StartFrame(JsonObject req) => new() { ["t"] = "start", ["req"] = req };
+
+    internal static JsonObject SkipFrame(string target, string reason) =>
+        new() { ["t"] = "skip", ["target"] = target, ["reason"] = reason };
+
+    // Connects, picks the op ID for the mode the engine reports, and sends the start or skip frame. Inbound requests and jobs share it.
     internal static async Task<(OpContext Op, JsonObject Reply)> StartAsync(Control control, Func<bool, string> opId,
-        string trace, string? parent, JsonObject req)
+        string trace, string? parent, JsonObject start)
     {
         using var cts = new CancellationTokenSource(control.IsReplay ? TimeSpan.FromSeconds(30) : control.RecordTimeout);
         await control.ConnectAsync(cts.Token);
@@ -80,16 +98,20 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         var op = opId(replay);
         if (!OpContext.ValidId(op))
             throw new InvalidOperationException("replay has no valid op ID");
-        var start = new JsonObject { ["t"] = "start", ["op"] = op, ["req"] = req, ["trace"] = trace };
-        if (parent is not null) start["parent"] = parent;
+        start["op"] = op;
+        if ((string?)start["t"] == "start")
+        {
+            start["trace"] = trace;
+            if (parent is not null) start["parent"] = parent;
+        }
         var reply = await control.RequestAsync(start, cts.Token);
         var ticks = replay ? reply["ticks"] as JsonObject ?? throw new InvalidOperationException("no ticks") : null;
         // Replay always captures. Record captures only when the engine asked for this op.
         return (new OpContext(op, ticks, trace) { CaptureResponse = replay || (bool?)reply["capture_response"] == true }, reply);
     }
 
-    // Reads the body once and rewinds, so the app reads the same bytes.
-    private static async Task<byte[]> ReadBodyAsync(HttpRequest request)
+    // Reads the body once and rewinds, so the app reads the same bytes. Null means over the limit.
+    private static async Task<byte[]?> ReadBodyAsync(HttpRequest request)
     {
         request.EnableBuffering(bufferThreshold: 1 << 20);
         try
@@ -99,8 +121,7 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
             for (var n = await request.Body.ReadAsync(chunk); n > 0; n = await request.Body.ReadAsync(chunk))
             {
                 buffer.Write(chunk, 0, n);
-                if (buffer.Length > MaxBodyBytes)
-                    throw new InvalidOperationException("body over the 4 MiB capture limit");
+                if (buffer.Length > MaxBodyBytes) return null;
             }
             return buffer.ToArray();
         }
@@ -110,12 +131,12 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         }
     }
 
-    private static JsonObject CaptureRequest(HttpContext ctx, byte[] body)
+    private static JsonObject CaptureRequest(HttpContext ctx, string target, byte[] body)
     {
         return new JsonObject
         {
             ["method"] = ctx.Request.Method,
-            ["target"] = ctx.Features.Get<IHttpRequestFeature>()?.RawTarget ?? ctx.Request.Path + ctx.Request.QueryString,
+            ["target"] = target,
             ["headers"] = HeadersJson(ctx.Request.Headers),
             ["body"] = BodyJson(body),
         };

@@ -10,7 +10,7 @@ use futures::FutureExt as _;
 use serde::{Deserialize as _, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::client::Client;
+use crate::client::{Client, TOO_LARGE, UNREADABLE, skip_frame};
 use crate::layer::{MAX_BODY, NO_REPLAY_DATA, Open, begin, panic_identity};
 use crate::op::{Mode, OP, Op, new_id};
 
@@ -160,29 +160,39 @@ async fn open(name: &str, text: Option<String>, meta: &JobMeta) -> Result<Option
     // Replay runs only the first call of the recorded job as the op.
     static CLAIMED: AtomicBool = AtomicBool::new(false);
     let Some((client, mode)) = active() else { return Ok(None) };
-    let (id, text) = match mode {
+    let link = Op::with(|op| (op.trace.clone(), Some(op.id.clone())));
+    let target = format!("/{name}");
+    let request = |text| {
+        let headers: Vec<_> = meta.iter().collect();
+        json!({"t": "start", "req": {"method": "JOB", "target": target, "headers": headers,
+                                     "body": {"text": text}}})
+    };
+    let (id, frame) = match mode {
         Mode::Record => {
             let meta_bytes: usize = meta.iter().map(|(k, v)| k.len() + v.len()).sum();
-            (new_id(16), text.filter(|t| t.len() + meta_bytes <= MAX_BODY))
+            let frame = match text {
+                Some(text) if text.len() + meta_bytes <= MAX_BODY => request(text),
+                // The op around a job that cannot be recorded keeps its calls.
+                _ if link.is_some() => return Ok(None),
+                Some(_) => skip_frame(&target, TOO_LARGE),
+                None => skip_frame(&target, UNREADABLE),
+            };
+            (new_id(16), frame)
         }
         Mode::Replay => {
             if !is_replayed(name) || CLAIMED.swap(true, SeqCst) {
                 return Ok(None);
             }
             // The engine does not read this request: it has the recorded one.
-            (std::env::var("REPROIT_REPLAY_OP").ok(), Some("null".to_owned()))
+            (std::env::var("REPROIT_REPLAY_OP").ok(), request("null".to_owned()))
         }
     };
-    let link = Op::with(|op| (op.trace.clone(), Some(op.id.clone())));
     let link = link.or_else(|| Some((new_id(32)?, None)));
-    let started = match (id, text, link) {
-        (Some(id), Some(text), Some((trace, parent))) => {
-            let headers: Vec<_> = meta.iter().collect();
-            let req = json!({"method": "JOB", "target": format!("/{name}"), "headers": headers,
-                             "body": {"text": text}});
+    let started = match (id, link) {
+        (Some(id), Some((trace, parent))) => {
             let why = "the job was dropped before it ended, for example by a timeout";
             let dropped = (500, json!({"kind": "cancelled", "message": why, "frame": null}));
-            begin(&client, mode, (id, trace, parent), req, Some(dropped)).await
+            begin(&client, mode, (id, trace, parent), frame, Some(dropped)).await
         }
         _ => None,
     };

@@ -25,6 +25,7 @@ TRACE_HEADER = "x-reproit-trace"
 PARENT_HEADER = "x-reproit-parent"
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_BODY_BYTES = 4 * 1024 * 1024
+TOO_LARGE, UNREADABLE = "too_large", "unreadable"  # The reasons of a `skip` frame.
 MAX_VALUE_NAME_BYTES = 256  # The engine refuses a capture with a longer name.
 
 
@@ -188,6 +189,12 @@ def valid_id(value: str | None) -> str | None:
 def start_frame(op_id: str, req: dict[str, Any], trace: str, parent: str | None) -> dict[str, Any]:
     frame = {"t": "start", "op": op_id, "req": req, "trace": trace}
     return {**frame, "parent": parent} if parent else frame
+
+
+def skip_frame(op_id: str, target: str, reason: str) -> dict[str, Any]:
+    """Opens an op for a request or job that cannot be recorded. The engine keeps its calls out of
+    the other ops in flight and writes no capture. `reason` is TOO_LARGE or UNREADABLE."""
+    return {"t": "skip", "op": op_id, "target": target, "reason": reason}
 
 
 def capture_now(reason: str) -> None:

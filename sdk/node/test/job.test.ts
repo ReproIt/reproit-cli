@@ -8,9 +8,10 @@ import { useFake } from './fake.ts';
 const fake = await useFake({ mode: 'record', capture: true });
 const shim = await import('../src/index.ts');
 after(() => fake.close());
-/** `end` is sent without a wait, so a test first lets the ends of earlier ops arrive. */
+/** `end` is sent without a wait, so a test first lets the ends of earlier ops arrive.
+ *  Returns their number. */
 const settled = async (): Promise<number> => {
-  const n = fake.of('start').length;
+  const n = fake.of('start').length + fake.of('skip').length;
   if (n) await fake.frame('end', n);
   return n;
 };
@@ -62,7 +63,14 @@ test('payload and metadata over 4 MiB together, and unknown names', async () => 
   const half = 'x'.repeat(2 * 1024 * 1024);
   const job = shim.withReproitJob('huge', (p: string) => p.length);
   assert.equal(await job(half, { half }), half.length);
+  assert.equal(await shim.runOp('big', 10n, (p) => p + 1n), 11n);
   assert.equal(fake.of('start').length, n, 'it runs unrecorded');
+  assert.deepEqual(fake.of('skip').map((f) => [f.target, f.reason]),
+    [['/huge', 'too_large'], ['/big', 'unreadable']]);
+  // The op around a job that cannot be recorded keeps its calls.
+  const outer = shim.withReproitJob('outer', () => job(half, { half }));
+  await outer(null);
+  assert.equal(fake.of('skip').length, 2);
   await assert.rejects(shim.runJob('nope', null), /no job is registered as "nope"/);
   await shim.replayJobs();
 });

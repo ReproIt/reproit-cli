@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
@@ -365,6 +366,58 @@ test('express 4: a GET with a JSON content type replays its own error', async ()
     const report = JSON.parse(run([bugs(run)[0]!.id, '--json']).stdout);
     const got = [report.result, report.error?.kind, report.error?.message];
     assert.deepEqual(got, ['still_fails', 'TypeError', 'route bug'], JSON.stringify(report));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+const LENGTH_APP = `import express from 'express';
+import { expressErrors, expressMiddleware } from '@reproit/node';
+const app = express();
+app.use(expressMiddleware());
+app.post('/length', (req, res) => {
+  if (req.headers['content-length'] === undefined) throw new Error('length required');
+  res.end('ok');
+});
+app.post('/sized', (req, res) => {
+  if (req.headers['transfer-encoding'] === undefined) throw new Error('chunked required');
+  res.end('ok');
+});
+app.use(expressErrors());
+app.listen(Number(process.env.PORT), '127.0.0.1');
+`;
+
+/** The status of a raw POST, so that the test decides the framing headers. */
+const rawPost = (port: number, target: string, rest: string): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1');
+    let got = '';
+    sock.on('data', (d) => (got += d)).on('error', reject)
+      .on('end', () => resolve(Number(got.split(' ')[1])));
+    sock.write(`POST ${target} HTTP/1.1\r\nhost: a\r\nconnection: close\r\n${rest}`);
+  });
+
+// Replay sent a length with every request, so unfixed code that needs one gave a false `fixed`.
+test('replay keeps the framing of the request, so unfixed code still fails', async () => {
+  buildPackage();
+  const { tmp, project, run } = newProject('reproit-frame-', 'app.mjs', LENGTH_APP);
+  try {
+    initProject(run, project, false);
+    const chunked = 'transfer-encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n';
+    await runProxy(project, process.env, async (port) => {
+      assert.equal(await rawPost(port, '/length?chunked', chunked), 500);
+      assert.equal(await rawPost(port, '/length?none', '\r\n'), 500);
+      assert.equal(await rawPost(port, '/sized', 'content-length: 2\r\n\r\nhi'), 500);
+    });
+    const list = bugs(run);
+    assert.equal(list.length, 3, JSON.stringify(list));
+    const verdicts = list.map(({ id, target }) =>
+      [target, JSON.parse(run([id, '--json']).stdout).result]);
+    assert.deepEqual(verdicts.sort(), [['/length?chunked', 'still_fails'],
+      ['/length?none', 'still_fails'], ['/sized', 'still_fails']]);
+    const file = path.join(project, 'app.mjs');
+    fs.writeFileSync(file, LENGTH_APP.replaceAll('throw new Error', 'void new Error'));
+    for (const { id } of list) assert.equal(JSON.parse(run([id, '--json']).stdout).result, 'fixed');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

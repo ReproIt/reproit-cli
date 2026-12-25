@@ -4,11 +4,38 @@
 use std::sync::atomic::Ordering;
 
 use reproit_record::{
-    Body, CaptureStatus, EngineMsg, HttpRequest, Mode, OpId, Outcome, Ticks, TraceLink,
+    Body, CaptureStatus, EngineMsg, HttpRequest, Mode, OpId, Outcome, SkipReason, Ticks, TraceLink,
 };
 
 use super::{CRASH_REPLY_WAIT, InFlight, MAX_IN_FLIGHT, Recorder};
 use crate::{Closing, Control};
+
+impl InFlight {
+    fn new(request: HttpRequest, link: TraceLink) -> Self {
+        Self {
+            request,
+            link,
+            effects: Vec::new(),
+            open_calls: 0,
+            ambiguous: false,
+            too_large: false,
+            lost: false,
+            bytes: 0,
+        }
+    }
+}
+
+impl Recorder {
+    fn ignore(&self, op: OpId) -> EngineMsg {
+        let mut state = self.state();
+        if state.ignored.len() < MAX_IN_FLIGHT {
+            state.ignored.insert(op);
+        }
+        drop(state);
+        self.count(|s| s.ignored_requests += 1);
+        EngineMsg::OK
+    }
+}
 
 impl Control for Recorder {
     fn mode(&self) -> Mode {
@@ -19,12 +46,7 @@ impl Control for Recorder {
         // The request still runs. With no op in flight it can neither be ambiguous nor
         // make another op ambiguous, and its `end` finds no op and writes nothing.
         if self.ignores(&req.target) {
-            let mut state = self.state();
-            if state.ignored.len() < MAX_IN_FLIGHT {
-                state.ignored.insert(op);
-            }
-            self.count(|s| s.ignored_requests += 1);
-            return EngineMsg::OK;
+            return self.ignore(op);
         }
         let capture_response = self.wants_response(&req, &link);
         {
@@ -40,21 +62,39 @@ impl Control for Recorder {
                     req.body = Body::default();
                 }
                 state.bytes += bytes;
-                let flight = InFlight {
-                    request: req,
-                    link,
-                    effects: Vec::new(),
-                    open_calls: 0,
-                    ambiguous: false,
-                    too_large,
-                    lost: false,
-                    bytes,
-                };
+                let flight = InFlight { too_large, bytes, ..InFlight::new(req, link) };
                 state.in_flight.insert(op, flight);
             }
         }
         self.count(|s| s.ops_started += 1);
         EngineMsg::Ok { capture_response }
+    }
+
+    /// The request runs with a tracked op that is already too large or lost. So its calls go to
+    /// this op or are ambiguous, never to another request in flight, and its failure is counted.
+    fn skip(&self, op: OpId, target: &str, reason: SkipReason) -> EngineMsg {
+        if self.ignores(target) {
+            return self.ignore(op);
+        }
+        let mut state = self.state();
+        state.started = true;
+        if state.in_flight.len() < MAX_IN_FLIGHT {
+            let request = HttpRequest {
+                method: String::new(),
+                target: String::new(),
+                headers: Vec::new(),
+                body: Body::default(),
+            };
+            let flight = InFlight {
+                too_large: reason == SkipReason::TooLarge,
+                lost: reason == SkipReason::Unreadable,
+                ..InFlight::new(request, TraceLink::default())
+            };
+            state.in_flight.insert(op, flight);
+        }
+        drop(state);
+        self.count(|s| s.ops_started += 1);
+        EngineMsg::OK
     }
 
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg {

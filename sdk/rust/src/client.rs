@@ -9,6 +9,18 @@ use tokio::net::{TcpStream, tcp::OwnedWriteHalf};
 use tokio::sync::{Mutex, oneshot};
 use tokio::time::{Instant, timeout_at};
 
+/// The longest line that the engine reads.
+const MAX_LINE: usize = 8 * 1024 * 1024;
+/// The reasons of a `skip` frame.
+pub(crate) const TOO_LARGE: &str = "too_large";
+pub(crate) const UNREADABLE: &str = "unreadable";
+
+/// The frame that opens an op for a request or job that cannot be recorded. The engine keeps its
+/// calls out of the other ops in flight and writes no capture. [`crate::layer::begin`] adds `op`.
+pub(crate) fn skip_frame(target: &str, reason: &str) -> Value {
+    json!({"t": "skip", "target": target, "reason": reason})
+}
+
 type Rx = oneshot::Receiver<Value>;
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
@@ -56,7 +68,13 @@ impl Client {
         if reply {
             conn.pending.lock().await.insert(id, tx);
         }
-        let line = format!("{msg}\n");
+        let mut line = format!("{msg}\n");
+        if msg["t"] == "start" && line.len() > MAX_LINE {
+            // The engine refuses the line. Its op must still open, or its calls go to other ops.
+            let mut skip = skip_frame(msg["req"]["target"].as_str().unwrap_or_default(), TOO_LARGE);
+            (skip["id"], skip["op"]) = (id.into(), msg["op"].take());
+            line = format!("{skip}\n");
+        }
         // A write that fails or stalls may leave half a line. Drop the socket so it never mixes.
         if !matches!(timeout_at(at, conn.wr.write_all(line.as_bytes())).await, Ok(Ok(()))) {
             *guard = None;

@@ -18,6 +18,15 @@ export interface Reply {
   capture_response?: unknown;
 }
 
+/** One line. The engine refuses one over the limit, so a `start` that is too long, such as a body
+ *  full of NUL bytes, goes as a `skip` of the same op. */
+function encode(id: number, msg: Frame): string {
+  const line = `${JSON.stringify({ id, ...msg })}\n`;
+  if (msg.t !== 'start' || Buffer.byteLength(line) <= MAX_LINE_BYTES) return line;
+  const { target } = msg['req'] as { target: string };
+  return encode(id, { t: 'skip', op: msg['op'], target, reason: 'too_large' });
+}
+
 /** One NDJSON connection to the engine. Frames are multiplexed by `id`. */
 export class Control {
   mode: Mode | undefined;
@@ -63,7 +72,7 @@ export class Control {
         clearTimeout(timer);
         resolve(reply);
       });
-      sock.write(`${JSON.stringify({ id, ...msg })}\n`, (err) => {
+      sock.write(encode(id, msg), (err) => {
         if (err) this.#settle(id, null);
       });
     });

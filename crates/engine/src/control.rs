@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reproit_record::{
-    EngineFrame, EngineMsg, HttpRequest, Mode, OpId, Outcome, ShimFrame, ShimMsg, Ticks, TraceLink,
+    EngineFrame, EngineMsg, HttpRequest, Mode, OpId, Outcome, ShimFrame, ShimMsg, SkipReason,
+    Ticks, TraceLink,
 };
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -28,6 +29,10 @@ pub trait Control: Send + Sync + 'static {
     fn mode(&self) -> Mode;
     /// `Ok` in record mode, `Ticks` in replay mode.
     fn start(&self, op: OpId, req: HttpRequest, link: TraceLink) -> EngineMsg;
+    /// Opens an op that writes no capture. Replay refuses it: a recorded request always fits.
+    fn skip(&self, _op: OpId, _target: &str, _reason: SkipReason) -> EngineMsg {
+        EngineMsg::Error { message: "replay takes no skip".to_owned() }
+    }
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg;
     /// The shim connection closed with `open` ops started and not ended. A shim keeps its
     /// connection for the life of its process, so these requests ended with the process.
@@ -154,10 +159,12 @@ fn handle_line(line: &[u8], control: &dyn Control, open: &mut HashSet<OpId>) -> 
             return error_frame(frame.id, "start target has a control character");
         }
         ShimMsg::Start { op, req, link } => {
-            if open.len() < MAX_OPEN_OPS {
-                open.insert(op.clone());
-            }
+            track(open, &op);
             control.start(op, req, link)
+        }
+        ShimMsg::Skip { op, target, reason } => {
+            track(open, &op);
+            control.skip(op, &target, reason)
         }
         ShimMsg::End { op, outcome, ticks } => {
             open.remove(&op);
@@ -165,6 +172,12 @@ fn handle_line(line: &[u8], control: &dyn Control, open: &mut HashSet<OpId>) -> 
         }
     };
     EngineFrame { id: frame.id, msg }
+}
+
+fn track(open: &mut HashSet<OpId>, op: &OpId) {
+    if open.len() < MAX_OPEN_OPS {
+        open.insert(op.clone());
+    }
 }
 
 fn frame_id(line: &[u8]) -> u64 {

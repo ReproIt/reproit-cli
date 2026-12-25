@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import http
 import importlib
+import io
 import json
 import os
 import sys
@@ -82,6 +83,19 @@ def _run_job(name: str, handler: Handler) -> None:
 
 
 class _Quiet(WSGIRequestHandler):
+    def parse_request(self) -> bool:
+        """`wsgiref` does not decode a chunked body, which replay sends when the event had one."""
+        if not super().parse_request():
+            return False
+        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+            body = b""
+            while size := int(self.rfile.readline().split(b";")[0], 16):
+                body += self.rfile.read(size)
+                self.rfile.readline()
+            self.rfile = io.BufferedReader(io.BytesIO(body))
+            self.headers["Content-Length"] = str(len(body))
+        return True
+
     def log_message(self, *args: Any) -> None:
         pass
 

@@ -122,8 +122,20 @@ test('web wrapper: a streamed body over the cap still reaches the handler whole'
     const body = new ReadableStream<Uint8Array>({
       pull: (c) => { if (left-- > 0) c.enqueue(chunk); else c.close(); },
     });
-    const echo = shim.withReproit(async (req: Request) =>
-      new Response(String((await req.arrayBuffer()).byteLength)));
+    let sql = '';
+    const echo = shim.withReproit(async (req: Request) => {
+      sql = shim.tagSql('SELECT 1');
+      return new Response(String((await req.arrayBuffer()).byteLength));
+    });
     const req = new Request('http://app.local/up', { method: 'POST', body, duplex: 'half' });
     assert.equal(await (await echo(req)).text(), String(80 * chunk.length));
+    // Its calls carry its own op. Without a tag the engine gave them to another request in flight.
+    const skip = fake.of('skip').at(-1)!;
+    assert.deepEqual([skip.target, skip.reason, sql],
+      ['/up', 'too_large', `/*reproit:${skip.op}*/ SELECT 1`]);
+    // Under the cap, but the JSON line of a body of NUL bytes is over the 8 MiB of the engine.
+    const nul = new Request('http://app.local/nul', { method: 'POST', body: '\0'.repeat(2 << 20) });
+    assert.equal(await (await echo(nul)).text(), String(2 << 20));
+    assert.deepEqual([fake.of('skip').at(-1)!.target, sql],
+      ['/nul', `/*reproit:${fake.of('skip').at(-1)!.op}*/ SELECT 1`]);
   });

@@ -459,3 +459,26 @@ def test_a_transport_that_cannot_be_tapped_is_broken() -> None:
             pass
 
     assert _asyncpg_tap.attach(object(), Sealed()).broken
+
+
+def test_the_replay_server_decodes_a_chunked_body() -> None:
+    """Replay keeps the framing of the request, and `wsgiref` alone leaves a chunked body unread."""
+    from wsgiref.simple_server import make_server
+
+    from reproit import lambda_run
+
+    seen: list[tuple[str, bytes]] = []
+
+    def app(environ: dict[str, Any], start_response: Any) -> list[bytes]:
+        body = environ["wsgi.input"].read(int(environ["CONTENT_LENGTH"]))
+        seen.append((environ["HTTP_TRANSFER_ENCODING"], body))
+        start_response("200 OK", [])
+        return []
+
+    with make_server("127.0.0.1", 0, app, handler_class=lambda_run._Quiet) as server:
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as sock:
+            head = b"POST / HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n"
+            sock.sendall(head + b"2\r\nhi\r\n0\r\n\r\n")
+            assert b"200 OK" in sock.recv(4096)
+    assert seen == [("chunked", b"hi")]

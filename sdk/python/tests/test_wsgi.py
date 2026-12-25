@@ -172,6 +172,29 @@ def chunked_call(app: Any, stream: Any, **extra: Any) -> None:
     list(reproit.ReproItWsgiMiddleware(app)(environ, lambda *_: None))
 
 
+def skipped(ctl: FakeControl) -> str:
+    """The reason of the only op, which opened with `skip`, ended, and was never a capture."""
+    skip, end = ctl.wait_for("skip")[0], ctl.wait_for("end")[0]
+    assert (skip["target"], end["op"]) == ("/x", skip["op"])
+    assert not [f for f in ctl.frames if f["t"] == "start"]
+    return str(skip["reason"])
+
+
+def test_wsgi_declared_length_over_the_cap_tags_the_calls_of_the_app(ctl: FakeControl) -> None:
+    tagged: list[str] = []
+
+    def app(environ: Any, start_response: Any) -> list[bytes]:
+        tagged.append(reproit.tag_sql("SELECT 1"))
+        start_response("200 OK", [])
+        return [str(len(environ["wsgi.input"].read())).encode()]
+
+    size = MAX_BODY_BYTES + 1
+    got = wsgi_call(reproit.ReproItWsgiMiddleware(app), "POST", body=b"x" * size)
+    assert got == ("200 OK", str(size).encode())
+    assert skipped(ctl) == "too_large"
+    assert tagged == [f"/*reproit:{ctl.wait_for('skip')[0]['op']}*/ SELECT 1"]
+
+
 def test_wsgi_chunked_body_reaches_the_app_and_is_recorded(ctl: FakeControl) -> None:
     body = b"x" * 200_000
     got: list[bytes] = []
@@ -212,7 +235,7 @@ def test_wsgi_body_over_the_cap_reaches_the_app_whole_and_unrecorded(
 
     chunked_call(app, stream, **{"wsgi.input_terminated": True})
     assert b"".join(got) == body
-    assert not [f for f in ctl.frames if f["t"] == "start"]
+    assert skipped(ctl) == "too_large"
 
 
 def test_wsgi_read_error_reaches_the_app_after_the_bytes_already_read(ctl: FakeControl) -> None:
@@ -229,7 +252,7 @@ def test_wsgi_read_error_reaches_the_app_after_the_bytes_already_read(ctl: FakeC
 
     chunked_call(app, Pieces(b"x" * 150_000, gone), **{"wsgi.input_terminated": True})
     assert got == [b"x" * 150_000]
-    assert not [f for f in ctl.frames if f["t"] == "start"]
+    assert skipped(ctl) == "unreadable"
 
 
 def test_wsgi_chunked_body_on_a_raw_socket_is_left_to_the_app(ctl: FakeControl) -> None:
@@ -242,7 +265,7 @@ def test_wsgi_chunked_body_on_a_raw_socket_is_left_to_the_app(ctl: FakeControl) 
 
     chunked_call(app, stream)
     assert seen == [stream]
-    assert not [f for f in ctl.frames if f["t"] == "start"]
+    assert skipped(ctl) == "unreadable"
 
 
 def test_wsgi_request_without_a_body_is_never_read(ctl: FakeControl) -> None:

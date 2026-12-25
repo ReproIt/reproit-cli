@@ -15,23 +15,33 @@ let replayClaimed = false;
 const replayName = (): string | undefined =>
   process.env['REPROIT_MODE'] === 'replay' ? process.env['REPROIT_REPLAY_JOB'] : undefined;
 
+/** The payload as JSON, or undefined when it has no JSON form. */
+function jobText(payload: unknown): string | undefined {
+  try {
+    return JSON.stringify(payload) as string | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function jobBegin(name: string, payload: unknown, metadata: JobMetadata): Promise<Begin> {
-  // A payload that is not JSON runs without Repro It. A throw here does that in `run`.
-  const text = JSON.stringify(payload) as string | undefined;
+  const text = jobText(payload);
   const headers = Object.entries(metadata);
   const size = Buffer.byteLength(text ?? '') + Buffer.byteLength(headers.flat().join(''));
-  if (typeof text !== 'string' || size > MAX_BODY_BYTES) return Promise.resolve(PASS);
+  const skip = typeof text !== 'string' ? 'unreadable' : size > MAX_BODY_BYTES ? 'too_large' : undefined;
+  const outer = als.getStore();
+  // The op around a job that cannot be recorded keeps its calls.
+  if (skip && outer) return Promise.resolve(PASS);
   if (process.env['REPROIT_MODE'] === 'replay') {
     // Only the first call with the replayed job name is the replayed op.
     if (replayClaimed || replayName() !== name) return Promise.resolve(PASS);
     replayClaimed = true;
   }
-  const outer = als.getStore();
   const ids: Ids = (mode) => {
     const op = mode === 'replay' ? validId(process.env['REPROIT_REPLAY_OP']) : newId(8);
     return op === undefined ? null : { op, trace: outer?.trace ?? newId(16), parent: outer?.op };
   };
-  return begin({ method: 'JOB', target: `/${name}`, headers, body: Buffer.from(text) }, ids);
+  return begin({ method: 'JOB', target: `/${name}`, headers, body: skip ?? Buffer.from(text!) }, ids);
 }
 
 function strings(metadata: Record<string, unknown>): JobMetadata {

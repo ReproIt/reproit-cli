@@ -52,16 +52,24 @@ def _begin(
     req = {"method": "JOB", "target": f"/{name}", "headers": headers, "body": {"text": text or ""}}
     trace, parent = (o.trace, o.id) if (o := _op.current()) else (secrets.token_hex(16), None)
     replay = mode == "replay"
+    skip: str | None = None
     if replay and os.environ.get("REPROIT_REPLAY_JOB") == name and _replay_claim.acquire(False):
         op_id = _op.valid_id(os.environ.get("REPROIT_REPLAY_OP"))
-    elif mode == "record" and text is not None and _fits(text, metadata):
+    elif mode == "record":
         op_id = secrets.token_hex(8)
+        if text is None:
+            skip = _op.UNREADABLE
+        elif not _fits(text, metadata):
+            skip = _op.TOO_LARGE
+        if skip and o:
+            return None, payload  # The op around the job keeps its calls.
     else:
         return None, payload
     try:
         if op_id is None:
             raise ValueError("REPROIT_REPLAY_OP is not a valid op ID")
-        start = client.request(_op.start_frame(op_id, req, trace, parent))
+        frame = _op.start_frame(op_id, req, trace, parent)
+        start = client.request(_op.skip_frame(op_id, f"/{name}", skip) if skip else frame)
         reply = start.result(REPLAY_START_TIMEOUT_S if replay else RECORD_START_TIMEOUT_S)
         if replay:  # The recorded payload and metadata replace the given ones.
             payload = decode(json.loads(reply["payload"]["text"]))

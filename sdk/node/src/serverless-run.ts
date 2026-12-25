@@ -129,7 +129,8 @@ async function vercel(file: string): Promise<http.RequestListener> {
     const run = async (): Promise<unknown> => {
       if (web) return respond(res, await web(toRequest(req)) as Response);
       if (typeof entry !== 'function') throw new Error(`${file} has no handler for ${String(req.method)}`);
-      const body = (await collectBody(req)) ?? Buffer.alloc(0);
+      const read = await collectBody(req);
+      const body = typeof read === 'string' ? Buffer.alloc(0) : read;
       // The shim waits for a body that this header announces, and an empty one is read already.
       if (!body.length) delete req.headers['content-length'];
       addHelpers(req, res, body);

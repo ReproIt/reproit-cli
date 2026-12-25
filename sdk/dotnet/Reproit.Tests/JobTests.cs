@@ -130,9 +130,16 @@ public sealed class JobTests
     {
         using var engine = Use(new FakeEngine());
         var half = new string('x', 2 * 1024 * 1024);
-        Assert.Null(await ReproitJob.RunAsync("big", half, _ => Task.FromResult(Reproit.CurrentOp), Id(half)));
-        Assert.Null(await ReproitJob.RunAsync("broken", new Broken(), _ => Task.FromResult(Reproit.CurrentOp)));
+        var big = await ReproitJob.RunAsync("big", half, _ => Task.FromResult(Reproit.CurrentOp), Id(half));
+        var broken = await ReproitJob.RunAsync("broken", new Broken(), _ => Task.FromResult(Reproit.CurrentOp));
         Assert.Empty(engine.Of("start"));
+        Assert.Equal([(big, "too_large"), (broken, "unreadable")],
+            engine.Of("skip").Select(s => ((string?)s["op"], (string?)s["reason"])));
+        // The op around a job that cannot be recorded keeps its calls.
+        var (outer, inner) = await ReproitJob.RunAsync("outer", 1, async _ => (Reproit.CurrentOp,
+            await ReproitJob.RunAsync("broken", new Broken(), _ => Task.FromResult(Reproit.CurrentOp))));
+        Assert.Equal(outer, inner);
+        Assert.Equal(2, engine.Of("skip").Count);
     }
 
     [Fact]

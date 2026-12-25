@@ -312,7 +312,7 @@ impl Service {
         let sent = tokio::select! {
             // An answer that came in just before the exit still counts as the answer.
             biased;
-            sent = request::send(&capture.request, &capture.op_id, self.port, timeout) => sent,
+            sent = request::send(capture, self.port, timeout) => sent,
             status = self.app.wait() => return self.exited(status?).await.map(Some),
         };
         if sent.is_err()

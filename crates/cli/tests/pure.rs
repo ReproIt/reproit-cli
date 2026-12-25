@@ -11,7 +11,7 @@ use reproit_cli::key::key_hex;
 use reproit_cli::request::encode;
 use reproit_cli::system::{ServiceSpec, load, parse_flag};
 use reproit_cli::urls::DepUrl;
-use reproit_record::{Body, HttpRequest, OpId};
+use reproit_record::{Body, HttpRequest, OpId, Origin};
 
 mod common;
 use common::args;
@@ -354,7 +354,7 @@ fn services_come_from_flags_or_system_toml_and_are_checked() {
 #[test]
 fn authored_spec_builds_a_capture_and_refuses_bad_values() {
     use reproit_cli::create::{Spec, build};
-    use reproit_record::{Body, CaptureId, Origin};
+    use reproit_record::CaptureId;
     let id = CaptureId::new(1_797_166_492_921, 1);
     let spec = |v: serde_json::Value| serde_json::from_value::<Spec>(v).unwrap();
     let good = spec(serde_json::json!({
@@ -421,7 +421,9 @@ fn replay_request_keeps_the_recorded_host() {
         headers: headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect(),
         body: Body::Text("{}".into()),
     };
-    let head = |r: &HttpRequest| String::from_utf8(encode(r, &op, 4000).unwrap()).unwrap();
+    let head = |r: &HttpRequest| {
+        String::from_utf8(encode(r, Origin::Recorded, &op, 4000).unwrap()).unwrap()
+    };
     let kept = head(&req(&[("Host", "links.example.com"), ("accept", "*/*")]));
     assert!(kept.starts_with("POST /api HTTP/1.1\r\nhost: links.example.com\r\n"), "{kept}");
     assert_eq!(kept.matches("ost: ").count(), 1, "{kept}");
@@ -430,4 +432,51 @@ fn replay_request_keeps_the_recorded_host() {
         assert!(sent.starts_with("POST /api HTTP/1.1\r\nhost: 127.0.0.1:4000\r\n"), "{sent}");
         assert!(!sent.contains("x: y"), "{sent}");
     }
+}
+
+/// Code that fails without a length, or on a chunked body, must fail in replay too. With a length
+/// that the client never sent, the unfixed code answers 200 and the verdict is a false `fixed`.
+#[test]
+fn replay_request_keeps_the_recorded_framing() {
+    let op = OpId::try_from("op1".to_owned()).unwrap();
+    let sent = |headers: &[(&str, &str)], body: &str, origin| {
+        let req = HttpRequest {
+            method: "POST".into(),
+            target: "/api".into(),
+            headers: headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect(),
+            body: Body::Text(body.into()),
+        };
+        let bytes = String::from_utf8(encode(&req, origin, &op, 4000).unwrap()).unwrap();
+        let (head, body) = bytes.split_once("\r\n\r\n").unwrap();
+        let framing = |l: &&str| l.starts_with("content-length") || l.starts_with("transfer-enc");
+        (head.lines().filter(framing).collect::<Vec<_>>().join("|"), body.to_owned())
+    };
+    let chunked = ("Transfer-Encoding", "chunked");
+    let gzip = ("transfer-encoding", "gzip, Chunked");
+    let long = "x".repeat(26);
+    let long_chunk = format!("1a\r\n{long}\r\n0\r\n\r\n");
+    for (headers, body, framing, wire) in [
+        (&[][..], "", "", ""),
+        (&[("Content-Length", "0")], "", "content-length: 0", ""),
+        // Redaction can change the length of the body, so the sent length is the real one.
+        (&[("content-length", "9")], "{}", "content-length: 2", "{}"),
+        (&[chunked], &long, "transfer-encoding: chunked", &long_chunk),
+        (&[chunked], "", "transfer-encoding: chunked", "0\r\n\r\n"),
+        (&[gzip], "{}", "transfer-encoding: gzip, Chunked", "2\r\n{}\r\n0\r\n\r\n"),
+        // A request must not have both, and chunked wins (RFC 9112, section 6.3).
+        (
+            &[("content-length", "2"), chunked],
+            "{}",
+            "transfer-encoding: chunked",
+            "2\r\n{}\r\n0\r\n\r\n",
+        ),
+        // HTTP/2 needs neither header. The app saw a body of unknown length.
+        (&[], "{}", "transfer-encoding: chunked", "2\r\n{}\r\n0\r\n\r\n"),
+    ] {
+        let want = (framing.to_owned(), wire.to_owned());
+        assert_eq!(sent(headers, body, Origin::Recorded), want, "{headers:?} {body:?}");
+    }
+    // A spec says nothing about framing, so its request has a length, as most clients send.
+    assert_eq!(sent(&[], "", Origin::Authored).0, "content-length: 0");
+    assert_eq!(sent(&[], "{}", Origin::Authored).0, "content-length: 2");
 }

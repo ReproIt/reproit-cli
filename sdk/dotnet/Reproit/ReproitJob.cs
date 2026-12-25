@@ -139,21 +139,12 @@ public static class ReproitJob
         OpContext op;
         try
         {
-            var text = JsonSerializer.Serialize(payload);
-            var size = metadata.Sum(p => Encoding.UTF8.GetByteCount(p.Key) + Encoding.UTF8.GetByteCount(p.Value));
-            if (size + Encoding.UTF8.GetByteCount(text) > ReproitMiddleware.MaxBodyBytes)
-                throw new InvalidOperationException("job over the 4 MiB capture limit");
-            var headers = new JsonArray([.. metadata.Select(p => (JsonNode)new JsonArray(p.Key, p.Value))]);
-            var req = new JsonObject
-            {
-                ["method"] = "JOB",
-                ["target"] = "/" + name,
-                ["headers"] = headers,
-                ["body"] = new JsonObject { ["text"] = text },
-            };
+            var start = StartFrame(name, payload, metadata);
+            // The op around a job that cannot be recorded keeps its calls.
+            if (outer is not null && (string?)start["t"] == "skip") return await handler(payload, metadata);
             (op, var reply) = await ReproitMiddleware.StartAsync(control,
                 r => r ? Environment.GetEnvironmentVariable("REPROIT_REPLAY_OP") ?? "" : OpContext.NewId(8),
-                outer?.Trace ?? OpContext.NewId(16), outer?.Op, req);
+                outer?.Trace ?? OpContext.NewId(16), outer?.Op, start);
             if (replay)
             {
                 var recorded = (string?)reply["payload"]?["text"] ?? throw new InvalidOperationException("no job payload");
@@ -190,6 +181,31 @@ public static class ReproitJob
             // Replay waits for the acknowledgement, because the process can exit right after the job.
             await ReproitMiddleware.EndAsync(control, op, error is null ? 200 : 500, error, response, acknowledged: replay);
         }
+    }
+
+    // The start frame of a job, or its skip frame when the payload is not JSON or is over the cap.
+    private static JsonObject StartFrame<T>(string name, T payload, Meta metadata)
+    {
+        string text;
+        try
+        {
+            text = JsonSerializer.Serialize(payload);
+        }
+        catch (Exception)
+        {
+            // A getter of the payload can throw any type.
+            return ReproitMiddleware.SkipFrame("/" + name, Control.Unreadable);
+        }
+        var size = metadata.Sum(p => Encoding.UTF8.GetByteCount(p.Key) + Encoding.UTF8.GetByteCount(p.Value));
+        if (size + Encoding.UTF8.GetByteCount(text) > ReproitMiddleware.MaxBodyBytes)
+            return ReproitMiddleware.SkipFrame("/" + name, Control.TooLarge);
+        return ReproitMiddleware.StartFrame(new JsonObject
+        {
+            ["method"] = "JOB",
+            ["target"] = "/" + name,
+            ["headers"] = new JsonArray([.. metadata.Select(p => (JsonNode)new JsonArray(p.Key, p.Value))]),
+            ["body"] = new JsonObject { ["text"] = text },
+        });
     }
 
     // The `response` of a successful job, or null when the result is not JSON or is over the cap.

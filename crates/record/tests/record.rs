@@ -1,7 +1,7 @@
 use reproit_record::{
     Body, Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, EngineFrame, EngineMsg,
     ErrorIdentity, FORMAT, HttpRequest, JOB_METHOD, Kind, Limits, MAX_VALUE_NAME_BYTES, OpId,
-    Origin, Outcome, PgStep, RecordError, Reply, ShimFrame, ShimMsg, Ticks, TraceId,
+    Origin, Outcome, PgStep, RecordError, Reply, ShimFrame, ShimMsg, SkipReason, Ticks, TraceId,
 };
 use serde_json::json;
 
@@ -244,6 +244,9 @@ fn control_frames_use_the_documented_json() {
     };
     assert_eq!((link.trace.unwrap().as_str(), link.parent.unwrap().as_str()), ("t1", "p1"));
     assert_eq!(req.method, JOB_METHOD);
+    let line = r#"{"id":6,"t":"skip","op":"ab","target":"/up","reason":"too_large"}"#;
+    let skip = serde_json::from_str::<ShimFrame>(line).unwrap().msg;
+    assert!(matches!(skip, ShimMsg::Skip { reason: SkipReason::TooLarge, .. }));
     let reply = EngineMsg::Ticks {
         ticks: Ticks::default(),
         payload: Some(Body::from_bytes(b"{}")),

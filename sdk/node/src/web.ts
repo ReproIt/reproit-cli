@@ -1,10 +1,10 @@
 import { als, type OpCtx } from './context.ts';
-import { addChunk, begin, finish, flushed, install, MAX_BODY_BYTES, NO_REPLAY, PASS, type Begin, type StartReq } from './core.ts';
+import { addChunk, begin, finish, flushed, install, MAX_BODY_BYTES, NO_REPLAY, PASS, type Begin, type Skip, type StartReq } from './core.ts';
 
 const FAILED = { status: 500 };
 
-/** Reads a copy of the body. Returns null when it is over the limit. */
-async function readCopy(req: Request): Promise<Buffer | null> {
+/** Reads a copy of the body. Returns the reason when it is over the limit. */
+async function readCopy(req: Request): Promise<Buffer | Skip> {
   // The clone tees the body, so the original stream stays intact for the app.
   const reader = req.body ? req.clone().body?.getReader() : undefined;
   if (!reader) return Buffer.alloc(0);
@@ -16,7 +16,7 @@ async function readCopy(req: Request): Promise<Buffer | null> {
       // A cancelled tee branch settles only once the other branch is read or cancelled too.
       // The app reads that branch, so awaiting here would hang until the app runs.
       reader.cancel().catch(() => {});
-      return null;
+      return 'too_large';
     }
     chunks.push(r.value);
   }
