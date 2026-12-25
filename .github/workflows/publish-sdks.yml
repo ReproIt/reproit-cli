@@ -58,8 +58,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      # The e2e tests drive the reproit binary, which this job does not build.
-      - run: uv run ruff check . && uv run mypy --strict && uv run pytest -q --ignore-glob="tests/test_*e2e.py" && uv build
+      # These tests drive the reproit binary, which this job does not build. scripts/ci.sh runs them.
+      - run: uv run ruff check . && uv run mypy --strict && uv run pytest -q --ignore-glob="tests/test_*e2e.py" --deselect tests/test_hostile_values.py::test_the_real_engine_keeps_a_capture_for_each_hostile_value && uv build
       - if: github.repository == 'ReproIt/reproit-cli'
         run: uv publish --trusted-publishing always
 
