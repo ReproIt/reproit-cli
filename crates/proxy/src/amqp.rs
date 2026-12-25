@@ -101,7 +101,7 @@ impl Shared {
             found
         };
         for attribution in attributions {
-            self.rec.release(attribution);
+            self.rec.unanswered(attribution);
         }
     }
 
@@ -174,7 +174,7 @@ impl Shared {
             return Ok(Some((attribution, call)));
         };
         if state.unconfirmed >= MAX_UNCONFIRMED {
-            self.rec.release(attribution);
+            self.rec.unanswered(attribution);
             return Err(ProxyError::Unsupported("too many unconfirmed amqp publishes"));
         }
         confirm.last_tag += 1;
@@ -191,7 +191,7 @@ impl Shared {
             gone.extend(confirm.pending.into_values().map(|(_, attribution)| attribution));
         }
         for attribution in gone {
-            self.rec.release(attribution);
+            self.rec.unanswered(attribution);
         }
     }
 

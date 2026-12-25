@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reproit_proxy::{Replayed, TxStatement};
+use reproit_proxy::{Replayed, TxStatement, schema_answer, session_set};
 use reproit_record::{Answer, Body, Call, CallKey, Capture, Effect, Reply, answer_template};
 use serde::Serialize;
 use sha1::{Digest, Sha1};
@@ -50,6 +50,8 @@ pub(crate) struct Matcher {
     boot_used: Vec<bool>,
     effects_used: Vec<bool>,
     answers_hit: BTreeSet<CallKey>,
+    /// The schema of a `SET search_path` that replay answered without a recording.
+    schema: Option<String>,
 }
 
 impl Matcher {
@@ -62,6 +64,7 @@ impl Matcher {
             boot_used: vec![false; capture.boot.len()],
             effects_used: vec![false; capture.effects.len()],
             answers_hit: BTreeSet::new(),
+            schema: None,
             capture,
             answers: all,
         }
@@ -80,7 +83,14 @@ impl Matcher {
             Phase::Boot => (&self.capture.boot, &mut self.boot_used),
             Phase::Op | Phase::Ended => (&self.capture.effects, &mut self.effects_used),
         };
-        let found = list.iter().zip(used.iter()).position(|(e, used)| !*used && e.key == key);
+        // A Parse and a Bind of one statement have the same key, but each needs its own reply.
+        let messages = call.messages();
+        let same_messages = |e: &Effect| {
+            let recorded = e.call.messages();
+            recorded == messages || recorded.is_empty()
+        };
+        let mut unused = list.iter().zip(used.iter());
+        let found = unused.position(|(e, used)| !*used && e.key == key && same_messages(e));
         if let Some(index) = found {
             used[index] = true;
             return Lookup::Hit(Replayed::Recorded(list[index].reply.clone()));
@@ -90,8 +100,12 @@ impl Matcher {
             let mut all = self.capture.support.iter();
             all.find(|e| e.key == key && e.call.messages() == messages)
         };
-        if let Some(effect) = support(&call.messages()).or_else(|| support(&[])) {
+        if let Some(effect) = support(&messages).or_else(|| support(&[])) {
             return Lookup::Hit(Replayed::Recorded(effect.reply.clone()));
+        }
+        if let Some(index) = (0..list.len()).find(|&i| !used[i] && list[i].key == key) {
+            used[index] = true;
+            return Lookup::Hit(Replayed::Recorded(list[index].reply.clone()));
         }
         if let Some(sha) = eval_sha1(call)
             && let Some(index) =
@@ -129,6 +143,22 @@ impl Matcher {
         if let Some(command) = command.map(str::to_owned) {
             let (columns, types, rows) = (vec![], vec![], vec![]);
             return Lookup::Hit(Replayed::Answer(Answer::Rows { columns, types, rows, command }));
+        }
+        // A `SET` stays with the op that sent it, unless it holds no request value. The fresh
+        // process can send one that the recorded connection got before, for example in a pool hook.
+        // When the op itself sets the same name, the value differs, and that is a divergence.
+        if let Some(set) = session_set(call) {
+            let mut unused = list.iter().zip(used.iter()).filter(|(_, used)| !**used);
+            let differs = unused.any(|(e, _)| {
+                session_set(&e.call).is_some_and(|e| e.names.iter().any(|n| set.names.contains(n)))
+            });
+            if !differs {
+                self.schema = set.schema.or(self.schema.take());
+                return Lookup::Hit(Replayed::Answer(set.answer));
+            }
+        }
+        if let Some(answer) = self.schema.as_deref().and_then(|name| schema_answer(call, name)) {
+            return Lookup::Hit(Replayed::Answer(answer));
         }
         let protocol = call.protocol();
         let expected = list

@@ -6,22 +6,24 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::sync::atomic::AtomicBool;
 
 use reproit_record::{Answer, Body, Call, Reply};
 use rustls::server::Acceptor;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::LazyConfigAcceptor;
 
+use crate::activity::{Activity, Read};
 use crate::h2::{Start, sniff_start};
-
 use crate::http_codec::{
     BodyKind, RequestHead, clean_headers, decode_chunked, encode_response, header, header_has,
-    is_bodiless, parse_request_head, request_body_kind,
+    is_bodiless, request_body_kind,
 };
 use crate::http_hop::{Route, hop};
-use crate::pump::{Activity, read_frame};
+use crate::http_io::{ClientSocket, Prefixed};
+use crate::http_raw::{Lenient, any_request_head};
+use crate::pump::read_frame;
 use crate::{
     Ca, HttpUpstreamTls, Hub, Io, Parsed, ProxyError, Replayed, Stats, WireProxy, check_size, h2,
     h2_record, http_record,
@@ -59,7 +61,7 @@ impl WireProxy for HttpProxy {
         hub: Arc<dyn Hub>,
         stats: Arc<Stats>,
     ) -> std::io::Result<()> {
-        Ctx { proxy: self, hub, stats, relay_only: false }.run(client).await
+        Ctx { proxy: self, hub, stats, relay_only: false, reset: Arc::default() }.run(client).await
     }
 
     async fn overflow(
@@ -72,7 +74,7 @@ impl WireProxy for HttpProxy {
         if self.mode == HttpMode::Replay {
             return Ok(());
         }
-        Ctx { proxy: self, hub, stats, relay_only: true }.run(client).await
+        Ctx { proxy: self, hub, stats, relay_only: true, reset: Arc::default() }.run(client).await
     }
 }
 
@@ -84,10 +86,13 @@ pub(crate) struct Ctx {
     pub(crate) stats: Arc<Stats>,
     /// The connection is over the cap: relay its bytes and record nothing.
     pub(crate) relay_only: bool,
+    /// Set to close the client connection with a reset, see [`ClientSocket`].
+    pub(crate) reset: Arc<AtomicBool>,
 }
 
 impl Ctx {
     async fn run(&self, client: TcpStream) -> std::io::Result<()> {
+        let client = ClientSocket::new(client, Arc::clone(&self.reset));
         match serve_conn(self, Conn::new(Box::new(client)), None, None).await {
             Err(ProxyError::Io(err)) => Err(err),
             // A request the proxy cannot follow ends only its own connection.
@@ -130,10 +135,14 @@ impl Conn {
                 read_frame(&mut self.io, &mut self.buf, decode_chunked).await?.ok_or(ended)
             }
             BodyKind::UntilClose => {
-                let never = |_: &[u8]| Ok(None::<((), usize)>);
-                read_frame(&mut self.io, &mut self.buf, never).await?;
-                check_size(self.buf.len())?;
-                Ok(std::mem::take(&mut self.buf))
+                // Only the real end of the stream completes the body, not the idle time.
+                loop {
+                    match Activity::default().read(&mut self.io, &mut self.buf).await? {
+                        Read::Data => check_size(self.buf.len())?,
+                        Read::End => return Ok(std::mem::take(&mut self.buf)),
+                        Read::Idle => return Err(ended),
+                    }
+                }
             }
         }
     }
@@ -244,11 +253,17 @@ fn serve_conn<'a>(
             Some(start) => return h2::serve(ctx, conn, start, tls, up).await,
         }
         loop {
-            let Some((head, raw)) = conn.head(parse_request_head).await? else { return Ok(()) };
-            if head.method.eq_ignore_ascii_case("CONNECT") && tls.is_none() {
-                return connect(ctx, conn, &head.target).await;
+            let (head, raw) = match conn.head(any_request_head).await {
+                Ok(Some(next)) => next,
+                Ok(None) => return Ok(()),
+                Err(ProxyError::TooLarge { .. }) => return conn.write_status(431).await,
+                Err(err) => return Err(err),
+            };
+            let (parsed, _) = &head;
+            if parsed.method.eq_ignore_ascii_case("CONNECT") && tls.is_none() {
+                return connect(ctx, conn, &parsed.target).await;
             }
-            let Ok(target) = Target::resolve(&head, tls) else {
+            let Ok(target) = Target::resolve(parsed, tls) else {
                 return conn.write_status(400).await;
             };
             if !request(ctx, &mut conn, &head, raw, &target).await? {
@@ -262,7 +277,7 @@ fn serve_conn<'a>(
 async fn request(
     ctx: &Ctx,
     conn: &mut Conn,
-    head: &RequestHead,
+    (head, refused): &Lenient<RequestHead>,
     raw: Vec<u8>,
     target: &Target,
 ) -> Result<bool, ProxyError> {
@@ -296,8 +311,10 @@ async fn request(
     }
     let keep = match ctx.proxy.mode {
         HttpMode::Record => {
+            // The bytes of a head that the parser refused go on as they are.
+            let raw = refused.then_some((raw.as_slice(), head.headers.as_slice()));
             let client = (tag.as_ref(), head.version == 0);
-            http_record::exchange(ctx, conn, target, (method, headers, body), client).await?
+            http_record::exchange(ctx, conn, target, (method, headers, body, raw), client).await?
         }
         HttpMode::Replay => {
             let (url, body) = (target.url.clone(), Body::from_bytes(&body));
@@ -380,7 +397,9 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
         (Some(ca), _) if conn.buf.is_empty() => {
             conn.io.write_all(http_record::CONNECT_ESTABLISHED).await?;
             let mut first = Vec::with_capacity(1);
-            if Activity::default().read(&mut (&mut conn.io).take(1), &mut first).await? == 0 {
+            if Activity::default().read(&mut (&mut conn.io).take(1), &mut first).await?
+                != Read::Data
+            {
                 return Ok(());
             }
             if first[0] != TLS_HANDSHAKE {
@@ -410,53 +429,5 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
         (Some(_), _) => conn.write_status(400).await,
         (None, HttpMode::Record) => http_record::tunnel(ctx, &mut conn, &origin, None).await,
         (None, HttpMode::Replay) => conn.write_status(502).await,
-    }
-}
-
-/// A stream with bytes already read from it put back in front: the byte that tells TLS from
-/// plain HTTP, or the bytes that told HTTP/2 from HTTP/1.1.
-pub(crate) struct Prefixed {
-    first: Vec<u8>,
-    io: Box<dyn Io>,
-}
-
-impl Prefixed {
-    pub(crate) fn new(first: Vec<u8>, io: Box<dyn Io>) -> Self {
-        Self { first, io }
-    }
-}
-
-impl AsyncRead for Prefixed {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        if this.first.is_empty() || buf.remaining() == 0 {
-            return Pin::new(&mut this.io).poll_read(cx, buf);
-        }
-        let used = this.first.len().min(buf.remaining());
-        buf.put_slice(&this.first[..used]);
-        this.first.drain(..used);
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl AsyncWrite for Prefixed {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        data: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.get_mut().io).poll_write(cx, data)
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().io).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
     }
 }

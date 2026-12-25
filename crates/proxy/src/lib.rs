@@ -6,6 +6,7 @@
 //! MongoDB, HTTP (HTTP/1.1 and HTTP/2 with gRPC), and the outbound publishes of NATS, AMQP 0-9-1,
 //! and Kafka ship.
 
+mod activity;
 mod amqp;
 mod amqp_assemble;
 pub mod amqp_codec;
@@ -15,6 +16,8 @@ mod h2_record;
 mod http;
 mod http_codec;
 mod http_hop;
+mod http_io;
+mod http_raw;
 mod http_record;
 mod hub;
 mod kafka;
@@ -47,6 +50,8 @@ mod pump;
 mod redis;
 mod resp;
 mod session;
+mod session_set;
+mod sql_scan;
 mod tls;
 mod tls_trust;
 mod upstream;
@@ -62,6 +67,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 pub(crate) use upstream::{connect_server, connect_upstream, handshake};
 
+pub use activity::{set_idle_timeout_ms, set_upstream_timeout_ms};
 pub use amqp::AmqpProxy;
 pub use h2::{Start, sniff_start};
 pub use http::{HttpMode, HttpProxy};
@@ -93,10 +99,10 @@ pub use pg_codec::{
 };
 pub use pg_trip::{Trip, TripCall};
 pub use pg_tx::TxStatement;
-pub use pump::{set_idle_timeout_ms, set_upstream_timeout_ms};
 pub use redis::RedisProxy;
 pub use resp::{ReplyFrame, encode_value, parse_command, reply_frame};
 pub use session::is_session_sql;
+pub use session_set::{SessionSet, schema_answer, session_set};
 pub use tls::{Ca, GeneratedCa, HttpUpstreamTls, LoopbackTls, UpstreamTls};
 
 /// The largest frame, message, or body a proxy handles. Record mode relays bigger ones without

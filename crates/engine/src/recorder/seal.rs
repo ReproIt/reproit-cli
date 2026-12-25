@@ -78,7 +78,7 @@ impl Recorder {
         {
             let state = self.state();
             capture.boot.clone_from(&state.boot);
-            capture.support = state.support.values().cloned().collect();
+            capture.support = state.support_for(&capture.effects);
         }
         match capture.validate(self.limits) {
             Ok(()) => return Some(capture),

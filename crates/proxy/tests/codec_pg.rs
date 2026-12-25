@@ -169,7 +169,8 @@ fn round_trips_and_named_statements() {
                 encode_msg(b'C', b"Ss1\0"),
                 sync.clone(),
             ],
-            trips: vec![(vec![prepared("select 2", "P")], None, true), (vec![], None, true)],
+            // The literal can be a value of the request, so the prepare is not support.
+            trips: vec![(vec![prepared("select 2", "P")], None, false), (vec![], None, true)],
         },
     ];
     for case in cases {
@@ -293,7 +294,11 @@ fn round_trips_that_run_nothing_name_their_messages() {
     let prepare = messages(vec![parse(), describe(b'S')]);
     let bound = messages(vec![bind()]);
     assert_eq!((prepare.0.as_str(), bound.0.as_str()), ("PD", "B"));
-    assert_eq!((&prepare.1, prepare.2), (&bound.1, bound.2), "one key, both support");
+    assert_eq!(
+        (&prepare.1, prepare.2),
+        (&bound.1, bound.2),
+        "one key, and the literal keeps both with their op"
+    );
     assert_eq!(messages(vec![bind(), describe(b'P')]).0, "BD");
     // A round trip that runs a statement needs none: its key has the statement that it runs.
     assert_eq!(messages(vec![parse(), bind(), describe(b'P'), execute()]).0, "");

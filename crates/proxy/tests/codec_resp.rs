@@ -3,9 +3,12 @@
 
 mod common;
 
-use common::encode_command;
-use reproit_proxy::{ReplyFrame, encode_value, parse_command, reply_frame};
+use std::sync::Arc;
+
+use common::{FakeHub, encode_command, exchange, scripted, start};
+use reproit_proxy::{Mode, RedisProxy, ReplyFrame, encode_value, parse_command, reply_frame};
 use reproit_record::RedisValue;
+use tokio::net::TcpStream;
 
 #[derive(Debug, PartialEq)]
 enum Want {
@@ -112,4 +115,31 @@ fn answer_values() {
         assert_eq!(encoded, want, "{value:?}");
         assert_eq!(reply_frame(&encoded).unwrap().unwrap().1, encoded.len());
     }
+}
+
+/// Every later capture holds the setup of a connection, so a command with a value of a request
+/// must not be setup.
+#[tokio::test]
+async fn setup_holds_no_value_of_a_request() {
+    let commands: [(&[&[u8]], Option<bool>); 7] = [
+        (&[b"CLIENT", b"ID"], Some(true)),
+        (&[b"CLIENT", b"MAINT_NOTIFICATIONS", b"ON"], Some(true)),
+        (&[b"PING"], Some(true)),
+        (&[b"CLIENT", b"SETNAME", b"ann"], None),
+        (&[b"CLIENT", b"GETNAME"], Some(false)),
+        (&[b"CLIENT", b"LIST"], Some(false)),
+        (&[b"PING", b"ann"], Some(false)),
+    ];
+    let steps = commands.map(|(args, _)| (encode_command(args), b"+OK\r\n".to_vec()));
+    let (upstream, _server) = scripted(steps.to_vec()).await;
+    let hub = Arc::new(FakeHub::default());
+    let mode = Mode::Record { upstream, tls: None };
+    let (addr, _) = start(RedisProxy { mode }, &hub).await;
+    let mut app = TcpStream::connect(addr).await.unwrap();
+    for (args, _) in commands {
+        assert_eq!(exchange(&mut app, &encode_command(args), b"+OK\r\n").await, b"+OK\r\n");
+    }
+    let support: Vec<_> = hub.effects().into_iter().map(|(.., support)| support).collect();
+    let want: Vec<_> = commands.iter().filter_map(|(_, support)| *support).collect();
+    assert_eq!(support, want);
 }

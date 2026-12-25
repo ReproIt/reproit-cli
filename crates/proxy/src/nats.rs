@@ -80,7 +80,7 @@ impl Shared {
     fn release_all(&self) {
         let drained: Vec<_> = lock(&self.pending).drain().collect();
         for (_, (_, attribution)) in drained {
-            self.rec.release(attribution);
+            self.rec.unanswered(attribution);
         }
     }
 }

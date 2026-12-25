@@ -95,7 +95,7 @@ impl Shared {
         let mut pending = lock(&self.pending);
         if pending.len() >= MAX_PENDING {
             if let Some((_, attribution)) = entry.call {
-                self.rec.release(attribution);
+                self.rec.unanswered(attribution);
             }
             return Err(ProxyError::Unsupported("too many pipelined requests"));
         }
@@ -119,7 +119,7 @@ impl Drop for Shared {
     fn drop(&mut self) {
         let pending = std::mem::take(&mut *lock(&self.pending));
         for (_, attribution) in pending.into_iter().filter_map(|entry| entry.call) {
-            self.rec.release(attribution);
+            self.rec.unanswered(attribution);
         }
     }
 }

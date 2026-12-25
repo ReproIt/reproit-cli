@@ -4,10 +4,11 @@
 
 use reproit_record::OpId;
 
+use crate::http_raw::Fields;
 use crate::{ProxyError, check_size};
 
 const MAX_HEADERS: usize = 128;
-const MAX_HEAD_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_HEAD_BYTES: usize = 64 * 1024;
 const OP_HEADER: &str = "x-reproit-op";
 /// Headers for one hop only. The proxy frames each hop itself. `expect` is here because the
 /// proxy answers `100-continue` itself.
@@ -327,10 +328,19 @@ pub fn encode_request(
     headers: &[(String, String)],
     body: &[u8],
 ) -> Vec<u8> {
+    encode_request_fields(method, target, &Fields::Parsed(headers), body)
+}
+
+pub(crate) fn encode_request_fields(
+    method: &str,
+    target: &str,
+    fields: &Fields<'_>,
+    body: &[u8],
+) -> Vec<u8> {
     let mut out = format!("{method} {target} HTTP/1.1\r\n").into_bytes();
     let with_length = !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH");
     let framing = if with_length { Framing::Length(body.len()) } else { Framing::AsIs };
-    write_headers(&mut out, headers, framing);
+    fields.write(&mut out, framing);
     out.extend_from_slice(body);
     out
 }
@@ -347,9 +357,9 @@ pub(crate) enum Framing {
 }
 
 /// Encodes a response head for a body that follows with `framing`.
-pub(crate) fn encode_head(status: u16, headers: &[(String, String)], framing: Framing) -> Vec<u8> {
+pub(crate) fn encode_head(status: u16, fields: &Fields<'_>, framing: Framing) -> Vec<u8> {
     let mut out = format!("HTTP/1.1 {status} {}\r\n", reason(status)).into_bytes();
-    write_headers(&mut out, headers, framing);
+    fields.write(&mut out, framing);
     out
 }
 
@@ -377,20 +387,25 @@ pub fn encode_response(
     bodiless: bool,
 ) -> Vec<u8> {
     if bodiless {
-        return encode_head(status, headers, Framing::AsIs);
+        return encode_head(status, &Fields::Parsed(headers), Framing::AsIs);
     }
-    let mut out = encode_head(status, headers, Framing::Length(body.len()));
+    let mut out = encode_head(status, &Fields::Parsed(headers), Framing::Length(body.len()));
     out.extend_from_slice(body);
     out
 }
 
-fn write_headers(out: &mut Vec<u8>, headers: &[(String, String)], framing: Framing) {
+pub(crate) fn write_headers(out: &mut Vec<u8>, headers: &[(String, String)], framing: Framing) {
     for (name, value) in headers {
         if framing != Framing::AsIs && name.eq_ignore_ascii_case("content-length") {
             continue;
         }
         out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
     }
+    write_framing(out, framing);
+}
+
+/// Writes the header that frames the body, and the end of the head.
+pub(crate) fn write_framing(out: &mut Vec<u8>, framing: Framing) {
     match framing {
         Framing::AsIs => {}
         Framing::Length(len) => {
@@ -400,18 +415,6 @@ fn write_headers(out: &mut Vec<u8>, headers: &[(String, String)], framing: Frami
         Framing::Close => out.extend_from_slice(b"connection: close\r\n"),
     }
     out.extend_from_slice(b"\r\n");
-}
-
-/// `raw_head` without the headers meant for the proxy (`Proxy-Authorization`,
-/// `Proxy-Connection`), for a request that goes on raw. The framing headers stay, so the body
-/// after the head still matches it.
-pub(crate) fn without_proxy_headers(raw_head: &[u8]) -> Vec<u8> {
-    raw_head
-        .split_inclusive(|&b| b == b'\n')
-        .filter(|line| !line.get(..6).is_some_and(|name| name.eq_ignore_ascii_case(b"proxy-")))
-        .flatten()
-        .copied()
-        .collect()
 }
 
 /// A reason phrase. Clients ignore it, and an empty one is valid HTTP/1.1.

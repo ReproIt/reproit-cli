@@ -5,7 +5,7 @@ use std::future::Future;
 
 use tokio::net::TcpStream;
 
-use crate::pump::within;
+use crate::activity::within;
 use crate::{Io, ProxyError, Stats, UpstreamTls, warning_due};
 
 /// Opens a TCP connection to `addr`, within the upstream timeout, and counts it. Every upstream

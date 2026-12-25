@@ -13,10 +13,11 @@ use reproit_record::{Body, Call, Protocol, Reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use crate::activity::within;
 use crate::pg_codec::{FrontendMsg, PgFrame, Startup, encode_msg, parse_frontend, pg_frame};
 use crate::pg_codec::{error_response, startup_frame};
 use crate::pg_trip::Trip;
-use crate::pump::{Direction, Recorder, Step, pump_halves, read_frame, reason, relay_pair, within};
+use crate::pump::{Direction, Recorder, Step, pump_halves, read_frame, reason, relay_pair};
 use crate::{
     Attribution, Hub, Io, LoopbackTls, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size,
     connect_upstream, lock, pg_replay,
@@ -380,6 +381,14 @@ struct ServerSide {
 }
 
 impl ServerSide {
+    /// True for a message that answers no call, which reaches the app and never a capture. A
+    /// `NotificationResponse` comes at any time and carries the payload of another session or
+    /// request, also in the middle of a reply. A notice, a changed parameter, or a fatal error on
+    /// a connection with no call would end up in the reply to the next call.
+    fn is_unasked(&self, tag: u8) -> bool {
+        tag == b'A' || matches!(tag, b'N' | b'S' | b'E') && lock(&self.ends).is_empty()
+    }
+
     /// True when the client already sent a Sync or a Query, so that the server ends its reply with
     /// `ReadyForQuery`, also after an error.
     fn ready_follows(&self) -> bool {
@@ -412,6 +421,10 @@ impl Direction for ServerSide {
             return Ok(Step::More);
         }
         let bytes = &buf[..used];
+        if self.is_unasked(frame.tag) {
+            out.extend_from_slice(bytes);
+            return Ok(Step::Consumed(used));
+        }
         self.reply.extend_from_slice(bytes);
         let mut ends = lock(&self.ends);
         let mut skipped = 0;

@@ -31,16 +31,24 @@ pub trait Hub: Send + Sync + 'static {
     fn attribute(&self, protocol: Protocol, tag: Option<&OpId>) -> Attribution;
 
     /// Record mode. A call completed. `support` marks calls that any connection may repeat
-    /// (Postgres startup, prepare-only round trips, driver session SQL, Redis connection setup,
-    /// see `is_session_sql`). Support calls are never attributed: their `attribution` is
+    /// (Postgres startup, prepare-only round trips without a value, driver session SQL, Redis
+    /// connection setup, see `is_session_sql`). Every later capture holds them, so they must not
+    /// hold a value of a request. Support calls are never attributed: their `attribution` is
     /// `Dropped` and the engine ignores it.
     fn record(&self, attribution: Attribution, effect: Effect, support: bool);
 
-    /// Record mode. A call from `attribute` ended with no reply that can be recorded: the app
-    /// closed first, or the proxy relayed the reply raw. Each call ends with exactly one `record`
-    /// or `release`. A hub that waits for open calls at op end must stop waiting for this one.
-    /// The default is for hubs that do not count open calls.
+    /// Record mode. A call from `attribute` never ran: the server skipped it, and replay skips it
+    /// too. The capture of its op misses nothing. Each call ends with exactly one `record`,
+    /// `release`, `release_unanswered`, or `release_lost`. A hub that waits for open calls at op
+    /// end must stop waiting for this one. The default is for hubs that do not count open calls.
     fn release(&self, _attribution: Attribution) {}
+
+    /// Record mode. As `release`, for a call that the app gave up: it cancelled the call or
+    /// closed the connection before the whole reply. The capture misses that call. A process
+    /// that crashed leaves such calls too, so they do not spoil the capture of a crash.
+    fn release_unanswered(&self, attribution: Attribution) {
+        self.release(attribution);
+    }
 
     /// Record mode. As `release`, for a call that happened and that the proxy did not record
     /// (too large, cut short, or relayed raw). The capture of its op misses an effect, so it

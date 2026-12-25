@@ -2,27 +2,26 @@
 //! operation. Everything here fails open: bad input or a sink error costs a capture, never the
 //! app's request, and memory stays bounded.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use reproit_proxy::{Attribution, Hub, Replayed};
-use reproit_record::{
-    Call, CallKey, Capture, CaptureId, CaptureStatus, Effect, HttpRequest, Limits, OpId, Outcome,
-    Protocol, Ticks, TraceLink,
-};
+use reproit_record::{Capture, CaptureId, CaptureStatus, Limits, OpId, Outcome, Ticks};
 use tokio::sync::Notify;
 
 use crate::warn::{self, Throttle};
 use crate::{Dedup, EngineError, Notifier, Redactor, Store};
 
 mod control;
+mod flight;
+mod hub;
 mod sample;
 mod seal;
 mod stats;
 mod tail;
 
+use flight::{Gap, State};
 use sample::Sampler;
 pub use stats::RecordStats;
 use tail::{Held, Tail};
@@ -33,7 +32,6 @@ const MAX_IN_FLIGHT: usize = 10_000;
 /// alone would let them hold gigabytes. An op past this budget is dropped as too large, and its
 /// effects are freed at once.
 const IN_FLIGHT_BODIES: usize = 128;
-const MAX_SUPPORT: usize = 1_000;
 const MAX_BOOT: usize = 500;
 /// Captures waiting for the sink. Beyond this a capture is dropped and counted as a sink error,
 /// so a slow sink cannot hold unbounded memory.
@@ -46,55 +44,19 @@ const MAX_CACHE_ONLY_WRITES: usize = 192;
 const UPLOADS_FULL: &str = "the Cloud upload queue is full, so it is in the local cache only";
 /// How often [`Recorder::settle`] looks at the ops in flight.
 const SETTLE_POLL: Duration = Duration::from_millis(10);
-/// How long a crash capture waits for replies to calls that were on the wire when the app
-/// ended. The proxy still reads such a reply from the server and records it, so a short wait
-/// puts the last call of a crashed request in its capture. It is shorter than the settle time
-/// that `reproit proxy` gives at exit.
-const CRASH_REPLY_WAIT: Duration = Duration::from_secs(1);
-
-struct InFlight {
-    request: HttpRequest,
-    link: TraceLink,
-    effects: Vec<Effect>,
-    /// Calls attributed to the op whose reply is not recorded yet.
-    open_calls: usize,
-    ambiguous: bool,
-    too_large: bool,
-    /// A proxy could not see every call, so the effects are not complete.
-    lost: bool,
-    /// Body bytes of the request and the effects, counted in `State::bytes`.
-    bytes: usize,
-}
-
-impl InFlight {
-    /// Drops the effects of an op that can no longer become a capture and frees their bytes.
-    fn give_up(&mut self, total: &mut usize) {
-        self.too_large = true;
-        self.effects = Vec::new();
-        *total -= self.bytes;
-        self.bytes = 0;
-    }
-}
-
-#[derive(Default)]
-struct State {
-    in_flight: HashMap<OpId, InFlight>,
-    /// The sum of `InFlight::bytes`, at most [`Recorder::budget`].
-    bytes: usize,
-    started: bool,
-    boot: Vec<Effect>,
-    /// By key and Postgres messages: a Bind and a Parse of one statement have the same key, and a
-    /// driver that gets the reply of the other waits without end.
-    support: BTreeMap<(CallKey, String), Effect>,
-    /// Ignored requests in flight. Their calls are dropped on purpose, not unattributed.
-    ignored: HashSet<OpId>,
-}
+/// How long an ended op waits for replies to calls that are still on the wire. The proxy still
+/// reads such a reply from the server and records it, so a short wait puts the last call of a
+/// crashed or failed request in its capture. It is shorter than the settle time that
+/// `reproit proxy` gives at exit.
+const REPLY_WAIT: Duration = Duration::from_secs(1);
 
 /// The parts that a background sink write needs after `end` has returned.
 #[derive(Default)]
 struct Shared {
     stats: Mutex<RecordStats>,
     pending: AtomicUsize,
+    /// Ops in `State::ending`, until their capture counts in `pending`.
+    ending: AtomicUsize,
     idle: Notify,
     dedup: OnceLock<Dedup>,
     throttle: Mutex<Throttle>,
@@ -133,9 +95,17 @@ impl Shared {
             self.idle.notify_waiters();
         }
     }
+
+    fn end_done(&self) {
+        if self.ending.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.idle.notify_waiters();
+        }
+    }
 }
 
 pub struct Recorder {
+    /// For a task that outlives the call that starts it.
+    me: Weak<Recorder>,
     store: Arc<Store>,
     pub(crate) redactor: Arc<Redactor>,
     limits: Limits,
@@ -154,7 +124,8 @@ pub struct Recorder {
 impl Recorder {
     #[must_use]
     pub fn new(store: Arc<Store>, redactor: Redactor, limits: Limits) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: Weak::clone(me),
             store,
             redactor: Arc::new(redactor),
             limits,
@@ -229,13 +200,15 @@ impl Recorder {
         self.shared.pending.load(Ordering::Acquire)
     }
 
-    /// Waits until every capture handed to the sink has been written or has failed.
+    /// Waits until every ended op is a capture or dropped, and every capture handed to the sink
+    /// has been written or has failed.
     pub async fn flush(&self) {
         loop {
             let idle = self.shared.idle.notified();
             tokio::pin!(idle);
             idle.as_mut().enable();
-            if self.shared.pending.load(Ordering::Acquire) == 0 {
+            let count = |of: &AtomicUsize| of.load(Ordering::Acquire);
+            if count(&self.shared.ending) == 0 && count(&self.shared.pending) == 0 {
                 return;
             }
             idle.await;
@@ -266,7 +239,7 @@ impl Recorder {
     /// Waits at most `limit` until no op is in flight. When the app exits, its shim connection
     /// is closed, but the control server can need a moment to turn its open ops into captures.
     pub async fn settle(&self, limit: Duration) {
-        self.wait_while(limit, |state| !state.in_flight.is_empty()).await;
+        self.wait_while(limit, |s| !s.in_flight.is_empty() || !s.ending.is_empty()).await;
     }
 
     /// Waits at most `limit` until no op in `ops` has a call without its reply. A call whose
@@ -287,14 +260,18 @@ impl Recorder {
     ) -> Option<Capture> {
         let mut state = self.state();
         state.ignored.remove(&op);
-        let flight = state.in_flight.remove(&op)?;
+        let flight = state.in_flight.remove(&op).or_else(|| state.ending.remove(&op))?;
         state.bytes -= flight.bytes;
         drop(state);
         let failure = outcome.is_failure();
+        // A process that crashed got no reply to its open calls, and replay ends there too.
+        let crashed = status == CaptureStatus::ProcessCrashed;
+        let missing = !crashed && (flight.open_calls > 0 || flight.gap == Some(Gap::Unanswered));
+        let incomplete = flight.gap == Some(Gap::Lost) || missing;
         // A success is only a sample, so it never counts as a drop.
-        if flight.ambiguous || flight.too_large || flight.lost {
+        if flight.ambiguous || flight.too_large || incomplete {
             if failure {
-                let (ambiguous, lost) = (flight.ambiguous, !flight.ambiguous && flight.lost);
+                let (ambiguous, lost) = (flight.ambiguous, !flight.ambiguous && incomplete);
                 self.count(|s| {
                     s.dropped_ambiguous += u64::from(ambiguous);
                     s.dropped_incomplete += u64::from(lost);
@@ -389,109 +366,5 @@ impl Recorder {
             shared.unwritten(shape);
             shared.write_done();
         });
-    }
-}
-
-impl Hub for Recorder {
-    fn attribute(&self, protocol: Protocol, tag: Option<&OpId>) -> Attribution {
-        let mut state = self.state();
-        let ignored = match tag {
-            Some(op) => state.ignored.contains(op),
-            None => state.in_flight.is_empty() && !state.ignored.is_empty(),
-        };
-        let attribution = match tag {
-            Some(op) if state.in_flight.contains_key(op) => Attribution::Op(op.clone()),
-            Some(_) => Attribution::Dropped,
-            None => match state.in_flight.len() {
-                0 if !state.started => Attribution::Boot,
-                0 => Attribution::Dropped,
-                // An ignored request can be the source too, so the call could be from either.
-                1 if state.ignored.is_empty() => {
-                    let op = state.in_flight.keys().next().cloned();
-                    op.map_or(Attribution::Dropped, Attribution::Op)
-                }
-                _ => {
-                    state.in_flight.values_mut().for_each(|flight| flight.ambiguous = true);
-                    self.count(|s| *s.ambiguous_by_protocol.entry(protocol).or_default() += 1);
-                    return Attribution::Dropped;
-                }
-            },
-        };
-        if let Attribution::Op(op) = &attribution
-            && let Some(flight) = state.in_flight.get_mut(op)
-        {
-            flight.open_calls += 1;
-        }
-        drop(state);
-        if attribution == Attribution::Dropped && !ignored {
-            self.count(|s| s.dropped_unattributed += 1);
-        }
-        attribution
-    }
-
-    fn is_open(&self, op: &OpId) -> bool {
-        let state = self.state();
-        state.in_flight.contains_key(op) || state.ignored.contains(op)
-    }
-
-    fn record(&self, attribution: Attribution, effect: Effect, support: bool) {
-        let mut state = self.state();
-        if support {
-            let full = state.support.len() >= MAX_SUPPORT;
-            let id = (effect.key.clone(), effect.call.messages().join(","));
-            if !full || state.support.contains_key(&id) {
-                state.support.insert(id, effect);
-            }
-            return;
-        }
-        match attribution {
-            Attribution::Op(op) => {
-                let State { in_flight, bytes, .. } = &mut *state;
-                if let Some(flight) = in_flight.get_mut(&op) {
-                    flight.open_calls = flight.open_calls.saturating_sub(1);
-                    let size = effect.body_bytes();
-                    let fits = flight.effects.len() < self.limits.max_effects
-                        && *bytes + size <= self.budget();
-                    if fits && !flight.too_large {
-                        flight.effects.push(effect);
-                        flight.bytes += size;
-                        *bytes += size;
-                    } else if !flight.too_large {
-                        flight.give_up(bytes);
-                    }
-                }
-            }
-            Attribution::Boot => {
-                if state.boot.len() < MAX_BOOT {
-                    state.boot.push(effect);
-                }
-            }
-            Attribution::Dropped => {}
-        }
-    }
-
-    fn release(&self, attribution: Attribution) {
-        if let Attribution::Op(op) = attribution
-            && let Some(flight) = self.state().in_flight.get_mut(&op)
-        {
-            flight.open_calls = flight.open_calls.saturating_sub(1);
-        }
-    }
-
-    fn release_lost(&self, attribution: Attribution) {
-        if let Attribution::Op(op) = attribution
-            && let Some(flight) = self.state().in_flight.get_mut(&op)
-        {
-            flight.open_calls = flight.open_calls.saturating_sub(1);
-            flight.lost = true;
-        }
-    }
-
-    fn lost(&self) {
-        self.state().in_flight.values_mut().for_each(|flight| flight.lost = true);
-    }
-
-    fn replay(&self, _call: &Call) -> Option<Replayed> {
-        None
     }
 }

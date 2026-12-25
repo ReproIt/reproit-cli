@@ -2,15 +2,19 @@
 //! upstream connection with `connection: close`, so a response that ends at close is framed
 //! correctly and no request is ever sent twice on a stale keep-alive connection.
 
+use std::sync::atomic::Ordering;
+
 use reproit_record::{Body, Call, Effect, OpId, Protocol, Reply};
 use tokio::io::AsyncWriteExt;
 
+use crate::activity::{Activity, Read, within};
 use crate::http::{Conn, Ctx, Target};
 use crate::http_codec::{
     BodyFollow, BodyKind, Framing, ResponseHead, clean_headers, encode_head, encode_piece,
-    encode_request, parse_response_head, response_body_kind, without_proxy_headers,
+    encode_request_fields, response_body_kind,
 };
-use crate::pump::{Activity, READ_CHUNK, relay_pair, within};
+use crate::http_raw::{Fields, any_response_head, without_proxy_headers};
+use crate::pump::{READ_CHUNK, raw_relay, relay_pair};
 use crate::tls::connect_tls;
 use crate::{Attribution, Io, MAX_FRAME_BYTES};
 use crate::{ProxyError, connect_upstream, handshake};
@@ -31,7 +35,7 @@ async fn open_upstream(ctx: &Ctx, target: &Target) -> Result<Box<dyn Io>, ProxyE
 
 /// A call that `attribute` opened in the engine, which waits for open calls at op end. Every
 /// path ends it exactly once: `record` with the reply the app got, `lose` when the call happened
-/// and cannot be recorded, or `release` on drop (the app closed first).
+/// and cannot be recorded, or `release_unanswered` on drop (the app gave the call up).
 pub(crate) struct OpenCall<'a> {
     ctx: &'a Ctx,
     attribution: Option<Attribution>,
@@ -49,6 +53,14 @@ impl<'a> OpenCall<'a> {
         }
     }
 
+    /// `lose` for a call that is not recorded but that the app still gets, counted once.
+    pub(crate) fn fail_open(&mut self) {
+        if self.attribution.is_some() {
+            self.lose();
+            self.ctx.stats.add_fail_open();
+        }
+    }
+
     /// Ends a call that the capture of its op now misses.
     pub(crate) fn lose(&mut self) {
         if let Some(attribution) = self.attribution.take() {
@@ -60,28 +72,42 @@ impl<'a> OpenCall<'a> {
 impl Drop for OpenCall<'_> {
     fn drop(&mut self) {
         if let Some(attribution) = self.attribution.take() {
-            self.ctx.hub.release(attribution);
+            self.ctx.hub.release_unanswered(attribution);
         }
     }
 }
 
+/// A head that the parser refused, with its headers as `any_request_head` reads them.
+type Refused<'a> = (&'a [u8], &'a [(String, String)]);
+
+/// The method, headers, and body of a request, and its head when the parser refused that.
+type Sent<'a> = (&'a str, Vec<(String, String)>, Vec<u8>, Option<Refused<'a>>);
+
 /// Forwards one request, records it with its response, and passes the response on as it
-/// arrives. `http10` is a client that cannot take a chunked body. Returns false when the client
-/// connection must end.
+/// arrives. A request or response whose head the parser refused goes on with its own header
+/// bytes and is not recorded. `http10` is a client that cannot take a chunked body. Returns false
+/// when the client connection must end.
 pub(crate) async fn exchange(
     ctx: &Ctx,
     conn: &mut Conn,
     target: &Target,
-    (method, headers, body): (&str, Vec<(String, String)>, Vec<u8>),
+    (method, headers, body, refused): Sent<'_>,
     (tag, http10): (Option<&OpId>, bool),
 ) -> Result<bool, ProxyError> {
     let mut open = OpenCall::new(ctx, tag);
+    if refused.is_some() {
+        open.fail_open();
+    }
     let upstream = async {
         let Ok(io) = open_upstream(ctx, target).await else { return None };
         let mut up = Conn::new(io);
         let mut sent = headers.clone();
         sent.push(("connection".to_owned(), "close".to_owned()));
-        let request = encode_request(method, &target.path, &sent, &body);
+        let fields = match refused {
+            Some((head, parsed)) => Fields::Raw { head, parsed, close: true },
+            None => Fields::Parsed(&sent),
+        };
+        let request = encode_request_fields(method, &target.path, &fields, &body);
         let head = match within(async { Ok(up.io.write_all(&request).await?) }).await {
             Ok(()) => read_head(&mut up, method).await,
             Err(err) => Err(err),
@@ -94,24 +120,24 @@ pub(crate) async fn exchange(
     let call =
         Call::Http { method: method.to_owned(), url, headers, body: Body::from_bytes(&body) };
     let empty = BodyKind::Length(0);
-    let (mut up, status, reply_headers, kind) = match done {
-        Some((up, Ok((head, kind)))) => {
-            (Some(up), head.status, clean_headers(&head.headers).1, kind)
-        }
+    let (mut up, head, kind) = match done {
+        Some((up, Ok((head, kind)))) => (Some(up), head, kind),
         Some((_, Err(ProxyError::Io(err)))) => {
             open.lose();
             return Err(err.into());
         }
         // The proxy's own status is what the app got, so replay gives it too.
-        None => (None, 502, Vec::new(), empty),
-        Some((_, Err(ProxyError::Timeout))) => (None, 504, Vec::new(), empty),
+        None => (None, own_head(502), empty),
+        Some((_, Err(ProxyError::Timeout))) => (None, own_head(504), empty),
         Some((mut up, Err(_))) => {
             // Not followable: `up.buf` holds every byte of the response so far, so pass them
             // on and relay the rest unchanged. The relay can last long, and the call ends now.
-            open.lose();
-            ctx.stats.add_fail_open();
-            conn.io.write_all(&up.buf).await?;
-            relay_pair(&mut conn.io, &mut up.io, None).await?;
+            // Nothing more goes up: a next request on the client connection can be for another
+            // host.
+            open.fail_open();
+            let relayed =
+                raw_relay(&up.buf, &mut up.io, &mut conn.io, &Activity::default(), None).await;
+            ctx.reset.store(relayed.is_err(), Ordering::Release);
             return Ok(false);
         }
     };
@@ -121,13 +147,23 @@ pub(crate) async fn exchange(
         BodyKind::Chunked | BodyKind::UntilClose if http10 => Framing::Close,
         BodyKind::Chunked | BodyKind::UntilClose => Framing::Chunked,
     };
-    let head = encode_head(status, &reply_headers, framing);
+    let ReplyHead { status, headers: parsed, refused } = head;
+    if refused.is_some() {
+        open.fail_open();
+    }
+    let reply_headers = clean_headers(&parsed).1;
+    let fields = match &refused {
+        Some(head) => Fields::Raw { head, parsed: &parsed, close: false },
+        None => Fields::Parsed(&reply_headers),
+    };
+    let head = encode_head(status, &fields, framing);
     let (payload, tail) = match &mut up {
         Some(up) => {
-            conn.io.write_all(&head).await?;
             // A body cut short ends the connection, which tells the app, and loses the call.
-            let Some(streamed) = stream_body(ctx, (conn, up), kind, framing, &mut open).await?
-            else {
+            let framed = (kind, framing);
+            let Some(streamed) = stream_body((conn, up), head, framed, &mut open).await? else {
+                // A body that ends at close looks whole unless the connection is reset.
+                ctx.reset.store(framing == Framing::Close, Ordering::Release);
                 return Ok(false);
             };
             streamed
@@ -138,31 +174,34 @@ pub(crate) async fn exchange(
     let reply = Reply::Http { status, headers: reply_headers, body, trailers: Vec::new() };
     open.record(call, reply);
     conn.io.write_all(&tail).await?;
+    if framing == Framing::Close {
+        // Inside TLS a close without its alert means a body that was cut.
+        conn.io.shutdown().await?;
+    }
     Ok(framing != Framing::Close)
 }
 
 /// Passes a response body on as each read arrives, so that a stream (server-sent events, a long
 /// poll, a download) reaches the app live, with no deadline but the idle time. Keeps the payload
-/// for the recording up to the frame limit, and past it ends the call as lost. Returns
-/// the payload and the last bytes for the app, which go out after the call is recorded, or
-/// `None` when the body was cut short.
+/// for the recording up to the frame limit, and past it ends the call as lost. `out` is the head,
+/// which goes out with the first bytes. Returns the payload and the last bytes for the app, which
+/// go out after the call is recorded, also when they are the whole response: the op of an app that
+/// has its reply can end at once. `None` is a body that was cut short.
 async fn stream_body(
-    ctx: &Ctx,
     (conn, up): (&mut Conn, &mut Conn),
-    kind: BodyKind,
-    framing: Framing,
+    mut out: Vec<u8>,
+    (kind, framing): (BodyKind, Framing),
     open: &mut OpenCall<'_>,
 ) -> Result<Option<(Vec<u8>, Vec<u8>)>, ProxyError> {
     let (mut follow, act) = (BodyFollow::new(kind), Activity::default());
-    let (mut payload, mut piece, mut out) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut payload, mut piece) = (Vec::new(), Vec::new());
     loop {
         let fed = follow.feed(&up.buf, &mut piece);
         up.buf.clear();
         if open.attribution.is_some() && payload.len() + piece.len() > MAX_FRAME_BYTES {
             // Too large to record, as in a fail-open relay, but the app still gets all of it.
             payload = Vec::new();
-            open.lose();
-            ctx.stats.add_fail_open();
+            open.fail_open();
         }
         if open.attribution.is_some() {
             payload.extend_from_slice(&piece);
@@ -171,6 +210,7 @@ async fn stream_body(
         piece.clear();
         if fed.is_err() {
             open.lose();
+            conn.io.write_all(&out).await?;
             return Ok(None);
         }
         if follow.ended() {
@@ -181,12 +221,13 @@ async fn stream_body(
         out.clear();
         up.buf.reserve(READ_CHUNK);
         match act.read(&mut up.io, &mut up.buf).await {
-            Ok(0) if follow.ends_at_close() => break,
-            Ok(0) | Err(_) => {
+            Ok(Read::Data) => {}
+            Ok(Read::End) if follow.ends_at_close() => break,
+            // An idle upstream has not ended its body, also when the body ends at close.
+            Ok(Read::End | Read::Idle) | Err(_) => {
                 open.lose();
                 return Ok(None);
             }
-            Ok(_) => {}
         }
     }
     if framing == Framing::Chunked {
@@ -209,9 +250,9 @@ async fn until_client_closes<T>(conn: &mut Conn, work: impl Future<Output = T>) 
                 return std::future::pending().await;
             }
             match act.read(&mut conn.io, &mut conn.buf).await {
-                Ok(0) => return std::future::pending().await,
+                Ok(Read::Data) => {}
+                Ok(Read::End | Read::Idle) => return std::future::pending().await,
                 Err(_) => return,
-                Ok(_) => {}
             }
         }
     };
@@ -223,17 +264,31 @@ async fn until_client_closes<T>(conn: &mut Conn, work: impl Future<Output = T>) 
 
 type Response = (u16, Vec<(String, String)>, Vec<u8>);
 
+/// The head of a final response.
+struct ReplyHead {
+    status: u16,
+    headers: Vec<(String, String)>,
+    /// The bytes of a head that the parser refused.
+    refused: Option<Vec<u8>>,
+}
+
+/// A response that the proxy makes itself.
+fn own_head(status: u16) -> ReplyHead {
+    ReplyHead { status, headers: Vec::new(), refused: None }
+}
+
 /// Reads the final response head and how its body is framed. On error `up.buf` holds every byte
 /// of the response so far, for a fail-open relay.
-async fn read_head(up: &mut Conn, method: &str) -> Result<(ResponseHead, BodyKind), ProxyError> {
-    let (head, raw) = within(async {
+async fn read_head(up: &mut Conn, method: &str) -> Result<(ReplyHead, BodyKind), ProxyError> {
+    let ((head, refused), raw) = within(async {
         loop {
             let (head, raw) = up
-                .head(parse_response_head)
+                .head(any_response_head)
                 .await?
                 .ok_or(ProxyError::Malformed("upstream closed before a response"))?;
             // Interim responses (100 Continue): the proxy already answered the client itself.
-            if !(100..200).contains(&head.status) || head.status == 101 {
+            let ResponseHead { status, .. } = head.0;
+            if !(100..200).contains(&status) || status == 101 {
                 return Ok((head, raw));
             }
         }
@@ -244,10 +299,15 @@ async fn read_head(up: &mut Conn, method: &str) -> Result<(ResponseHead, BodyKin
     } else {
         Err(ProxyError::Unsupported("response status"))
     };
-    if kind.is_err() {
-        up.buf.splice(0..0, raw);
-    }
-    Ok((head, kind?))
+    let kind = match kind {
+        Ok(kind) => kind,
+        Err(err) => {
+            up.buf.splice(0..0, raw);
+            return Err(err);
+        }
+    };
+    let ResponseHead { status, headers, .. } = head;
+    Ok((ReplyHead { status, headers, refused: refused.then_some(raw) }, kind))
 }
 
 /// Reads a whole response, for a trace hop.
@@ -281,6 +341,9 @@ pub(crate) async fn tunnel(
         up
     };
     up.write_all(&conn.buf).await?;
-    relay_pair(&mut conn.io, &mut up, None).await?;
-    Ok(())
+    let relayed = relay_pair(&mut conn.io, &mut up, None).await;
+    // The app must not take a relayed response that was cut for a whole one. The bytes of a
+    // `CONNECT` tunnel have an end of their own, and an idle one can close cleanly.
+    ctx.reset.store(relayed.is_err() && raw_head.is_some(), Ordering::Release);
+    Ok(relayed?)
 }

@@ -16,8 +16,9 @@ use crate::mysql_codec::{
 use crate::pg::relay_both;
 use crate::pg_tx::{TxOwner, TxStatement};
 use crate::pump::{Direction, Recorder, Step, pump_both, read_frame, reason};
+use crate::session::{Session, has_comment_value, has_literal};
 use crate::{Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, check_size};
-use crate::{connect_upstream, handshake, is_session_sql, lock, mysql_replay};
+use crate::{connect_upstream, handshake, lock, mysql_replay};
 
 pub struct MysqlProxy {
     pub mode: Mode,
@@ -101,6 +102,7 @@ async fn record(
         rec: Arc::clone(&rec),
         shared: Arc::clone(&shared),
         tx: TxOwner::default(),
+        session: Session::default(),
         count: 0,
     };
     let mut down = Replies { rec: Arc::clone(&rec), shared, eof, current: None, wire: vec![] };
@@ -180,6 +182,7 @@ struct Commands {
     rec: Arc<Recorder>,
     shared: Arc<Shared>,
     tx: TxOwner,
+    session: Session,
     /// The commands that the app sent on this connection.
     count: u64,
 }
@@ -232,8 +235,8 @@ impl Direction for Commands {
             _ => None,
         };
         let (tag, unowned) = self.tx.own(tx, tag);
-        // Close and Quit get no reply, so nothing waits for one. A prepare is reusable, as a
-        // Postgres prepare-only round trip is, and its executes get its tag.
+        // Close and Quit get no reply, so nothing waits for one. A prepare without a value is
+        // reusable, as a Postgres prepare-only round trip is, and its executes get its tag.
         if !matches!(command, Command::Close(_) | Command::Quit) {
             let stmt = |sql: &String| Statement {
                 sql: sql.clone(),
@@ -245,12 +248,20 @@ impl Direction for Commands {
                 Some(Call::Mysql { sql, execute: false, .. }) => Some(stmt(sql)),
                 _ => None,
             };
-            let session = matches!(&call, Some(Call::Mysql { sql, .. })
-                if is_session_sql(sql, tag.is_some()));
+            let mut support = unowned;
+            if let Some(Call::Mysql { sql, params, execute }) = &call {
+                support &= !has_comment_value(sql);
+                support |= self.session.is_support(sql, params, tag.is_some());
+                if *execute && !support && tx.is_none() {
+                    self.session.ran_app_sql();
+                }
+                // The SQL of a prepare can hold a value of the request.
+                support |= !execute && !has_literal(sql, true);
+            }
             if let Some(Statement { sql, tag: Some(_), .. }) = &expect {
                 self.close_stale(sql, out);
             }
-            self.rec.push(call, tag.as_ref(), expect.is_some() || session || unowned)?;
+            self.rec.push(call, tag.as_ref(), support)?;
             lock(&self.shared.expect).push_back(expect);
         }
         match stripped {

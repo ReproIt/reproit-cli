@@ -1,0 +1,84 @@
+//! Which untagged session SQL goes into every later capture. It must hold the connection setup of
+//! the real drivers, which a pool sends once, and never a value of a request.
+
+use reproit_proxy::is_session_sql;
+
+#[test]
+fn connection_setup_of_the_drivers_is_support() {
+    let setup = [
+        // Postgres
+        "SET client_encoding = 'UTF8'",
+        "SET client_encoding TO 'UTF8'",
+        "SET DateStyle = ISO, MDY",
+        "SET extra_float_digits = 3",
+        "SET TIME ZONE 'America/New_York'",
+        "SET TimeZone='UTC';SET intervalstyle = iso_8601",
+        "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        "SET standard_conforming_strings = on",
+        "SET statement_timeout = 30000",
+        "/* driver */ SET client_min_messages TO warning",
+        "SELECT set_config('bytea_output', 'hex', false)",
+        "RESET ALL",
+        "SET search_path TO DEFAULT",
+        // MySQL
+        "SET NAMES utf8mb4",
+        "SET NAMES 'utf8mb4' COLLATE 'utf8mb4_unicode_ci'",
+        "SET autocommit=1",
+        "SET character_set_results = NULL",
+        "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        "SET sql_mode=(SELECT CONCAT(@@sql_mode, ',PIPES_AS_CONCAT,NO_ENGINE_SUBSTITUTION')),\
+         time_zone='+00:00',NAMES utf8mb4 COLLATE utf8mb4_unicode_ci",
+        "SET SESSION wait_timeout = 28800, @@session.sql_mode = 'ANSI'",
+        // SQL Server
+        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        "SET ANSI_NULLS ON SET ARITHABORT ON SET TEXTSIZE 2147483647",
+        "set quoted_identifier on\nset language us_english\nset dateformat mdy",
+    ];
+    for sql in setup {
+        assert!(is_session_sql(sql, false), "{sql}");
+    }
+}
+
+#[test]
+fn a_set_that_can_hold_a_request_value_is_not_support() {
+    let app = [
+        "SET app.user_email = 'ann@example.com'",
+        "SET LOCAL app.tenant = 'ann'",
+        "SET \"app.tenant\" = 'ann'",
+        "/* SET timezone = 'UTC' */ SET app.tenant = 'ann'",
+        "SET /* timezone */ app . tenant = 'ann'",
+        "SET timezone = 'UTC'; SET app.tenant = 'ann'",
+        "SET search_path TO tenant_ann, public",
+        "SET application_name = 'ann'",
+        "SET ROLE ann",
+        "SET SESSION AUTHORIZATION 'ann'",
+        "SET SESSION AUTHORIZATION ann",
+        "SELECT set_config('app.user_email', 'ann@example.com', true)",
+        "SELECT set_config('search_path', 'tenant_ann', false)",
+        "SELECT set_config('timezone', 'UTC', false), set_config('app.tenant', 'ann', false)",
+        "SELECT set_config('timezone', (SELECT email FROM users LIMIT 1), false)",
+        "SET timezone = 'ann@example.com'",
+        // sqlcommenter puts the route and trace in a comment.
+        "SET timezone = 'UTC' /*route='%2Fann',traceparent='00-ann'*/",
+        "SET @user_email = 'ann@example.com'",
+        "SET @tenant := 7",
+        "SET autocommit = 1, @tenant = 'ann'",
+        "SET NAMES utf8mb4, @tenant = 'ann'",
+        "SET CONTEXT_INFO 0x616e6e",
+        "SET NOCOUNT ON INSERT INTO users VALUES ('ann')",
+        "SET NOCOUNT ON; SELECT * FROM users WHERE name = 'ann'",
+        "EXEC sp_set_session_context 'tenant', 'ann'",
+        "SELECT typname FROM pg_type WHERE typname = 'ann@example.com'",
+        "SELECT current_setting('app.tenant')",
+        "SELECT oid, current_setting('app.tenant') FROM pg_type",
+        "SELECT rolname FROM pg_roles",
+        "SELECT u.name FROM pg_type t, users u",
+        "SELECT u.name FROM pg_type t JOIN users u ON true",
+        "SELECT u.name FROM pg_type t JOIN pg_class c ON c.oid = t.oid, users u",
+        "SELECT oid FROM pg_type WHERE oid IN (SELECT id FROM users)",
+        "WITH u AS (SELECT name FROM users) SELECT u.name FROM pg_type, u",
+    ];
+    for sql in app {
+        assert!(!is_session_sql(sql, false), "{sql}");
+    }
+}

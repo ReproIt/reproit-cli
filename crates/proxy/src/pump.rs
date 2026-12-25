@@ -5,14 +5,14 @@
 //! writes what to send on. All parsing stays sync and testable, and all socket work is here.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use reproit_record::{Call, Effect, OpId, Protocol, Reply};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use crate::activity::{Activity, Read};
 use crate::{Attribution, Hub, Io, MAX_FRAME_BYTES, Parsed, ProxyError, Stats, lock};
 
 /// Pending calls on one connection. A client that pipelines more than this without reading
@@ -23,67 +23,6 @@ const MAX_PENDING: usize = 4096;
 const BUFFER_SLACK: usize = 64 * 1024;
 
 pub(crate) const READ_CHUNK: usize = 16 * 1024;
-
-/// Process-wide: the CLI sets it once at load, and passing it through every loop costs more.
-static IDLE_MS: AtomicU64 = AtomicU64::new(300_000);
-
-pub fn set_idle_timeout_ms(ms: u64) {
-    IDLE_MS.store(ms, Ordering::Relaxed);
-}
-
-/// `[record] upstream_timeout_secs`, set like the idle time.
-static UPSTREAM_MS: AtomicU64 = AtomicU64::new(30_000);
-
-pub fn set_upstream_timeout_ms(ms: u64) {
-    UPSTREAM_MS.store(ms, Ordering::Relaxed);
-}
-
-/// Bounds an HTTP wait on the upstream (connect, send, response head), so that a server that
-/// accepts and never answers costs the app one error response, not a stalled call.
-pub(crate) async fn within<T>(
-    work: impl Future<Output = Result<T, ProxyError>>,
-) -> Result<T, ProxyError> {
-    tokio::time::timeout(upstream_timeout(), work).await.map_err(|_| ProxyError::Timeout)?
-}
-
-pub(crate) fn upstream_timeout() -> Duration {
-    Duration::from_millis(UPSTREAM_MS.load(Ordering::Relaxed))
-}
-
-/// The time a connection may go without a byte, `[proxy] idle_timeout_secs`.
-pub(crate) fn idle() -> Duration {
-    Duration::from_millis(IDLE_MS.load(Ordering::Relaxed))
-}
-
-/// Shared by both directions of a connection, which closes after one to two idle times without a
-/// byte. `read` then reports `Ok(0)`, as at end of stream.
-#[derive(Default)]
-pub(crate) struct Activity(AtomicBool);
-
-impl Activity {
-    pub(crate) async fn read<R: AsyncRead + Unpin>(
-        &self,
-        reader: &mut R,
-        buf: &mut Vec<u8>,
-    ) -> std::io::Result<usize> {
-        self.watch(reader.read_buf(buf)).await.unwrap_or(Ok(0))
-    }
-
-    /// Waits for `work`, or gives up with `None` after one to two idle times in which nothing
-    /// that shares this clock made progress.
-    pub(crate) async fn watch<T>(&self, work: impl Future<Output = T>) -> Option<T> {
-        let (idle, mut work) = (idle(), std::pin::pin!(work));
-        loop {
-            if let Ok(done) = tokio::time::timeout(idle, &mut work).await {
-                self.0.store(true, Ordering::Relaxed);
-                return Some(done);
-            }
-            if !self.0.swap(false, Ordering::Relaxed) {
-                return None;
-            }
-        }
-    }
-}
 
 pub(crate) enum Step {
     /// One frame was handled. The value is how many bytes it used.
@@ -169,7 +108,8 @@ where
             (Some(_), _) => return writer.shutdown().await,
         }
         buf.reserve(READ_CHUNK);
-        if act.read(&mut reader, &mut buf).await? == 0 {
+        // An idle connection closes like one at its end: no codec takes that for a whole reply.
+        if act.read(&mut reader, &mut buf).await? != Read::Data {
             if relay.is_some() {
                 // Pass on a partial frame too: record mode never drops client bytes.
                 writer.write_all(&buf).await?;
@@ -238,7 +178,8 @@ fn run_steps<D: Direction>(
     (pos, None)
 }
 
-/// Writes `pending`, then copies the rest of the stream unchanged, until the idle time ends it.
+/// Writes `pending`, then copies the rest of the stream unchanged. The idle time ends it with an
+/// error, because a clean end could look like the end of the data.
 /// `lose` is set for the app's side of a connection that stopped recording: what the app sends
 /// there can be a call that an op in flight then misses.
 pub(crate) async fn raw_relay<R, W>(
@@ -262,13 +203,17 @@ where
     writer.flush().await?;
     // An empty buffer grows to 64 bytes and stays there, and each read then moves only that.
     let mut buf = Vec::with_capacity(READ_CHUNK);
-    while act.read(&mut reader, &mut buf).await? > 0 {
+    loop {
+        match act.read(&mut reader, &mut buf).await? {
+            Read::Data => {}
+            Read::End => return writer.shutdown().await,
+            Read::Idle => return Err(std::io::ErrorKind::TimedOut.into()),
+        }
         report(&buf);
         writer.write_all(&buf).await?;
         writer.flush().await?;
         buf.clear();
     }
-    writer.shutdown().await
 }
 
 /// Copies both ways between two sockets until both sides end or sit idle. `a` is the app's
@@ -284,7 +229,8 @@ pub(crate) async fn relay_pair(
 }
 
 /// Reads until `parse` finds a complete frame, then removes the frame bytes from `buf`.
-/// `Ok(None)` is a clean end of stream. On error `buf` still holds the unparsed bytes.
+/// `Ok(None)` is the end of the stream or the idle time, before a whole frame came. On error
+/// `buf` still holds the unparsed bytes.
 pub(crate) async fn read_frame<R, T>(
     reader: &mut R,
     buf: &mut Vec<u8>,
@@ -302,7 +248,7 @@ where
             return Err(ProxyError::TooLarge { size: buf.len() });
         }
         buf.reserve(READ_CHUNK);
-        if Activity::default().read(reader, buf).await? == 0 {
+        if Activity::default().read(reader, buf).await? != Read::Data {
             return Ok(None);
         }
     }
@@ -368,6 +314,7 @@ impl Recorder {
     fn enqueue(&self, pending: Pending) -> Result<(), ProxyError> {
         let mut queue = lock(&self.queue);
         if queue.len() >= MAX_PENDING {
+            self.end_unanswered(pending);
             return Err(ProxyError::Unsupported("too many pipelined calls"));
         }
         queue.push_back(pending);
@@ -417,7 +364,8 @@ impl Recorder {
         Ok(())
     }
 
-    /// The reply to the oldest pending call is not recorded: the app cancelled the call.
+    /// The server skipped the oldest pending call and never ran it. Replay skips it too, so the
+    /// capture misses nothing.
     pub(crate) fn discard(&self) {
         let pending = lock(&self.queue).pop_front();
         if let Some(Pending::Call { call: Some((_, attribution)), .. }) = pending {
@@ -425,26 +373,38 @@ impl Recorder {
         }
     }
 
-    /// Ends every pending call without a reply. The connection is over or relayed raw, so the
-    /// hub must not wait for them.
-    pub(crate) fn release_pending(&self) {
-        let queue = std::mem::take(&mut *lock(&self.queue));
-        for pending in queue {
-            if let Pending::Call { call: Some((_, attribution)), .. } = pending {
-                self.hub.release(attribution);
-            }
+    /// The app cancelled the oldest pending call, so its reply is not recorded.
+    pub(crate) fn give_up(&self) {
+        let pending = lock(&self.queue).pop_front();
+        if let Some(pending) = pending {
+            self.end_unanswered(pending);
+        }
+    }
+
+    fn end_unanswered(&self, pending: Pending) {
+        if let Pending::Call { call: Some((_, attribution)), .. } = pending {
+            self.unanswered(attribution);
         }
     }
 
     /// A call from `attribute` ended with no reply to record, for example a broker publish that
     /// was still waiting for its confirm when the connection closed.
-    pub(crate) fn release(&self, attribution: Attribution) {
-        self.hub.release(attribution);
+    pub(crate) fn unanswered(&self, attribution: Attribution) {
+        self.hub.release_unanswered(attribution);
     }
 
     pub(crate) fn record(&self, attribution: Attribution, call: Call, reply: Reply, support: bool) {
         self.stats.add_call();
         self.hub.record(attribution, Effect::new(call, reply), support);
+    }
+}
+
+impl Drop for Recorder {
+    /// The connection is over, so its pending calls never get a reply.
+    fn drop(&mut self) {
+        for pending in std::mem::take(&mut *lock(&self.queue)) {
+            self.end_unanswered(pending);
+        }
     }
 }
 

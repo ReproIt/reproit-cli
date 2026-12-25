@@ -232,7 +232,10 @@ async fn an_execute_sent_before_its_prepare_reply_is_recorded_and_replayed() {
     };
     work(record, 7).await;
     assert_eq!(stats.snapshot().fail_open, 0, "recording stays on");
-    let executed: Vec<_> = hub.effects().into_iter().filter(|(.., support)| !support).collect();
+    // The SQL has a literal, so its prepare belongs to the op and is not support.
+    let runs = |call: &Call| matches!(call, Call::Mysql { execute: true, .. });
+    let (executed, others): (Vec<_>, Vec<_>) =
+        hub.effects().into_iter().partition(|(_, effect, _)| runs(&effect.call));
     let op1 = Attribution::Op("op1".to_owned().try_into().unwrap());
     for ((attribution, effect, _), value) in executed.iter().zip(["abc", "xyz"]) {
         let params = vec![Some(Body::Text(value.into()))];
@@ -240,6 +243,8 @@ async fn an_execute_sent_before_its_prepare_reply_is_recorded_and_replayed() {
         assert_eq!(*attribution, op1);
     }
     assert_eq!(executed.len(), 2);
+    let others: Vec<_> = others.into_iter().map(|(at, _, support)| (at, support)).collect();
+    assert!(others.contains(&(op1, false)), "{others:?}");
 
     let (replay, stats) = start(MysqlProxy { mode: Mode::Replay }, &FakeHub::replaying(&hub)).await;
     // Replay numbers the statements of a connection itself.

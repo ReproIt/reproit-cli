@@ -5,10 +5,10 @@ use std::collections::HashMap;
 
 use reproit_record::{Body, Call, OpId, PgStep};
 
+use crate::ProxyError;
 use crate::pg_codec::{FrontendMsg, strip_sql_tag};
 use crate::pg_tx::{TxOwner, TxStatement};
-use crate::session::{Released, released_statements};
-use crate::{ProxyError, is_session_sql};
+use crate::session::{Released, Session, has_comment_value, has_literal, released_statements};
 
 /// Named statements and portals that one connection may hold.
 const MAX_NAMES: usize = 10_000;
@@ -21,8 +21,9 @@ pub struct TripCall {
     /// The op ID of the first tagged Query or Parse, or for the end or a savepoint of a
     /// transaction without a tag, the op of the statement before it.
     pub tag: Option<OpId>,
-    /// A prepare-only round trip (no Execute and no Query), or session SQL that any connection
-    /// may repeat (see [`is_session_sql`]), or a transaction statement of no known op.
+    /// A prepare-only round trip (no Execute and no Query) without a value, or session SQL that
+    /// any connection may repeat (see [`crate::is_session_sql`]), or a transaction statement of
+    /// no known op.
     pub support: bool,
 }
 
@@ -51,6 +52,7 @@ pub struct Trip {
     open_bind: Option<(usize, String)>,
     tag: Option<OpId>,
     tx: TxOwner,
+    session: Session,
 }
 
 impl Trip {
@@ -118,11 +120,20 @@ impl Trip {
             }
         }
         let tag = self.tag.take();
-        let session = steps.iter().all(|step| is_session_sql(&step.sql, tag.is_some()));
-        let support = session || !runs;
+        let tagged = tag.is_some();
+        let session =
+            steps.iter().all(|step| self.session.is_support(&step.sql, &step.params, tagged));
+        // The SQL of a prepare and the values of a Bind can come from the request.
+        let values = |step: &PgStep| !step.params.is_empty() || has_literal(&step.sql, false);
+        let prepares = !runs && !steps.iter().any(values);
+        let commented = steps.iter().any(|step| has_comment_value(&step.sql));
         let call = Call::Postgres { steps };
-        let (tag, unowned) = self.tx.own(TxStatement::of(&call), tag);
-        TripCall { call, tag, support: support || unowned }
+        let tx = TxStatement::of(&call);
+        let (tag, unowned) = self.tx.own(tx, tag);
+        if runs && !session && tx.is_none() {
+            self.session.ran_app_sql();
+        }
+        TripCall { call, tag, support: session || prepares || (unowned && !commented) }
     }
 
     /// The parameter type OIDs of a statement this connection prepared, one for each parameter.

@@ -17,6 +17,19 @@ use crate::{Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_serve
 /// Connection setup and checks, kept as support for any connection. ioredis sends `INFO` when it
 /// connects (its ready check), so a fresh replay process sends it inside the request.
 const SETUP: &[&str] = &["HELLO", "AUTH", "SELECT", "CLIENT", "PING", "READONLY", "INFO"];
+/// `CLIENT` forms that set up a connection. Others read or change what the app did. The clients
+/// send `MAINT_NOTIFICATIONS` (redis-py, ioredis, node-redis) and `CAPA` (Valkey) on connect.
+const CLIENT_SETUP: &[&str] = &[
+    "ID",
+    "SETINFO",
+    "NO-EVICT",
+    "NO-TOUCH",
+    "TRACKING",
+    "CACHING",
+    "GETREDIR",
+    "MAINT_NOTIFICATIONS",
+    "CAPA",
+];
 const NO_REPLY_PAIRING: &[&str] = &["SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "MONITOR"];
 const TAG_COMMAND: &str = "REPROIT.OP";
 const BAD_TAG: &[u8] = b"-ERR reproit REPROIT.OP takes one op ID of 1 to 64 [A-Za-z0-9_-]\r\n";
@@ -56,6 +69,28 @@ async fn record(
 
 fn command_name(args: &[Vec<u8>]) -> String {
     args.first().map(|name| String::from_utf8_lossy(name).to_ascii_uppercase()).unwrap_or_default()
+}
+
+/// What record mode does with a command.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    App,
+    /// Connection setup without a value of a request, which goes into every later capture.
+    Setup,
+    /// `CLIENT SETNAME`: the name can be of a user, and replay answers it without a recording.
+    Unrecorded,
+}
+
+fn command_kind(name: &str, args: &[Vec<u8>]) -> Kind {
+    let sub = args.get(1).map(|sub| String::from_utf8_lossy(sub).to_ascii_uppercase());
+    match (name, sub.as_deref()) {
+        ("CLIENT", Some("SETNAME")) => Kind::Unrecorded,
+        ("CLIENT", Some(sub)) if CLIENT_SETUP.contains(&sub) => Kind::Setup,
+        // A `PING` with a message gets that message back.
+        ("CLIENT", _) | ("PING", Some(_)) => Kind::App,
+        _ if SETUP.contains(&name) => Kind::Setup,
+        _ => Kind::App,
+    }
 }
 
 /// The command as it is recorded and keyed, with each password masked. Record and replay both
@@ -152,8 +187,9 @@ impl Direction for Commands {
             if client_reply || NO_REPLY_PAIRING.contains(&name.as_str()) {
                 return Err(ProxyError::Unsupported("redis command without one reply"));
             }
-            let support = SETUP.contains(&name.as_str());
-            self.rec.push(Some(redis_call(&args)), tag.as_ref(), support)?;
+            let kind = command_kind(&name, &args);
+            let call = (kind != Kind::Unrecorded).then(|| redis_call(&args));
+            self.rec.push(call, tag.as_ref(), kind == Kind::Setup)?;
         }
         out.extend_from_slice(&buf[..used]);
         Ok(Step::Consumed(used))

@@ -76,8 +76,9 @@ async fn tagged_statements_of_ended_ops_leave_the_server() {
     for sql in [slow, none] {
         assert_eq!(conn.exec_first::<i64, _, _>(sql, (1,)).await.unwrap(), Some(2));
     }
+    // The prepare and the execute.
     let calls = hub.effects().into_iter().filter(|(at, ..)| *at == Attribution::Op(op("op399")));
-    assert_eq!(calls.count(), 1, "the calls keep their ops");
+    assert_eq!(calls.count(), 2, "the calls keep their ops");
 }
 
 #[tokio::test]

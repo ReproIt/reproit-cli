@@ -1,0 +1,121 @@
+//! A small SQL scanner for the rules in `session`. It tells names, literals, and comments apart,
+//! so that quoting or a comment cannot hide a value. It gives up (`None`) on text that two
+//! servers read in different ways, and the caller then treats the SQL as app SQL.
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Token {
+    /// A keyword or a name without quotes, in lower case.
+    Word(String),
+    /// `"x"` or `` `x` ``. A name, or in MySQL a string.
+    Quoted(String),
+    Text(String),
+    Number(String),
+    /// `$1`, `?`, or `:name`.
+    Param,
+    /// `@x`, a MySQL user variable or a SQL Server parameter.
+    Variable,
+    /// `@@x` or `@@session.x`, without the scope.
+    System(String),
+    Symbol(char),
+}
+
+/// The tokens of `sql`, or `None` when it has a backslash in a literal, a literal or comment
+/// with no end, or a comment that can hold a value of a request (`/*user='a@x'*/`).
+pub(crate) fn scan(sql: &str) -> Option<Vec<Token>> {
+    let mut out = Vec::new();
+    let mut rest = sql;
+    while let Some(first) = rest.chars().next() {
+        let used = if first.is_whitespace() {
+            first.len_utf8()
+        } else if rest.starts_with("--") {
+            let end = rest.find('\n').unwrap_or(rest.len());
+            // A driver explains its SQL here (Npgsql writes `typtype=b`), so `=` is no sign.
+            constant_comment(&rest[..end], &['@', '\'']).then_some(end)?
+        } else if rest.starts_with("/*") {
+            let end = rest.find("*/")? + 2;
+            // SQL commenters add `key='value'` pairs. MySQL runs the text of `/*! ... */`.
+            constant_comment(&rest[..end], &['@', '\'', '=', '!']).then_some(end)?
+        } else {
+            let (token, used) = token(rest, first)?;
+            out.push(token);
+            used
+        };
+        rest = &rest[used..];
+    }
+    Some(out)
+}
+
+fn constant_comment(text: &str, signs: &[char]) -> bool {
+    !text.contains(signs)
+}
+
+fn is_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The length of the start of `text` whose characters all pass `part`.
+fn span(text: &str, part: impl Fn(char) -> bool) -> usize {
+    text.find(|c| !part(c)).unwrap_or(text.len())
+}
+
+/// The first token of `rest`, which starts with `first`, and its length in bytes.
+fn token(rest: &str, first: char) -> Option<(Token, usize)> {
+    let after = &rest[first.len_utf8()..];
+    Some(match first {
+        '\'' => quoted(rest, '\'').map(|(text, used)| (Token::Text(text), used))?,
+        '"' | '`' => quoted(rest, first).map(|(text, used)| (Token::Quoted(text), used))?,
+        '$' => {
+            let name = span(after, |c| is_name(c) && c != '$');
+            if after[name..].starts_with('$') {
+                let mark = &rest[..name + 2];
+                let end = rest[mark.len()..].find(mark)? + mark.len();
+                (Token::Text(rest[mark.len()..end].to_owned()), end + mark.len())
+            } else {
+                (Token::Param, 1 + name)
+            }
+        }
+        '?' => (Token::Param, 1),
+        ':' if after.starts_with(|c: char| c.is_ascii_alphanumeric()) => {
+            (Token::Param, 1 + span(after, is_name))
+        }
+        // A cast, so that its type is not taken for a parameter.
+        ':' if after.starts_with(':') => (Token::Symbol(':'), 2),
+        '@' if after.starts_with('@') => {
+            let used = 2 + span(&after[1..], |c| is_name(c) || c == '.');
+            let name = rest[2..used].to_ascii_lowercase();
+            let scopes = ["session.", "local.", "global."];
+            let bare = scopes.iter().find_map(|scope| name.strip_prefix(scope));
+            (Token::System(bare.unwrap_or(&name).to_owned()), used)
+        }
+        '@' => (Token::Variable, 1 + span(after, is_name)),
+        '0'..='9' => {
+            let used = span(rest, |c| c.is_ascii_alphanumeric() || c == '.');
+            (Token::Number(rest[..used].to_owned()), used)
+        }
+        _ if is_name(first) => {
+            let used = span(rest, is_name);
+            (Token::Word(rest[..used].to_lowercase()), used)
+        }
+        _ => (Token::Symbol(first), first.len_utf8()),
+    })
+}
+
+/// The text in quotes at the start of `rest`, with doubled quotes made single. A backslash
+/// escapes in MySQL and in some Postgres literals only, so it ends the scan.
+fn quoted(rest: &str, quote: char) -> Option<(String, usize)> {
+    let mut text = String::new();
+    let mut chars = rest.char_indices().skip(1).peekable();
+    while let Some((at, c)) = chars.next() {
+        if c == '\\' {
+            return None;
+        }
+        if c != quote {
+            text.push(c);
+        } else if chars.next_if(|&(_, next)| next == quote).is_some() {
+            text.push(quote);
+        } else {
+            return Some((text, at + 1));
+        }
+    }
+    None
+}

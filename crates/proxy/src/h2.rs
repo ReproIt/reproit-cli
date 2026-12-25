@@ -13,10 +13,11 @@ use http::header::{CONNECTION, CONTENT_LENGTH, TRANSFER_ENCODING, UPGRADE};
 use http::{HeaderMap, HeaderName, HeaderValue, Response, StatusCode, Uri};
 use reproit_record::{Answer, Body, Call, Reply};
 
+use crate::activity::{Activity, idle};
 use crate::h2_record;
-use crate::http::{Conn, Ctx, HttpMode, Prefixed, Target, split_host_port};
+use crate::http::{Conn, Ctx, HttpMode, Target, split_host_port};
 use crate::http_codec::clean_headers;
-use crate::pump::{Activity, idle};
+use crate::http_io::Prefixed;
 use crate::{Io, MAX_FRAME_BYTES, Parsed, ProxyError, Replayed};
 
 const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";

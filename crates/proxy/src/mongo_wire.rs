@@ -221,8 +221,8 @@ pub fn read_command(
     let kind = match name.to_ascii_lowercase().as_str() {
         "hello" | "ismaster" => CommandKind::Hello,
         "saslstart" | "saslcontinue" | "authenticate" | "getnonce" => CommandKind::Auth,
-        "ping" | "buildinfo" | "endsessions" | "getlasterror" | "getparameter" | "hostinfo"
-        | "connectionstatus" | "logout" => CommandKind::Support,
+        "ping" | "buildinfo" | "endsessions" | "getparameter" | "hostinfo" | "connectionstatus"
+        | "logout" => CommandKind::Support,
         _ => CommandKind::App,
     };
     let text = |key| body.get(key).ok().flatten().and_then(RawBsonRef::as_str);

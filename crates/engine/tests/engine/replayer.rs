@@ -4,12 +4,12 @@ use std::time::Duration;
 use reproit_engine::{Control, Replayer};
 use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
-    Answer, Body, Call, Effect, EngineMsg, PgStep, Protocol, RedisValue, Reply, Ticks, TraceLink,
-    answer_template,
+    Answer, Body, Call, Effect, EngineMsg, PgStep, PgType, Protocol, RedisValue, Reply, Ticks,
+    TraceLink, answer_template,
 };
 use serde_json::{Value, json};
 
-use crate::common::{capture, http_call, op, outcome, redis, redis_call, request};
+use crate::common::{capture, http_call, op, outcome, pg, redis, redis_call, request};
 use Step::{End, Send, Start, StartOther};
 use Want::{Answer as Ans, Miss, Recorded as Rec};
 
@@ -333,4 +333,42 @@ async fn a_bind_and_a_parse_of_one_statement_keep_their_own_replies() {
     assert_eq!(replayer.replay(&new), Some(Replayed::Recorded(old.reply)));
     // Never the reply to other messages: replay reports a divergence and does not hang the app.
     assert_eq!(replayer.replay(&trip("BD", "S", "").call), None);
+}
+
+/// Record keeps a `SET` that can hold a request value with its own op, so a capture can miss one
+/// that a pool hook sent for an earlier request. The fresh replay process sends it again.
+#[test]
+fn a_set_that_the_capture_does_not_have_gets_a_made_up_reply() {
+    let tx = |sql: &str| {
+        let step = PgStep { sql: sql.to_owned(), execute: true, ..PgStep::default() };
+        let reply = Reply::Postgres { wire: Body::Text("Z".to_owned()) };
+        Effect::new(Call::Postgres { steps: vec![step] }, reply)
+    };
+    let effects = vec![tx("SET app.user_id = '7'")];
+    let replayer = Replayer::new(capture(effects, vec![], vec![]), BTreeMap::new());
+    drop(replayer.start(op("op1"), request(), TraceLink::default()));
+    let rows = |columns: &[&str], rows: &[&str], command: &str| {
+        Some(Replayed::Answer(Answer::Rows {
+            columns: columns.iter().map(|&name| name.to_owned()).collect(),
+            types: columns.iter().map(|_| PgType::Text).collect(),
+            rows: rows.iter().map(|&value| vec![Some(value.to_owned())]).collect(),
+            command: command.to_owned(),
+        }))
+    };
+    let set = rows(&[], &[], "SET");
+    assert_eq!(replayer.replay(&tx("SET search_path TO shop, public").call), set);
+    let schema = rows(&["current_schema"], &["shop"], "SELECT 1");
+    assert_eq!(replayer.replay(&tx("select current_schema()").call), schema);
+    let config = rows(&["set_config"], &["7"], "SELECT 1");
+    let call = pg("SELECT set_config('app.tenant', $1, false)", "7").call;
+    assert_eq!(replayer.replay(&call), config);
+    let mysql =
+        Call::Mysql { sql: "SET @tenant = 'shop'".to_owned(), params: vec![], execute: true };
+    let ok = Answer::MysqlOk { affected_rows: 0, last_insert_id: 0 };
+    assert_eq!(replayer.replay(&mysql), Some(Replayed::Answer(ok)));
+    assert!(replayer.divergence().is_none());
+
+    // The op itself sets this name, so another value is a change of the app.
+    assert_eq!(replayer.replay(&tx("SET app.user_id = '8'").call), None);
+    assert!(replayer.divergence().is_some());
 }

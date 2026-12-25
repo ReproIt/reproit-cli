@@ -5,6 +5,8 @@ mod cloud_errors;
 mod common;
 mod control;
 mod dedup;
+mod incomplete;
+mod isolation;
 mod job;
 mod notify;
 mod recorder;

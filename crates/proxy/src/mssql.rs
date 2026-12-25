@@ -11,6 +11,7 @@ use reproit_record::{Body, Call, MssqlKind, Protocol, Reply};
 use tokio::io::{AsyncRead, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use crate::activity::within;
 use crate::mssql_codec::{
     ATTENTION, DEFAULT_PACKET, ENCRYPT_NOT_SUP, ENCRYPT_OFF, ENCRYPT_ON, ENCRYPT_REQ, LOGIN7,
     Login7, LoginOutcome, Message, PRELOGIN, Prelogin, RESPONSE, RPC, SQL_BATCH,
@@ -19,10 +20,11 @@ use crate::mssql_codec::{
 use crate::mssql_request::parse_request;
 use crate::mssql_tls::TdsTls;
 use crate::pg::relay_both;
-use crate::pump::{Direction, Recorder, Step, pump_both, read_frame, within};
+use crate::pump::{Direction, Recorder, Step, pump_both, read_frame};
+use crate::session::Session;
 use crate::{
     Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, connect_upstream,
-    is_session_sql, mssql_replay,
+    mssql_replay,
 };
 
 pub struct MssqlProxy {
@@ -102,11 +104,13 @@ async fn record(
             let reply = Reply::Mssql { wire: Body::from_bytes(&login_reply) };
             rec.record(Attribution::Dropped, login_call(), reply, true);
             let shared = Arc::new(Shared::default());
-            let mut up = Requests { rec: Arc::clone(&rec), shared: Arc::clone(&shared) };
+            let mut up = Requests {
+                rec: Arc::clone(&rec),
+                shared: Arc::clone(&shared),
+                session: Session::default(),
+            };
             let mut down = Replies { rec: Arc::clone(&rec), shared };
-            let done = pump_both(client, server, (cbuf, sbuf), (&mut up, &mut down), &rec).await;
-            rec.release_pending();
-            done
+            pump_both(client, server, (cbuf, sbuf), (&mut up, &mut down), &rec).await
         }
         Ok(Handshake::Relay { server, why }) => {
             rec.stop(&why);
@@ -247,6 +251,7 @@ const MAX_SKIPPED: u32 = 8;
 struct Requests {
     rec: Arc<Recorder>,
     shared: Arc<Shared>,
+    session: Session,
 }
 
 impl Direction for Requests {
@@ -260,9 +265,13 @@ impl Direction for Requests {
             }
             SQL_BATCH | RPC | TRANSACTION_MANAGER => {
                 let request = parse_request(message.kind, &message.payload).inspect_err(log)?;
-                let support = matches!(&request.call, Call::Mssql { kind, sql, .. }
+                let support = matches!(&request.call, Call::Mssql { kind, sql, params, .. }
                     if matches!(kind, MssqlKind::Batch | MssqlKind::Executesql)
-                        && is_session_sql(sql, request.tag.is_some()));
+                        && params.is_empty()
+                        && self.session.is_support(sql, &[], request.tag.is_some()));
+                if !support && message.kind != TRANSACTION_MANAGER {
+                    self.session.ran_app_sql();
+                }
                 self.rec.push(Some(request.call), request.tag.as_ref(), support)?;
                 if let Some(payload) = request.rewritten {
                     let packets = encode_message(
@@ -304,7 +313,7 @@ impl Direction for Replies {
         // it before the other one counted the `Attention`, because a server sends it for no
         // other reason.
         if ends_with_attention(&message.payload) {
-            self.rec.discard();
+            self.rec.give_up();
             let _ = self
                 .shared
                 .attentions
@@ -312,7 +321,7 @@ impl Direction for Replies {
             self.shared.skipped.store(0, Ordering::Release);
         } else if self.shared.attentions.load(Ordering::Acquire) > 0 {
             // The app cancelled the call, so its reply is cut short and not worth keeping.
-            self.rec.discard();
+            self.rec.give_up();
             if self.shared.skipped.fetch_add(1, Ordering::AcqRel) >= MAX_SKIPPED {
                 return Err(ProxyError::Unsupported("mssql attention without an answer"))
                     .inspect_err(log);

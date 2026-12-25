@@ -17,11 +17,12 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
 
+use crate::activity::{Activity, idle, upstream_timeout, within};
 use crate::h2::{Respond, finish, is_connection_header, next_data, push, send_status, to_pairs};
 use crate::http::{Conn, Ctx, Target};
 use crate::http_codec::header;
 use crate::http_record::OpenCall;
-use crate::pump::{Activity, idle, relay_pair, upstream_timeout, within};
+use crate::pump::relay_pair;
 use crate::tls::connect_tls;
 use crate::{Io, MAX_FRAME_BYTES, ProxyError, connect_upstream};
 
@@ -99,14 +100,38 @@ enum Outcome {
         body: Option<Vec<u8>>,
         trailers: HeaderMap,
         early: bool,
+        last: Last,
     },
-    /// The proxy answered itself: 502 or 504. Replay gives the app the same status.
-    Own(u16),
+    /// The proxy answers itself: 502 or 504. Replay gives the app the same status.
+    Own(u16, Last),
     /// The app reset the stream, so it needs no reply.
     Cancelled,
     /// The upstream reset the stream, closed in the middle, or went quiet. The app saw that, and
     /// replay has no reply that does the same, so the op misses this call.
     Cut,
+}
+
+/// What ends the response for the app. It goes out after the call is recorded, because the op of an
+/// app that has its whole reply can end at once.
+enum Last {
+    /// The app has it: its request is still going up, and it must not wait for that.
+    Sent,
+    Status(u16),
+    /// A response without a body or trailers.
+    Head(Response<()>),
+    Trailers(SendStream<Bytes>, HeaderMap),
+}
+
+impl Last {
+    /// An error means that the app has closed the stream, and it then needs no reply.
+    async fn send(self, respond: &mut Respond) {
+        let _ = match self {
+            Self::Sent => Ok(()),
+            Self::Status(status) => send_status(respond, status).await,
+            Self::Head(head) => respond.send_response(head, true).map(drop),
+            Self::Trailers(mut tx, trailers) => finish(&mut tx, trailers),
+        };
+    }
 }
 
 /// True when the server cannot have processed the stream (RFC 9113, 8.7): it is above the last
@@ -190,8 +215,7 @@ pub(crate) async fn stream(
                     break done;
                 }
                 if upload.copy.is_none() {
-                    let _ = send_status(&mut respond, 502).await;
-                    break (Outcome::Own(502), true);
+                    break (Outcome::Own(502, Last::Status(502)), true);
                 }
             }
             Ok(Err(err)) if !last && unprocessed(&err) => {}
@@ -199,34 +223,37 @@ pub(crate) async fn stream(
                 let _ = send_status(&mut respond, 502).await;
                 // Only the app sends here, so an error is its own reset.
                 let read = upload.send(None, &act).await;
-                break (read.map_or(Outcome::Cancelled, |()| Outcome::Own(502)), true);
+                break (read.map_or(Outcome::Cancelled, |()| Outcome::Own(502, Last::Sent)), true);
             }
         }
         last = true;
     };
-    let reply = match outcome {
-        // The call ends unrecorded when `open` drops.
+    let (reply, last) = match outcome {
+        // The call ends as given up when `open` drops.
         Outcome::Cancelled => return,
         _ if !uploaded => return open.lose(),
         Outcome::Cut => return open.lose(),
-        Outcome::Reply { status, headers, body: Some(body), trailers, early: false } => {
+        Outcome::Reply { status, headers, body: Some(body), trailers, early: false, last } => {
             let (headers, trailers) = (to_pairs(&headers), to_pairs(&trailers));
-            Some(Reply::Http { status, headers, body: Body::from_bytes(&body), trailers })
+            let body = Body::from_bytes(&body);
+            (Some(Reply::Http { status, headers, body, trailers }), last)
         }
-        Outcome::Own(status) => {
-            Some(Reply::Http { status, headers: vec![], body: Body::default(), trailers: vec![] })
+        Outcome::Own(status, last) => {
+            let body = Body::default();
+            (Some(Reply::Http { status, headers: vec![], body, trailers: vec![] }), last)
         }
         // A bidirectional stream, or a body over the frame limit: the app got all of it, and
         // nothing is recorded.
-        Outcome::Reply { .. } => None,
+        Outcome::Reply { last, .. } => (None, last),
     };
-    let (Some(reply), Some(body)) = (reply, upload.copy) else {
-        open.lose();
-        ctx.stats.add_fail_open();
-        return;
-    };
-    let Call::Http { method, url, headers, .. } = call else { return };
-    open.record(Call::Http { method, url, headers, body: Body::from_bytes(&body) }, reply);
+    match (reply, upload.copy, call) {
+        (Some(reply), Some(body), Call::Http { method, url, headers, .. }) => {
+            let body = Body::from_bytes(&body);
+            open.record(Call::Http { method, url, headers, body }, reply);
+        }
+        _ => open.fail_open(),
+    }
+    last.send(&mut respond).await;
 }
 
 /// Sends the request body while it waits for the response, and passes the response to the app.
@@ -263,20 +290,18 @@ async fn exchange(
     let early = uploaded.is_none();
     let response = async {
         match head {
-            None => {
-                let _ = send_status(respond, 504).await;
-                Some(Outcome::Own(504))
-            }
+            None => Some(Outcome::Own(504, Last::Status(504))),
             Some(Ok(head)) => Some(forward_response(respond, head, early, act).await),
             Some(Err(err)) if !last && unprocessed(&err) => None,
             Some(Err(err)) if err.is_reset() => {
                 respond.send_reset(err.reason().unwrap_or(Reason::CANCEL));
                 Some(Outcome::Cut)
             }
-            Some(Err(_)) => {
+            Some(Err(_)) if early => {
                 let _ = send_status(respond, 502).await;
-                Some(Outcome::Own(502))
+                Some(Outcome::Own(502, Last::Sent))
             }
+            Some(Err(_)) => Some(Outcome::Own(502, Last::Status(502))),
         }
     };
     let mut response = pin!(response);
@@ -309,17 +334,30 @@ async fn forward_response(
         headers.remove(name);
     }
     let ended = body.is_end_stream();
+    let status = parts.status.as_u16();
     let mut out = Response::new(());
     *out.status_mut() = parts.status;
     *out.headers_mut() = headers.clone();
+    if ended && !early {
+        let (body, trailers, last) = (Some(Vec::new()), HeaderMap::new(), Last::Head(out));
+        return Outcome::Reply { status, headers, body, trailers, early, last };
+    }
     let Ok(mut tx) = respond.send_response(out, ended) else {
         return Outcome::Cancelled;
     };
-    let (mut copy, mut trailers) = (Some(Vec::new()), HeaderMap::new());
+    let (mut copy, mut trailers, mut last) = (Some(Vec::new()), HeaderMap::new(), Last::Sent);
     if !ended {
         let passed = pass(&mut body, Some(&mut tx), &mut copy, act, true).await;
-        match passed.and_then(|last| finish(&mut tx, last.clone()).map(|()| last)) {
-            Ok(last) => trailers = last,
+        let passed = passed.and_then(|rest| {
+            if early { finish(&mut tx, rest.clone()).map(|()| rest) } else { Ok(rest) }
+        });
+        match passed {
+            Ok(rest) => {
+                trailers = rest;
+                if !early {
+                    last = Last::Trailers(tx, trailers.clone());
+                }
+            }
             Err(err) => {
                 let cancelled = poll_fn(|cx| Poll::Ready(tx.poll_reset(cx).is_ready())).await;
                 tx.send_reset(err.reason().unwrap_or(Reason::CANCEL));
@@ -327,7 +365,7 @@ async fn forward_response(
             }
         }
     }
-    Outcome::Reply { status: parts.status.as_u16(), headers, body: copy, trailers, early }
+    Outcome::Reply { status, headers, body: copy, trailers, early, last }
 }
 
 /// Passes one body from `rx` to `tx` as it arrives and returns its trailers. `copy` keeps the

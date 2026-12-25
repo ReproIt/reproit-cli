@@ -60,6 +60,17 @@ struct Shared {
     pending: Mutex<HashMap<i32, Pending>>,
 }
 
+impl Drop for Shared {
+    /// The connection is over, so its pending calls never get a reply.
+    fn drop(&mut self) {
+        for (_, pending) in lock(&self.pending).drain() {
+            if let Some((_, attribution)) = pending.call {
+                self.rec.unanswered(attribution);
+            }
+        }
+    }
+}
+
 async fn record(
     client: TcpStream,
     server: Box<dyn Io>,

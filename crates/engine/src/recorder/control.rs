@@ -1,29 +1,16 @@
 //! The shim control events of record mode: operation start, end, and the close of ops that are
 //! still open when the app exits. The state lives in the parent module.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use reproit_record::{
     Body, CaptureStatus, EngineMsg, HttpRequest, Mode, OpId, Outcome, SkipReason, Ticks, TraceLink,
 };
 
-use super::{CRASH_REPLY_WAIT, InFlight, MAX_IN_FLIGHT, Recorder};
+use super::flight::{Gap, InFlight};
+use super::{MAX_IN_FLIGHT, REPLY_WAIT, Recorder};
 use crate::{Closing, Control};
-
-impl InFlight {
-    fn new(request: HttpRequest, link: TraceLink) -> Self {
-        Self {
-            request,
-            link,
-            effects: Vec::new(),
-            open_calls: 0,
-            ambiguous: false,
-            too_large: false,
-            lost: false,
-            bytes: 0,
-        }
-    }
-}
 
 impl Recorder {
     fn ignore(&self, op: OpId) -> EngineMsg {
@@ -34,6 +21,36 @@ impl Recorder {
         drop(state);
         self.count(|s| s.ignored_requests += 1);
         EngineMsg::OK
+    }
+
+    /// Gives the open calls of an op that ends a moment for their replies, for example the error
+    /// report that the failed request itself sent in the background, or the other half of a
+    /// `Promise.all`. A call that has no reply by then is missing from the capture, which is
+    /// dropped as incomplete. False when no call is open or nothing can wait.
+    fn await_open_calls(&self, op: &OpId, outcome: &Outcome, ticks: &Ticks) -> bool {
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        let (Some(recorder), Some(runtime)) = (self.me.upgrade(), runtime) else { return false };
+        let settled = {
+            let mut state = self.state();
+            let waits =
+                |f: &InFlight| f.open_calls > 0 && !(f.ambiguous || f.too_large || f.gap.is_some());
+            if state.ending.len() >= MAX_IN_FLIGHT || !state.in_flight.get(op).is_some_and(waits) {
+                return false;
+            }
+            let Some(flight) = state.in_flight.remove(op) else { return false };
+            let settled = Arc::clone(&flight.settled);
+            state.ending.insert(op.clone(), flight);
+            settled
+        };
+        self.shared.ending.fetch_add(1, Ordering::AcqRel);
+        let (op, outcome, ticks) = (op.clone(), outcome.clone(), ticks.clone());
+        runtime.spawn(async move {
+            let _ = tokio::time::timeout(REPLY_WAIT, settled.notified()).await;
+            let capture = recorder.assemble(op, outcome, ticks, CaptureStatus::Failed);
+            recorder.spawn_save(capture);
+            recorder.shared.end_done();
+        });
+        true
     }
 }
 
@@ -87,7 +104,7 @@ impl Control for Recorder {
             };
             let flight = InFlight {
                 too_large: reason == SkipReason::TooLarge,
-                lost: reason == SkipReason::Unreadable,
+                gap: (reason == SkipReason::Unreadable).then_some(Gap::Lost),
                 ..InFlight::new(request, TraceLink::default())
             };
             state.in_flight.insert(op, flight);
@@ -98,6 +115,12 @@ impl Control for Recorder {
     }
 
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg {
+        // Only an op that can become a capture is worth a wait.
+        if (outcome.is_failure() || outcome.response.is_some())
+            && self.await_open_calls(&op, &outcome, &ticks)
+        {
+            return EngineMsg::OK;
+        }
         self.spawn_save(self.assemble(op, outcome, ticks, CaptureStatus::Failed));
         EngineMsg::OK
     }
@@ -113,7 +136,7 @@ impl Control for Recorder {
             self.state().ignored.remove(op);
         }
         Box::pin(async move {
-            self.await_replies(&open, CRASH_REPLY_WAIT).await;
+            self.await_replies(&open, REPLY_WAIT).await;
             for op in open {
                 if !self.state().in_flight.contains_key(&op) {
                     continue;
