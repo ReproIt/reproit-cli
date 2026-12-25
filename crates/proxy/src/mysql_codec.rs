@@ -14,6 +14,9 @@ pub const CLEARED_CAPS: u32 = CLIENT_SSL | 0x20 | (1 << 25) | (1 << 26) | (1 << 
 /// Cleared flags that change the stream, so a response with one is relayed raw.
 pub const UNMASKABLE_CAPS: u32 = CLIENT_SSL | 0x20;
 pub const MAX_STATEMENTS: usize = 10_000;
+/// The ID that names the last prepared statement. `MariaDB` Connector/C sends an execute with it
+/// right after the prepare, before the reply gives the real ID.
+pub const LAST_PREPARED: u32 = u32::MAX;
 const MORE_RESULTS: u16 = 0x0008;
 
 pub type Params = Vec<Option<Body>>;
@@ -122,12 +125,28 @@ pub(crate) fn command_call(
     Ok(match command {
         Command::Query | Command::Prepare => {
             let (tag, sql, stripped) = strip_tag(payload);
+            if command == Command::Prepare {
+                let param_count = placeholder_count(&sql);
+                let stmt = Statement {
+                    sql: sql.clone(),
+                    tag: tag.clone(),
+                    param_count,
+                    ..Statement::default()
+                };
+                stmts.insert(LAST_PREPARED, stmt);
+            }
             (mysql(sql, vec![], command == Command::Query), tag, stripped)
         }
         Command::Execute(id) => {
             let stmt = stmts.get_mut(&id).ok_or(ProxyError::Unsupported("mysql statement"))?;
             let params = execute_params(payload, stmt)?;
-            (mysql(stmt.sql.clone(), params, true), stmt.tag.clone(), None)
+            let Statement { sql, tag, types, .. } = stmt.clone();
+            if id == LAST_PREPARED {
+                // The next execute names the real ID and leaves out the types.
+                let same = stmts.values_mut().filter(|s| s.sql == sql && s.types.is_empty());
+                same.for_each(|s| s.types.clone_from(&types));
+            }
+            (mysql(sql, params, true), tag, None)
         }
         Command::Reset => {
             stmts.clear();
@@ -157,6 +176,48 @@ pub struct Statement {
     pub tag: Option<OpId>,
     pub param_count: u16,
     pub types: Vec<[u8; 2]>,
+    /// The number of the command of the connection that used it last.
+    pub used: u64,
+}
+
+/// The `?` placeholders of `sql` outside strings, quoted names, and comments.
+#[must_use]
+pub fn placeholder_count(sql: &str) -> u16 {
+    let (mut count, mut rest) = (0u16, sql);
+    while let Some(at) = rest.find(['?', '\'', '"', '`', '#', '-', '/']) {
+        let tail = &rest[at..];
+        let quote = tail.as_bytes()[0];
+        let skip = match quote {
+            b'?' => {
+                count = count.saturating_add(1);
+                1
+            }
+            // A doubled quote ends one string and starts the next, which gives the same count.
+            b'\'' | b'"' | b'`' => quoted_len(tail.as_bytes(), quote),
+            b'#' => tail.find('\n').unwrap_or(tail.len()),
+            // `5--?` subtracts a negative number: a comment needs a space after the dashes.
+            b'-' if tail[1..].starts_with('-') && !tail[2..].starts_with(|c: char| c > ' ') => {
+                tail.find('\n').unwrap_or(tail.len())
+            }
+            // The server runs the text of `/*! */` and `/*M! */`.
+            b'/' if tail[1..].starts_with('*') && !tail[2..].starts_with(['!', 'M']) => {
+                tail.find("*/").map_or(tail.len(), |end| end + 2)
+            }
+            _ => 1,
+        };
+        rest = &tail[skip..];
+    }
+    count
+}
+
+/// The length of the quoted text at the start of `text`, with both quotes.
+fn quoted_len(text: &[u8], quote: u8) -> usize {
+    let mut at = 1;
+    while at < text.len() && text[at] != quote {
+        at += if text[at] == b'\\' && quote != b'`' { 2 } else { 1 };
+    }
+    // An escape can step over the end, or into a multi-byte character only at its first byte.
+    (at + 1).min(text.len())
 }
 
 /// The parameter values of a `COM_STMT_EXECUTE` payload, as binary protocol bytes.

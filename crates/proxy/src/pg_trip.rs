@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use reproit_record::{Body, Call, OpId, PgStep};
 
 use crate::pg_codec::{FrontendMsg, strip_sql_tag};
-use crate::pg_tx::TxStatement;
+use crate::pg_tx::{TxOwner, TxStatement};
 use crate::session::{Released, released_statements};
 use crate::{ProxyError, is_session_sql};
 
@@ -50,8 +50,7 @@ pub struct Trip {
     /// The step of the last Bind and its portal, which an Execute completes.
     open_bind: Option<(usize, String)>,
     tag: Option<OpId>,
-    /// The op of the last tagged round trip since the last `BEGIN`.
-    tx_op: Option<OpId>,
+    tx: TxOwner,
 }
 
 impl Trip {
@@ -110,28 +109,12 @@ impl Trip {
     pub fn finish(&mut self) -> TripCall {
         self.open_bind = None;
         let steps = std::mem::take(&mut self.steps);
-        let mut tag = self.tag.take();
+        let tag = self.tag.take();
         let session = steps.iter().all(|step| is_session_sql(&step.sql, tag.is_some()));
-        let mut support = session || !steps.iter().any(|step| step.execute);
+        let support = session || !steps.iter().any(|step| step.execute);
         let call = Call::Postgres { steps };
-        let tx = TxStatement::of(&call);
-        if tag.is_some() || tx == Some(TxStatement::Begin) {
-            self.tx_op.clone_from(&tag);
-        }
-        if tag.is_none() {
-            // sqlx and tokio-postgres write these themselves, so the app cannot tag them.
-            match tx {
-                // A dropped transaction can send its ROLLBACK after its op ended, so no op owns it.
-                Some(TxStatement::Begin | TxStatement::Rollback) => support = true,
-                Some(TxStatement::Commit) => tag.clone_from(&self.tx_op),
-                Some(_) => {
-                    tag.clone_from(&self.tx_op);
-                    support |= tag.is_none();
-                }
-                None => {}
-            }
-        }
-        TripCall { call, tag, support }
+        let (tag, unowned) = self.tx.own(TxStatement::of(&call), tag);
+        TripCall { call, tag, support: support || unowned }
     }
 
     /// The parameter type OIDs of a statement this connection prepared, one for each parameter.

@@ -1,8 +1,9 @@
 //! The transaction status that a Postgres server reports in `ReadyForQuery`, derived from the
 //! command tag of a reply. Replay uses it for every reply it makes up (an `--answer`), so a
-//! `BEGIN` that an answer completes opens a transaction as the real server would.
+//! `BEGIN` that an answer completes opens a transaction as the real server would. Also the rule
+//! for which op a transaction statement belongs to, which the MySQL proxy shares.
 
-use reproit_record::{Call, PgStep};
+use reproit_record::{Call, OpId, PgStep};
 
 pub(crate) const IDLE: u8 = b'I';
 pub(crate) const IN_TX: u8 = b'T';
@@ -26,20 +27,61 @@ impl TxStatement {
     pub fn of(call: &Call) -> Option<Self> {
         let Call::Postgres { steps } = call else { return None };
         let [PgStep { sql, params, execute: true }] = steps.as_slice() else { return None };
+        if params.is_empty() { Self::of_sql(sql) } else { None }
+    }
+
+    /// As `of`, for the SQL of a call that executes it and has no parameters.
+    #[must_use]
+    pub fn of_sql(sql: &str) -> Option<Self> {
         let sql = sql.trim().trim_end_matches(';');
         let mut words = sql.split_whitespace().map(str::to_ascii_lowercase);
         let first = words.next()?;
-        if !params.is_empty() || sql.contains(';') || words.next().as_deref() == Some("prepared") {
+        let second = words.next();
+        if sql.contains(';') || second.as_deref() == Some("prepared") {
             return None;
         }
         match first.as_str() {
-            "begin" | "start" => Some(Self::Begin),
+            "begin" => Some(Self::Begin),
+            // `START REPLICA` of MySQL opens no transaction.
+            "start" if second.as_deref() == Some("transaction") => Some(Self::Begin),
             "commit" | "end" => Some(Self::Commit),
             "savepoint" => Some(Self::Savepoint),
             "release" => Some(Self::Release),
             "rollback" | "abort" if rolls_back_to_savepoint(sql) => Some(Self::RollbackTo),
             "rollback" | "abort" => Some(Self::Rollback),
             _ => None,
+        }
+    }
+}
+
+/// The op that owns the open transaction of one connection. Drivers write the statements that
+/// open and end a transaction themselves (sqlx, tokio-postgres, mysql2), so the app cannot tag them.
+#[derive(Debug, Default)]
+pub(crate) struct TxOwner {
+    /// The op of the last tagged call since the last `BEGIN`.
+    op: Option<OpId>,
+}
+
+impl TxOwner {
+    /// The op of the next call of the connection, and whether the call is support because no op
+    /// owns it. `tx` is the transaction statement that the call executes.
+    pub(crate) fn own(
+        &mut self,
+        tx: Option<TxStatement>,
+        tag: Option<OpId>,
+    ) -> (Option<OpId>, bool) {
+        if tag.is_some() || tx == Some(TxStatement::Begin) {
+            self.op.clone_from(&tag);
+        }
+        if tag.is_some() {
+            return (tag, false);
+        }
+        match tx {
+            None => (None, false),
+            // A dropped transaction can send its ROLLBACK after its op ended, so no op owns it.
+            Some(TxStatement::Begin | TxStatement::Rollback) => (None, true),
+            Some(TxStatement::Commit) => (self.op.clone(), false),
+            Some(_) => (self.op.clone(), self.op.is_none()),
         }
     }
 }

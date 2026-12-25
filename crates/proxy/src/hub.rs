@@ -53,6 +53,12 @@ pub trait Hub: Send + Sync + 'static {
     /// did. Each op in flight can miss a call, so no capture of it is complete.
     fn lost(&self) {}
 
+    /// Record mode. False when `op` has ended, so that its app code no longer runs. The default
+    /// is for hubs that do not know, and it stops a proxy from cleaning up after an op.
+    fn is_open(&self, _op: &OpId) -> bool {
+        true
+    }
+
     /// Replay mode. The reply for a call, or `None` when there is none. On `None` the proxy
     /// sends a protocol error to the app. The engine has already noted any divergence.
     fn replay(&self, call: &Call) -> Option<Replayed>;

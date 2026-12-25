@@ -389,6 +389,11 @@ impl Recorder {
         queue.iter().any(|pending| matches!(pending, Pending::Local(_)))
     }
 
+    /// False when `op` has ended.
+    pub(crate) fn is_open(&self, op: &OpId) -> bool {
+        self.hub.is_open(op)
+    }
+
     /// Where a call that starts now goes. Support calls never make concurrent ops ambiguous.
     pub(crate) fn attribute(&self, tag: Option<&OpId>, support: bool) -> Attribution {
         if support { Attribution::Dropped } else { self.hub.attribute(self.protocol, tag) }

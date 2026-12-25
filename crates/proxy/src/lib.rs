@@ -79,7 +79,7 @@ pub use mssql::MssqlProxy;
 pub use mysql::MysqlProxy;
 pub use mysql_codec::{
     Command, Packet, ReplyCut, Statement, encode_packet, execute_params, mysql_command,
-    mysql_packet, rewrite_greeting, strip_tag,
+    mysql_packet, placeholder_count, rewrite_greeting, strip_tag,
 };
 pub use nats::NatsProxy;
 pub use nats_codec::{

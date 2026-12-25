@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use common::{FakeHub, exchange, scripted, start};
 use reproit_proxy::{
-    Command, Mode, MysqlProxy, Packet, ReplyCut, Statement, encode_packet, execute_params,
-    mysql_command, mysql_packet, rewrite_greeting, strip_tag,
+    Attribution, Command, Mode, MysqlProxy, Packet, ReplyCut, Statement, encode_packet,
+    execute_params, mysql_command, mysql_packet, placeholder_count, rewrite_greeting, strip_tag,
 };
-use reproit_record::Body;
+use reproit_record::{Body, Call};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 
@@ -105,6 +105,22 @@ fn execute_params_decode_types_nulls_and_rebinds() {
 }
 
 #[test]
+fn placeholders_outside_text_and_comments() {
+    for (sql, count) in [
+        ("SELECT 1", 0),
+        ("INSERT INTO t VALUES (?, ?,?)", 3),
+        (r#"SELECT '?', "a\"?", `b?`, 'it''s ?', 'é\é?', ?"#, 1),
+        ("SELECT ? -- why?\n, ? # no?\n, ? /* ? */ /*! , ? */", 4),
+        ("SELECT 5--?, 6/?-?", 3),
+        ("SELECT ?, 'open ?", 1),
+        ("SELECT ? /* open ?", 1),
+        ("SELECT ?, 'open\\", 1),
+    ] {
+        assert_eq!(placeholder_count(sql), count, "{sql}");
+    }
+}
+
+#[test]
 fn reply_ends() {
     let ok = |status: u8| vec![0, 0, 0, status, 0, 0, 0];
     let eof = |status: u8| vec![0xFE, 0, 0, status, 0];
@@ -170,4 +186,61 @@ async fn handshake_flags_the_app_did_not_see_are_masked_before_the_server() {
     let got = server.await.unwrap();
     assert_eq!(got[1], seen_by_server, "the server sees the flags the app saw");
     assert_eq!(stats.snapshot().fail_open, 0, "recording stays on");
+}
+
+/// `MariaDB` Connector/C sends `COM_STMT_EXECUTE` in one write with its `COM_STMT_PREPARE`, before
+/// it knows the statement ID, and names the statement -1. `MariaDB` Connector/Python does this for
+/// each write with parameters.
+#[tokio::test]
+async fn an_execute_sent_before_its_prepare_reply_is_recorded_and_replayed() {
+    let ok = |seq| encode_packet(seq, &[0, 1, 0, 2, 0, 0, 0]);
+    let offered = greeting(0xDFFF_FFFF);
+    let login = handshake_response(0x200 | 0x8000 | 1 << 24);
+    let sql = "INSERT INTO `a?b` VALUES ('it''s ?', ?) -- why?";
+    let prepare = |tag: &str| encode_packet(0, format!("\x16{tag}{sql}").as_bytes());
+    let mut run = b"\x17\xff\xff\xff\xff\0\x01\0\0\0\0\x01\xfd\0".to_vec();
+    run.extend(b"\x03abc");
+    // With the real ID the driver leaves out the types, which it has already sent.
+    let again = encode_packet(0, b"\x17\x07\0\0\0\0\x01\0\0\0\0\0\x03xyz");
+    let run = encode_packet(0, &run);
+    // The prepare OK of statement 7 with one parameter, its definition, then the execute OK.
+    let prepared = [
+        encode_packet(1, &[0, 7, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]),
+        encode_packet(2, b"\x03def"),
+        ok(1),
+    ]
+    .concat();
+    let steps = vec![
+        (vec![], encode_packet(0, &offered)),
+        (login.clone(), ok(2)),
+        ([prepare(""), run.clone()].concat(), prepared.clone()),
+        (again.clone(), ok(1)),
+    ];
+    let (upstream, _server) = scripted(steps).await;
+    let hub = Arc::new(FakeHub::default());
+    let (record, stats) =
+        start(MysqlProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
+    let send = [prepare("/*reproit:op1*/ "), run].concat();
+    let work = async |addr| {
+        let mut app = TcpStream::connect(addr).await.unwrap();
+        let mut hello = vec![0; 4 + offered.len()];
+        app.read_exact(&mut hello).await.unwrap();
+        exchange(&mut app, &login, &[0; 11]).await;
+        assert_eq!(exchange(&mut app, &send, &prepared).await, prepared);
+        assert_eq!(exchange(&mut app, &again, &ok(1)).await, ok(1));
+    };
+    work(record).await;
+    assert_eq!(stats.snapshot().fail_open, 0, "recording stays on");
+    let executed: Vec<_> = hub.effects().into_iter().filter(|(.., support)| !support).collect();
+    let op1 = Attribution::Op("op1".to_owned().try_into().unwrap());
+    for ((attribution, effect, _), value) in executed.iter().zip(["abc", "xyz"]) {
+        let params = vec![Some(Body::Text(value.into()))];
+        assert_eq!(effect.call, Call::Mysql { sql: sql.into(), params, execute: true });
+        assert_eq!(*attribution, op1);
+    }
+    assert_eq!(executed.len(), 2);
+
+    let (replay, stats) = start(MysqlProxy { mode: Mode::Replay }, &FakeHub::replaying(&hub)).await;
+    work(replay).await;
+    assert_eq!(stats.snapshot().divergent_replies, 0);
 }

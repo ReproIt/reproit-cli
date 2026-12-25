@@ -4,7 +4,7 @@
 
 #![allow(dead_code)] // Each test binary uses a different part of this module.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::process::Command;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -34,6 +34,8 @@ pub struct FakeHub {
     pub lost: AtomicI64,
     /// The calls that a proxy ended as happened but not recorded.
     pub lost_calls: Mutex<Vec<Attribution>>,
+    /// The ops that `is_open` reports as in flight.
+    pub open: Mutex<HashSet<OpId>>,
 }
 
 impl Hub for FakeHub {
@@ -59,6 +61,10 @@ impl Hub for FakeHub {
 
     fn lost(&self) {
         self.lost.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn is_open(&self, op: &OpId) -> bool {
+        self.open.lock().unwrap().contains(op)
     }
 
     fn replay(&self, call: &Call) -> Option<Replayed> {

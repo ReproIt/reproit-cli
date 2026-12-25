@@ -426,6 +426,11 @@ impl Hub for Recorder {
         attribution
     }
 
+    fn is_open(&self, op: &OpId) -> bool {
+        let state = self.state();
+        state.in_flight.contains_key(op) || state.ignored.contains(op)
+    }
+
     fn record(&self, attribution: Attribution, effect: Effect, support: bool) {
         let mut state = self.state();
         if support {
