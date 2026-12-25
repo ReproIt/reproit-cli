@@ -194,7 +194,10 @@ impl Replayer {
             CommandKind::Hello => {
                 Self::reply(self.hub.replay_setup(call)).unwrap_or_else(neutral_hello)
             }
-            CommandKind::Support => status_reply(None),
+            // `connectionStatus` and `buildInfo` hold data that an app can read.
+            CommandKind::Support => {
+                Self::reply(self.hub.replay_setup(call)).unwrap_or_else(|| status_reply(None))
+            }
             CommandKind::Auth => status_reply(Some(NO_AUTH)),
             CommandKind::App => {
                 let replayed = self.hub.replay(call);

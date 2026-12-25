@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{
-    FakeHub, exchange, pg_bind, pg_parse, pg_startup, pg_startup_message, scripted, start,
+    FakeHub, exchange, pg_bind, pg_parse, pg_startup, pg_startup_message, pg_step, scripted, start,
 };
 use reproit_proxy::{
     Attribution, Backend, Mode, PostgresProxy, Replayed, encode_msg, error_response,
 };
-use reproit_record::{Answer, Body, Call, PgStep, PgType, Reply};
+use reproit_record::{Answer, Body, Call, PgType, Reply};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
@@ -129,11 +129,7 @@ async fn record_then_replay_extended_round_trip() {
     let (attribution, trip, support) = &effects[1];
     assert_eq!(attribution, &Attribution::Op("op1".to_owned().try_into().unwrap()));
     assert!(!support);
-    let step = |params: Vec<Option<Body>>, execute| PgStep {
-        sql: "select $1::int".into(),
-        params,
-        execute,
-    };
+    let step = |params: Vec<Option<Body>>, execute| pg_step("select $1::int", params, execute);
     let steps = vec![step(vec![], false), step(vec![Some(Body::Text("7".into()))], true)];
     assert_eq!(trip.call, Call::Postgres { steps });
     assert_eq!(trip.reply, Reply::Postgres { wire: Body::from_bytes(&select_reply()) });
@@ -158,7 +154,7 @@ async fn replay_encodes_answer_rows() {
         rows: vec![vec![Some("1".into()), None]],
         command: "SELECT 1".into(),
     };
-    let step = |execute| PgStep { sql: "select id, price from t".into(), params: vec![], execute };
+    let step = |execute| pg_step("select id, price from t", vec![], execute);
     let extended_call = Call::Postgres { steps: vec![step(false), step(true)] };
     let simple_call = Call::Postgres { steps: vec![step(true)] };
     hub.answer(&extended_call, Replayed::Answer(rows.clone()));
@@ -216,7 +212,7 @@ async fn typed_round_trip(
 ) {
     let hub = Arc::new(FakeHub::default());
     let answer = Answer::parse(reproit_record::Protocol::Postgres, &json).unwrap();
-    let step = |execute| PgStep { sql: "select typed".into(), params: vec![], execute };
+    let step = |execute| pg_step("select typed", vec![], execute);
     hub.answer(&Call::Postgres { steps: vec![step(true)] }, Replayed::Answer(answer.clone()));
     hub.answer(&Call::Postgres { steps: vec![step(false), step(true)] }, Replayed::Answer(answer));
     let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &hub).await;
@@ -304,13 +300,7 @@ async fn replay_encodes_numeric_and_timestamptz_in_text_and_binary() {
 async fn replay_divergence_is_an_error_response() {
     let hub = Arc::new(FakeHub::default());
     let error = Answer::PgError { code: "23505".into(), message: "duplicate key".into() };
-    let insert = Call::Postgres {
-        steps: vec![PgStep {
-            sql: "insert into t values (1)".into(),
-            params: vec![],
-            execute: true,
-        }],
-    };
+    let insert = Call::Postgres { steps: vec![pg_step("insert into t values (1)", vec![], true)] };
     hub.answer(&insert, Replayed::Answer(error));
     let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &hub).await;
     let mut client = replay_client(addr).await;
@@ -375,11 +365,7 @@ async fn flushed_prepare_records_and_replays_before_sync() {
     let (attribution, execute, support) = &effects[2];
     assert_eq!(attribution, &Attribution::Op("op1".to_owned().try_into().unwrap()));
     assert!(!support);
-    let step = PgStep {
-        sql: "select $1::int".into(),
-        params: vec![Some(Body::Text("7".into()))],
-        execute: true,
-    };
+    let step = pg_step("select $1::int", vec![Some(Body::Text("7".into()))], true);
     assert_eq!(execute.call, Call::Postgres { steps: vec![step] });
 
     let replay_hub = FakeHub::replaying(&hub);
@@ -477,7 +463,7 @@ async fn answered_prepare_keeps_declared_parameter_types() {
     // int8 encodes its arguments as text. An undeclared type stays a counted guess until the
     // app binds the statement, which `reproit create` needs to trust a failure.
     let sql = "select n from t where id = $1 and big = $2 and name = $3";
-    let step = PgStep { sql: sql.into(), params: vec![], execute: false };
+    let step = pg_step(sql, vec![], false);
     let none =
         Answer::Rows { columns: vec![], types: vec![], rows: vec![], command: String::new() };
     let hub = Arc::new(FakeHub::default());

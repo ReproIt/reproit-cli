@@ -230,8 +230,10 @@ pub fn read_command(
     let tag = text("comment").and_then(comment_tag);
     let stripped = tag.as_ref().map(|_| without(body, &["comment"])).transpose()?;
     // Support commands carry per-connection data (driver metadata, session IDs), and any
-    // recorded reply serves them, so their key is only the database and the command name.
+    // recorded reply serves them, so their key is only the database and the command name. The
+    // reply to `getParameter` depends on the parameters that it names.
     let doc = match kind {
+        _ if name.eq_ignore_ascii_case("getparameter") => key_doc(body, tag.is_some(), sequences)?,
         CommandKind::App => key_doc(body, tag.is_some(), sequences)?,
         _ => RawDocumentBuf::new(),
     };

@@ -60,11 +60,13 @@ app.get('/orders/:id', async (req, res) => {
   const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1', [req.params.id]);
   res.json(rows[0] ?? null);
 });
-app.use(expressErrors()); // last
+app.use(expressErrors()); // after the routes, before your own error handlers
 app.listen(process.env.PORT || 3000);
 ```
 
 `expressMiddleware` records each request. `expressErrors` adds the identity of an uncaught error to the capture.
+
+**Order.** Mount `expressMiddleware()` first, before body parsers. Mount `expressErrors()` after the routes and before your own error handlers. A handler before it that ends the response hides the name of the error from the capture.
 
 ### Fastify
 
@@ -166,7 +168,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
-app.add_middleware(reproit.ReproItMiddleware)
+app.add_middleware(reproit.ReproItMiddleware)  # last
 
 
 @app.get("/orders/{order_id}")
@@ -175,7 +177,7 @@ async def order(order_id: int):
     return dict(row) if row else None
 ```
 
-FastAPI apps: add `ReproItMiddleware` last, after all other `add_middleware` calls, so that it wraps the outer JSON parsing errors.
+FastAPI apps: add `ReproItMiddleware` last, after all other `add_middleware` calls, so that it wraps the outer JSON parsing errors. Repro It does not record the errors and calls of a middleware that you add later, and it prints a warning at startup when that middleware is your own code.
 
 `ReproItMiddleware` records each request, and `AsyncpgConnection` tags each query. With SQLAlchemy async, pass `connect_args={"connection_class": reproit.AsyncpgConnection}` to `create_async_engine`.
 
@@ -349,8 +351,8 @@ When requests overlap, each database and cache call must carry the op ID of its 
 
 | Case | Result |
 |---|---|
-| Untagged call, one request in flight | The call goes to that request |
-| Untagged call, several requests in flight | All become ambiguous: no capture, counted in `dropped_ambiguous` |
+| Untagged call, one request in flight and no ignored one | The call goes to that request |
+| Untagged call, several requests in flight (also one of `ignore_paths`) | All become ambiguous: no capture, counted in `dropped_ambiguous` |
 
 `reproit proxy` and `reproit list` warn about ambiguous drops and name the protocol.
 

@@ -209,7 +209,12 @@ fn the_host_timezone_comes_from_tz_then_the_os_then_localtime() {
 fn insert(at: &str) -> Call {
     let sql = "INSERT INTO audits (at) VALUES ($1)".to_owned();
     Call::Postgres {
-        steps: vec![PgStep { sql, params: vec![Some(Body::Text(at.to_owned()))], execute: true }],
+        steps: vec![PgStep {
+            sql,
+            params: vec![Some(Body::Text(at.to_owned()))],
+            execute: true,
+            ..PgStep::default()
+        }],
     }
 }
 

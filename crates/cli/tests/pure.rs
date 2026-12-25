@@ -405,7 +405,12 @@ fn diverged_snippets_are_valid_answers_of_the_right_type() {
     let rows = Answer::parse(key.protocol(), &snippet(&key, &serde_json::Value::Null)).unwrap();
     assert!(matches!(rows, Answer::Rows { types, .. } if types == [PgType::Int4]));
     // Parse and Bind of one statement are two steps, and the call line shows the SQL once.
-    let step = |execute| reproit_record::PgStep { sql: "SELECT 1".into(), params: vec![], execute };
+    let step = |execute| reproit_record::PgStep {
+        sql: "SELECT 1".into(),
+        params: vec![],
+        execute,
+        ..Default::default()
+    };
     let call = reproit_record::Call::Postgres { steps: vec![step(false), step(true)] };
     assert_eq!(reproit_cli::output::call_line(&call), "SELECT 1");
 }

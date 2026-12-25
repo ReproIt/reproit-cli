@@ -83,7 +83,9 @@ struct State {
     bytes: usize,
     started: bool,
     boot: Vec<Effect>,
-    support: BTreeMap<CallKey, Effect>,
+    /// By key and Postgres messages: a Bind and a Parse of one statement have the same key, and a
+    /// driver that gets the reply of the other waits without end.
+    support: BTreeMap<(CallKey, String), Effect>,
     /// Ignored requests in flight. Their calls are dropped on purpose, not unattributed.
     ignored: HashSet<OpId>,
 }
@@ -403,7 +405,8 @@ impl Hub for Recorder {
             None => match state.in_flight.len() {
                 0 if !state.started => Attribution::Boot,
                 0 => Attribution::Dropped,
-                1 => {
+                // An ignored request can be the source too, so the call could be from either.
+                1 if state.ignored.is_empty() => {
                     let op = state.in_flight.keys().next().cloned();
                     op.map_or(Attribution::Dropped, Attribution::Op)
                 }
@@ -435,8 +438,9 @@ impl Hub for Recorder {
         let mut state = self.state();
         if support {
             let full = state.support.len() >= MAX_SUPPORT;
-            if !full || state.support.contains_key(&effect.key) {
-                state.support.insert(effect.key.clone(), effect);
+            let id = (effect.key.clone(), effect.call.messages().join(","));
+            if !full || state.support.contains_key(&id) {
+                state.support.insert(id, effect);
             }
             return;
         }

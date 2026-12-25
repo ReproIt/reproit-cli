@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use reproit_engine::{Control, Replayer};
-use reproit_proxy::{Hub, Replayed};
+use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
-    Answer, Body, Call, Effect, EngineMsg, Protocol, RedisValue, Reply, Ticks, TraceLink,
+    Answer, Body, Call, Effect, EngineMsg, PgStep, Protocol, RedisValue, Reply, Ticks, TraceLink,
     answer_template,
 };
 use serde_json::{Value, json};
@@ -152,7 +152,8 @@ fn matching_and_divergence() {
 #[test]
 fn begin_and_rollback_reuse_their_recorded_reply() {
     let tx = |sql: &str| {
-        let step = reproit_record::PgStep { sql: sql.to_owned(), params: vec![], execute: true };
+        let step =
+            PgStep { sql: sql.to_owned(), params: vec![], execute: true, ..Default::default() };
         let call = Call::Postgres { steps: vec![step] };
         let reply = Reply::Postgres { wire: Body::Text(sql.to_owned()) };
         Effect::new(call, reply)
@@ -191,7 +192,7 @@ fn a_parsed_statement_takes_the_reply_of_its_prepared_form() {
     let effect = crate::common::pg("SELECT $1", "7");
     let Call::Postgres { steps: run } = effect.call.clone() else { panic!("not postgres") };
     let parse = |sql: &str| {
-        let step = reproit_record::PgStep { sql: sql.into(), params: vec![], execute: false };
+        let step = PgStep { sql: sql.into(), params: vec![], execute: false, ..Default::default() };
         Call::Postgres { steps: [vec![step], run.clone()].concat() }
     };
     let replayer = Replayer::new(capture(vec![effect], vec![], vec![]), BTreeMap::new());
@@ -299,4 +300,37 @@ fn a_job_capture_gives_its_payload_to_its_own_op_only() {
     };
     assert_eq!(payload("other"), None);
     assert_eq!(payload("op1"), Some(Body::from_bytes(br#"{"order":7}"#)));
+}
+
+/// asyncpg prepares a statement for a cursor (Parse, Describe) and binds it in a round trip of its
+/// own. Both have one call key. With the Bind reply for the Parse, the driver waits without end.
+#[tokio::test]
+async fn a_bind_and_a_parse_of_one_statement_keep_their_own_replies() {
+    let store = crate::common::local_store("trips");
+    let recorder = crate::common::recorder_over(&store);
+    let trip = |messages: &str, sql: &str, reply: &str| {
+        let messages = messages.to_owned();
+        let step = PgStep { sql: sql.into(), messages, ..PgStep::default() };
+        let wire = Body::Text(reply.to_owned());
+        Effect::new(Call::Postgres { steps: vec![step] }, Reply::Postgres { wire })
+    };
+    let trips = [trip("PD", "S", "parsed"), trip("B", "S", "bound"), trip("P", "S", "bare")];
+    for effect in trips.clone() {
+        recorder.record(Attribution::Dropped, effect, true);
+    }
+    crate::common::fail(&recorder, "a", 500, None);
+    recorder.flush().await;
+    let kept = store.load(&store.list().await.unwrap()[0]).await.unwrap().support;
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    // A capture from before the messages were recorded still serves any of them.
+    let old = trip("", "OLD", "old");
+    let support = [kept, vec![old.clone()]].concat();
+    let replayer = Replayer::new(capture(vec![], vec![], support), [].into());
+    for effect in trips {
+        assert_eq!(replayer.replay(&effect.call), Some(Replayed::Recorded(effect.reply)));
+    }
+    let new = trip("PD", "OLD", "").call;
+    assert_eq!(replayer.replay(&new), Some(Replayed::Recorded(old.reply)));
+    // Never the reply to other messages: replay reports a divergence and does not hang the app.
+    assert_eq!(replayer.replay(&trip("BD", "S", "").call), None);
 }

@@ -11,6 +11,7 @@ fn pg(sql: &str, params: &[Option<&str>]) -> Call {
             sql: sql.to_owned(),
             params: params.iter().map(|p| p.map(|t| Body::Text(t.to_owned()))).collect(),
             execute: true,
+            ..PgStep::default()
         }],
     }
 }

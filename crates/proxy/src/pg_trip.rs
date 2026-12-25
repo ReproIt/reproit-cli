@@ -80,12 +80,12 @@ impl Trip {
         match msg {
             FrontendMsg::Query { sql } => {
                 self.release(sql);
-                self.push_step(sql.clone(), Vec::new(), true);
+                self.push_run(sql.clone(), Vec::new());
             }
             FrontendMsg::Parse { name, sql, rest } => {
                 let declared = declared_types(rest);
                 self.statements.insert(name.clone(), (sql.clone(), msg_tag, declared));
-                self.push_step(sql.clone(), Vec::new(), false);
+                self.push_step(sql.clone(), Vec::new(), "P");
             }
             FrontendMsg::Bind { portal, statement, params, .. } => {
                 self.bind(portal, statement, params)?;
@@ -97,10 +97,12 @@ impl Trip {
             FrontendMsg::Close { name, .. } => {
                 self.portals.remove(name.as_str());
             }
-            FrontendMsg::Describe { .. }
-            | FrontendMsg::Sync
-            | FrontendMsg::Flush
-            | FrontendMsg::Terminate => {}
+            FrontendMsg::Describe { .. } => {
+                if let Some(step) = self.steps.last_mut() {
+                    step.messages.push('D');
+                }
+            }
+            FrontendMsg::Sync | FrontendMsg::Flush | FrontendMsg::Terminate => {}
         }
         Ok(changed)
     }
@@ -108,10 +110,16 @@ impl Trip {
     /// Ends the round trip (at Sync or after a Query) and returns its call.
     pub fn finish(&mut self) -> TripCall {
         self.open_bind = None;
-        let steps = std::mem::take(&mut self.steps);
+        let mut steps = std::mem::take(&mut self.steps);
+        let runs = steps.iter().any(|step| step.execute);
+        if runs {
+            for step in &mut steps {
+                step.messages.clear();
+            }
+        }
         let tag = self.tag.take();
         let session = steps.iter().all(|step| is_session_sql(&step.sql, tag.is_some()));
-        let support = session || !steps.iter().any(|step| step.execute);
+        let support = session || !runs;
         let call = Call::Postgres { steps };
         let (tag, unowned) = self.tx.own(TxStatement::of(&call), tag);
         TripCall { call, tag, support: support || unowned }
@@ -136,8 +144,13 @@ impl Trip {
         }
     }
 
-    fn push_step(&mut self, sql: String, params: Vec<Option<Body>>, execute: bool) {
-        self.steps.push(PgStep { sql, params, execute });
+    fn push_run(&mut self, sql: String, params: Vec<Option<Body>>) {
+        self.steps.push(PgStep { sql, params, execute: true, messages: String::new() });
+    }
+
+    /// Adds a step that nothing runs yet.
+    fn push_step(&mut self, sql: String, params: Vec<Option<Body>>, messages: &str) {
+        self.steps.push(PgStep { sql, params, execute: false, messages: messages.to_owned() });
     }
 
     fn bind(
@@ -156,7 +169,7 @@ impl Trip {
             params.iter().map(|p| p.as_deref().map(Body::from_bytes)).collect();
         let portal_tag = self.tag.clone();
         self.portals.insert(portal.to_owned(), (sql.clone(), params.clone(), portal_tag));
-        self.push_step(sql, params, false);
+        self.push_step(sql, params, "B");
         self.open_bind = Some((self.steps.len() - 1, portal.to_owned()));
         Ok(())
     }
@@ -177,7 +190,7 @@ impl Trip {
             .ok_or(ProxyError::Unsupported("execute of an unknown portal"))?
             .clone();
         self.tag = self.tag.take().or(tag);
-        self.push_step(sql, params, true);
+        self.push_run(sql, params);
         Ok(())
     }
 }

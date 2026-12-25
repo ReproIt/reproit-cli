@@ -38,7 +38,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
-app.add_middleware(reproit.ReproItMiddleware)
+app.add_middleware(reproit.ReproItMiddleware)  # last
 # ... your routes ...
 
 if __name__ == "__main__":
@@ -56,6 +56,8 @@ reproit <id>                          # replay offline: fixed
 reproit keep <id> --name "my-bug"     # keep it as a check
 reproit check                         # replay every kept check
 ```
+
+FastAPI and Starlette: add `ReproItMiddleware` last, after all other `add_middleware` calls. The last one is the outermost, so it also records errors in the other middleware, such as a JSON parsing error.
 
 `reproit init` saves your start command as `[app] command` in `.reproit/config.toml`. You can also edit it there. The `uvicorn` command does not read `PORT`, so start the server from Python as shown. The proxy forwards calls to your real servers and records them. Replay makes no upstream calls.
 

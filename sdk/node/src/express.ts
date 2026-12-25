@@ -29,7 +29,8 @@ export function expressMiddleware(): (r: IncomingMessage, s: ServerResponse, n: 
   return (req, res, next) => void run(req, res, next);
 }
 
-/** Express error middleware. Mount it last, so `end` carries the error identity. */
+/** Express error middleware. Mount it after the routes and before the app's own error handlers: one
+ *  that ends the response first leaves `end` without the error identity. */
 type ErrorMw = (e: unknown, r: IncomingMessage, s: ServerResponse, n: Next) => void;
 export function expressErrors(): ErrorMw {
   return (err, req, _res, next) => {

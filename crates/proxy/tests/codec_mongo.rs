@@ -1,16 +1,19 @@
 //! MongoDB framing and command rules: headers and partial input, `OP_MSG` sections and the
 //! checksum flag, BSON field removal and `ObjectId` masking, tags, and call key normalization.
 
+mod common;
+
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::raw::CStr;
-use mongodb::bson::{RawDocument, RawDocumentBuf, Timestamp, rawdoc};
+use mongodb::bson::{RawDocument, RawDocumentBuf, Timestamp, doc, rawdoc};
 use reproit_proxy::mongo_bson::{MAX_BSON_DEPTH, mask_object_ids, raw, without};
 use reproit_proxy::mongo_wire::CommandKind::{App, Auth, Hello, Support};
 use reproit_proxy::mongo_wire::{
     Header, OP_MSG, OP_QUERY, OP_REPLY, TOPOLOGY, comment_tag, encode_op_msg, encode_reply,
     mongo_message, parse_op_msg, read_command, reply_doc,
 };
-use reproit_proxy::{MAX_FRAME_BYTES, ProxyError};
+use reproit_proxy::{MAX_FRAME_BYTES, Mode, MongoProxy, ProxyError, Replayed};
+use reproit_record::{Body, Call, Reply};
 
 type Want = Result<Option<usize>, ()>;
 
@@ -154,4 +157,25 @@ fn hello_replies_and_reply_encoding() {
     }
     assert!(reply_doc(&msg(2, &want, &[]), OP_MSG).is_err(), "a streamed reply");
     assert!(reply_doc(&encode_reply(OP_REPLY, 1, 1, want.as_bytes()), OP_QUERY).is_err());
+}
+
+/// Nightscout reads its roles from `connectionStatus` when it starts. A bare `ok` broke the app.
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_gives_the_recorded_reply_to_connection_status() {
+    let hub = std::sync::Arc::new(common::FakeHub::default());
+    let roles = doc! {"authInfo": {"authenticatedUserRoles": [{"role": "readWrite"}]}, "ok": 1.0};
+    let call = Call::Mongo {
+        db: "admin".to_owned(),
+        command: "connectionStatus".to_owned(),
+        doc: Body::from_bytes(rawdoc! {}.as_bytes()),
+    };
+    let wire = Body::from_bytes(&roles.to_vec().unwrap());
+    hub.answer(&call, Replayed::Recorded(Reply::Mongo { wire }));
+    let (addr, stats) = common::start(MongoProxy { mode: Mode::Replay }, &hub).await;
+    let url = format!("mongodb://{addr}/?directConnection=true&serverSelectionTimeoutMS=5000");
+    let admin = mongodb::Client::with_uri_str(url).await.unwrap().database("admin");
+    assert_eq!(admin.run_command(doc! {"connectionStatus": 1}).await.unwrap(), roles);
+    // Without a recorded reply, as in an authored capture, it is still a plain `ok`.
+    assert_eq!(admin.run_command(doc! {"ping": 1}).await.unwrap(), doc! {"ok": 1.0});
+    assert_eq!(stats.snapshot().divergent_replies, 0);
 }

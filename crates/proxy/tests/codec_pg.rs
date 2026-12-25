@@ -92,11 +92,13 @@ fn sql_tags() {
 }
 
 fn step(sql: &str, params: &[Option<&str>], execute: bool) -> PgStep {
-    PgStep {
-        sql: sql.into(),
-        params: params.iter().map(|p| p.map(|t| Body::Text(t.into()))).collect(),
-        execute,
-    }
+    let params = params.iter().map(|p| p.map(|t| Body::Text(t.into()))).collect();
+    common::pg_step(sql, params, execute)
+}
+
+/// The step of a round trip that only prepares.
+fn prepared(sql: &str, messages: &str) -> PgStep {
+    PgStep { messages: messages.to_owned(), ..step(sql, &[], false) }
 }
 
 type TripSummary = (Vec<PgStep>, Option<String>, bool);
@@ -156,7 +158,7 @@ fn round_trips_and_named_statements() {
                 sync.clone(),
             ],
             trips: vec![
-                (vec![step("select $1", &[], false)], None, true),
+                (vec![prepared("select $1", "PD")], None, true),
                 (vec![step("select $1", &[None], true)], None, false),
             ],
         },
@@ -167,7 +169,7 @@ fn round_trips_and_named_statements() {
                 encode_msg(b'C', b"Ss1\0"),
                 sync.clone(),
             ],
-            trips: vec![(vec![step("select 2", &[], false)], None, true), (vec![], None, true)],
+            trips: vec![(vec![prepared("select 2", "P")], None, true), (vec![], None, true)],
         },
     ];
     for case in cases {
@@ -264,4 +266,35 @@ fn driver_session_sql_is_support_and_app_sql_is_not() {
     }
     trip.feed(&mut FrontendMsg::Execute { portal: String::new() }).unwrap();
     assert!(trip.finish().support, "an executed session statement is support");
+}
+
+/// A Parse, a Bind, and their Describes in round trips of their own, as asyncpg sends them for a
+/// cursor, have one call key. Their messages tell the replies apart.
+#[test]
+fn round_trips_that_run_nothing_name_their_messages() {
+    let parse =
+        || FrontendMsg::Parse { name: "s".into(), sql: "select 1".into(), rest: vec![0, 0] };
+    let bind = || FrontendMsg::Bind {
+        portal: "p".into(),
+        statement: "s".into(),
+        params: vec![],
+        binary: vec![],
+    };
+    let describe = |kind| FrontendMsg::Describe { kind, name: "s".into() };
+    let execute = || FrontendMsg::Execute { portal: "p".into() };
+    let mut trip = Trip::default();
+    let mut messages = |msgs: Vec<FrontendMsg>| {
+        for mut msg in msgs {
+            trip.feed(&mut msg).unwrap();
+        }
+        let done = trip.finish();
+        (done.call.messages().join(","), done.call.key(), done.support)
+    };
+    let prepare = messages(vec![parse(), describe(b'S')]);
+    let bound = messages(vec![bind()]);
+    assert_eq!((prepare.0.as_str(), bound.0.as_str()), ("PD", "B"));
+    assert_eq!((&prepare.1, prepare.2), (&bound.1, bound.2), "one key, both support");
+    assert_eq!(messages(vec![bind(), describe(b'P')]).0, "BD");
+    // A round trip that runs a statement needs none: its key has the statement that it runs.
+    assert_eq!(messages(vec![parse(), bind(), describe(b'P'), execute()]).0, "");
 }

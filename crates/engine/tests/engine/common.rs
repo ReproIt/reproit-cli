@@ -51,6 +51,7 @@ pub fn pg(sql: &str, param: &str) -> Effect {
         sql: sql.to_owned(),
         params: vec![Some(Body::Text(param.to_owned()))],
         execute: true,
+        ..PgStep::default()
     };
     Effect::new(
         Call::Postgres { steps: vec![step] },

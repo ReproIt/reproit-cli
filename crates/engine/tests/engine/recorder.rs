@@ -307,19 +307,25 @@ async fn ignored_path_opens_no_op_and_writes_no_capture() {
 }
 
 #[tokio::test]
-async fn ignored_probe_in_flight_does_not_make_a_call_ambiguous() {
+async fn an_untagged_call_beside_an_ignored_request_goes_to_no_op() {
     let recorder = recorder();
     recorder.set_ignore_paths(vec!["/health".to_owned()]);
     recorder.start(op("a"), request_to("/checkout"), TraceLink::default());
     recorder.start(op("h"), request_to("/health"), TraceLink::default());
-    let got = recorder.attribute(Protocol::Redis, None);
+    // A tagged call is safe. An untagged one can be from the probe, so `a` must not get it.
+    let got = recorder.attribute(Protocol::Redis, Some(&op("a")));
     assert_eq!(got, Attribution::Op(op("a")));
     recorder.record(got, redis(&["GET", "k"], "v"), false);
+    assert_eq!(recorder.attribute(Protocol::Redis, None), Attribution::Dropped);
     recorder.end(op("a"), outcome(500), Ticks::default());
     recorder.end(op("h"), outcome(200), Ticks::default());
+    // With no probe in flight, the only op gets it.
+    recorder.start(op("b"), request_to("/checkout"), TraceLink::default());
+    assert_eq!(recorder.attribute(Protocol::Redis, None), Attribution::Op(op("b")));
+    recorder.end(op("b"), outcome(200), Ticks::default());
     recorder.flush().await;
     let stats = recorder.stats();
-    assert_eq!((stats.captures, stats.dropped_ambiguous, stats.ignored_requests), (1, 0, 1));
+    assert_eq!((stats.captures, stats.dropped_ambiguous, stats.ignored_requests), (0, 1, 1));
 }
 
 #[tokio::test]

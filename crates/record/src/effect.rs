@@ -62,11 +62,16 @@ impl Protocol {
 
 /// One Postgres statement in a round trip. `params` are in the wire format the driver chose:
 /// `null` is SQL NULL. `execute` is false for a Parse or Describe without an Execute.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PgStep {
     pub sql: String,
     pub params: Vec<Option<Body>>,
     pub execute: bool,
+    /// In a round trip that runs no statement: the client messages of the step, `P` (Parse), `B`
+    /// (Bind), and `D` (Describe). The reply has one answer for each, so two round trips with one
+    /// key are not equal. It is not part of the key, and captures before it have none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub messages: String,
 }
 
 /// What the app sent. A Postgres call is one round trip: the client messages up to a Sync, or
@@ -285,6 +290,13 @@ impl Call {
             Self::Mssql { kind, sql, .. } => crate::mssql::writes(*kind, sql),
             Self::Nats { .. } | Self::Amqp { .. } | Self::Kafka { .. } => true,
         }
+    }
+
+    /// The Postgres messages of each step, which tell support calls with one key apart.
+    #[must_use]
+    pub fn messages(&self) -> Vec<&str> {
+        let Self::Postgres { steps } = self else { return Vec::new() };
+        steps.iter().map(|step| step.messages.as_str()).filter(|m| !m.is_empty()).collect()
     }
 
     /// The canonical key. Equal calls get equal keys on every host and in every process.

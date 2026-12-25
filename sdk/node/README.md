@@ -29,7 +29,7 @@ app.get('/orders/:id', async (req, res) => {
   const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1', [req.params.id]);
   res.json(rows[0] ?? null);
 });
-app.use(expressErrors()); // last
+app.use(expressErrors()); // after the routes, before your own error handlers
 app.listen(process.env.PORT || 3000); // replay sets PORT
 ```
 
@@ -44,6 +44,8 @@ reproit <id>                          # replay offline: fixed
 reproit keep <id> --name "my-bug"     # keep it as a check
 reproit check                         # replay every kept check
 ```
+
+Mount `expressErrors()` after the routes and before your own error handlers. A handler before it that ends the response hides the name of the error from the capture.
 
 `reproit init` saves your start command as `[app] command` in `.reproit/config.toml`. You can also edit it there. The proxy forwards calls to your real servers and records them. Replay makes no upstream calls.
 

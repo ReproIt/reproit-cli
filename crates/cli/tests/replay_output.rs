@@ -341,7 +341,8 @@ async fn failure_answered_early_without_the_recorded_calls_gets_no_verdict() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let (project, mut capture) = project(dir).await;
-    let step = PgStep { sql: "SELECT 1".to_owned(), params: vec![], execute: true };
+    let step =
+        PgStep { sql: "SELECT 1".to_owned(), params: vec![], execute: true, ..PgStep::default() };
     let reply = Reply::Postgres { wire: Body::default() };
     capture.effects = vec![Effect::new(Call::Postgres { steps: vec![step] }, reply)];
     project.store.save(&capture).await.unwrap();
@@ -367,7 +368,12 @@ async fn success_check(dir: &Path, body: &str, statements: &[&str]) {
     capture.effects = statements
         .iter()
         .map(|sql| {
-            let step = PgStep { sql: (*sql).to_owned(), params: vec![], execute: true };
+            let step = PgStep {
+                sql: (*sql).to_owned(),
+                params: vec![],
+                execute: true,
+                ..PgStep::default()
+            };
             Effect::new(
                 Call::Postgres { steps: vec![step] },
                 Reply::Postgres { wire: Body::default() },

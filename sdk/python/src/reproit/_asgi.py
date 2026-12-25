@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import sys
 import sysconfig
 import traceback
 from collections import deque
@@ -29,14 +30,35 @@ _DEP_MARKERS = ("site-packages", "dist-packages", ".venv")
 NO_REPLAY_DATA = 'replay has no recorded data for this request. Run it with "reproit <id>".'
 
 
+def _is_app_file(path: str) -> bool:
+    """True for a real path in the folder of the app that is no dependency."""
+    cwd = os.path.realpath(os.getcwd()) + os.sep
+    vendored = any(marker in path for marker in _DEP_MARKERS)
+    return path.startswith(cwd) and not path.startswith(_NOT_APP) and not vendored
+
+
+def outer_middleware(app: Any) -> str | None:
+    """The name of a middleware of the app's own code that wraps `ReproItMiddleware`. A package can
+    want to be the outermost one, so only app code counts. `app` is a Starlette app or None."""
+    outer = None
+    for item in getattr(app, "user_middleware", ()):  # The outermost one is first.
+        if item.cls is ReproItMiddleware:
+            return outer
+        # `@app.middleware("http")` puts the function of the app in a Starlette class.
+        code = getattr(item, "kwargs", {}).get("dispatch") or item.cls
+        file = getattr(sys.modules.get(getattr(code, "__module__", "")), "__file__", None)
+        if outer is None and file and _is_app_file(os.path.realpath(file)):
+            outer = str(getattr(code, "__name__", code))
+    return None
+
+
 def error_identity(exc: BaseException) -> dict[str, Any]:
     """The exception type, its message, and the innermost frame in app code."""
-    cwd = os.path.realpath(os.getcwd()) + os.sep
+    cwd = os.path.realpath(os.getcwd())
     frame = None
     for entry in traceback.extract_tb(exc.__traceback__):
         path = os.path.realpath(entry.filename)
-        vendored = any(marker in path for marker in _DEP_MARKERS)
-        if path.startswith(cwd) and not path.startswith(_NOT_APP) and not vendored:
+        if _is_app_file(path):
             frame = f"{os.path.relpath(path, cwd)}:{entry.lineno}"
     return {"kind": type(exc).__name__, "message": str(exc), "frame": frame}
 
@@ -134,11 +156,23 @@ async def _start(
 class ReproItMiddleware:
     def __init__(self, app: Callable[[Scope, Receive, Send], Awaitable[None]]) -> None:
         self.app = app
+        self._order_checked = False
+
+    def _check_order(self, app: Any) -> None:
+        self._order_checked = True
+        if name := outer_middleware(app):
+            print(
+                f"reproit: WARNING: {name} wraps ReproItMiddleware, so its errors and calls are"
+                " not recorded. Call app.add_middleware(reproit.ReproItMiddleware) last.",
+                file=sys.stderr,
+            )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         from . import get_client
 
         client = get_client()
+        if client is not None and not self._order_checked:
+            self._check_order(scope.get("app"))  # At startup: the first scope is `lifespan`.
         if scope["type"] != "http" or client is None:
             return await self.app(scope, receive, send)
         buffered: deque[Message] = deque()

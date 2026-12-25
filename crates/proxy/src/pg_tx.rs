@@ -26,7 +26,7 @@ impl TxStatement {
     #[must_use]
     pub fn of(call: &Call) -> Option<Self> {
         let Call::Postgres { steps } = call else { return None };
-        let [PgStep { sql, params, execute: true }] = steps.as_slice() else { return None };
+        let [PgStep { sql, params, execute: true, .. }] = steps.as_slice() else { return None };
         if params.is_empty() { Self::of_sql(sql) } else { None }
     }
 

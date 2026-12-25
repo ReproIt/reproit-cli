@@ -1,5 +1,6 @@
 //! MySQL replay with no upstream socket. Any credentials get OK, and each command gets its
-//! recorded reply, or an ERR packet (fail closed). Statement IDs are the recorded ones.
+//! recorded reply, or an ERR packet (fail closed). Each prepare gets a new statement ID: recorded
+//! ones come from different connections, so two statements of one capture can have the same ID.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,8 +29,7 @@ pub(crate) async fn replay(
         authed: false,
         stmts: HashMap::new(),
         deprecate_eof: false,
-        // Far from the IDs that a real server gives, which recorded replies hold.
-        next_stmt: 0x4000_0000,
+        last_stmt: 0,
         in_trans: false,
     };
     // The server speaks first.
@@ -46,7 +46,8 @@ struct Replayer {
     stmts: HashMap<u32, Statement>,
     /// The client set `CLIENT_DEPRECATE_EOF`, which it does only when the greeting has it.
     deprecate_eof: bool,
-    next_stmt: u32,
+    /// The ID of the last statement that this connection prepared.
+    last_stmt: u32,
     /// Whether a replayed `BEGIN` opened a transaction that has not ended.
     in_trans: bool,
 }
@@ -80,13 +81,18 @@ impl Direction for Replayer {
                 if let Call::Mysql { sql, execute: true, .. } = &call {
                     self.in_trans = in_trans_after(self.in_trans, sql);
                 }
-                let reply = self.reply(replayed, binary).unwrap_or_else(|| self.diverged());
-                // A prepare reply gives the ID that the app's executes use.
-                if let (Call::Mysql { sql, execute: false, .. }, Ok((id, _, param_count))) =
+                let mut reply = self.reply(replayed, binary).unwrap_or_else(|| self.diverged());
+                // A prepare reply gives the ID that the app's executes use, after the packet header
+                // and the status byte.
+                if let (Call::Mysql { sql, execute: false, .. }, Ok((_, _, param_count))) =
                     (call, prepare_ok(reply.get(4..).unwrap_or_default()))
-                    && self.stmts.len() < MAX_STATEMENTS
                 {
-                    self.stmts.insert(id, Statement { sql, param_count, ..Statement::default() });
+                    self.last_stmt = self.last_stmt.wrapping_add(1);
+                    reply[5..9].copy_from_slice(&self.last_stmt.to_le_bytes());
+                    if self.stmts.len() < MAX_STATEMENTS {
+                        let stmt = Statement { sql, param_count, ..Statement::default() };
+                        self.stmts.insert(self.last_stmt, stmt);
+                    }
                 }
                 reply
             }
@@ -102,8 +108,7 @@ impl Replayer {
         match replayed? {
             Replayed::Recorded(Reply::Mysql { wire }) => wire.to_bytes().ok(),
             Replayed::Answer(answer) => {
-                self.next_stmt = self.next_stmt.wrapping_add(1);
-                encode_answer(&answer, binary, self.deprecate_eof, self.next_stmt, self.in_trans)
+                encode_answer(&answer, binary, self.deprecate_eof, self.last_stmt, self.in_trans)
             }
             Replayed::Recorded(_) => None,
         }

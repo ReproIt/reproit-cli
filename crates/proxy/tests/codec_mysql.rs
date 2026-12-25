@@ -6,11 +6,13 @@ mod common;
 use std::sync::Arc;
 
 use common::{FakeHub, exchange, scripted, start};
+use mysql_async::prelude::Queryable;
+use mysql_async::{Conn, Opts, OptsBuilder};
 use reproit_proxy::{
-    Attribution, Command, Mode, MysqlProxy, Packet, ReplyCut, Statement, encode_packet,
+    Attribution, Command, Mode, MysqlProxy, Packet, Replayed, ReplyCut, Statement, encode_packet,
     execute_params, mysql_command, mysql_packet, placeholder_count, rewrite_greeting, strip_tag,
 };
-use reproit_record::{Body, Call};
+use reproit_record::{Body, Call, Reply};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 
@@ -201,35 +203,34 @@ async fn an_execute_sent_before_its_prepare_reply_is_recorded_and_replayed() {
     let mut run = b"\x17\xff\xff\xff\xff\0\x01\0\0\0\0\x01\xfd\0".to_vec();
     run.extend(b"\x03abc");
     // With the real ID the driver leaves out the types, which it has already sent.
-    let again = encode_packet(0, b"\x17\x07\0\0\0\0\x01\0\0\0\0\0\x03xyz");
+    let again =
+        |id| encode_packet(0, &[&[0x17, id][..], b"\0\0\0\0\x01\0\0\0\0\0\x03xyz"].concat());
     let run = encode_packet(0, &run);
-    // The prepare OK of statement 7 with one parameter, its definition, then the execute OK.
-    let prepared = [
-        encode_packet(1, &[0, 7, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]),
-        encode_packet(2, b"\x03def"),
-        ok(1),
-    ]
-    .concat();
+    // The prepare OK of statement `id` with one parameter, its definition, then the execute OK.
+    let prepared = |id| {
+        let prepare_ok = encode_packet(1, &[0, id, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+        [prepare_ok, encode_packet(2, b"\x03def"), ok(1)].concat()
+    };
     let steps = vec![
         (vec![], encode_packet(0, &offered)),
         (login.clone(), ok(2)),
-        ([prepare(""), run.clone()].concat(), prepared.clone()),
-        (again.clone(), ok(1)),
+        ([prepare(""), run.clone()].concat(), prepared(7)),
+        (again(7), ok(1)),
     ];
     let (upstream, _server) = scripted(steps).await;
     let hub = Arc::new(FakeHub::default());
     let (record, stats) =
         start(MysqlProxy { mode: Mode::Record { upstream, tls: None } }, &hub).await;
     let send = [prepare("/*reproit:op1*/ "), run].concat();
-    let work = async |addr| {
+    let work = async |addr, id| {
         let mut app = TcpStream::connect(addr).await.unwrap();
         let mut hello = vec![0; 4 + offered.len()];
         app.read_exact(&mut hello).await.unwrap();
         exchange(&mut app, &login, &[0; 11]).await;
-        assert_eq!(exchange(&mut app, &send, &prepared).await, prepared);
-        assert_eq!(exchange(&mut app, &again, &ok(1)).await, ok(1));
+        assert_eq!(exchange(&mut app, &send, &prepared(id)).await, prepared(id));
+        assert_eq!(exchange(&mut app, &again(id), &ok(1)).await, ok(1));
     };
-    work(record).await;
+    work(record, 7).await;
     assert_eq!(stats.snapshot().fail_open, 0, "recording stays on");
     let executed: Vec<_> = hub.effects().into_iter().filter(|(.., support)| !support).collect();
     let op1 = Attribution::Op("op1".to_owned().try_into().unwrap());
@@ -241,6 +242,40 @@ async fn an_execute_sent_before_its_prepare_reply_is_recorded_and_replayed() {
     assert_eq!(executed.len(), 2);
 
     let (replay, stats) = start(MysqlProxy { mode: Mode::Replay }, &FakeHub::replaying(&hub)).await;
-    work(replay).await;
+    // Replay numbers the statements of a connection itself.
+    work(replay, 1).await;
+    assert_eq!(stats.snapshot().divergent_replies, 0);
+}
+
+/// Under load a capture holds prepare replies from several connections, so two statements can have
+/// the same recorded ID. The second must not take the place of the first.
+#[tokio::test]
+async fn replay_gives_each_prepared_statement_its_own_id() {
+    let hub = Arc::new(FakeHub::default());
+    let recorded = |payload: &[u8]| {
+        let wire = Body::from_bytes(&encode_packet(1, payload));
+        Replayed::Recorded(Reply::Mysql { wire })
+    };
+    let statements = ["UPDATE a SET n = 1", "UPDATE b SET n = 1"];
+    for (rows, sql) in (1..).zip(statements) {
+        let call = |execute| Call::Mysql { sql: sql.to_owned(), params: vec![], execute };
+        // Status, statement ID 10, no columns, no parameters, a filler, no warnings.
+        hub.answer(&call(false), recorded(&[0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        hub.answer(&call(true), recorded(&[0, rows, 0, 2, 0, 0, 0]));
+    }
+    let (addr, stats) = start(MysqlProxy { mode: Mode::Replay }, &hub).await;
+    let opts = Opts::from_url(&format!("mysql://root@{addr}/shop?prefer_socket=false")).unwrap();
+    // With both limits set, the driver does not ask the server for them.
+    let opts = OptsBuilder::from_opts(opts).max_allowed_packet(Some(1 << 20));
+    let mut conn = Conn::new(opts.wait_timeout(Some(60))).await.unwrap();
+    let first = conn.prep(statements[0]).await.unwrap();
+    let second = conn.prep(statements[1]).await.unwrap();
+    for (rows, statement) in [(1, &first), (2, &second), (1, &first)] {
+        conn.exec_drop(statement, ()).await.unwrap();
+        assert_eq!(conn.affected_rows(), rows, "the reply of the statement that ran");
+    }
+    // A close of one leaves the other.
+    conn.close(second).await.unwrap();
+    conn.exec_drop(&first, ()).await.unwrap();
     assert_eq!(stats.snapshot().divergent_replies, 0);
 }

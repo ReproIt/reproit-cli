@@ -10,9 +10,11 @@ mod common;
 use std::process::Command;
 use std::sync::Arc;
 
-use common::{Container, FakeHub, TestCa, docker_available, encode_command, exchange, start};
+use common::{
+    Container, FakeHub, TestCa, docker_available, encode_command, exchange, pg_step, start,
+};
 use reproit_proxy::{Ca, LoopbackTls, Mode, PostgresProxy, RedisProxy, UpstreamTls};
-use reproit_record::{Body, Call, PgStep, Reply};
+use reproit_record::{Body, Call, Reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -122,7 +124,7 @@ async fn record_over_upstream_tls_then_replay_offline() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42", "{out:?}");
     let effects = hub.effects();
     assert_eq!(effects.len(), 2, "startup and one query");
-    let step = PgStep { sql: "select 41 + 1".into(), params: vec![], execute: true };
+    let step = pg_step("select 41 + 1", vec![], true);
     assert_eq!(effects[1].1.call, Call::Postgres { steps: vec![step] });
     let Reply::Postgres { wire } = &effects[1].1.reply else { panic!("not postgres") };
     assert!(wire.to_bytes().unwrap().windows(2).any(|w| w == b"42"));

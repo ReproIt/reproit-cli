@@ -264,6 +264,8 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 
 - The greeting offers no TLS, compression, optional metadata, or query attributes. Auth is relayed.
 - An execute takes the tag of its prepare.
+- The server never gets a tag: the proxy removes it from each query and prepare. A driver that caches statements by their text still prepares one for each op, so the proxy closes the old ones of ended ops when the same SQL is prepared again.
+- Replay gives each prepare of a connection a new statement ID.
 - Ping, init DB, reset, and close are relayed and not recorded.
 - Replay accepts any credentials.
 
@@ -323,10 +325,10 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 - **Brokers.** A key covers the subject (NATS), exchange and routing key (AMQP), or topic and record keys (Kafka), and the payload. It leaves out headers, partitions, reply inboxes, timestamps, and producer IDs. A changed payload diverges. A publish that replay never makes is a missing write.
 - **MongoDB.** A key leaves out `lsid`, `$clusterTime`, `txnNumber`, `$readPreference`, `recoveryToken`, `readConcern.afterClusterTime`, and the tag, and sets every `ObjectId` to zero. Calls with the same key replay in recorded order.
 - **`support` list** (reusable in replay):
-  - Postgres prepare-only trips.
+  - Postgres prepare-only trips. `messages` of a step (`P` Parse, `B` Bind, `D` Describe) tells two trips with one key apart.
   - Redis setup: `HELLO`, `AUTH`, `SELECT`, `CLIENT`, `PING`, `READONLY`, `INFO`.
   - MySQL prepares and greeting.
-  - MongoDB `hello`, `isMaster`, `ping`, `buildInfo`, `endSessions`. MongoDB logins are not recorded.
+  - MongoDB `hello`, `isMaster`, `ping`, `buildInfo`, `connectionStatus`, `endSessions`. Replay gives the recorded reply, or a plain `ok` without one. MongoDB logins are not recorded.
   - Driver session SQL: `SELECT @@max_allowed_packet`, `SELECT version()`, `SHOW`, `pg_type` lookups, `DISCARD`, `DEALLOCATE`, `RESET`, `UNLISTEN`, `CLOSE ALL`, and untagged `SET`/`set_config`.
 
 ## Attribution in record mode
@@ -335,9 +337,9 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 |---|---|
 | Tagged with an in-flight op | That op |
 | Tagged with an op that is not in flight | Dropped (`dropped_unattributed`) |
-| Untagged, one op in flight | That op |
+| Untagged, one op in flight and no ignored request | That op |
 | Untagged, none in flight | `boot` before the first op, else dropped (`dropped_unattributed`) |
-| Untagged, two or more in flight | All in-flight ops become ambiguous: no capture, `dropped_ambiguous`, and `ambiguous_by_protocol` |
+| Untagged, two or more in flight, or one beside an ignored request | All in-flight ops become ambiguous: no capture, `dropped_ambiguous`, and `ambiguous_by_protocol` |
 
 When `dropped_ambiguous > 0`, `reproit proxy` prints a warning, on the first occurrence per protocol and after the exit stats:
 

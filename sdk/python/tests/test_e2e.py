@@ -404,6 +404,23 @@ def test_sqlalchemy_reused_statements_take_the_current_op(
         assert (report["result"], report["upstream_sockets"]) == ("still_fails", 0), report
 
 
+def test_an_asyncpg_cursor_replays(
+    tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
+) -> None:
+    source = (SDK / "tests/fixtures/cursor_app.py").read_text()
+    project, env = init_project(tmp_path, stack[0], source)
+    stats = run_paths(project, env, ["/fail"], workers=1)
+    assert stats["captures"] == 1, stats
+    stack[1]()
+    [bug] = json.loads(reproit(project, "bugs", "--json", env=env).stdout)["bugs"]
+    out = reproit(project, bug["id"], "--json", env=offline(env))
+    report = json.loads(out.stdout)
+    assert (report["result"], report["error"]["message"]) == (
+        "still_fails",
+        "no stock of lamp",
+    ), report
+
+
 def create_answering(project: Path, env: dict[str, str], spec: dict[str, Any]) -> Any:
     """`reproit create`, with the suggested reply for each call that diverges."""
     for _ in range(8):

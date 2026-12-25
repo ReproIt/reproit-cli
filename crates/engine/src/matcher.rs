@@ -85,7 +85,12 @@ impl Matcher {
             used[index] = true;
             return Lookup::Hit(Replayed::Recorded(list[index].reply.clone()));
         }
-        if let Some(effect) = self.capture.support.iter().find(|e| e.key == key) {
+        // The reply to the same messages, or one of a capture that did not record the messages.
+        let support = |messages: &[&str]| {
+            let mut all = self.capture.support.iter();
+            all.find(|e| e.key == key && e.call.messages() == messages)
+        };
+        if let Some(effect) = support(&call.messages()).or_else(|| support(&[])) {
             return Lookup::Hit(Replayed::Recorded(effect.reply.clone()));
         }
         if let Some(sha) = eval_sha1(call)

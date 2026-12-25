@@ -15,7 +15,7 @@ use rcgen::{BasicConstraints, Certificate, CertificateParams, IsCa, Issuer, KeyP
 use reproit_proxy::{
     Attribution, Ca, HttpMode, HttpProxy, Hub, Replayed, Stats, WireProxy, encode_msg, serve,
 };
-use reproit_record::{Call, CallKey, Effect, OpId, Protocol};
+use reproit_record::{Body, Call, CallKey, Effect, OpId, PgStep, Protocol};
 use rustls::ServerConfig;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -113,6 +113,11 @@ impl FakeHub {
         }
         self.open_calls.load(Ordering::SeqCst)
     }
+}
+
+/// One step of a Postgres round trip that runs a statement.
+pub fn pg_step(sql: &str, params: Vec<Option<Body>>, execute: bool) -> PgStep {
+    PgStep { sql: sql.to_owned(), params, execute, ..PgStep::default() }
 }
 
 /// Starts `proxy` on an ephemeral port.
