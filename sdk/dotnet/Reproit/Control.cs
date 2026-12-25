@@ -9,7 +9,7 @@ namespace ReproitSdk;
 // and a pending map hands each reply to the caller that waits for it.
 internal sealed class Control(string? address, string? modeHint)
 {
-    public const string SdkVersion = "0.4.7";
+    public const string SdkVersion = "0.4.8";
 
     // The reasons of a `skip` frame, which opens an op for a request or job that cannot be recorded. The
     // engine keeps the calls of that op out of the other ops in flight and writes no capture.

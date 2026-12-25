@@ -6,7 +6,7 @@ const RETRY_AFTER_MS = 5_000;
 /** How long the shim leaves an engine alone that did not answer in time. */
 const BREAKER_COOLDOWN_MS = 30_000;
 // The package version. scripts/bump-version.sh and scripts/check-versions.sh edit and read it.
-const SDK_VERSION = '0.4.7';
+const SDK_VERSION = '0.4.8';
 
 export type Mode = 'record' | 'replay';
 export type Frame = { t: string } & Record<string, unknown>;

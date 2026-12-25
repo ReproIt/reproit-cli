@@ -16,7 +16,7 @@ from ._aconn import AsyncConn, encode_frame
 from ._breaker import Breaker
 from ._op import abandoned_frame
 
-VERSION = "0.4.7"
+VERSION = "0.4.8"
 MAX_LINE_BYTES = 8 * 1024 * 1024
 CONNECT_TIMEOUT_S = 2.0
 RETRY_AFTER_S = 1.0

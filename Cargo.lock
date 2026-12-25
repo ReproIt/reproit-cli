@@ -3018,7 +3018,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "reproit"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "axum",
  "axum-core",
@@ -3049,7 +3049,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-capsule"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.2.17",
@@ -3064,7 +3064,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-cli"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anyhow",
  "bson",
@@ -3087,7 +3087,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-engine"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "hex",
  "hmac 0.12.1",
@@ -3106,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-proxy"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "async-nats",
  "bson",
@@ -3137,7 +3137,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-record"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "base64 0.22.1",
  "hex",
