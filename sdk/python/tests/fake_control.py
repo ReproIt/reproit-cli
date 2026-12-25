@@ -9,6 +9,10 @@ import time
 from typing import Any
 
 
+def _refuse(constant: str) -> None:
+    raise AssertionError(f"{constant} is not strict JSON")
+
+
 class FakeControl:
     """`mode` is the hello reply, `ticks` and `payload` the replay `start` answer, `garbage` breaks
     replies."""
@@ -21,6 +25,7 @@ class FakeControl:
         self.payload: dict[str, str] | None = None
         self.metadata: list[list[str]] = []  # Of the replay `start` answer.
         self.frames: list[dict[str, Any]] = []
+        self.closed = 0  # The connections that the app side ended.
         self._lock = threading.Lock()
         self._srv = socket.socket()
         self._srv.bind(("127.0.0.1", 0))
@@ -53,13 +58,15 @@ class FakeControl:
         try:
             with conn, conn.makefile("rwb") as stream:
                 for line in stream:
-                    frame = json.loads(line)
+                    frame = json.loads(line, parse_constant=_refuse)
                     with self._lock:
                         self.frames.append(frame)
                     stream.write(self._reply(frame))
                     stream.flush()
         except OSError:
             pass  # The app side reset the connection, as an exiting event loop does.
+        with self._lock:
+            self.closed += 1
 
     def _reply(self, frame: dict[str, Any]) -> bytes:
         if self.garbage and frame["t"] != "hello":

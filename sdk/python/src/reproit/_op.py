@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import base64
 import contextvars
+import itertools
 import json
 import os
 import random
 import re
-import threading
 import time
 import unicodedata
 import uuid
@@ -29,6 +29,49 @@ TOO_LARGE, UNREADABLE = "too_large", "unreadable"  # The reasons of a `skip` fra
 MAX_VALUE_NAME_BYTES = 256  # The engine refuses a capture with a longer name.
 
 
+MAX_VALUE_DEPTH = 100  # The engine refuses JSON that is nested deeper than 127, frame included.
+_LONG_INT = re.compile(r"[0-9]{19}")
+
+
+def _exact_int(digits: str) -> int:
+    value = int(digits)
+    if not -(2**63) <= value < 2**64:
+        raise ValueError("the engine would round this integer or refuse it")
+    return value
+
+
+def _is_shallow(value: Any) -> bool:
+    level = [value]
+    for _ in range(MAX_VALUE_DEPTH):
+        inner = [v.values() if isinstance(v, dict) else v for v in level]
+        level = [v for each in inner for v in each if isinstance(v, (dict, list))]
+        if not level:
+            return True
+    return False
+
+
+def snapshot(value: object) -> Any:
+    """A JSON copy of a host value, made at once so that later changes do not reach the capture.
+    None when the value has no JSON form that the engine keeps exactly. Never raises: the value
+    can hold any code of the host, and the host must get its value also when that code fails."""
+    try:
+        text = json.dumps(value, allow_nan=False, ensure_ascii=False)
+        text = text.encode("utf-8", "replace").decode()  # A lone surrogate has no UTF-8 form.
+        copied = json.loads(text, parse_int=_exact_int if _LONG_INT.search(text) else None)
+        nested = isinstance(copied, (dict, list))
+        return copied if not nested or _is_shallow(copied) else None
+    except Exception:
+        return None
+
+
+def text_of(value: object) -> str:
+    """`str(value)`, also for an exception or a reason whose own `__str__` fails."""
+    try:
+        return str(value)
+    except Exception:
+        return f"<{type(value).__name__} with a broken __str__>"
+
+
 class AuthReplayError(Exception):
     """Replay has no recorded successful auth verification for this call."""
 
@@ -37,7 +80,11 @@ context: contextvars.ContextVar[Op | None] = contextvars.ContextVar("reproit_op"
 
 
 class Op:
-    """One inbound request or job. Record mode collects ticks, replay mode serves them in order."""
+    """One inbound request or job. Record mode collects ticks, replay mode serves them in order.
+
+    It has no lock. A finalizer or a signal handler can read the clock at any point, on the thread
+    that is inside one of these methods, and would wait for that lock forever. Each shared step is
+    instead one call that is atomic across threads: `list.append`, `dict.setdefault`, `next`."""
 
     tagging = True  # A proxy reads and strips the op tags on outbound calls.
 
@@ -53,40 +100,38 @@ class Op:
             "env": dict(src.get("env", {})),
             "auth": list(src.get("auth", [])),
         }
-        self._pos = {"clock": 0, "rand": 0, "uuid": 0, "auth": 0}
+        self._pos = {kind: itertools.count() for kind in ("clock", "rand", "uuid", "auth")}
         # Kept apart from `ticks` so that an op without reads sends no `values` key.
         self.values: dict[str, list[Any]] = {}
         recorded = src.get("values", {})
         self._replay_values: dict[str, list[Any]] = {
             name: list(vals) for name, vals in recorded.items() if isinstance(vals, list)
         }
-        self._value_pos: dict[str, int] = {}
+        self._value_pos: dict[str, itertools.count[int]] = {}
         # The response body, only when the engine wants it. None again once it passes the cap.
         self.resp: bytearray | None = None
         self.resp_headers: list[list[str]] = []
         self.metadata: dict[str, str] = {}  # What the queue says about a job.
         self.wants_result = False
-        self._lock = threading.Lock()
         self._prng_cache: random.Random | None = None
+        self._prngs: list[random.Random] = []
 
     @property
     def _prng(self) -> random.Random:
         """Seeded by the op id, so replays agree with each other. Built on first use, because
         seeding costs several microseconds and most ops never run out of recorded values."""
         if self._prng_cache is None:
-            self._prng_cache = random.Random(self.id)
+            self._prngs.append(random.Random(self.id))
+            self._prng_cache = self._prngs[0]  # Threads that race here share the first one.
         return self._prng_cache
 
     def _next(self, kind: str, real: Callable[[], Any], fallback: Callable[[], Any]) -> Any:
-        with self._lock:
-            values: list[Any] = self.ticks[kind]
-            if not self.replay:
-                values.append(value := real())
-                return value
-            if self._pos[kind] < len(values):
-                self._pos[kind] += 1
-                return values[self._pos[kind] - 1]
-            return fallback()
+        values: list[Any] = self.ticks[kind]
+        if not self.replay:
+            values.append(value := real())
+            return value
+        at = next(self._pos[kind])
+        return values[at] if at < len(values) else fallback()
 
     def now_ms(self) -> float:
         clock: list[float] = self.ticks["clock"]
@@ -105,53 +150,47 @@ class Op:
 
     def read_env(self, name: str) -> str | None:
         env: dict[str, str | None] = self.ticks["env"]
-        with self._lock:
-            if self.replay and name in env:
-                return env[name]
-            value = os.environ.get(name)
-            return env.setdefault(name, value) if not self.replay else value
+        if self.replay and name in env:
+            return env[name]
+        value = os.environ.get(name)
+        return env.setdefault(name, value) if not self.replay else value
 
     def verify_auth[T](self, token: str, verify: Callable[[str], T]) -> T:
         auth: list[Any] = self.ticks["auth"]
         if not self.replay:
             try:
-                auth.append(claims := verify(token))  # list.append is atomic across threads.
+                claims = verify(token)
             except Exception:
                 auth.append(None)
                 raise
+            auth.append(snapshot(claims))
             return claims
-        with self._lock:  # Replay never verifies: the recorded token is long expired.
-            if self._pos["auth"] >= len(auth):
-                raise AuthReplayError("no recorded auth verification is left")
-            self._pos["auth"] += 1
-            claims = auth[self._pos["auth"] - 1]
-        if claims is None:
+        # Replay never verifies: the recorded token is long expired.
+        if (at := next(self._pos["auth"])) >= len(auth):
+            raise AuthReplayError("no recorded auth verification is left")
+        if (recorded := auth[at]) is None:
             raise AuthReplayError("the recorded auth verification failed")
-        return claims
+        return recorded  # type: ignore[no-any-return]
 
     def record_value[T](self, name: str, fn: Callable[[], T]) -> T:
         if not valid_value_name(name):
             return fn()  # A bad name would make the engine drop the whole capture.
         if not self.replay:
             result = fn()
-            try:  # A snapshot, so later changes to the result do not change the capture.
-                stored: Any = json.loads(json.dumps(result, allow_nan=False))
-            except (TypeError, ValueError):
-                stored = None  # Keeps the later reads of this name in order.
-            with self._lock:
-                self.values.setdefault(name, []).append(stored)
+            stored = snapshot(result)  # A null keeps the later reads of this name in order.
+            self.values.setdefault(name, []).append(stored)
             return result
-        with self._lock:
-            pos = self._value_pos.get(name, 0)
-            recorded = self._replay_values.get(name, [])
-            if pos < len(recorded):
-                self._value_pos[name] = pos + 1
-                return recorded[pos]  # type: ignore[no-any-return]
-        return fn()
+        recorded = self._replay_values.get(name, [])
+        at = next(self._value_pos.setdefault(name, itertools.count()))
+        return recorded[at] if at < len(recorded) else fn()
 
     def add_resp(self, chunk: bytes) -> None:
         if self.resp is not None:
-            self.resp += chunk
+            try:
+                self.resp += chunk
+            except TypeError:  # Not bytes. The server gives the app its own error for it.
+                self.resp = None
+                return
             if len(self.resp) > MAX_BODY_BYTES:
                 self.resp = None  # Never send a cut body.
 
@@ -162,13 +201,15 @@ class Op:
             return
         try:
             body = json.dumps(result, allow_nan=False).encode()
-        except (TypeError, ValueError, RecursionError):
+        except Exception:  # The result can hold any code of the host.
             return
         if len(body) <= MAX_BODY_BYTES:
             self.resp = bytearray(body)
 
     def end_frame(self, status: int, error: dict[str, Any] | None) -> dict[str, Any]:
         reason = {} if self.reason is None else {"capture_reason": self.reason}
+        if not isinstance(status, int) or not 0 <= status <= 0xFFFF:
+            status = 500  # The engine refuses the frame, and the op would stay open.
         outcome: dict[str, Any] = {"status": status, "error": error, **reason}
         if self.resp is not None:
             try:
@@ -178,7 +219,10 @@ class Op:
             outcome["response"] = {"status": status, "headers": self.resp_headers, "body": body}
         ticks: dict[str, Any] = {}
         if not self.replay:
-            ticks = {**self.ticks, "values": self.values} if self.values else self.ticks
+            # Copies, because a thread that outlives the op can still read the clock.
+            ticks = {k: v.copy() for k, v in self.ticks.items()}
+            if values := {k: v.copy() for k, v in self.values.copy().items() if v}:
+                ticks["values"] = values
         return {"t": "end", "op": self.id, "outcome": outcome, "ticks": ticks}
 
 
@@ -197,10 +241,16 @@ def skip_frame(op_id: str, target: str, reason: str) -> dict[str, Any]:
     return {"t": "skip", "op": op_id, "target": target, "reason": reason}
 
 
+def abandoned_frame(op_id: str) -> dict[str, Any]:
+    """Ends an op whose `start` got no reply in time. The engine can still open it later, and an
+    op that stays open makes the calls of others ambiguous. A 499 writes no capture."""
+    return {"t": "end", "op": op_id, "outcome": {"status": 499, "error": None}, "ticks": {}}
+
+
 def capture_now(reason: str) -> None:
     """Inside an op, make it a capture even when it succeeds. The first reason wins."""
     if (op := context.get()) is not None and op.reason is None:
-        op.reason = str(reason)[:1000]  # The contract caps a reason at 1,000 chars.
+        op.reason = text_of(reason)[:1000]  # The contract caps a reason at 1,000 chars.
 
 
 def assert_invariant(condition: object, reason: str) -> None:

@@ -4,17 +4,16 @@
 import { type Effect, MAX_BODY_BYTES, bodyOf } from '../edge/capsule.ts';
 import { type PgStep, callKey } from '../edge/calls.ts';
 import { type Op, attribute, slot, warn } from '../edge/ops.ts';
+import { isSession, isSetup } from './pg-session.ts';
 
 const TAG = /\/\*reproit:([A-Za-z0-9_-]{1,64})\*\/ ?/;
 const PARSE_COMPLETE = Buffer.from([0x31, 0, 0, 0, 4]);
 const MAX_NAMES = 10_000;
 const NOTHING = Buffer.alloc(0);
-/** Session SQL that a connection sent this early is its setup. A warm function sent it in an
+/** `isSetup` SQL that a connection sent this early is its setup. A warm function sent it in an
  *  earlier invocation, and a fresh replay process sends it again. */
 const SETUP_TRIPS = 20;
-const SESSION_SQL = /^\s*(?:(?:set|reset|show|discard|deallocate|unlisten)\s|select\s(?!.*\sfrom\s).*(?:set_config|current_setting|version)\s*\()/is;
-const isSession = (sql: string): boolean =>
-  sql.split(';').filter((s) => s.trim()).every((s) => SESSION_SQL.test(s));
+const NOTIFICATION = 0x41;
 
 /** A finished round trip that waits for its reply. `flushed` counts the completion messages that
  *  end it. Without it, the reply ends at ReadyForQuery. */
@@ -83,6 +82,8 @@ export class PgTap {
   /** The type and length of the message that is coming in, and the bytes of it still to come. */
   private head: Buffer = NOTHING;
   private left = 0;
+  /** That message answers no call, so it must not go into the reply of the next one. */
+  private unasked = false;
   /** The pieces of that message, or nothing when no capture can use it. */
   private part: Buffer[] | undefined;
   /** The reply of the first trip that waits, and its size. Past the limit none of it is kept. */
@@ -208,7 +209,7 @@ export class PgTap {
     }
     const session = steps.length > 0 && steps.every((s) => isSession(s.sql));
     const support = session || !steps.some((s) => s.execute);
-    const setup = session && ++this.trips <= SETUP_TRIPS;
+    const setup = isSetup(steps) && ++this.trips <= SETUP_TRIPS;
     for (const effect of op ? this.setup.values() : []) addSupport(op!, effect);
     // A support reply takes no place in the call order.
     const fill = op && steps.length && !support ? slot(op) : undefined;
@@ -227,6 +228,7 @@ export class PgTap {
     try {
       for (let at = 0; at < data.length;) {
         if (this.head.length < 5) {
+          if (!this.head.length) this.unasked = !this.waiting.length || data[at] === NOTIFICATION;
           const take = data.subarray(at, at + 5 - this.head.length);
           this.head = Buffer.concat([this.head, take]);
           at += take.length;
@@ -248,7 +250,7 @@ export class PgTap {
     const length = this.head.readInt32BE(1);
     if (length < 4) throw new Error('bad message length');
     this.left = length - 4;
-    const trip = this.waiting[0];
+    const trip = this.unasked ? undefined : this.waiting[0];
     // Kept for the capture of an op, the setup of the connection, and the ReadyForQuery of an
     // empty round trip.
     if (!trip || (!trip.op && !trip.setup && trip.steps.length)) return;
@@ -262,8 +264,9 @@ export class PgTap {
     const raw = this.part && Buffer.concat(this.part);
     this.head = NOTHING;
     this.part = undefined;
-    const trip = this.waiting[0];
-    if (!trip) return; // A notice or a notification between round trips.
+    // A notification has the payload of another session, also in the middle of a reply.
+    const trip = this.unasked ? undefined : this.waiting[0];
+    if (!trip) return;
     if ('GHWdc'.includes(kind)) throw new Error('COPY is not recorded');
     if (raw) this.reply.push(raw);
     if (trip.flushed !== undefined && '12TnCsI3'.includes(kind)) this.done++;

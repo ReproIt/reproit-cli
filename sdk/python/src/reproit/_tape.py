@@ -45,12 +45,19 @@ class Tape(_op.Op):
     def lose(self) -> None:
         self.lost = True
 
+    def close(self) -> None:
+        """The op ended. A thread or a pooled connection that still has this tape must not keep
+        the replies of its calls in memory."""
+        self.lose()
+        for kept in (self.effects, self.support, self.finishers):
+            kept.clear()
+
     def add(
         self, call: dict[str, Any], reply: dict[str, Any] | None = None, support: bool = False
     ) -> dict[str, Any]:
         """Keep a call. The caller fills `reply` later, and one left empty loses the capture."""
         effect = {"call": call, "reply": reply}
-        if len(self.effects) + len(self.support) >= MAX_EFFECTS:
+        if self.lost or len(self.effects) + len(self.support) >= MAX_EFFECTS:
             self.lose()
         else:
             (self.support if support else self.effects).append(effect)

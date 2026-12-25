@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net.Sockets;
 using System.Text.Encodings.Web;
@@ -19,6 +18,13 @@ internal sealed class Control(string? address, string? modeHint)
 
     // The longest line that the engine reads.
     private const int MaxLineBytes = 8 * 1024 * 1024;
+    // Past this many unsent bytes, large frames give way to small ones, which bounds memory while the engine hangs.
+    private const int MaxBacklogBytes = 64 * 1024 * 1024;
+    private const int SmallLineBytes = 64 * 1024;
+    // The engine takes at most 4000 bytes, so it drops a capture with this reason and counts it as too large.
+    private const int RefusedReasonLength = 4001;
+
+    private static readonly TimeSpan ReplayConnectTimeout = TimeSpan.FromSeconds(5);
 
     // The default encoder escapes all text outside ASCII, which makes a Cyrillic body three times as
     // large, and the engine refuses a line over 8 MiB. No browser reads a frame, so this is safe.
@@ -36,19 +42,127 @@ internal sealed class Control(string? address, string? modeHint)
     // The mode from the last hello reply, or the environment hint before the first hello.
     public bool IsReplay { get; private set; } = modeHint == "replay";
     public TimeSpan RecordTimeout { get; init; } = TimeSpan.FromSeconds(2);
+    public TimeSpan ReplayTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan Budget => IsReplay ? ReplayTimeout : RecordTimeout;
+    public Breaker Breaker { get; init; } = new(Breaker.Cooldown);
+    // Record mode runs without a hung engine. Replay never skips, because it must fail closed.
+    public bool Skipping => !IsReplay && Breaker.Blocks;
 
     // A job replay runs one call as the replayed op. It is one per engine connection.
     private int _jobReplayed;
     public bool JobReplayed => Volatile.Read(ref _jobReplayed) == 1;
     public bool TakeJobReplay() => Interlocked.Exchange(ref _jobReplayed, 1) == 0;
 
-    public async Task ConnectAsync(CancellationToken ct) => await EnsureLink().WaitAsync(ct);
-    public async Task<JsonObject> RequestAsync(JsonObject frame, CancellationToken ct) =>
-        await SendAsync(await EnsureLink().WaitAsync(ct), frame, ct);
+    // Opens an op with a start or skip frame. `frame` runs after the connect, because the hello reply holds the mode.
+    public async Task<(Link Link, JsonObject Reply)> OpenAsync(Func<JsonObject> frame)
+    {
+        if (IsReplay) return await ExchangeAsync(frame, probe: false);
+        if (!Breaker.TryEnter(out var probe)) throw new InvalidOperationException("the engine does not answer");
+        try
+        {
+            var opened = await ExchangeAsync(frame, probe);
+            Breaker.Close();
+            return opened;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
+        {
+            Breaker.Trip();
+            throw;
+        }
+        catch
+        {
+            Breaker.Close();
+            throw;
+        }
+    }
 
-    // Sends a frame without a waiter: the reply has no id in the pending map and is dropped.
-    public async Task NotifyAsync(JsonObject frame, CancellationToken ct) =>
-        Write(await EnsureLink().WaitAsync(ct), frame, Interlocked.Increment(ref _nextId));
+    private async Task<(Link Link, JsonObject Reply)> ExchangeAsync(Func<JsonObject> frame, bool probe)
+    {
+        using var cts = new CancellationTokenSource(Budget);
+        var link = await EnsureLink().WaitAsync(cts.Token);
+        // A socket that is still full after the cooldown answers the probe. One more frame would only grow the queue.
+        if (probe && link.Writing) throw new TimeoutException("the engine does not read");
+        var start = frame();
+        var id = Interlocked.Increment(ref _nextId);
+        var line = Encode(start, id, link) ?? Encode(SkipOf(start), id, link) ?? throw new InvalidOperationException("the frame does not encode");
+        try
+        {
+            return (link, await link.RequestAsync(line, id, cts.Token));
+        }
+        catch (OperationCanceledException) when (!IsReplay)
+        {
+            // The engine can still read this start later. Without an end its op stays open and makes later calls ambiguous.
+            var end = new JsonObject { ["t"] = "end", ["op"] = (string?)start["op"], ["outcome"] = new JsonObject { ["status"] = 499, ["error"] = null } };
+            if (Encode(end, Interlocked.Increment(ref _nextId), link) is { } late) _ = link.Send(late);
+            throw;
+        }
+    }
+
+    // Sends `end` on the connection of its start and waits until it is on the socket, because a signal can end the
+    // process as soon as the client has the response. An `acknowledged` end also waits for the reply.
+    public async Task EndAsync(Link link, JsonObject end, bool acknowledged)
+    {
+        var id = Interlocked.Increment(ref _nextId);
+        if (EncodeEnd(end, id, link) is not { } line) return;
+        if (acknowledged)
+        {
+            using var cts = new CancellationTokenSource(Budget);
+            await link.RequestAsync(line, id, cts.Token);
+            return;
+        }
+        var sent = link.Send(line);
+        if (Skipping) return;
+        try
+        {
+            await sent.WaitAsync(RecordTimeout);
+        }
+        catch (TimeoutException) when (!IsReplay)
+        {
+            Breaker.Trip();
+        }
+    }
+
+    // An end that the engine refuses would leave its op open. So an end that does not fit loses its response first,
+    // and then its ticks. A capture without its ticks would replay wrong, so the last form makes the engine drop it.
+    private MemoryStream? EncodeEnd(JsonObject end, long id, Link link)
+    {
+        if (Encode(end, id, link) is { } full) return full;
+        var outcome = (JsonObject)end["outcome"]!;
+        outcome.Remove("response");
+        if (Encode(end, id, link) is { } small) return small;
+        var bare = new JsonObject { ["status"] = (int)outcome["status"]!, ["error"] = null };
+        if (!IsReplay) bare["capture_reason"] = new string('x', RefusedReasonLength);
+        return Encode(new JsonObject { ["t"] = "end", ["op"] = (string?)end["op"], ["outcome"] = bare }, id, link);
+    }
+
+    // The engine refuses a line over its limit. The op must still open, or its calls go to other ops.
+    private static JsonObject SkipOf(JsonObject start) => new()
+    {
+        ["t"] = "skip",
+        ["op"] = (string?)start["op"],
+        ["target"] = (string?)(start["req"]?["target"] ?? start["target"]),
+        ["reason"] = TooLarge,
+    };
+
+    // The line of a frame, or null when it is over a limit or does not encode.
+    private static MemoryStream? Encode(JsonObject frame, long id, Link link)
+    {
+        frame["id"] = id;
+        var line = new MemoryStream();
+        try
+        {
+            using var json = new Utf8JsonWriter(line, Wire);
+            frame.WriteTo(json);
+        }
+        catch (Exception)
+        {
+            // A bad value costs the capture and never the connection, which other ops use.
+            return null;
+        }
+        line.WriteByte((byte)'\n');
+        var fits = line.Length <= SmallLineBytes || (line.Length <= MaxLineBytes && link.BacklogBytes + line.Length <= MaxBacklogBytes);
+        return fits ? line : null;
+    }
 
     // One shared connect attempt at a time. A dead link or a failed attempt is replaced on the next call.
     private Task<Link> EnsureLink()
@@ -56,23 +170,28 @@ internal sealed class Control(string? address, string? modeHint)
         lock (_sync)
         {
             if (_link is null || _link.IsFaulted || _link.IsCanceled || (_link.IsCompletedSuccessfully && _link.Result.Dead))
+            {
                 _link = Task.Run(ConnectAsync);
+                // Each caller can give up first. The app must then not see an unobserved exception of ours.
+                _ = _link.ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            }
             return _link;
         }
     }
 
     private async Task<Link> ConnectAsync()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(IsReplay ? ReplayConnectTimeout : RecordTimeout);
         var at = address!.LastIndexOf(':');
-        var tcp = new TcpClient { NoDelay = true, SendTimeout = 2000 };
+        var tcp = new TcpClient { NoDelay = true };
         try
         {
             await tcp.ConnectAsync(address[..at], int.Parse(address[(at + 1)..], CultureInfo.InvariantCulture), cts.Token);
             var link = new Link(tcp);
-            _ = Task.Run(() => ReadLoopAsync(link), CancellationToken.None);
+            _ = Task.Run(link.ReadLoopAsync, CancellationToken.None);
             var hello = new JsonObject { ["t"] = "hello", ["sdk"] = "dotnet", ["version"] = SdkVersion };
-            IsReplay = (string?)(await SendAsync(link, hello, cts.Token))["mode"] == "replay";
+            var id = Interlocked.Increment(ref _nextId);
+            IsReplay = (string?)(await link.RequestAsync(Encode(hello, id, link)!, id, cts.Token))["mode"] == "replay";
             return link;
         }
         catch
@@ -80,99 +199,5 @@ internal sealed class Control(string? address, string? modeHint)
             tcp.Dispose();
             throw;
         }
-    }
-
-    private async Task<JsonObject> SendAsync(Link link, JsonObject frame, CancellationToken ct)
-    {
-        var id = Interlocked.Increment(ref _nextId);
-        var waiter = link.Pending[id] = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        try
-        {
-            Write(link, frame, id);
-            var reply = await waiter.Task.WaitAsync(ct);
-            return (string?)reply["t"] == "error" ? throw new InvalidOperationException((string?)reply["message"]) : reply;
-        }
-        finally
-        {
-            link.Pending.TryRemove(id, out _);
-        }
-    }
-
-    // A short blocking write keeps frames from interleaving. SendTimeout bounds a stuck engine.
-    private static void Write(Link link, JsonObject frame, long id)
-    {
-        frame["id"] = id;
-        try
-        {
-            using var line = Encode(frame);
-            if (line.Length > MaxLineBytes && (string?)frame["t"] == "start")
-            {
-                // The engine refuses the line. Its op must still open, or its calls go to other ops.
-                using var skip = Encode(new JsonObject
-                {
-                    ["id"] = id,
-                    ["t"] = "skip",
-                    ["op"] = (string?)frame["op"],
-                    ["target"] = (string?)frame["req"]!["target"],
-                    ["reason"] = TooLarge,
-                });
-                line.SetLength(0);
-                skip.WriteTo(line);
-            }
-            lock (link) link.Tcp.GetStream().Write(line.GetBuffer().AsSpan(0, (int)line.Length));
-        }
-        catch
-        {
-            link.Dead = true;
-            link.Tcp.Dispose();
-            throw;
-        }
-    }
-
-    private static MemoryStream Encode(JsonObject frame)
-    {
-        var line = new MemoryStream();
-        using (var json = new Utf8JsonWriter(line, Wire)) frame.WriteTo(json);
-        line.WriteByte((byte)'\n');
-        return line;
-    }
-
-    private static async Task ReadLoopAsync(Link link)
-    {
-        try
-        {
-            using var reader = new StreamReader(link.Tcp.GetStream(), new UTF8Encoding(false));
-            while (await reader.ReadLineAsync() is { } line) Deliver(link, line);
-        }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
-        {
-            // The socket dropped: pending callers fail below and the next request reconnects.
-        }
-        finally
-        {
-            link.Dead = true;
-            foreach (var waiter in link.Pending.Values)
-                waiter.TrySetException(new IOException("control connection closed"));
-        }
-    }
-
-    private static void Deliver(Link link, string line)
-    {
-        try
-        {
-            if (JsonNode.Parse(line) is JsonObject frame && frame["id"] is JsonValue id && link.Pending.TryGetValue((long)id, out var waiter))
-                waiter.TrySetResult(frame);
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidCastException)
-        {
-            // A garbage line has no id to answer, so its caller times out and fails open.
-        }
-    }
-
-    private sealed class Link(TcpClient tcp)
-    {
-        public readonly TcpClient Tcp = tcp;
-        public readonly ConcurrentDictionary<long, TaskCompletionSource<JsonObject>> Pending = new();
-        public volatile bool Dead;
     }
 }

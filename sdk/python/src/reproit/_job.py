@@ -10,13 +10,8 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any, NamedTuple
 
 from . import _op
-from ._asgi import (
-    NO_REPLAY_DATA,
-    RECORD_START_TIMEOUT_S,
-    REPLAY_START_TIMEOUT_S,
-    error_identity,
-)
-from ._client import Client
+from ._asgi import NO_REPLAY_DATA, error_identity
+from ._client import REPLAY_START_TIMEOUT_S, Client
 
 _replay_claim = threading.Lock()  # Taken once and never given back: only the first call replays.
 
@@ -42,11 +37,12 @@ def _begin(
 
     if (client := get_client()) is None:
         return None, payload
-    with contextlib.suppress(OSError):
-        client.connect()
-    mode = client.mode or os.environ.get("REPROIT_MODE", "")
+    try:
+        mode = client.connect()
+    except OSError:
+        mode = "replay" if client.replaying else ""
     text: str | None = None
-    with contextlib.suppress(TypeError, ValueError, RecursionError):
+    with contextlib.suppress(Exception):  # The payload can hold any code of the host.
         text = json.dumps(payload, allow_nan=False)
     headers = [[k, v] for k, v in metadata.items()]
     req = {"method": "JOB", "target": f"/{name}", "headers": headers, "body": {"text": text or ""}}
@@ -69,8 +65,8 @@ def _begin(
         if op_id is None:
             raise ValueError("REPROIT_REPLAY_OP is not a valid op ID")
         frame = _op.start_frame(op_id, req, trace, parent)
-        start = client.request(_op.skip_frame(op_id, f"/{name}", skip) if skip else frame)
-        reply = start.result(REPLAY_START_TIMEOUT_S if replay else RECORD_START_TIMEOUT_S)
+        opened = _op.skip_frame(op_id, f"/{name}", skip) if skip else frame
+        reply = client.start(opened, replay)
         if replay:  # The recorded payload and metadata replace the given ones.
             payload = decode(json.loads(reply["payload"]["text"]))
             metadata = {str(k): str(v) for k, v in reply.get("metadata", [])}

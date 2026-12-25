@@ -3021,6 +3021,7 @@ name = "reproit"
 version = "0.4.7"
 dependencies = [
  "axum",
+ "axum-core",
  "base64 0.22.1",
  "bytes",
  "futures",
@@ -3041,6 +3042,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tower",
+ "tower-http",
  "tower-layer",
  "tower-service",
 ]
@@ -4306,6 +4308,7 @@ dependencies = [
  "futures-util",
  "http",
  "http-body",
+ "http-body-util",
  "pin-project-lite",
  "tower",
  "tower-layer",

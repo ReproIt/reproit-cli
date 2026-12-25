@@ -84,18 +84,30 @@ def __getattr__(name: str) -> Any:
         raise AttributeError(msg) from err
 
 
-_lock = threading.Lock()
+_lock = threading.RLock()  # A signal handler can start a job while its thread is in here.
 _client: Client | None = None
 
 
 def get_client() -> Client | None:
     """The control client, or None when `REPROIT_CONTROL` is unset or malformed."""
     global _client
-    with _lock:
-        if _client is None and (address := os.environ.get("REPROIT_CONTROL")):
-            with contextlib.suppress(ValueError):
-                _client = Client(address)
-        return _client
+    if _client is None and (address := os.environ.get("REPROIT_CONTROL")):
+        with _lock, contextlib.suppress(ValueError):
+            _client = _client or Client(address)
+    return _client
+
+
+def _after_fork_in_child() -> None:
+    """The child opens its own connection. A thread that it does not have can hold the lock."""
+    global _client, _lock
+    _lock = threading.RLock()
+    if (parent := _client) is not None:
+        _client = None
+        parent.abandon()
+
+
+if hasattr(os, "register_at_fork"):  # Windows has no fork.
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def install() -> None:

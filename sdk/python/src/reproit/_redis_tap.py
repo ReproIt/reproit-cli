@@ -95,6 +95,8 @@ class Tap:
 
     def _lose(self) -> None:
         self.broken = True
+        self._out, self._in = _Resp(), _Resp()  # A broken tap must not keep the bytes it has.
+        self._pending.clear()
         if tape := _tape.current():
             tape.lose()
 
@@ -128,7 +130,9 @@ class Tap:
             args = args[:at] + args[at + 3 :]
         call = {"redis": {"args": [body_of(a) for a in args]}}
         tape = _tape.current()
-        if name == b"HELLO":  # Sent once, so later invocations on this connection need it too.
+        # Sent once, so later invocations on this connection need it too. One with more than a
+        # version, such as a client name, can hold a value of this invocation.
+        if name == b"HELLO" and len(args) == 2 and args[1].isdigit():
             self._conn._reproit_hello = {"call": call, "reply": None}
             return self._conn._reproit_hello  # type: ignore[no-any-return]
         if tape is None:
@@ -136,7 +140,7 @@ class Tap:
         hello = getattr(self._conn, "_reproit_hello", None)
         if hello and hello["reply"] and all(s["call"] != hello["call"] for s in tape.support):
             tape.add(hello["call"], hello["reply"], support=True)
-        return tape.add(call)
+        return tape.add(call, support=name == b"HELLO")
 
 
 class _Socket:

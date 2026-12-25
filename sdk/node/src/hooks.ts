@@ -16,18 +16,40 @@ export interface Recording {
 /** The engine refuses a capture with a bad value name, so such a read is never recorded. */
 export function validValueName(name: string): boolean {
   // eslint-disable-next-line no-control-regex
-  return name !== '' && enc.encode(name).length <= MAX_VALUE_NAME_BYTES
-    && !/[\u0000-\u001f\u007f-\u009f]/.test(name);
+  return attempt(() => name !== '' && enc.encode(name).length <= MAX_VALUE_NAME_BYTES
+    && !/[\u0000-\u001f\u007f-\u009f]/.test(name), false);
 }
+
+/** The result of `read`, or `otherwise` when it throws. A value of the app can throw from a getter,
+ *  a `toJSON`, or a proxy trap, and that must never reach the app. */
+export function attempt<T>(read: () => T, otherwise: T): T {
+  try {
+    return read();
+  } catch {
+    return otherwise;
+  }
+}
+
+/** `JSON.stringify` with U+FFFD for each lone surrogate, which the engine refuses in a string. */
+export function strictJson(v: unknown): string | undefined {
+  const text = JSON.stringify(v) as string | undefined;
+  if (!text?.includes('\\ud')) return text;
+  return text.replace(/\\(?:ud[89a-f][0-9a-f]{2}|[^])/g, (m) => (m.length > 2 ? '\\ufffd' : m));
+}
+
+// The engine refuses a line with more than 127 levels. The frame and the capture add a few.
+const MAX_DEPTH = 100;
+const isShallow = (v: unknown, left = MAX_DEPTH): boolean =>
+  typeof v !== 'object' || v === null
+  || (left > 0 && Object.values(v).every((x) => isShallow(x, left - 1)));
 
 // A copy through JSON, so that later changes to the result do not change the record.
 function jsonCopy(v: unknown): unknown {
-  try {
-    const text = JSON.stringify(v);
-    return text === undefined ? null : JSON.parse(text);
-  } catch {
-    return null;
-  }
+  return attempt(() => {
+    const text = strictJson(v);
+    const copy: unknown = text === undefined ? null : JSON.parse(text);
+    return isShallow(copy) ? copy : null;
+  }, null);
 }
 
 // A value slot that has not settled, or that failed. A value can be a real null, so null cannot
@@ -44,24 +66,40 @@ function slot(r: Recording, list: () => unknown[], empty: unknown): (x: unknown)
 }
 
 /**
- * Calls `verify` and records the claims, never the token. A throw or a rejection records null, so
- * replay fails closed, and the original error goes to the caller. A promise is recorded when it
- * settles, and a sync `verify` stays sync.
+ * Fills a slot with a copy of what the app got, now or when its promise resolves. The app keeps its
+ * own value: the copy of a promise is made on the side, before a later `await` of the app goes on.
+ */
+function record(out: unknown, fill: (x: unknown) => void): void {
+  try {
+    const then = (out as { then?: unknown } | null | undefined)?.then;
+    if (typeof then !== 'function') return fill(jsonCopy(out));
+    // Another thenable, such as a query builder, can start its work in `then`. So nobody calls it
+    // here, and the slot stays empty.
+    if (!(out instanceof Promise) || then !== Promise.prototype.then) return;
+    void out.then((x: unknown) => fill(jsonCopy(x)), () => {});
+  } catch {
+    fill(null);
+  }
+}
+
+/**
+ * Calls `verify` and records a copy of the claims, never the token. A throw or a rejection records
+ * null, so replay fails closed. The caller gets the very result or error of `verify`.
  */
 export function recordAuth<T>(r: Recording, token: string, verify: (token: string) => T): T {
   const fill = slot(r, () => r.auth, null);
   const out = verify(token);
-  if (!(out instanceof Promise)) { fill(out); return out; }
-  return out.then((x: unknown) => { fill(x); return x; }) as T;
+  record(out, fill);
+  return out;
 }
 
 /** Calls `fn` and records a JSON copy of its result, or of the value its promise resolves to. */
 export function recordRead<T>(r: Recording, name: string, fn: () => T): T {
   if (!validValueName(name)) return fn();
   const fill = slot(r, () => (r.values[name] ??= []), PENDING);
-  const v = fn();
-  if (!(v instanceof Promise)) { fill(jsonCopy(v)); return v; }
-  return v.then((x: unknown) => { fill(jsonCopy(x)); return x; }) as T;
+  const out = fn();
+  record(out, fill);
+  return out;
 }
 
 /**
@@ -81,7 +119,24 @@ export function settledValues(values: Record<string, unknown[]>): Record<string,
 
 /** The first 1,000 code points of a capture reason. */
 export const cutReason = (reason: string): string =>
-  Array.from(String(reason).slice(0, 2 * MAX_REASON_CHARS)).slice(0, MAX_REASON_CHARS).join('');
+  Array.from(attempt(() => String(reason), typeof reason).slice(0, 2 * MAX_REASON_CHARS))
+    .slice(0, MAX_REASON_CHARS).join('');
+
+export interface Identity { kind: string; message: string; frame: string | null }
+
+/** The identity of what the app threw. An error whose own fields throw still gets one. */
+export function identify(err: unknown, frameOf: (stack: string) => string | null): Identity {
+  if (!attempt(() => err instanceof Error, false)) {
+    return { kind: typeof err, message: attempt(() => String(err), ''), frame: null };
+  }
+  const e = err as Error;
+  const name = attempt<unknown>(() => e.constructor.name, undefined);
+  return {
+    kind: typeof name === 'string' && name ? name : attempt(() => String(e.name), 'Error'),
+    message: attempt(() => String(e.message), ''),
+    frame: attempt(() => frameOf(String(e.stack ?? '')), null),
+  };
+}
 
 /** `assert` and `unreachable` on top of a `captureNow`. Neither one ever throws. */
 export const guards = (captureNow: (reason: string) => void) => ({

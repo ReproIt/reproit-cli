@@ -7,6 +7,7 @@ import struct
 from typing import Any
 
 from . import _tape
+from ._pg_carry import carries, is_quiet
 
 MAX_CONNECTION_SUPPORT = 500
 _SESSION_FUNCTIONS = [
@@ -71,19 +72,25 @@ def is_session_sql(sql: str, tagged: bool) -> bool:
 
 class Connection:
     """What one connection did that a fresh replay process does again: session setup and
-    prepares. A warm connection did it in an earlier invocation."""
+    prepares. A warm connection did it in an earlier invocation, so it must hold no value of that
+    invocation. `lookups` has the exact type queries of the driver."""
 
-    def __init__(self) -> None:
+    def __init__(self, lookups: frozenset[str] = frozenset()) -> None:
+        self.lookups = lookups
         self.support: dict[str, dict[str, Any]] = {}
+        # Prepares whose SQL can hold a value, by that SQL. Only an invocation that uses the same
+        # SQL itself gets one.
+        self.prepared: dict[str, dict[str, Any]] = {}
 
     def remember(self, name: str, effect: dict[str, Any]) -> None:
         if name in self.support or len(self.support) < MAX_CONNECTION_SUPPORT:
             self.support[name] = effect
 
-    def attach(self, tape: _tape.Tape) -> None:
-        for effect in self.support.values():
+    def attach(self, tape: _tape.Tape, used: set[str]) -> None:
+        prepared = [self.prepared[sql] for sql in used if sql in self.prepared]
+        for effect in [*self.support.values(), *prepared]:
             known = any(s["call"] is effect["call"] for s in tape.support)
-            if effect["reply"] is not None and not known:
+            if not known and effect["reply"] is not None and is_quiet(effect["reply"]):
                 tape.add(effect["call"], effect["reply"], support=True)
 
     def trip(self, steps: list[dict[str, Any]]) -> dict[str, Any]:
@@ -91,13 +98,18 @@ class Connection:
         call = {"postgres": {"steps": steps}}
         executed = any(s["execute"] for s in steps)
         tape = _tape.current()
-        keep = not executed or all(is_session_sql(s["sql"], False) for s in steps)
         if tape is None:
             effect: dict[str, Any] = {"call": call, "reply": None}
         else:
-            self.attach(tape)
+            self.attach(tape, {s["sql"] for s in steps})
             support = not executed or all(is_session_sql(s["sql"], True) for s in steps)
             effect = tape.add(call, support=support)
-        if keep:
+        if carries(steps, self.lookups):
             self.remember(repr(steps), effect)
+        elif (
+            not executed
+            and not any(s["params"] for s in steps)  # The bind of a cursor has parameters.
+            and len(self.prepared) < MAX_CONNECTION_SUPPORT
+        ):
+            self.prepared[steps[-1]["sql"]] = effect
         return effect

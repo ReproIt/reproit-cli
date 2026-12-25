@@ -107,7 +107,9 @@ def run_proxy(project: Path, env: dict[str, str], drive: Callable[[int], None]) 
         try:
             port = int(env["PORT"])
             for _ in range(600):
-                assert proxy.poll() is None, "reproit proxy exited early"
+                if proxy.poll() is not None:
+                    err.seek(0)
+                    pytest.fail(f"reproit proxy exited early: {err.read()[-4000:]}")
                 try:
                     fetch(port, "/")
                     break

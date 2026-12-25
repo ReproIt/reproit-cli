@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
+import contextlib
 import os
 import sys
 import sysconfig
@@ -23,8 +23,6 @@ Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 
-RECORD_START_TIMEOUT_S = 2.0
-REPLAY_START_TIMEOUT_S = 60.0
 _NOT_APP = (os.path.dirname(__file__), sysconfig.get_paths()["stdlib"])
 _DEP_MARKERS = ("site-packages", "dist-packages", ".venv")
 NO_REPLAY_DATA = 'replay has no recorded data for this request. Run it with "reproit <id>".'
@@ -53,14 +51,16 @@ def outer_middleware(app: Any) -> str | None:
 
 
 def error_identity(exc: BaseException) -> dict[str, Any]:
-    """The exception type, its message, and the innermost frame in app code."""
-    cwd = os.path.realpath(os.getcwd())
+    """The exception type, its message, and the innermost frame in app code. Never raises, because
+    an error here would replace the one of the app."""
     frame = None
-    for entry in traceback.extract_tb(exc.__traceback__):
-        path = os.path.realpath(entry.filename)
-        if _is_app_file(path):
-            frame = f"{os.path.relpath(path, cwd)}:{entry.lineno}"
-    return {"kind": type(exc).__name__, "message": str(exc), "frame": frame}
+    with contextlib.suppress(Exception):  # The working directory can be gone, for example.
+        cwd = os.path.realpath(os.getcwd())
+        for entry in traceback.extract_tb(exc.__traceback__):
+            path = os.path.realpath(entry.filename)
+            if _is_app_file(path):
+                frame = f"{os.path.relpath(path, cwd)}:{entry.lineno}"
+    return {"kind": type(exc).__name__, "message": _op.text_of(exc), "frame": frame}
 
 
 async def _read_request(
@@ -141,16 +141,19 @@ async def _start(
     if started is None or conn is None:
         return None, refuse, None
     op_id, trace, frame = started
-    timeout = REPLAY_START_TIMEOUT_S if replay else RECORD_START_TIMEOUT_S
     try:
-        start = conn.request(frame)
-        async with asyncio.timeout(timeout):
-            reply = await start
+        reply = await client.astart(conn, frame, replay)
         if (op := started_op(reply, op_id, trace, replay)) is not None:
             return op, 0, conn
     except (OSError, TimeoutError, ValueError, TypeError, AttributeError):
         pass
     return None, refuse, None
+
+
+def _header_pairs(headers: Any) -> list[list[str]]:
+    if not isinstance(headers, (list, tuple)):
+        raise TypeError("reading an iterator would take the headers from the server")
+    return [[k.decode("latin-1").lower(), v.decode("latin-1")] for k, v in headers]
 
 
 class ReproItMiddleware:
@@ -202,12 +205,12 @@ class ReproItMiddleware:
 
         async def wrapped_send(msg: Message) -> None:
             if msg["type"] == "http.response.start":
-                state["status"] = msg["status"]
+                state["status"] = msg.get("status")
                 if op.resp is not None:
-                    op.resp_headers = [
-                        [k.decode("latin-1").lower(), v.decode("latin-1")]
-                        for k, v in msg.get("headers", [])
-                    ]
+                    try:
+                        op.resp_headers = _header_pairs(msg.get("headers", []))
+                    except Exception:  # Headers that are no bytes are for the server to refuse.
+                        op.resp = None
             elif msg["type"] == "http.response.body":
                 op.add_resp(msg.get("body", b""))
             if msg["type"] == "http.response.body" and not msg.get("more_body"):

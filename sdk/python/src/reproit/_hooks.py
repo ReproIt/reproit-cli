@@ -121,9 +121,15 @@ def _tag_http_connection() -> None:
         # Through a proxy the target is the absolute URL or the CONNECT tunnel, not self.host.
         tunnel = getattr(self, "_tunnel_host", None)
         where = (tunnel, getattr(self, "_tunnel_port", None)) if tunnel else (self.host, self.port)
-        if (target := urllib.parse.urlsplit(url)).hostname:
-            where = (target.hostname, target.port)
-        for name, value in _headers(target.scheme, *where):
+        scheme = ""
+        try:
+            target = urllib.parse.urlsplit(url)
+            if target.hostname:
+                where = (target.hostname, target.port)
+            scheme = target.scheme
+        except ValueError:  # `http.client` sends targets that are no valid URL.
+            pass
+        for name, value in _headers(scheme, *where):
             self.putheader(name, value)
 
     http.client.HTTPConnection.putrequest = putrequest  # type: ignore[method-assign]
@@ -163,6 +169,9 @@ def install_hooks() -> None:
             getattr(random, name), type
         ):
             setattr(random, name, value)
+    if hasattr(os, "register_at_fork"):  # Windows has no fork.
+        # CPython does this for its own instance. Else each child gives the same sequence.
+        os.register_at_fork(after_in_child=inst.seed)
     uuid.uuid4 = _uuid4
     _tag_http_connection()
     _tag_httpx()

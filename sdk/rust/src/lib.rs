@@ -3,6 +3,8 @@
 //! module records in process for Cloudflare Workers (wasm32), with no `reproit proxy`.
 
 #[cfg(not(target_arch = "wasm32"))]
+mod breaker;
+#[cfg(not(target_arch = "wasm32"))]
 mod client;
 #[cfg(not(target_arch = "wasm32"))]
 mod job;
@@ -10,6 +12,10 @@ mod job;
 mod layer;
 #[cfg(not(target_arch = "wasm32"))]
 mod op;
+#[cfg(not(target_arch = "wasm32"))]
+mod request_body;
+#[cfg(not(target_arch = "wasm32"))]
+mod response_body;
 
 #[cfg(feature = "edge")]
 pub mod edge;

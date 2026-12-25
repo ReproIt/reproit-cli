@@ -11,7 +11,7 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
     public async Task InvokeAsync(HttpContext ctx)
     {
         var control = Control.Instance;
-        if (!control.Enabled)
+        if (!control.Enabled || control.Skipping)
         {
             await next(ctx);
             return;
@@ -40,9 +40,7 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         OpContext.Current = op;
         JsonObject? error = null;
         // The tee exists only when the engine wants this response, so other requests pay nothing.
-        var original = ctx.Response.Body;
-        var tee = op.CaptureResponse ? new TeeStream(original) : null;
-        if (tee is not null) ctx.Response.Body = tee;
+        var tee = op.CaptureResponse ? ResponseTee.Install(ctx) : null;
         try
         {
             await next(ctx);
@@ -54,7 +52,7 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         }
         finally
         {
-            ctx.Response.Body = original;
+            tee?.Remove(ctx);
             var status = error is null ? ctx.Response.StatusCode : StatusCodes.Status500InternalServerError;
             await EndAsync(control, op, status, error, error is null ? tee?.Capture(ctx.Response) : null);
         }
@@ -62,19 +60,9 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
 
     private static async Task<OpContext> BeginAsync(HttpContext ctx, Control control)
     {
-        byte[]? body = null;
-        var reason = Control.TooLarge;
-        try
-        {
-            body = await ReadBodyAsync(ctx.Request);
-        }
-        catch (Exception) when (!control.IsReplay)
-        {
-            // The app gets the same error from its own read.
-            reason = Control.Unreadable;
-        }
+        var (body, reason) = await RequestBody.ReadAheadAsync(ctx, control.IsReplay, control.Budget);
         if (body is null && control.IsReplay)
-            throw new InvalidOperationException("body over the 4 MiB capture limit");
+            throw new InvalidOperationException($"the request body has no capture: {reason}");
         var trace = ctx.Request.Headers["x-reproit-trace"].ToString();
         var parent = ctx.Request.Headers["x-reproit-parent"].ToString();
         var target = ctx.Features.Get<IHttpRequestFeature>()?.RawTarget ?? ctx.Request.Path + ctx.Request.QueryString;
@@ -92,43 +80,24 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
     internal static async Task<(OpContext Op, JsonObject Reply)> StartAsync(Control control, Func<bool, string> opId,
         string trace, string? parent, JsonObject start)
     {
-        using var cts = new CancellationTokenSource(control.IsReplay ? TimeSpan.FromSeconds(30) : control.RecordTimeout);
-        await control.ConnectAsync(cts.Token);
-        var replay = control.IsReplay;
-        var op = opId(replay);
-        if (!OpContext.ValidId(op))
-            throw new InvalidOperationException("replay has no valid op ID");
-        start["op"] = op;
-        if ((string?)start["t"] == "start")
+        var (replay, op) = (false, "");
+        var (link, reply) = await control.OpenAsync(() =>
         {
-            start["trace"] = trace;
-            if (parent is not null) start["parent"] = parent;
-        }
-        var reply = await control.RequestAsync(start, cts.Token);
+            replay = control.IsReplay;
+            op = opId(replay);
+            if (!OpContext.ValidId(op))
+                throw new InvalidOperationException("replay has no valid op ID");
+            start["op"] = op;
+            if ((string?)start["t"] == "start")
+            {
+                start["trace"] = trace;
+                if (parent is not null) start["parent"] = parent;
+            }
+            return start;
+        });
         var ticks = replay ? reply["ticks"] as JsonObject ?? throw new InvalidOperationException("no ticks") : null;
         // Replay always captures. Record captures only when the engine asked for this op.
-        return (new OpContext(op, ticks, trace) { CaptureResponse = replay || (bool?)reply["capture_response"] == true }, reply);
-    }
-
-    // Reads the body once and rewinds, so the app reads the same bytes. Null means over the limit.
-    private static async Task<byte[]?> ReadBodyAsync(HttpRequest request)
-    {
-        request.EnableBuffering(bufferThreshold: 1 << 20);
-        try
-        {
-            using var buffer = new MemoryStream();
-            var chunk = new byte[16 * 1024];
-            for (var n = await request.Body.ReadAsync(chunk); n > 0; n = await request.Body.ReadAsync(chunk))
-            {
-                buffer.Write(chunk, 0, n);
-                if (buffer.Length > MaxBodyBytes) return null;
-            }
-            return buffer.ToArray();
-        }
-        finally
-        {
-            request.Body.Position = 0;
-        }
+        return (new OpContext(op, ticks, trace) { Link = link, CaptureResponse = replay || (bool?)reply["capture_response"] == true }, reply);
     }
 
     private static JsonObject CaptureRequest(HttpContext ctx, string target, byte[] body)
@@ -143,7 +112,7 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
     }
 
     internal static JsonArray HeadersJson(IHeaderDictionary headers) =>
-        new([.. headers.SelectMany(h => h.Value.Select(v => (JsonNode)new JsonArray(h.Key.ToLowerInvariant(), v)))]);
+        new([.. headers.SelectMany(h => h.Value.Where(v => v is not null).Select(v => (JsonNode)new JsonArray(h.Key.ToLowerInvariant(), v)))]);
 
     // {"text"} for valid UTF-8, else {"b64"}.
     internal static JsonObject BodyJson(byte[] body)
@@ -161,17 +130,14 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
     internal static async Task EndAsync(Control control, OpContext op, int status, JsonObject? error, JsonObject? response = null,
         bool acknowledged = false)
     {
-        var outcome = new JsonObject { ["status"] = status, ["error"] = error };
-        if (response is not null) outcome["response"] = response;
-        if (op.Reason is { } reason) outcome["capture_reason"] = reason;
-        var end = new JsonObject { ["t"] = "end", ["op"] = op.Op, ["outcome"] = outcome, ["ticks"] = op.TicksJson() };
         try
         {
-            using var cts = new CancellationTokenSource(acknowledged ? TimeSpan.FromSeconds(30) : control.RecordTimeout);
-            if (acknowledged)
-                await control.RequestAsync(end, cts.Token);
-            else
-                await control.NotifyAsync(end, cts.Token);
+            // The engine reads the status as 16 bits.
+            var outcome = new JsonObject { ["status"] = Math.Clamp(status, 0, ushort.MaxValue), ["error"] = error };
+            if (response is not null) outcome["response"] = response;
+            if (op.Reason is { } reason) outcome["capture_reason"] = reason;
+            var end = new JsonObject { ["t"] = "end", ["op"] = op.Op, ["outcome"] = outcome, ["ticks"] = op.TicksJson() };
+            await control.EndAsync(op.Link!, end, acknowledged);
         }
         catch (Exception)
         {
@@ -182,77 +148,40 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
     internal static JsonObject ErrorIdentity(Exception ex) => new()
     {
         ["kind"] = ex.GetType().FullName ?? ex.GetType().Name,
-        ["message"] = ex.Message,
+        ["message"] = MessageOf(ex),
         ["frame"] = AppFrame(ex),
     };
+
+    // The message getter is app code, and its own error must not replace the error that it describes.
+    internal static string MessageOf(Exception ex)
+    {
+        try
+        {
+            return ex.Message ?? "";
+        }
+        catch (Exception)
+        {
+            return "the message of the error is not readable";
+        }
+    }
 
     // The first frame with a source file under the working directory, which skips dependencies and the shim.
     private static string? AppFrame(Exception ex)
     {
-        var cwd = Directory.GetCurrentDirectory();
-        return new StackTrace(ex, true).GetFrames()
-            .Where(f => f.GetFileName() is not null && f.GetMethod()?.DeclaringType?.Assembly != typeof(Control).Assembly)
-            .Select(f => (Path: Path.GetRelativePath(cwd, f.GetFileName()!).Replace('\\', '/'), f.GetFileLineNumber()))
-            .Where(x => !x.Path.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(x.Path))
-            .Select(x => $"{x.Path}:{x.Item2}")
-            .FirstOrDefault();
-    }
-}
-
-// Copies what the app writes into a buffer of at most 4 MiB. Past the cap it drops the copy
-// and keeps passing bytes on, so the client always gets the whole body and the engine never a cut one.
-internal sealed class TeeStream(Stream inner) : Stream
-{
-    private readonly MemoryStream _copy = new();
-    private bool _over;
-
-    public override bool CanRead => false;
-    public override bool CanSeek => false;
-    public override bool CanWrite => true;
-    public override long Length => throw new NotSupportedException();
-    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-    public override void Flush() => inner.Flush();
-    public override Task FlushAsync(CancellationToken ct) => inner.FlushAsync(ct);
-    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-    public override void SetLength(long value) => throw new NotSupportedException();
-    public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
-    public override void Write(ReadOnlySpan<byte> buffer)
-    {
-        Keep(buffer);
-        inner.Write(buffer);
-    }
-
-    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
-        WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();
-
-    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
-    {
-        Keep(buffer.Span);
-        return inner.WriteAsync(buffer, ct);
-    }
-
-    private void Keep(ReadOnlySpan<byte> bytes)
-    {
-        if (_over) return;
-        if (_copy.Length + bytes.Length > ReproitMiddleware.MaxBodyBytes)
+        try
         {
-            _over = true;
-            _copy.SetLength(0);
-            return;
+            var cwd = Directory.GetCurrentDirectory();
+            return new StackTrace(ex, true).GetFrames()
+                .Where(f => f.GetFileName() is not null && f.GetMethod()?.DeclaringType?.Assembly != typeof(Control).Assembly)
+                .Select(f => (Path: Path.GetRelativePath(cwd, f.GetFileName()!).Replace('\\', '/'), f.GetFileLineNumber()))
+                .Where(x => !x.Path.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(x.Path))
+                .Select(x => $"{x.Path}:{x.Item2}")
+                .FirstOrDefault();
         }
-        _copy.Write(bytes);
-    }
-
-    // The `response` object for `end`, or null when the body went over the cap.
-    public JsonObject? Capture(HttpResponse response)
-    {
-        if (_over) return null;
-        return new JsonObject
+        catch (Exception)
         {
-            ["status"] = response.StatusCode,
-            ["headers"] = ReproitMiddleware.HeadersJson(response.Headers),
-            ["body"] = ReproitMiddleware.BodyJson(_copy.ToArray()),
-        };
+            // The working directory can be deleted. The frame is optional, and the error of the app is not.
+            return null;
+        }
     }
 }

@@ -1,8 +1,9 @@
 // The state of one request on the edge: its ticks, outbound calls, and failure marks. The ops of
 // concurrent requests stay apart through AsyncLocalStorage when the runtime has it. Without it
 // the ops that overlap are marked ambiguous and never captured, like the proxy does.
-import { type Recording, cutReason, guards, recordAuth, recordRead } from '../hooks.ts';
-import { type Effect, type Headers as Pairs, type Identity, type Ticks, MAX_BODY_BYTES, MAX_EFFECTS, MAX_TICKS, bodyOf, callUrl } from './capsule.ts';
+import { type Identity, type Recording, cutReason, guards, identify, recordAuth, recordRead } from '../hooks.ts';
+import { readBody } from './body.ts';
+import { type Effect, type Headers as Pairs, type Ticks, MAX_EFFECTS, MAX_TICKS, bodyOf, callUrl } from './capsule.ts';
 import { callKey } from './calls.ts';
 
 export interface Op {
@@ -115,32 +116,15 @@ const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-au
 export const hopFree = (h: Iterable<[string, string]>, extra: string[] = []): Pairs =>
   [...h].filter(([k]) => !HOP.has(k) && !extra.includes(k) && !k.startsWith('x-reproit-'));
 
-async function readBounded(res: { body: ReadableStream<Uint8Array> | null }): Promise<Uint8Array | undefined> {
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  const reader = res.body?.getReader();
-  for (let r = await reader?.read(); r && !r.done; r = await reader?.read()) {
-    size += r.value.length;
-    if (size > MAX_BODY_BYTES) { await reader?.cancel(); return undefined; }
-    parts.push(r.value);
-  }
-  const out = new Uint8Array(size);
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-}
-
-export const readBody = readBounded;
-
 export function internal(op: Op, url: string): boolean {
   const u = new URL(url);
   const port = u.port || (u.protocol === 'https:' ? '443' : '80');
   return op.internalHosts.some((e) => e === u.hostname || e === `${u.hostname}:${port}`);
 }
 
-async function recordFetch(fill: ReturnType<typeof slot>, req: Request, copy: Request, res: Response): Promise<void> {
+async function recordFetch(fill: ReturnType<typeof slot>, req: Request, sent: Promise<Uint8Array | undefined>, res: Response): Promise<void> {
   const url = callUrl(req.url);
-  const [reqBytes, resBytes] = await Promise.all([readBounded(copy), readBounded(res)]);
+  const [reqBytes, resBytes] = await Promise.all([sent, readBody(res)]);
   if (!url || !reqBytes || !resBytes) return fill();
   const method = req.method.toUpperCase();
   fill({
@@ -149,25 +133,57 @@ async function recordFetch(fill: ReturnType<typeof slot>, req: Request, copy: Re
   });
 }
 
-async function edgeFetch(op: Op, real: typeof fetch, input: Request | string | URL, init?: RequestInit): Promise<Response> {
-  let req: Request;
+type FetchArgs = [input: Request | string | URL, init?: RequestInit];
+/** A body that can be read only once. */
+const isStream = (body: unknown): boolean => body instanceof ReadableStream
+  || (typeof body === 'object' && body !== null && Symbol.asyncIterator in body);
+
+/** What `fetch` sends, made only to record it. Undefined for a body that only the call may read. */
+function shadowOf([input, init]: FetchArgs): Request | undefined {
+  const from = input instanceof Request ? input.clone() : input;
+  if (init instanceof Request) return new Request(from, init.clone());
+  return isStream(init?.body) ? undefined : new Request(from, init);
+}
+
+/** The same call with the trace headers. The caller's own objects do not change. */
+function traced(op: Op, [input, init]: FetchArgs): FetchArgs {
+  // The options of a `Request` are no own properties, so `fetch` itself must merge the two.
+  if (init instanceof Request) return traced(op, [new Request(input, init)]);
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  headers.set('x-reproit-trace', op.trace);
+  headers.set('x-reproit-parent', op.id);
+  const options = { ...Object.getOwnPropertyDescriptors(init ?? {}), headers: { value: headers, enumerable: true, configurable: true, writable: true } };
+  return [input, Object.create(Object.getPrototypeOf(init ?? {}) as object | null, options) as RequestInit];
+}
+
+/** Calls `real` with the arguments of the app, also with options that only its runtime knows. */
+async function edgeFetch(op: Op, real: typeof fetch, args: FetchArgs): Promise<Response> {
+  let shadow: Request | undefined;
+  let call = args;
   try {
-    req = new Request(input instanceof Request ? input.clone() : input, init);
-    if (internal(op, req.url)) {
-      req.headers.set('x-reproit-trace', op.trace);
-      req.headers.set('x-reproit-parent', op.id);
-    }
+    shadow = shadowOf(args);
+    const [input] = args;
+    if (internal(op, shadow?.url ?? (input instanceof Request ? input.url : String(input)))) call = traced(op, args);
   } catch {
-    return real(input, init);
+    shadow = undefined; // `real` refuses such a call, or it knows more than `Request` does.
   }
-  const copy = req.clone();
-  const res = await real(req).catch((err: unknown) => {
+  // Read at once: a copy that waits for the reply would hold a large upload without a limit.
+  const sent = shadow && readBody(shadow).catch(() => undefined);
+  const res = await real(...call).catch((err: unknown) => {
     // Replay has no reply to give for this call, so the capture would diverge.
     op.lost = true;
     throw err;
   });
+  if (!shadow || !sent) {
+    op.lost = true;
+    return res;
+  }
   const fill = slot(op);
-  recordFetch(fill, req, copy, res.clone()).catch(() => fill());
+  try {
+    recordFetch(fill, shadow, sent, res.clone()).catch(() => fill());
+  } catch {
+    fill(); // A patch of the app gave something that is no unread `Response`.
+  }
   return res;
 }
 
@@ -213,9 +229,9 @@ function patch(): void {
       return date;
     },
   }));
-  wrap(globalThis, 'fetch', (real) => (input: Request | string | URL, init?: RequestInit) => {
+  wrap(globalThis, 'fetch', (real) => (...args: FetchArgs) => {
     const o = op();
-    return o ? edgeFetch(o, real, input, init) : real(input, init);
+    return o ? edgeFetch(o, real, args) : real(...args);
   });
   if (globalThis.crypto) {
     wrap(globalThis.crypto, 'randomUUID', (real) =>
@@ -269,9 +285,10 @@ export function captureNow(reason: string): void {
 }
 export const { assert, unreachable } = guards(captureNow);
 
-export function errorIdentity(err: unknown): Identity {
-  if (!(err instanceof Error)) return { kind: typeof err, message: String(err), frame: null };
-  const frame = (err.stack ?? '').split('\n').slice(1).map((l) => /\(?([^()\s]+):(\d+):\d+\)?\s*$/.exec(l))
+function appFrame(stack: string): string | null {
+  const frame = stack.split('\n').slice(1).map((l) => /\(?([^()\s]+):(\d+):\d+\)?\s*$/.exec(l))
     .find((m) => m?.[1] && !/node_modules|^node:|@reproit/.test(m[1]));
-  return { kind: err.constructor.name || err.name, message: err.message, frame: frame ? `${frame[1]?.split('/').pop()}:${frame[2]}` : null };
+  return frame ? `${frame[1]?.split('/').pop()}:${frame[2]}` : null;
 }
+/** Never throws, so the app's own error always stays. */
+export const errorIdentity = (err: unknown): Identity => identify(err, appFrame);

@@ -104,7 +104,7 @@ where
     /// code 1 when the replay cannot run. In every other case it does nothing. A queue has
     /// nothing to deliver offline, so the replay cannot wait for the consumer.
     pub async fn replay(&self) {
-        let replay = matches!(active(), Some((_, Mode::Replay)));
+        let replay = active().is_some_and(|client| client.mode == Mode::Replay);
         if !replay || !is_replayed(&self.name) {
             return;
         }
@@ -138,8 +138,8 @@ fn fail(name: &str, why: &str) -> ! {
     panic!("reproit: replay of job {name}: {why}")
 }
 
-fn active() -> Option<(Arc<Client>, Mode)> {
-    static ACTIVE: OnceLock<Option<(Arc<Client>, Mode)>> = OnceLock::new();
+fn active() -> Option<Arc<Client>> {
+    static ACTIVE: OnceLock<Option<Arc<Client>>> = OnceLock::new();
     ACTIVE.get_or_init(|| crate::ReproitLayer::from_env().active).clone()
 }
 
@@ -159,7 +159,9 @@ struct Run {
 async fn open(name: &str, text: Option<String>, meta: &JobMeta) -> Result<Option<Run>, String> {
     // Replay runs only the first call of the recorded job as the op.
     static CLAIMED: AtomicBool = AtomicBool::new(false);
-    let Some((client, mode)) = active() else { return Ok(None) };
+    let Some(client) = active() else { return Ok(None) };
+    let Some(permit) = client.admit() else { return Ok(None) };
+    let mode = client.mode;
     let link = Op::with(|op| (op.trace.clone(), Some(op.id.clone())));
     let target = format!("/{name}");
     let request = |text| {
@@ -192,7 +194,7 @@ async fn open(name: &str, text: Option<String>, meta: &JobMeta) -> Result<Option
         (Some(id), Some((trace, parent))) => {
             let why = "the job was dropped before it ended, for example by a timeout";
             let dropped = (500, json!({"kind": "cancelled", "message": why, "frame": null}));
-            begin(&client, mode, (id, trace, parent), frame, Some(dropped)).await
+            begin(&client, permit, (id, trace, parent), frame, Some(dropped)).await
         }
         _ => None,
     };

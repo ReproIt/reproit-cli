@@ -51,11 +51,14 @@ export interface FakeOpts {
   capture?: boolean;
   /** Sends no reply to `end`. A reply to a dead app destroys the socket and its unread frames. */
   muteEnd?: boolean;
+  /** Frame types that get no reply, as from an engine that hangs. */
+  silent?: string[];
 }
 
 /** A loopback control server that speaks the NDJSON protocol. It keeps every frame it gets. */
 export class FakeControl {
   frames: Json[] = [];
+  connections = 0;
   opts: FakeOpts;
   #server: net.Server;
   #socks = new Set<net.Socket>();
@@ -65,6 +68,7 @@ export class FakeControl {
     this.#server = net.createServer((sock) => {
       let buf = '';
       this.#socks.add(sock);
+      this.connections++;
       sock.on('error', () => {});
       sock.on('data', (d) => {
         buf += d.toString();
@@ -79,7 +83,7 @@ export class FakeControl {
   #handle(sock: net.Socket, f: Json): void {
     this.frames.push(f);
     const { mode, ticks, payload, metadata, garbage, startError } = this.opts;
-    if (f.t === 'end' && this.opts.muteEnd) return;
+    if ((f.t === 'end' && this.opts.muteEnd) || this.opts.silent?.includes(f.t)) return;
     if (garbage) return void sock.write('this is not json\n{"id":"x"}\n');
     const reply: Json =
       f.t === 'hello' ? { t: 'hello', mode }

@@ -1,3 +1,4 @@
+import { attempt } from '../hooks.ts';
 import type { Inbound, Seen } from '../edge/capture.ts';
 import { beginOp } from '../edge/capture.ts';
 import { type Op, captureNow, enter, getHost, leave } from '../edge/ops.ts';
@@ -64,7 +65,7 @@ export function withLambda<E, C extends LambdaContext, R>(handler: LambdaHandler
   const name = opts.jobName ?? process.env['AWS_LAMBDA_FUNCTION_NAME'] ?? 'lambda';
   const run = async (event: E, context: C) => {
     const result = await handler(event, context);
-    if (!isHttpEvent(event)) checkBatch(result);
+    attempt(() => { if (!isHttpEvent(event)) checkBatch(result); }, undefined);
     return result;
   };
   if (!cfg) return run;
@@ -82,17 +83,18 @@ export function withLambda<E, C extends LambdaContext, R>(handler: LambdaHandler
     const [current, from] = [op, inbound];
     const end = (status: number, error?: { cause: unknown }): Promise<void> | undefined => {
       if (status < 500 && current.reason === undefined) return undefined;
-      const left = context?.getRemainingTimeInMillis?.() ?? Infinity;
+      const left = attempt(() => context?.getRemainingTimeInMillis?.() ?? Infinity, Infinity);
       return flush(current, cfg, opts, seen,
         { status, error: identityOf(error) }, () => from, left - RESERVE_MS);
     };
+    let result: R;
     try {
-      const result = await enter(op, () => run(event, context)).finally(() => leave(current));
-      await end(isHttpEvent(event) ? statusOf(result) : 200);
-      return result;
+      result = await enter(op, () => run(event, context)).finally(() => leave(current));
     } catch (err) {
       await end(500, { cause: err });
       throw err;
     }
+    await end(attempt(() => (isHttpEvent(event) ? statusOf(result) : 200), 500));
+    return result;
   };
 }

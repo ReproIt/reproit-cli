@@ -13,7 +13,7 @@ import contextlib
 import json
 from typing import Any, cast
 
-from ._op import TOO_LARGE, skip_frame
+from ._op import TOO_LARGE, UNREADABLE, skip_frame
 
 MAX_LINE_BYTES = 8 * 1024 * 1024
 # A server that stops reading must not make the app buffer without bound. A write on top of a
@@ -23,15 +23,40 @@ MAX_WRITE_BUFFER_BYTES = 2 * MAX_LINE_BYTES
 FLUSH_TIMEOUT_S = 2.0
 
 
+# The engine refuses a capture with an empty value name, counts it, and prints a warning.
+_NO_CAPTURE: dict[str, Any] = {"values": {"": []}}
+
+
+def _line(frame_id: int, msg: dict[str, Any]) -> bytes | None:
+    """One line of strict JSON, or None when `msg` has none. Text stays UTF-8: a `\\uXXXX` escape
+    makes a Cyrillic body three times as large. A lone surrogate has no UTF-8 form."""
+    frame = {"id": frame_id, **msg}
+    try:
+        text = json.dumps(frame, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        return text.encode("utf-8", "replace") + b"\n"
+    except Exception:  # A host value can raise anything here.
+        return None
+
+
 def encode_frame(frame_id: int, msg: dict[str, Any]) -> bytes:
-    """One line. Text stays UTF-8: a `\\uXXXX` escape makes a Cyrillic body three times as large,
-    and the engine refuses a line over MAX_LINE_BYTES. A lone surrogate has no UTF-8 form.
-    A `start` over that limit, such as a body full of NUL bytes, goes as a `skip` of the same op."""
-    text = json.dumps({"id": frame_id, **msg}, separators=(",", ":"), ensure_ascii=False)
-    line = text.encode("utf-8", "replace") + b"\n"
-    if msg.get("t") == "start" and len(line) > MAX_LINE_BYTES:
-        return encode_frame(frame_id, skip_frame(msg["op"], msg["req"]["target"], TOO_LARGE))
-    return line
+    """One line that the engine accepts. A frame that is not JSON or is over MAX_LINE_BYTES, such
+    as a body full of NUL bytes, is replaced: the op must still open and end in the engine. A
+    `start` goes as a `skip`. An `end` loses its response, and then its capture."""
+    line = _line(frame_id, msg)
+    if line is not None and len(line) <= MAX_LINE_BYTES:
+        return line
+    if msg.get("t") == "start":
+        reason = UNREADABLE if line is None else TOO_LARGE
+        return encode_frame(frame_id, skip_frame(msg["op"], msg["req"]["target"], reason))
+    outcome = msg.get("outcome", {})
+    if "response" in outcome:
+        kept = {k: v for k, v in outcome.items() if k != "response"}
+        return encode_frame(frame_id, {**msg, "outcome": kept})
+    error = outcome.get("error") and {"kind": "Exception", "message": "", "frame": None}
+    bare = {"status": outcome.get("status"), "error": error}
+    ticks = _NO_CAPTURE if msg.get("ticks") else {}  # Replay sends none and gets its verdict.
+    end = {"t": "end", "op": msg.get("op"), "outcome": bare, "ticks": ticks}
+    return _line(frame_id, end) or b"\n"  # The engine passes over an empty line.
 
 
 class AsyncConn(asyncio.Protocol):
@@ -84,6 +109,19 @@ class AsyncConn(asyncio.Protocol):
         fut = self._loop.create_future()
         self._pending[self._write(msg)] = fut
         return fut
+
+    def forget(self, fut: asyncio.Future[dict[str, Any]]) -> None:
+        """Drop the waiter of a reply that is overdue."""
+        for key in [k for k, waiter in self._pending.items() if waiter is fut]:
+            del self._pending[key]
+
+    def abandon(self) -> int:
+        """In a forked child: use the connection no more, and return its file descriptor or -1.
+        The transport must not be closed here, because the child shares the poll set."""
+        transport, self._transport, self.closed = self._transport, None, True
+        self._backlog, self._pending = None, {}
+        sock = transport.get_extra_info("socket") if transport is not None else None
+        return sock.fileno() if sock is not None else -1
 
     def notify(self, msg: dict[str, Any]) -> None:  # Never raises.
         with contextlib.suppress(OSError):

@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Control, type Frame, type Mode } from './control.ts';
-import { settledValues } from './hooks.ts';
+import { type Identity, attempt, identify, settledValues } from './hooks.ts';
 import { hookOutbound, newCtx, patchGlobals, type OpCtx, type Ticks } from './context.ts';
 
 const RECORD_WAIT_MS = 2_000;
@@ -36,10 +36,10 @@ export function install(): boolean {
   const cut = raw.lastIndexOf(':');
   const port = Number(raw.slice(cut + 1));
   if (cut <= 0 || !Number.isInteger(port) || port < 1 || port > 65535) return false;
-  control = new Control(raw.slice(0, cut), port);
+  control = new Control(raw.slice(0, cut), port, process.env['REPROIT_MODE'] === 'replay');
   patchGlobals();
   hookOutbound();
-  void control.ready(RECORD_WAIT_MS);
+  void control.connect(RECORD_WAIT_MS);
   return true;
 }
 
@@ -165,6 +165,7 @@ function inboundIds(headers: [string, string][]): Ids {
  * Starts an operation: asks the engine and decides to run, pass through, or fail the request.
  * A job replay also gets the recorded payload JSON text and metadata. A request that cannot be
  * recorded still gets an op, or the engine would give its calls to another request in flight.
+ * While the engine hangs, a record op passes through at once (see `Control`).
  */
 export async function begin(req: StartReq, ids = inboundIds(req.headers)): Promise<Begin> {
   const ctl = control;
@@ -172,18 +173,20 @@ export async function begin(req: StartReq, ids = inboundIds(req.headers)): Promi
   const replayEnv = process.env['REPROIT_MODE'] === 'replay';
   // In replay this is not the recorded request, which was read whole.
   if (!ctl || (typeof body === 'string' && replayEnv)) return PASS;
-  const deadline = performance.now() + (replayEnv ? REPLAY_WAIT_MS : RECORD_WAIT_MS);
-  const up = await ctl.ready(deadline - performance.now());
-  const mode: Mode | undefined = up ? ctl.mode : undefined;
-  if (!mode) return replayEnv ? FAIL : PASS;
-  const id = ids(mode);
-  if (!id) return mode === 'replay' ? FAIL : PASS;
-  const { op, trace, parent } = id;
-  const { method, target, headers } = req;
-  const start: Frame = typeof body === 'string' ? { t: 'skip', op, target, reason: body }
-    : { t: 'start', op, trace, parent, req: { method, target, headers, body: bodyJson(body) } };
-  const reply = await ctl.call(start, Math.max(1, deadline - performance.now()));
-  if (mode === 'record') {
+  let mode: Mode | undefined;
+  let id: ReturnType<Ids> = null;
+  const reply = await ctl.start((m): Frame | undefined => {
+    mode = m;
+    id = ids(m);
+    if (!id) return undefined;
+    const { op, trace, parent } = id;
+    const { method, target, headers } = req;
+    return typeof body === 'string' ? { t: 'skip', op, target, reason: body }
+      : { t: 'start', op, trace, parent, req: { method, target, headers, body: bodyJson(body) } };
+  }, replayEnv ? REPLAY_WAIT_MS : RECORD_WAIT_MS);
+  if (!mode || !id) return replayEnv || mode === 'replay' ? FAIL : PASS;
+  const { op, trace } = id as NonNullable<ReturnType<Ids>>;
+  if ((mode as Mode) === 'record') {
     if (reply?.t !== 'ok') return PASS;
     const ctx = newCtx(op, trace);
     if (reply.capture_response === true) ctx.resp = { chunks: [], size: 0, over: false };
@@ -239,7 +242,7 @@ export function tapResponse(ctx: OpCtx, res: ServerResponse): void {
  */
 export function beforeResponseEnds(res: ServerResponse, done: () => void): void {
   let called = false;
-  const once = (): void => { if (!called) { called = true; done(); } };
+  const once = (): void => { if (!called) { called = true; attempt(done, undefined); } };
   const { write, end, writeHead } = res as unknown as Record<string, (...a: unknown[]) => unknown>;
   let ending = false;
   let left: number | undefined; // the body bytes that a set `content-length` still announces
@@ -283,7 +286,9 @@ export function finish(ctx: OpCtx, status: number, err: unknown,
   headers: [string, string][] = []): Promise<unknown> | undefined {
   try {
     const failed = status >= 500 && err !== undefined;
-    const code = status >= 100 && status <= 599 ? status : 500;
+    // Node also sends a status that is a string or a fraction, but the engine takes integers only.
+    const whole = Math.trunc(status);
+    const code = whole >= 100 && whole <= 599 ? whole : 500;
     const error = failed ? errorIdentity(err) : null;
     const outcome: Record<string, unknown> = { status: code, error };
     if (ctx.resp && !ctx.resp.over) {
@@ -304,16 +309,8 @@ export function finish(ctx: OpCtx, status: number, err: unknown,
 /** Waits until the process can end without the loss of a frame. An op awaits it before it settles. */
 export const flushed = (): Promise<void> => control?.flushed(RECORD_WAIT_MS) ?? Promise.resolve();
 
-interface Identity { kind: string; message: string; frame: string | null }
-
-export function errorIdentity(err: unknown): Identity {
-  if (!(err instanceof Error)) return { kind: typeof err, message: String(err), frame: null };
-  return {
-    kind: err.constructor.name || err.name,
-    message: err.message,
-    frame: firstAppFrame(err.stack ?? ''),
-  };
-}
+/** Never throws, so the app's own error always stays. */
+export const errorIdentity = (err: unknown): Identity => identify(err, firstAppFrame);
 
 function firstAppFrame(stack: string): string | null {
   for (const line of stack.split('\n').slice(1)) {

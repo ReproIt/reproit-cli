@@ -1,7 +1,7 @@
 // From a finished op to a stored capture: build, redact, seal, and upload to Repro It Cloud with
 // the same three calls as the CLI. The edge and the serverless adapters share it.
 import { type Capture, TIMEZONE, fromHex, metadata, newCaptureId, randomHex, routeShape, sealCapsule, validCapture } from './capsule.ts';
-import { settledValues } from '../hooks.ts';
+import { settledValues, strictJson } from '../hooks.ts';
 import { type Op, initStorage, newOp, rawFetch, warn } from './ops.ts';
 import { NO_LIMIT, type RedactOptions, Redactor, maskText } from './redact.ts';
 
@@ -147,7 +147,7 @@ export async function capture(op: Op, sink: Sink, outcome: Capture['outcome'],
     new Redactor(sink.opts, until).redact(c);
     if (!validCapture(c) || performance.now() >= until) return;
     remember(sink.seen, shape, secs);
-    await upload(sink, c, sealCapsule(sink.config.key, new TextEncoder().encode(JSON.stringify(c))));
+    await upload(sink, c, sealCapsule(sink.config.key, new TextEncoder().encode(strictJson(c))));
   } catch {
     // Fail open: the app must never see an error of the recorder.
   }

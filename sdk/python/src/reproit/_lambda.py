@@ -334,6 +334,7 @@ def wrap_lambda(
             _op.context.reset(token)
             with contextlib.suppress(Exception):  # Fail open.
                 recorder.finish(tape, inbound, result, error, context)
+            tape.close()
 
     return wrapped
 

@@ -1,7 +1,10 @@
 import net from 'node:net';
+import { attempt, strictJson } from './hooks.ts';
 
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const RETRY_AFTER_MS = 5_000;
+/** How long the shim leaves an engine alone that did not answer in time. */
+const BREAKER_COOLDOWN_MS = 30_000;
 // The package version. scripts/bump-version.sh and scripts/check-versions.sh edit and read it.
 const SDK_VERSION = '0.4.7';
 
@@ -18,62 +21,130 @@ export interface Reply {
   capture_response?: unknown;
 }
 
-/** One line. The engine refuses one over the limit, so a `start` that is too long, such as a body
- *  full of NUL bytes, goes as a `skip` of the same op. */
+/** Ends an op that must leave no capture: 499 is no failure and no success to the engine. */
+const abandon = (op: unknown): Frame =>
+  ({ t: 'end', op, outcome: { status: 499, error: null }, ticks: {} });
+
+/** One line. The engine refuses one that is too long or no JSON, and the op would stay open there
+ *  and take the calls of later requests. So such a `start`, for example a body full of NUL bytes,
+ *  goes as a `skip` of the same op, and such an `end` costs the capture only. */
 function encode(id: number, msg: Frame): string {
-  const line = `${JSON.stringify({ id, ...msg })}\n`;
-  if (msg.t !== 'start' || Buffer.byteLength(line) <= MAX_LINE_BYTES) return line;
+  const line = attempt(() => strictJson({ id, ...msg }), undefined);
+  if (line !== undefined && Buffer.byteLength(line) < MAX_LINE_BYTES) return `${line}\n`;
+  const { t, op } = msg;
+  if (t !== 'start') return `${JSON.stringify({ id, ...abandon(op) })}\n`;
   const { target } = msg['req'] as { target: string };
-  return encode(id, { t: 'skip', op: msg['op'], target, reason: 'too_large' });
+  const reason = line === undefined ? 'unreadable' : 'too_large';
+  return encode(id, { t: 'skip', op, target, reason });
 }
 
-/** One NDJSON connection to the engine. Frames are multiplexed by `id`. */
+/** Why no reply came: the engine did not answer in time, or the link is gone. */
+type Miss = 'late' | 'lost';
+type Link = 'up' | Miss;
+
+/** One NDJSON connection to the engine. Frames are multiplexed by `id`.
+ *
+ *  An engine that hangs must not slow down each request. So a missed deadline in record mode opens
+ *  a breaker: ops then run unrecorded without a wait. After the cooldown one op tries again. The
+ *  connection stays open, because the engine takes an op that is open at a close as a crash. */
 export class Control {
+  /** Only tests change it. */
+  static cooldownMs = BREAKER_COOLDOWN_MS;
   mode: Mode | undefined;
   #host: string;
   #port: number;
   #sock: net.Socket | undefined;
-  #link: Promise<boolean> | undefined;
+  #link: Promise<Link> | undefined;
   #nextId = 1;
   #retryAt = 0;
-  #pending = new Map<number, (reply: Reply | null) => void>();
+  #pending = new Map<number, (reply: Reply | Miss) => void>();
+  /** Replay must fail closed, so its breaker never opens. */
+  #replay: boolean;
+  /** When the open breaker lets one op try again. Undefined while it is closed. */
+  #openUntil: number | undefined;
+  #probing = false;
 
-  constructor(host: string, port: number) {
+  constructor(host: string, port: number, replay = false) {
     this.#host = host;
     this.#port = port;
+    this.#replay = replay;
   }
 
-  /** Connects and says hello once. Resolves false when the engine is unreachable. */
-  ready(timeoutMs: number): Promise<boolean> {
+  /** Connects and says hello once, for all callers. */
+  connect(timeoutMs: number): Promise<Link> {
     if (this.#link) return this.#link;
-    if (performance.now() < this.#retryAt) return Promise.resolve(false);
+    if (performance.now() < this.#retryAt) return Promise.resolve('lost');
     const link = this.#open(timeoutMs);
     this.#link = link;
-    void link.then((ok) => {
-      if (ok) return;
+    void link.then((state) => {
+      if (state === 'up') return;
       if (this.#link === link) this.#link = undefined;
+      if (state === 'late' && this.#trip()) return;
       this.#retryAt = performance.now() + RETRY_AFTER_MS;
     });
     return link;
   }
 
+  /** Opens an op with the frame that `make` gives for the mode, and waits for the reply. Null means
+   *  that the op runs without the engine. All of it takes at most `timeoutMs`. */
+  async start(make: (mode: Mode) => Frame | undefined, timeoutMs: number): Promise<Reply | null> {
+    const probe = this.#openUntil !== undefined;
+    if (probe && (this.#probing || performance.now() < this.#openUntil!)) return null;
+    this.#probing ||= probe;
+    let got: Reply | Miss = 'lost';
+    try {
+      const deadline = performance.now() + timeoutMs;
+      const link = await this.connect(timeoutMs);
+      const frame = link === 'up' ? make(this.mode!) : undefined;
+      if (!frame) {
+        if (link === 'late') got = link;
+        return null;
+      }
+      // An engine that left a whole frame unread is still stuck, so give it no more to hold.
+      const stuck = probe && (this.#sock?.writableLength ?? 0) > MAX_LINE_BYTES;
+      got = stuck ? 'late' : await this.#ask(frame, Math.max(1, deadline - performance.now()));
+      // The engine can still read the frame later, and then the op must not stay open there.
+      if (got === 'late' && !stuck && this.mode === 'record') {
+        this.#sock?.write(encode(this.#nextId++, abandon(frame['op'])));
+      }
+      return typeof got === 'string' ? null : got;
+    } finally {
+      if (probe) this.#probing = false;
+      if (got === 'late') this.#trip();
+      else if (probe || typeof got !== 'string') this.#openUntil = undefined;
+    }
+  }
+
   /** Sends a frame and waits for the reply with the same id. Null on timeout or a lost link.
    *  Callers that do not need the reply just ignore the promise. */
-  call(msg: Frame, timeoutMs: number): Promise<Reply | null> {
+  async call(msg: Frame, timeoutMs: number): Promise<Reply | null> {
+    const got = await this.#ask(msg, timeoutMs);
+    return typeof got === 'string' ? null : got;
+  }
+
+  /** Opens the breaker for one cooldown. False in replay, where it does not exist. */
+  #trip(): boolean {
+    if (this.#replay || this.mode === 'replay') return false;
+    const now = performance.now();
+    if (now >= (this.#openUntil ?? 0)) this.#openUntil = now + Control.cooldownMs;
+    return true;
+  }
+
+  #ask(msg: Frame, timeoutMs: number): Promise<Reply | Miss> {
     const sock = this.#sock;
-    if (!sock || sock.destroyed) return Promise.resolve(null);
+    if (!sock || sock.destroyed) return Promise.resolve('lost');
     const id = this.#nextId++;
     // Node must not exit while a reply is due: a script may have nothing else to wait for.
     sock.ref();
     return new Promise((resolve) => {
-      const timer = setTimeout(() => this.#settle(id, null), timeoutMs);
+      const timer = setTimeout(() => this.#settle(id, 'late'), timeoutMs);
       timer.unref();
       this.#pending.set(id, (reply) => {
         clearTimeout(timer);
         resolve(reply);
       });
       sock.write(encode(id, msg), (err) => {
-        if (err) this.#settle(id, null);
+        if (err) this.#settle(id, 'lost');
       });
     });
   }
@@ -89,15 +160,18 @@ export class Control {
     });
   }
 
-  #settle(id: number, reply: Reply | null): void {
+  #settle(id: number, reply: Reply | Miss): void {
     this.#pending.get(id)?.(reply);
     this.#pending.delete(id);
     if (!this.#pending.size) this.#sock?.unref();
   }
 
-  #open(timeoutMs: number): Promise<boolean> {
+  #open(timeoutMs: number): Promise<Link> {
     return new Promise((resolve) => {
       const sock = net.connect(this.#port, this.#host);
+      // A full accept queue, or an engine that says no hello. No op is open yet, so close it.
+      const timer = setTimeout(() => { resolve('late'); sock.destroy(); }, timeoutMs);
+      timer.unref();
       let buf = '';
       sock.setEncoding('utf8');
       sock.setNoDelay(true);
@@ -112,22 +186,25 @@ export class Control {
         if (buf.length > MAX_LINE_BYTES) sock.destroy();
       });
       const drop = (): void => {
+        clearTimeout(timer);
         if (this.#sock === sock) {
           this.#sock = undefined;
           this.#link = undefined;
         }
-        for (const id of [...this.#pending.keys()]) this.#settle(id, null);
-        resolve(false);
+        for (const id of [...this.#pending.keys()]) this.#settle(id, 'lost');
+        resolve('lost');
       };
       sock.on('error', drop);
       sock.on('close', drop);
       sock.once('connect', () => {
         this.#sock = sock;
         void this.call({ t: 'hello', sdk: 'node', version: SDK_VERSION }, timeoutMs).then((r) => {
-          const mode = r?.t === 'hello' ? r.mode : undefined;
-          if (mode !== 'record' && mode !== 'replay') return sock.destroy();
+          if (!r) return; // The timer or the close above has the answer.
+          const mode = r.t === 'hello' ? r.mode : undefined;
+          if (mode !== 'record' && mode !== 'replay') return void sock.destroy();
+          clearTimeout(timer);
           this.mode = mode;
-          resolve(true);
+          resolve('up');
         });
       });
     });

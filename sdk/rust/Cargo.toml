@@ -16,12 +16,12 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 
 # Native only: the Workers (wasm32) build has no sockets, task-locals, or OS random source.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+axum-core = "0.5"
 bytes = "1"
 futures = "0.3"
 getrandom = "0.3"
 http = "1"
 http-body = "1"
-http-body-util = "0.1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tower-layer = "0.3"
 tower-service = "0.3"
@@ -45,15 +45,17 @@ workspace = true
 
 [dev-dependencies]
 axum = "0.8"
+http-body-util = "0.1"
 redis = { version = "0.32", features = ["tokio-comp"] }
 reproit-engine.workspace = true
 reproit-record.workspace = true
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio"] }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 tokio-postgres = "0.7"
 tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["limit"] }
 
 [lints]
 workspace = true

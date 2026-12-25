@@ -28,50 +28,77 @@ public static class Reproit
 
     /// <summary>Verifies a token and records only the claims. Replay returns the recorded claims and never calls
     /// <paramref name="verify"/>, so an expired token replays. Replay throws <see cref="AuthReplayException"/> when the
-    /// recorded check failed or the list is spent.</summary>
+    /// recorded check failed, the list is spent, or the claims do not fit <typeparamref name="T"/>. A
+    /// <see cref="Task{TResult}"/> records its result when it completes. No other awaitable is recorded, so its replay throws.</summary>
     public static T VerifyAuth<T>(string token, Func<string, T> verify)
     {
         if (OpContext.Current is not { } op) return verify(token);
-        if (op.Replaying)
-            return op.Auth(() => null) is { } c ? c.Deserialize<T>()! : throw new AuthReplayException("the recorded auth verification failed");
+        if (op.Replaying) return ReplayAuth<T>(op.NextAuth().Json);
         T claims;
         try { claims = verify(token); }
-        catch { op.Auth(() => null); throw; }
+        catch { op.NextAuth(); throw; }
         // Claims that do not serialize must not fail a valid login. A null record makes replay fail closed.
-        op.Auth(() =>
-        {
-            try { return JsonSerializer.SerializeToNode(claims); }
-            catch (Exception e) when (e is JsonException or NotSupportedException or InvalidOperationException) { return null; }
-        });
+        Record(claims, op.NextAuth());
         return claims;
+    }
+
+    private static T ReplayAuth<T>(JsonNode? recorded)
+    {
+        var task = TaskResult.For(typeof(T));
+        if (recorded is not null && task?.Completed(recorded) is T settled) return settled;
+        if (recorded is not null && task is null && Fits<T>(recorded, out var claims)) return claims;
+        var error = new AuthReplayException(recorded is not null ? $"the recorded auth claims do not fit {typeof(T)}"
+            : task is null && HostJson.IsLive(typeof(T)) ? $"VerifyAuth does not record {typeof(T)}. Return the claims or a Task<T> of them."
+            : "the recorded auth verification failed");
+        // An async check reports its failure in the task, so replay does the same.
+        return task is null ? throw error : (T)task.Failed(error);
+    }
+
+    private static void Record<T>(T value, OpContext.Slot slot)
+    {
+        if (value is not null && TaskResult.For(typeof(T)) is { } task) task.Record(value, slot);
+        else slot.Json = HostJson.Node(value, typeof(T));
     }
 
     /// <summary>Reads in-memory state (a cache, a flag map) through <paramref name="fn"/>. Record calls it and keeps the
     /// result as JSON under <paramref name="name"/>. Replay returns the next recorded value without calling it, and calls
-    /// it when the list is spent, the name is unknown, or the value does not fit <typeparamref name="T"/>. Outside an
-    /// operation it only calls <paramref name="fn"/>.</summary>
+    /// it when the list is spent, the name is unknown, or the value does not fit <typeparamref name="T"/>. A
+    /// <see cref="Task{TResult}"/> records its result when it completes. Another awaitable, or a sequence that is not a
+    /// collection, is not recorded, so its replay calls <paramref name="fn"/>. Outside an operation it only calls
+    /// <paramref name="fn"/>.</summary>
     public static T RecordValue<T>(string name, Func<T> fn)
     {
         if (OpContext.Current is not { } op || !ValidValueName(name)) return fn();
         if (op.Replaying)
-            return op.TryTakeValue(name, out var node) && Fits<T>(node, out var served) ? served : fn();
+            return op.TryTakeValue(name, out var node) && TryServe<T>(node, out var served) ? served : fn();
         var result = fn();
-        JsonNode? json;
-        try { json = JsonSerializer.SerializeToNode(result); }
-        catch (Exception e) when (e is JsonException or NotSupportedException or InvalidOperationException) { json = null; }
-        op.AddValue(name, json);
+        Record(result, op.AddValue(name));
         return result;
     }
 
-    // The engine rejects a capture whose name is empty, over 256 bytes, or holds a control character.
-    private static bool ValidValueName(string name) =>
-        name.Length > 0 && Encoding.UTF8.GetByteCount(name) <= 256 && !name.Any(char.IsControl);
+    private static bool TryServe<T>(JsonNode? node, out T value)
+    {
+        value = default!;
+        if (TaskResult.For(typeof(T)) is { } task)
+        {
+            if (task.Completed(node) is not T settled) return false;
+            value = settled;
+            return true;
+        }
+        // The null of a type that is never recorded is not a value that the app read.
+        return !(node is null && HostJson.IsLive(typeof(T))) && Fits(node, out value);
+    }
 
-    private static bool Fits<T>(JsonNode? node, out T value)
+    // The engine rejects a capture whose name is empty, over 256 bytes, or holds a control character.
+    private static bool ValidValueName(string? name) =>
+        !string.IsNullOrEmpty(name) && Encoding.UTF8.GetByteCount(name) <= 256 && !name.Any(char.IsControl);
+
+    internal static bool Fits<T>(JsonNode? node, out T value)
     {
         value = default!;
         try { value = node.Deserialize<T>()!; }
-        catch (Exception e) when (e is JsonException or NotSupportedException or InvalidOperationException) { return false; }
+        // A constructor or a converter of the app can throw any type.
+        catch (Exception) { return false; }
         // A recorded null stands for a value that did not serialize. It fits only a type that allows null.
         return value is not null || default(T) is null;
     }

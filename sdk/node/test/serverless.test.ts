@@ -194,7 +194,7 @@ test('session setup of a warm connection is support, and a script that only star
   await initStorage();
   const [tap, later] = [new PgTap(), op('later')];
   const reply = Buffer.concat([frame('C', 'SET\0'), frame('Z', 'I')]);
-  tap.sent(serialize.query("SET search_path = 'shop'"));
+  tap.sent(serialize.query("SET timezone = 'UTC'"));
   tap.received(reply);
   enter(later, () => {
     tap.sent(serialize.query("SET a = 'b'; DELETE FROM orders"));

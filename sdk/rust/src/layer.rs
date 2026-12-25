@@ -6,19 +6,23 @@ use std::sync::{Arc, Once};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use axum_core::BoxError;
+use axum_core::body::Body;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use futures::FutureExt as _;
 use http::{Request, Response, StatusCode};
-use http_body::Body;
-use http_body_util::BodyExt as _;
+use http_body::Body as HttpBody;
 use serde_json::{Value, json};
 use tower_layer::Layer;
 use tower_service::Service;
 
-use crate::client::{Client, TOO_LARGE, skip_frame};
+use crate::breaker::Permit;
+use crate::client::{Client, NoReply, skip_frame};
 use crate::op::{Mode, OP, Op, Ticks, new_id, valid_id};
+use crate::request_body::{Patience, read_ahead};
+use crate::response_body;
 use crate::{OP_HEADER, PARENT_HEADER, TRACE_HEADER};
 
 /// Record never waits long for the engine. Replay waits, and its cap only ends a hung engine.
@@ -41,7 +45,7 @@ thread_local! {
 /// Inbound layer. It does nothing when `REPROIT_CONTROL` is unset.
 #[derive(Clone)]
 pub struct ReproitLayer {
-    pub(crate) active: Option<(Arc<Client>, Mode)>,
+    pub(crate) active: Option<Arc<Client>>,
 }
 
 impl ReproitLayer {
@@ -72,7 +76,7 @@ impl ReproitLayer {
                 prev(info);
             }));
         });
-        Self { active: Some((Arc::new(Client { addr: addr.into(), ..Client::default() }), mode)) }
+        Self { active: Some(Arc::new(Client::new(addr.into(), mode))) }
     }
 }
 
@@ -87,24 +91,24 @@ impl<S> Layer<S> for ReproitLayer {
 #[derive(Clone)]
 pub struct ReproitService<S> {
     inner: S,
-    active: Option<(Arc<Client>, Mode)>,
+    active: Option<Arc<Client>>,
 }
 
+/// Like an axum route, it takes any body and gives the inner service an axum [`Body`]. An axum
+/// [`Body`] stays the same object when the layer has nothing to do with it.
 impl<S, B, R> Service<Request<B>> for ReproitService<S>
 where
-    S: Service<Request<B>, Response = Response<R>> + Clone + Send + 'static,
+    S: Service<Request<Body>, Response = Response<R>> + Clone + Send + 'static,
     S::Future: Send,
     S::Error: Send,
-    B: Body + From<Bytes> + Send + 'static,
-    B::Data: Send,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    R: Body + From<Bytes> + From<String> + Send + 'static,
-    R::Data: Send,
-    R::Error: Send,
+    B: HttpBody<Data = Bytes> + Send + 'static,
+    B::Error: Into<BoxError>,
+    R: HttpBody<Data = Bytes> + Send + 'static,
+    R::Error: Into<BoxError>,
 {
-    type Response = Response<R>;
+    type Response = Response<Body>;
     type Error = S::Error;
-    type Future = Pin<Box<dyn Future<Output = Result<Response<R>, S::Error>> + Send>>;
+    type Future = Pin<Box<dyn Future<Output = Result<Response<Body>, S::Error>> + Send>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
         self.inner.poll_ready(cx)
@@ -114,7 +118,7 @@ where
         // Use the instance that poll_ready prepared and leave a fresh clone behind.
         let ready = self.inner.clone();
         let inner = std::mem::replace(&mut self.inner, ready);
-        Box::pin(handle(self.active.clone(), inner, req))
+        Box::pin(handle(self.active.clone(), inner, req.map(Body::new)))
     }
 }
 
@@ -127,31 +131,27 @@ pub(crate) type Dropped = (u16, Value);
 pub(crate) struct Open {
     client: Arc<Client>,
     pub op: Arc<Op>,
-    dropped: Option<Dropped>,
+    pub dropped: Option<Dropped>,
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
-        // Without a runtime the process is about to end, which closes the connection.
-        if let Some((status, error)) = self.dropped.take()
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
-            let (client, end) = (self.client.clone(), end_frame(&self.op, status, &error, None));
-            runtime.spawn(async move {
-                client.notify(end, Duration::from_secs(RECORD_SECS)).await;
-            });
+        if let Some((status, error)) = self.dropped.take() {
+            self.client.end_later(end_frame(&self.op, status, &error, None));
         }
     }
 }
 
-/// Sends `start`, a `start` or `skip` frame, and makes the op from the reply. `None` when the engine gave no usable reply.
+/// Sends `start`, a `start` or `skip` frame, and makes the op from the reply. `None` when the
+/// engine gave no usable reply.
 pub(crate) async fn begin(
     client: &Arc<Client>,
-    mode: Mode,
+    permit: Permit<'_>,
     (id, trace, parent): (String, String, Option<String>),
     mut start: Value,
     dropped: Option<Dropped>,
 ) -> Option<(Open, Value)> {
+    let mode = client.mode;
     let wait = Duration::from_secs(if mode == Mode::Replay { REPLAY_SECS } else { RECORD_SECS });
     start["op"] = id.clone().into();
     if start["t"] == "start" {
@@ -164,6 +164,15 @@ pub(crate) async fn begin(
     let op = Arc::new(Op::new(id.clone(), trace.clone(), None));
     let mut open = Open { client: client.clone(), op, dropped };
     let reply = client.request(start, wait).await;
+    let hung = matches!(reply, Err(NoReply::Hung { .. }));
+    permit.settle(hung && mode == Mode::Record);
+    if matches!(reply, Err(NoReply::Hung { sent: true })) && mode == Mode::Record {
+        // The engine can still read the `start` later. Without an `end`, the op would stay open
+        // there and make later calls ambiguous. The drop of `open` sends it.
+        open.dropped = Some(CLIENT_GONE);
+        return None;
+    }
+    let reply = reply.ok();
     let ticks = reply.as_ref().and_then(|reply| match (mode, reply["t"].as_str()) {
         (Mode::Record, Some("ok")) => Some(None),
         (Mode::Replay, Some("ticks")) => {
@@ -213,84 +222,61 @@ impl Open {
         let end = end_frame(&self.op, status, &error, response);
         if ack {
             let reply = self.client.request(end, Duration::from_secs(REPLAY_SECS)).await;
-            return reply.is_some_and(|r| r["t"] == "ok");
+            return reply.is_ok_and(|r| r["t"] == "ok");
         }
-        self.client.notify(end, Duration::from_secs(RECORD_SECS)).await;
+        self.client.end(end, Duration::from_secs(RECORD_SECS)).await;
         true
     }
 }
 
-fn plain<R: From<String>>(status: StatusCode, msg: &str) -> Response<R> {
-    let mut resp = Response::new(R::from(msg.to_owned()));
+fn plain(status: StatusCode, msg: &str) -> Response<Body> {
+    let mut resp = Response::new(Body::from(msg.to_owned()));
     *resp.status_mut() = status;
     resp
 }
 
-fn body_json(bytes: &[u8]) -> Value {
+pub(crate) fn body_json(bytes: &[u8]) -> Value {
     match std::str::from_utf8(bytes) {
         Ok(text) => json!({"text": text}),
         Err(_) => json!({"b64": STANDARD.encode(bytes)}),
     }
 }
 
-/// Reads the response body whole so the engine can have a copy, and gives the app's response
-/// back unchanged. The copy is `None` when the body is over the cap: never a cut-off body.
-/// The body is read only here, so a response that nobody asked for is never buffered.
-async fn buffer_response<R>(resp: Response<R>) -> (Response<R>, Option<Value>)
-where
-    R: Body + From<Bytes> + From<String>,
-{
-    let (parts, body) = resp.into_parts();
-    let Ok(collected) = body.collect().await else {
-        return (plain(StatusCode::INTERNAL_SERVER_ERROR, "response body unreadable"), None);
-    };
-    let bytes = collected.to_bytes();
-    let headers: Vec<_> = parts
-        .headers
-        .iter()
-        .map(|(k, v)| (k.as_str(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
-        .collect();
-    let copy = (bytes.len() <= MAX_BODY).then(
-        || json!({"status": parts.status.as_u16(), "headers": headers, "body": body_json(&bytes)}),
-    );
-    (Response::from_parts(parts, R::from(bytes)), copy)
-}
-
-/// The `start` frame of a request, or its `skip` frame when the body is over the limit.
-fn start_frame(parts: &http::request::Parts, bytes: &Bytes) -> Value {
+/// The `start` frame of a request, or its `skip` frame with the reason why it has no whole body.
+fn start_frame(parts: &http::request::Parts, body: &Result<Vec<u8>, &str>) -> Value {
     let target = parts.uri.path_and_query().map_or("/", http::uri::PathAndQuery::as_str);
-    if bytes.len() > MAX_BODY {
-        return skip_frame(target, TOO_LARGE);
-    }
+    let body = match body {
+        Ok(bytes) => body_json(bytes),
+        Err(reason) => return skip_frame(target, reason),
+    };
     let headers = parts
         .headers
         .iter()
         .map(|(k, v)| (k.as_str(), String::from_utf8_lossy(v.as_bytes()).into_owned()));
-    let body = body_json(bytes);
     json!({"t": "start", "req": {
         "method": parts.method.as_str(), "target": target,
         "headers": headers.collect::<Vec<_>>(), "body": body,
     }})
 }
 
-async fn handle<S, B, R>(
-    active: Option<(Arc<Client>, Mode)>,
+async fn handle<S, R>(
+    active: Option<Arc<Client>>,
     mut inner: S,
-    req: Request<B>,
-) -> Result<Response<R>, S::Error>
+    req: Request<Body>,
+) -> Result<Response<Body>, S::Error>
 where
-    S: Service<Request<B>, Response = Response<R>>,
-    B: Body + From<Bytes>,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    R: Body + From<Bytes> + From<String>,
+    S: Service<Request<Body>, Response = Response<R>>,
+    R: HttpBody<Data = Bytes> + Send + 'static,
+    R::Error: Into<BoxError>,
 {
-    let Some((client, mode)) = active else { return inner.call(req).await };
-    let (parts, body) = req.into_parts();
-    // A body is read whole, as the app would, so the app gets the same bytes either way.
-    let Ok(collected) = body.collect().await else {
-        return Ok(plain(StatusCode::BAD_REQUEST, "request body unreadable"));
+    let admitted = active.as_ref().and_then(|client| Some((client, client.admit()?)));
+    let Some((client, permit)) = admitted else {
+        return Ok(inner.call(req).await?.map(Body::new));
     };
-    let bytes = collected.to_bytes();
+    let mode = client.mode;
+    let (parts, body) = req.into_parts();
+    let patience = if mode == Mode::Replay { Patience::REPLAY } else { Patience::RECORD };
+    let (body, bytes) = read_ahead(body, patience).await;
     let header = |name| parts.headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let op_id = match mode {
         Mode::Replay => header(OP_HEADER),
@@ -298,40 +284,44 @@ where
     };
     let trace = header(TRACE_HEADER).filter(|t| valid_id(t)).or_else(|| new_id(32));
     let parent = header(PARENT_HEADER).filter(|p| valid_id(p));
-    // A large body in replay is not the recorded request, which was within the limit.
-    let runs = mode == Mode::Record || bytes.len() <= MAX_BODY;
+    // In replay, a request with no whole body is not the recorded one.
+    let runs = mode == Mode::Record || bytes.is_ok();
+    let start = start_frame(&parts, &bytes);
+    drop(bytes);
+    let head = parts.method == http::Method::HEAD;
+    let req = Request::from_parts(parts, body);
     let (Some(op_id), Some(trace)) = (op_id.filter(|_| runs), trace) else {
-        return inner.call(Request::from_parts(parts, B::from(bytes))).await;
+        return Ok(inner.call(req).await?.map(Body::new));
     };
-    let ids = (op_id, trace, parent);
     // A replay that gives up on a request reports that it got no answer, so it wants no `end`.
     let dropped = (mode == Mode::Record).then_some(CLIENT_GONE);
-    let started = begin(&client, mode, ids, start_frame(&parts, &bytes), dropped).await;
-    let req = Request::from_parts(parts, B::from(bytes));
+    let started = begin(client, permit, (op_id, trace, parent), start, dropped).await;
     let Some((open, reply)) = started else {
         return match mode {
             Mode::Replay => {
                 let text = format!("reproit: {NO_REPLAY_DATA}");
                 Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, &text))
             }
-            Mode::Record => inner.call(req).await,
+            Mode::Record => Ok(inner.call(req).await?.map(Body::new)),
         };
     };
     let guarded = AssertUnwindSafe(async { inner.call(req).await }).catch_unwind();
-    // Replay always captures. Record captures only when the engine asked for this op.
-    let want = mode == Mode::Replay || reply["capture_response"] == true;
-    let (status, error, response, out) = match OP.scope(open.op.clone(), guarded).await {
+    let (status, error, out) = match OP.scope(open.op.clone(), guarded).await {
         Ok(Ok(resp)) => {
-            let (resp, copy) = if want { buffer_response(resp).await } else { (resp, None) };
-            (resp.status().as_u16(), Value::Null, copy, Ok(resp))
+            let resp = resp.map(Body::new);
+            // Replay always captures. Record captures only when the engine asked for this op.
+            if mode == Mode::Replay || reply["capture_response"] == true {
+                return Ok(response_body::tap(open, resp, head).await);
+            }
+            (resp.status().as_u16(), Value::Null, Ok(resp))
         }
-        Ok(Err(err)) => (500, Value::Null, None, Err(err)),
+        Ok(Err(err)) => (500, Value::Null, Err(err)),
         Err(_) => {
             let resp = plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-            (500, PANIC.take().unwrap_or(Value::Null), None, Ok(resp))
+            (500, PANIC.take().unwrap_or(Value::Null), Ok(resp))
         }
     };
-    open.finish((status, error, response), false).await;
+    open.finish((status, error, None), false).await;
     out
 }
 

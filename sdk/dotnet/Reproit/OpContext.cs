@@ -24,14 +24,14 @@ internal sealed class Lane<T>(T[]? input)
 // The operation of one inbound request or job. Record mode passes no ticks, replay passes the recorded ones.
 internal sealed class OpContext
 {
-    private static readonly AsyncLocal<OpContext?> Slot = new();
+    private static readonly AsyncLocal<OpContext?> Local = new();
     private readonly object _lock = new();
     private readonly Lane<double> _clock, _rand;
     private readonly Lane<string> _uuid;
-    private readonly Lane<JsonNode?> _auth;
+    private readonly Lane<Slot> _auth;
     private readonly SortedDictionary<string, string?> _env = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?>? _inEnv;
-    private readonly Dictionary<string, List<JsonNode?>> _values = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<Slot>> _values = new(StringComparer.Ordinal);
     private readonly JsonObject? _inValues;
     private int _valueCount;
     private Random? _prng;
@@ -44,22 +44,33 @@ internal sealed class OpContext
         _clock = new(Read(ticks, "clock", n => (double)n!));
         _rand = new(Read(ticks, "rand", n => (double)n!));
         _uuid = new(Read(ticks, "uuid", n => (string)n!));
-        _auth = new(Read(ticks, "auth", n => n));
+        _auth = new(Read(ticks, "auth", n => new Slot { Json = n }));
         _inValues = ticks?["values"] as JsonObject;
         _inEnv = ticks is null ? null : (ticks["env"] as JsonObject)?.ToDictionary(p => p.Key, p => (string?)p.Value) ?? [];
     }
 
-    public static OpContext? Current { get => Slot.Value; set => Slot.Value = value; }
+    public static OpContext? Current { get => Local.Value; set => Local.Value = value; }
+
+    // One recorded claim or value. A task takes its place in the read order now and sets the JSON when it completes.
+    internal sealed class Slot
+    {
+        private volatile JsonNode? _json;
+        public JsonNode? Json { get => _json; set => _json = value; }
+    }
 
     public bool Replaying => _inEnv is not null;
     public string Op { get; }
     public string Trace { get; }
+    // The start and the end of an op go on the same connection. Null only in a test without an engine.
+    public Link? Link { get; init; }
     public bool CaptureResponse { get; init; }
     public string? Reason => Volatile.Read(ref _reason);
 
     // The first reason wins. A long reason is cut to 1000 UTF-16 units, and never inside a surrogate pair.
-    public void MarkReason(string reason)
+    public void MarkReason(string? reason)
     {
+        // An assert never throws, also when an app without nullable checks passes null.
+        reason ??= "";
         var end = reason.Length <= 1000 ? reason.Length : char.IsHighSurrogate(reason[999]) ? 999 : 1000;
         Interlocked.CompareExchange(ref _reason, reason[..end], null);
     }
@@ -93,10 +104,10 @@ internal sealed class OpContext
         lock (_lock) return Guid.Parse(_uuid.Next(() => Guid.NewGuid().ToString(), FromPrng));
     }
 
-    // Replay serves the next recorded claims, null when that check failed or the list is spent.
-    public JsonNode? Auth(Func<JsonNode?> real)
+    // Record adds an empty place. Replay serves the next claims, null when that check failed or the list is spent.
+    public Slot NextAuth()
     {
-        lock (_lock) return _auth.Next(real, () => null);
+        lock (_lock) return _auth.Next(() => new Slot(), () => new Slot());
     }
 
     // Replay shifts the next recorded value of a name. False means the list is spent or the name is unknown.
@@ -113,14 +124,16 @@ internal sealed class OpContext
     }
 
     // Same cap as a Lane: one entry over the engine limit is kept so the engine sees the overflow.
-    public void AddValue(string name, JsonNode? value)
+    public Slot AddValue(string name)
     {
+        var slot = new Slot();
         lock (_lock)
         {
-            if (_valueCount >= 100_001) return;
+            if (_valueCount >= 100_001) return slot;
             _valueCount++;
             if (!_values.TryGetValue(name, out var list)) _values[name] = list = [];
-            list.Add(value);
+            list.Add(slot);
+            return slot;
         }
     }
 
@@ -148,12 +161,14 @@ internal sealed class OpContext
                 ["uuid"] = Array(_uuid.Recorded),
                 ["env"] = new JsonObject(_env.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)p.Value))),
             };
-            if (_auth.Recorded.Count > 0) ticks["auth"] = new JsonArray([.. _auth.Recorded]);
+            if (_auth.Recorded.Count > 0) ticks["auth"] = Slots(_auth.Recorded);
             if (_values.Count > 0)
-                ticks["values"] = new JsonObject(_values.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)new JsonArray([.. p.Value]))));
+                ticks["values"] = new JsonObject(_values.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)Slots(p.Value))));
             return ticks;
         }
     }
+
+    private static JsonArray Slots(IEnumerable<Slot> slots) => new([.. slots.Select(s => s.Json)]);
 
     private static JsonArray Array<T>(IEnumerable<T> values) => new([.. values.Select(v => JsonValue.Create(v))]);
 

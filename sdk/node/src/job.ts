@@ -1,4 +1,5 @@
 import { als } from './context.ts';
+import { attempt } from './hooks.ts';
 import { addChunk, begin, finish, flushed, install, MAX_BODY_BYTES, newId, NO_REPLAY, PASS, validId, type Begin,
   type Ids } from './core.ts';
 
@@ -44,9 +45,13 @@ function jobBegin(name: string, payload: unknown, metadata: JobMetadata): Promis
   return begin({ method: 'JOB', target: `/${name}`, headers, body: skip ?? Buffer.from(text!) }, ids);
 }
 
+/** A value with no string form is left out, like `null`. */
 function strings(metadata: Record<string, unknown>): JobMetadata {
-  const kept = Object.entries(metadata).filter(([, v]) => v !== undefined && v !== null);
-  return Object.fromEntries(kept.map(([k, v]) => [k, String(v)]));
+  const text = (v: unknown): string | undefined => attempt(() => String(v), undefined);
+  return Object.fromEntries(Object.entries(metadata).flatMap(([k, v]): [string, string][] => {
+    const s = v === undefined || v === null ? undefined : text(v);
+    return s === undefined ? [] : [[k, s]];
+  }));
 }
 
 /** `result` returns or throws what the job did. `ended` settles when the engine has the outcome. */

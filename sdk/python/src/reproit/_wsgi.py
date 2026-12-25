@@ -13,8 +13,6 @@ from urllib.parse import quote
 from . import _op
 from ._asgi import (
     NO_REPLAY_DATA,
-    RECORD_START_TIMEOUT_S,
-    REPLAY_START_TIMEOUT_S,
     error_identity,
     start_request,
     started_op,
@@ -115,20 +113,21 @@ def _read_request(environ: Environ) -> tuple[dict[str, Any], str | None]:
 
 def _start(client: Client, request: dict[str, Any], skip: str | None) -> tuple[_op.Op | None, int]:
     """The op, or None plus a status to answer with (0 means run the app without Repro It)."""
+    connected = False
     try:
         replay = client.connect() == "replay"
+        connected = True
     except OSError:
         replay = os.environ.get("REPROIT_MODE") == "replay"
     if replay and skip:
         return None, 0  # Not the recorded request, which was read whole.
     refuse = 500 if replay else 0
     started = start_request(request, replay, skip)
-    if started is None or not client.mode:
+    if started is None or not connected:
         return None, refuse
     op_id, trace, frame = started
-    timeout = REPLAY_START_TIMEOUT_S if replay else RECORD_START_TIMEOUT_S
     try:
-        reply = client.request(frame).result(timeout)
+        reply = client.start(frame, replay)
         if (op := started_op(reply, op_id, trace, replay)) is not None:
             return op, 0
     except (OSError, TimeoutError, ValueError, TypeError, AttributeError):
@@ -145,6 +144,16 @@ class _Run:
         self.error: dict[str, Any] | None = None
         self.ended = False
         self.left: int | None = None  # Body bytes that `Content-Length` still announces.
+
+    def note_start(self, status: str, headers: list[tuple[str, str]], head: bool) -> None:
+        self.status = int(status.split(" ", 1)[0])
+        if not isinstance(headers, (list, tuple)):
+            raise TypeError("reading an iterator would take the headers from the server")
+        pairs = [[k.lower(), v] for k, v in headers]
+        length = next((v for k, v in pairs if k == "content-length"), "")
+        if length.isdecimal():
+            self.left = 0 if head else int(length)
+        self.op.resp_headers = pairs
 
     def end(self) -> None:
         if not self.ended:
@@ -219,21 +228,18 @@ class ReproItWsgiMiddleware:
         run = _Run(client, op)
 
         def wrapped_start(status: str, headers: list[tuple[str, str]], *rest: Any) -> Any:
-            run.status = int(status.split(" ", 1)[0])
-            length = next((v for k, v in headers if k.lower() == "content-length"), "")
-            if length.isdecimal():
-                run.left = 0 if environ["REQUEST_METHOD"] == "HEAD" else int(length)
-            if op.resp is not None:
-                op.resp_headers = [[k.lower(), v] for k, v in headers]
+            try:
+                run.note_start(status, headers, environ["REQUEST_METHOD"] == "HEAD")
+            except Exception:  # A status or header of a wrong type is for the server to refuse.
+                op.resp = None
             return start_response(status, headers, *rest)
 
         token = _op.context.set(op)
         try:
-            result = self.app(environ, wrapped_start)
+            return _Body(self.app(environ, wrapped_start), run)  # Raises on a result of None.
         except Exception as exc:
             run.error = error_identity(exc)
             run.end()
             raise
         finally:
             _op.context.reset(token)
-        return _Body(result, run)

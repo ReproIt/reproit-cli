@@ -8,6 +8,8 @@ import struct
 from collections import deque
 from typing import Any
 
+from asyncpg import introspection
+
 from . import _tape
 from ._capture import body_of
 from ._pg_record import Connection, message
@@ -18,6 +20,9 @@ _COMPLETES = b"12TnCsI3"
 # The calls of the asyncpg protocol that run SQL. Every query and cursor goes through them.
 _IO = {"query", "prepare", "bind", "execute", "bind_execute", "bind_execute_many"}
 _IO |= {"copy_in", "copy_out"}
+_LOOKUPS = frozenset(
+    text for text in vars(introspection).values() if isinstance(text, str) and "pg_type" in text
+)
 
 
 def _cstr(data: bytes, at: int) -> tuple[str, int]:
@@ -58,7 +63,7 @@ def _bind(body: bytes) -> tuple[str, str, list[bytes | None]]:
 
 class Tap:
     def __init__(self) -> None:
-        self.conn = Connection()
+        self.conn = Connection(_LOOKUPS)
         self.broken = False
         self._out, self._in = bytearray(), bytearray()
         self._statements: dict[str, str] = {}
@@ -73,6 +78,10 @@ class Tap:
 
     def lose(self) -> None:
         self.broken = True
+        self._out, self._in, self._reply = bytearray(), bytearray(), bytearray()
+        self._flushed = None
+        self._ends.clear()
+        self._portals.clear()
         if tape := _tape.current():
             tape.lose()
 
@@ -143,8 +152,8 @@ class Tap:
         if len(self._reply) > MAX_FRAME_BYTES:
             raise ValueError("postgres reply size")
         if not self._ends:
-            if tag == b"Z":
-                self._reply.clear()
+            # Nothing waits for it, such as a notification for an earlier invocation.
+            self._reply.clear()
             return
         replies, effect = self._ends[0]
         if replies is None:
@@ -154,6 +163,8 @@ class Tap:
             complete = tag == b"E" or self._done >= replies
         if not complete:
             return
+        if tag == b"Z" and body == b"I":  # The server drops the portals outside a transaction.
+            self._portals.clear()  # The parameters of the last query can be large.
         self._ends.popleft()
         wire, self._reply, self._done = bytes(self._reply), bytearray(), 0
         # The ReadyForQuery of the Sync after a flushed round trip ends that round trip.

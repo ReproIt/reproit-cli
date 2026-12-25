@@ -20,15 +20,9 @@ export const config = (o: CaptureOptions): Config | undefined => readConfig(proc
 export const isIgnored = (o: ServerlessOptions, target: string): boolean =>
   (o.ignorePaths ?? []).includes(target.split('?')[0] ?? '');
 
-/** The identity of what a handler threw. It never throws, so the app's own error stays. */
-export function identityOf(error: { cause: unknown } | undefined): Capture['outcome']['error'] {
-  if (!error) return null;
-  try {
-    return errorIdentity(error.cause);
-  } catch {
-    return { kind: typeof error.cause, message: '', frame: null };
-  }
-}
+/** The identity of what a handler threw. */
+export const identityOf = (error: { cause: unknown } | undefined): Capture['outcome']['error'] =>
+  error ? errorIdentity(error.cause) : null;
 
 /** Waits for `work`, but at most `ms`. */
 export async function within(work: Promise<unknown>, ms: number): Promise<void> {

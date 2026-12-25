@@ -2,6 +2,19 @@ using System.Runtime.CompilerServices;
 
 namespace ReproitSdk.Tests;
 
+// A control with short waits. `cooldownMs` is the time that a hung engine is left alone.
+internal static class TestControl
+{
+    public const int BudgetMs = 400;
+
+    public static Control New(string? address, string? mode, int cooldownMs = 60_000) => new(address, mode)
+    {
+        RecordTimeout = TimeSpan.FromMilliseconds(BudgetMs),
+        ReplayTimeout = TimeSpan.FromMilliseconds(BudgetMs),
+        Breaker = new(TimeSpan.FromMilliseconds(cooldownMs)),
+    };
+}
+
 // An app on a random loopback port with the shim pointed at a fake engine.
 internal sealed class Harness : IAsyncDisposable
 {
@@ -19,7 +32,7 @@ internal sealed class Harness : IAsyncDisposable
     public static async Task<Harness> StartAsync(FakeEngine engine, Action<WebApplication> routes,
         Action<IServiceCollection>? services = null, string? address = "")
     {
-        Control.Instance = new Control(address == "" ? engine.Address : address, engine.Mode) { RecordTimeout = TimeSpan.FromMilliseconds(400) };
+        Control.Instance = TestControl.New(address == "" ? engine.Address : address, engine.Mode);
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls("http://127.0.0.1:0");

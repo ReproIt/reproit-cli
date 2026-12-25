@@ -4,15 +4,22 @@ statement, because a fresh replay process has none."""
 
 from __future__ import annotations
 
+import contextlib
 import struct
 from collections.abc import Generator
 from typing import Any
 
 from psycopg import Error, ServerCursor, pq
 from psycopg._cursor_base import BaseCursor
+from psycopg.types import TypeInfo
+from psycopg.types.composite import CompositeInfo
+from psycopg.types.enum import EnumInfo
+from psycopg.types.multirange import MultirangeInfo
+from psycopg.types.range import RangeInfo
 
 from . import _tape
 from ._capture import body_of
+from ._pg_carry import is_plain_begin
 from ._pg_record import Connection, message
 
 _SETTINGS = [
@@ -26,7 +33,9 @@ _SETTINGS = [
     "TimeZone",
 ]
 _STATUS = {0: b"I", 2: b"T", 3: b"E"}
+_TYPE_INFOS: list[Any] = [TypeInfo, RangeInfo, MultirangeInfo, EnumInfo, CompositeInfo]
 _OPTED = "_reproit_pg"
+_RESULTS = "_reproit_results"
 
 
 def _row_description(res: Any) -> bytes:
@@ -65,11 +74,21 @@ def _result_wire(res: Any, extended: bool) -> bytes | None:
     return _row_description(res) + rows + done
 
 
+def _lookups(conn: Any) -> frozenset[str]:
+    """The type queries of `TypeInfo.fetch` and its subclasses, as psycopg sends them."""
+    found = set()
+    for kind in _TYPE_INFOS:
+        with contextlib.suppress(Exception):  # A private method. Without it none is carried on.
+            query: Any = kind._get_info_query(conn)
+            found.add(query.as_string(conn).replace("%(name)s", "$1"))
+    return frozenset(found)
+
+
 def _state(conn: Any) -> Connection:
     """The record of a connection. Its first entry is the startup, which replay gives any
     connection, so that the app sees the same server settings."""
     if (state := getattr(conn, _OPTED, None)) is None:
-        state = Connection()
+        state = Connection(_lookups(conn))
         read = conn.pgconn.parameter_status
         wire = b"".join(
             message(b"S", name.encode() + b"\0" + value + b"\0")
@@ -84,6 +103,14 @@ def _state(conn: Any) -> Connection:
 
 
 def _record(conn: Any, sql: bytes, params: list[Any] | None, results: list[Any]) -> None:
+    """Keep one round trip, or lose the capture. The query of the app already has its result."""
+    try:
+        _keep(conn, sql, params, results)
+    except Exception:
+        _lose()
+
+
+def _keep(conn: Any, sql: bytes, params: list[Any] | None, results: list[Any]) -> None:
     """One round trip. `params` is None for a simple query."""
     extended = params is not None
     status = _STATUS.get(conn.pgconn.transaction_status)
@@ -93,8 +120,7 @@ def _record(conn: Any, sql: bytes, params: list[Any] | None, results: list[Any])
     except UnicodeDecodeError:
         text = None
     if text is None or status is None or not parts or None in parts:
-        if tape := _tape.current():
-            tape.lose()
+        _lose()
         return
     failed = results[-1].status == pq.ExecStatus.FATAL_ERROR
     head = message(b"1", b"") + message(b"2", b"") if extended and not failed else b""
@@ -110,7 +136,7 @@ def _record(conn: Any, sql: bytes, params: list[Any] | None, results: list[Any])
     state = _state(conn)
     effect = state.trip(steps)
     effect["reply"] = {"postgres": {"wire": body_of(wire)}}
-    if text.lstrip().upper().startswith(("BEGIN", "START")):
+    if is_plain_begin(text):
         state.remember("begin", effect)  # A later invocation may still be in this transaction.
 
 
@@ -146,7 +172,10 @@ def _patch_cursor() -> None:
     prepare_gen, check = cursor._maybe_prepare_gen, cursor._check_results
 
     def _check_results(self: Any, results: list[Any]) -> None:
-        self._conn._reproit_results = list(results)
+        # Only a query that is recorded now sets this. A result on an idle connection would hold
+        # its rows until the next query.
+        if (kept := getattr(self._conn, _RESULTS, None)) is not None:
+            kept[:] = results
         check(self, results)
 
     def _maybe_prepare_gen(
@@ -161,7 +190,8 @@ def _patch_cursor() -> None:
         if conn._pipeline:
             _lose()
             return (yield from run)
-        conn._reproit_results = None
+        results: list[Any] = []
+        setattr(conn, _RESULTS, results)
         fmt = self.format if binary is None else pq.Format.BINARY if binary else pq.Format.TEXT
         extended = bool(pgq.params) or fmt == pq.Format.BINARY
         params = list(pgq.params or []) if extended else None
@@ -169,9 +199,11 @@ def _patch_cursor() -> None:
             yield from run
         except Error as err:
             error = [err.pgresult] if err.pgresult else []
-            _record(conn, pgq.query, params, conn._reproit_results or error)
+            _record(conn, pgq.query, params, results or error)
             raise
-        _record(conn, pgq.query, params, conn._reproit_results or [])
+        finally:
+            setattr(conn, _RESULTS, None)
+        _record(conn, pgq.query, params, results)
 
     def refuse(owner: Any, name: str) -> None:
         original = getattr(owner, name)

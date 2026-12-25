@@ -1,5 +1,6 @@
 //! Unit tests: the shim against an in-test fake control server that speaks the NDJSON protocol.
 
+mod child;
 mod common;
 
 use std::convert::Infallible;
@@ -10,7 +11,8 @@ use axum::extract::Query;
 use axum::http::{Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use common::{child, fake, frames_of, in_child, record_ok};
+use child::{child, in_child};
+use common::{fake, frames_of, record_ok};
 use reproit::{Mode, OutboundLayer, ReproitLayer};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;

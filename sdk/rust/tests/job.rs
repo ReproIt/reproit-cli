@@ -1,12 +1,14 @@
 //! Unit tests of `reproit::job` against the fake control server.
 
+mod child;
 mod common;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use common::{Frames, child, child_output, fake, frames_of, in_child, record_ok};
+use child::{child, child_output, in_child};
+use common::{Frames, fake, frames_of, record_ok};
 use reproit::JobMeta;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;

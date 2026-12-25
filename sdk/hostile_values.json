@@ -1,0 +1,17 @@
+{
+  "about": "Host values that must never break a live request. Every SDK builds each case in its own language.",
+  "cases": [
+    { "name": "big_integer", "recorded": "json" },
+    { "name": "cycle", "recorded": "null" },
+    { "name": "custom_object", "recorded": "json" },
+    { "name": "throwing_serializer", "recorded": "null" },
+    { "name": "throwing_getter", "recorded": "null" },
+    { "name": "date", "recorded": "json" },
+    { "name": "not_a_number", "recorded": "null" },
+    { "name": "bytes", "recorded": "json" },
+    { "name": "function", "recorded": "null" },
+    { "name": "deep_nesting", "recorded": "null" },
+    { "name": "lone_surrogate", "recorded": "json" },
+    { "name": "pending_async", "recorded": "json" }
+  ]
+}

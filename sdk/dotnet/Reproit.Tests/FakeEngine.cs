@@ -26,6 +26,14 @@ internal sealed class FakeEngine : IDisposable
 
     public string Mode { get; }
 
+    // The frame types that get no reply, as from an engine that hangs.
+    public string[] Silent { get; set; } = [];
+
+    // While it is not complete, the engine reads nothing after the hello, so the socket fills up.
+    public Task Reading { get; set; } = Task.CompletedTask;
+
+    public ConcurrentQueue<string> Lines { get; } = [];
+
     public int LongestLineBytes { get; private set; }
 
     public string Address => $"127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
@@ -74,8 +82,10 @@ internal sealed class FakeEngine : IDisposable
                 LongestLineBytes = Math.Max(LongestLineBytes, Encoding.UTF8.GetByteCount(line));
                 var frame = (JsonObject)JsonNode.Parse(line)!;
                 _frames.Enqueue(frame);
+                Lines.Enqueue(line);
                 var reply = _garbage ?? Reply(frame).ToJsonString();
-                await client.GetStream().WriteAsync(Encoding.UTF8.GetBytes(reply + "\n"));
+                if (!Silent.Contains((string?)frame["t"])) await client.GetStream().WriteAsync(Encoding.UTF8.GetBytes(reply + "\n"));
+                await Reading;
             }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
