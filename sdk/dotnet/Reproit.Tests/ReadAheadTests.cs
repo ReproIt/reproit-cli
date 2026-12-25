@@ -27,7 +27,8 @@ public sealed class ReadAheadTests
         for (var i = 0; i < parts && !started.Task.IsCompleted; i++)
         {
             await stream.WriteAsync(Encoding.ASCII.GetBytes(chunked ? "1\r\nx\r\n" : "x"));
-            await Task.WhenAny(started.Task, Task.Delay(pauseMs));
+            await ((Task)started.Task).WaitAsync(TimeSpan.FromMilliseconds(pauseMs))
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
         }
         if (chunked && !started.Task.IsCompleted) await stream.WriteAsync("0\r\n\r\n"u8.ToArray());
         var at = await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
