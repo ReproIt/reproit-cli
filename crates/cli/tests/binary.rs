@@ -239,7 +239,7 @@ fn mcp_initialize_list_and_call() {
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "reproit");
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["list", "replay", "keep", "check", "trace", "create"]);
+    assert_eq!(names, ["list", "show", "replay", "keep", "check", "trace", "create"]);
     let text = |reply: &Value| -> Value {
         serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
     };

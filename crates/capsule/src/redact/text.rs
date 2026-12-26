@@ -90,7 +90,7 @@ impl Patterns {
     }
 }
 
-fn is_secret_name(fields: &[String], name: &str) -> bool {
+pub(super) fn is_secret_name(fields: &[String], name: &str) -> bool {
     let form = field_form(name);
     is_blocked_field(fields, name) || form.ends_with("pwd") || form == "reproitkey"
 }

@@ -30,6 +30,7 @@ mod cookie;
 mod job;
 mod pairs;
 mod placeholder;
+mod shown;
 mod spread;
 mod text;
 
@@ -116,13 +117,17 @@ impl Redactor {
 
     /// Like [`Self::redact`] under a key the caller drew, for a caller that must not panic.
     pub fn redact_with_key(&self, capture: &mut Capture, key: [u8; 32]) {
+        self.run(capture, key, BTreeSet::new());
+    }
+
+    fn run(&self, capture: &mut Capture, key: [u8; 32], issued: BTreeSet<String>) {
         // A job goes through the rules of a request.
         capture.merge_job();
         let mut pass = Pass {
             redactor: self,
             key,
             found: BTreeSet::new(),
-            issued: BTreeSet::new(),
+            issued,
             alias: BTreeMap::new(),
             spread: Spread::default(),
         };

@@ -43,6 +43,8 @@ reproit check
 
 A success check keeps a working request working. `--success` (or `"success": true` in the spec) seals a `kind = "success"` check, only if replay gives `2xx` and no failed assert. It then gives `pass` (exit 0) or `regression` (exit 1).
 
+A `pass` says `UNCHANGED, matches the recorded baseline`. It shows that the response and the writes did not change. It does not show that they are correct, because a sampled request can hold a bug that nobody saw. Verify the expected behavior yourself. Only a bug check says `bug fixed`.
+
 To sample success captures from production, set:
 
 ```toml
@@ -170,7 +172,7 @@ permissions:
 
 ## Coding agents (MCP)
 
-`reproit mcp` exposes the tools `list`, `replay`, `keep`, `check`, `trace`, and `create`.
+`reproit mcp` exposes the tools `list`, `show`, `replay`, `keep`, `check`, `trace`, and `create`.
 
 Claude Code:
 
@@ -199,6 +201,7 @@ Install the [skill/reproit](../skill/reproit/SKILL.md) skill:
 | Claude Code | Copy to `.claude/skills/reproit` or `~/.claude/skills/reproit` |
 | Codex | Copy to `~/.codex/skills/reproit`, or link it from `AGENTS.md` |
 
+- `show` gives the recorded request body, database rows, and replies of a capture, with known secrets masked. An agent can read the real data before it writes a fix.
 - `replay`, `check`, and `trace` take a `values` map.
 - Over MCP, `trace` takes only service names of `.reproit/system.toml`.
 - An answer `file` must be inside the project.

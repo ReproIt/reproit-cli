@@ -21,6 +21,8 @@ use crate::{Control, Redactor};
 pub struct Divergence {
     pub actual: KeyedCall,
     pub expected: Option<KeyedCall>,
+    /// The app made the call before the replayed request or job began.
+    pub startup: bool,
     /// The command that supplies the missing reply: `reproit <id> --answer <key> answer.json`.
     pub answer: String,
     /// The same with a minimal reply for the protocol of the call, to edit and run:
@@ -135,6 +137,7 @@ impl Hub for Replayer {
                     state.divergence = Some(Divergence {
                         answer: state.matcher.answer_command(&key),
                         answer_template: state.matcher.answer_template_command(call),
+                        startup: phase == Phase::Boot,
                         actual: KeyedCall { key, call: call.clone() },
                         expected: expected.map(|boxed| *boxed),
                     });

@@ -5,7 +5,7 @@ description: Use with the reproit MCP server to reproduce and fix production bug
 
 # reproit
 
-reproit replays a captured request offline (no upstream socket). Use the MCP tools `list`,
+reproit replays a captured request offline (no upstream socket). Use the MCP tools `list`, `show`,
 `replay`, `keep`, `check`, `trace`, and `create`. A bug replay returns `still_fails`, `fixed`,
 or `diverged`. A success check replay returns `pass`, `regression`, or `diverged`. `diverged` means the app made a call that has no recorded answer. The output
 names the call key and gives a snippet. Add that answer, then run the same tool again.
@@ -15,17 +15,23 @@ Rules:
   assertion.
 - Do not call `keep` before `replay` says `fixed` (or a success check says pass).
 - End with `check`. Every line must be PASS.
+- A `pass` of a success check means `UNCHANGED`, not correct. Verify the expected behavior.
+- If `diverged` has a `hint` about startup, move migrations and warmup queries out of app boot, or
+  skip them when `REPROIT_MODE=replay`. Do not add answers for them.
 
 ## A. Reproduce and fix a bug
 
 1. `list` with `{}`. Pick a failed id (`f-...`). Lines show `[bug]` or `[success]` before the name.
 2. `replay` with `{"id": "f-..."}`. Expect `still_fails`. If it says `fixed`, the bug is
    already gone or depended on uncaptured in-process state. Stop and say so.
-3. Read the error, the frames, and the status. Find the cause in the code and fix it.
-4. `replay` again. On `diverged`, call `replay` with `answers: [{"key": "<call key>",
+3. `show` with `{"id": "f-..."}`. Read the request body and the recorded rows: a null, an empty
+   result, or an unexpected value is often the cause. `[REDACTED]` and `tok_...` are masked.
+4. Read the error, the frames, and the status. Find the cause in the code and fix it for every
+   recorded value, not only for the first row.
+5. `replay` again. On `diverged`, call `replay` with `answers: [{"key": "<call key>",
    "file": "answer.json"}]`, using the answer the output names. Repeat until `fixed`.
-5. `keep` with `{"id": "f-..."}`. Commit `.reproit/checks`.
-6. `check` with `{}`. For a request across services, use `trace` with `{"trace_id": "..."}`.
+6. `keep` with `{"id": "f-..."}`. Commit `.reproit/checks`.
+7. `check` with `{}`. For a request across services, use `trace` with `{"trace_id": "..."}`.
 
 ## B. Write a verified bug capsule for a PR
 

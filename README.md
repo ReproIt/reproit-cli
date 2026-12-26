@@ -41,6 +41,7 @@ Record a failure, then replay it offline:
 ```bash
 DATABASE_URL=postgres://... reproit proxy -- node server.js   # record
 reproit list                                                  # find the capture <id>
+reproit show <id>                                             # the request and the database rows
 reproit <id>                                                  # replay: still_fails
 # fix the bug
 reproit <id>                                                  # replay: fixed
@@ -49,6 +50,14 @@ reproit check                                                 # replay every kep
 ```
 
 Use your normal start command after `--`. `reproit init` saves it as `[app] command` in `.reproit/config.toml`, and replay starts the app with it.
+
+**Migrations at startup:** replay starts your app with `REPROIT_MODE=replay`, and it has no database. A migration or a warmup query that runs when the app boots can make replay stop as `diverged` before the request starts. Run migrations in a separate step, or skip them in replay:
+
+```js
+if (process.env.REPROIT_MODE !== 'replay') await migrate();
+```
+
+See [startup and migrations](docs/sdks.md#startup-and-migrations).
 
 On Windows, install the CLI in PowerShell with `irm https://reproit.com/install.ps1 | iex`.
 
@@ -98,10 +107,11 @@ Serverless functions and Workers record in process and need no proxy. They recor
 
 - **Encrypted captures.** Repro It redacts known secret patterns, then encrypts each capture with your key before it reaches a sink. See [what redaction does not find](docs/security.md#redaction).
 - **Fail open.** A recording error does not fail your request. The app uses a backend directly if the proxy cannot record it.
+- **Recorded data in one command.** `reproit show <id>` prints the request body and each recorded call with its decoded database rows or reply. It masks known secrets, and it does not start your app. Add `--json` for a program and `--full` for every row.
 - **Debugger support.** `reproit <id> --debug` turns off the timeouts, so you can stop at breakpoints.
-- **Regression checks.** `reproit check` finds a returned bug, a changed response, or a missing write.
+- **Regression checks.** `reproit check` finds a returned bug, a changed response, or a missing write. A bug check says `bug fixed`. A success check says `UNCHANGED`, which does not show that the behavior is correct.
 - **Multi-service replay.** `reproit trace <trace_id>` replays one request across several services.
-- **Coding agents.** `reproit mcp` gives Claude Code and Codex tools to replay a bug and check a fix.
+- **Coding agents.** `reproit mcp` gives Claude Code and Codex tools to read the recorded rows (`show`), replay a bug, and check a fix.
 
 ## Documentation
 

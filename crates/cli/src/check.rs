@@ -162,7 +162,11 @@ pub async fn check(
     if checked.is_empty() {
         lines.push(NO_CHECKS.to_owned());
     } else if code == 0 {
-        lines.push(format!("PASS ({} checks)", checked.len()));
+        let unchanged = match tally::unchanged(&checked) {
+            0 => String::new(),
+            n => format!(": {n} of them only checked for changes, not for correct behavior"),
+        };
+        lines.push(format!("PASS ({} checks){unchanged}", checked.len()));
     }
     let results: Vec<Value> = checked.iter().map(Checked::json).collect();
     let markdown = opts.markdown && !checked.is_empty();

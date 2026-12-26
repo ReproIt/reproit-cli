@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::answers::{AnswerArgs, AnswerFlags};
 use crate::commands::{self, Done, KeepMode, Scope};
 use crate::project::{Project, parse_id};
-use crate::{check, config, create, init, mcp, record, system, values};
+use crate::{check, config, create, init, mcp, record, show, system, values};
 
 /// The exit code for config, key, capture, and app start errors.
 pub const EXIT_ERROR: i32 = 2;
@@ -74,6 +74,16 @@ pub enum Command {
         /// Only success checks (happy paths kept as regression checks).
         #[arg(long)]
         success: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what a capture recorded: the request, and each call with its database rows or reply.
+    #[command(alias = "inspect")]
+    Show {
+        id: String,
+        /// Show every row, every call, and the whole of long texts.
+        #[arg(long)]
+        full: bool,
         #[arg(long)]
         json: bool,
     },
@@ -246,6 +256,7 @@ pub fn run(invocation: Invocation) -> i32 {
         Invocation::Replay { json: true, .. }
             | Invocation::Command(
                 Command::List { json: true, .. }
+                    | Command::Show { json: true, .. }
                     | Command::Check { json: true, .. }
                     | Command::Trace { json: true, .. }
                     | Command::Create { json: true, .. }
@@ -308,6 +319,9 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::Mcp => return Ok(Outcome::Code(mcp::serve().await)),
         Command::List { kept, all, success, .. } => {
             commands::list(&Project::open()?, Scope::from_flags(kept, all), success).await?
+        }
+        Command::Show { id, full, .. } => {
+            show::show(&Project::open()?, &parse_id(&id)?, full).await?
         }
         Command::Check {
             services,

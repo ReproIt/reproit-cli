@@ -38,7 +38,9 @@ pub fn report_text(report: &Report) -> String {
     };
     let items = report.behavior.iter().flat_map(Behavior::items);
     let items = items.fold(String::new(), |all, item| all + "\n  " + &item);
-    format!("{id} {name}: {summary}{crashed}{}{items}", warning_line(report))
+    let note = report.note.filter(|_| report.result == Verdict::Pass);
+    let note = note.map_or(String::new(), |note| format!("\n  NOTE: {note}"));
+    format!("{id} {name}: {summary}{crashed}{}{note}{items}", warning_line(report))
 }
 
 /// The result name, with the status of a `fixed` that is a new client error. `fixed` alone reads

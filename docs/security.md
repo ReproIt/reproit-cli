@@ -72,6 +72,8 @@ Redaction is on by default and runs before encryption. It covers captures, notic
 | Field name | `password`, `passwd`, `secret`, `token`, `apikey`, `accesskey`, `privatekey`, `credential`, `authorization`, `cardnumber`, `cvv`, `ssn` |
 | Pattern in text | Bearer tokens, JWTs, `AKIA...`, `sk_live_...`, `sk-...`, `reproit_live_...`, private keys, presigned URL signatures, URL passwords |
 
+Replies of databases, caches, and brokers are the exception: they stay exact in the encrypted capture, because replay needs the exact bytes. `reproit show` and the MCP tool `show` decode these replies and redact them again before they print. They mask a column by its name, also behind an alias, and mask the whole reply when they cannot follow a secret to its column. A secret with no known name or pattern, such as a code in a `notes` column, is still shown. Read the output before you share it.
+
 A field matches when its name contains one of these words, without regard to case, `-`, `_`, or `.`. Fields are found in JSON, form bodies, the query, and quoted text.
 
 A JSON number stays when only `token` matches its name and the name does not end in `token`, such as `max_tokens`, `token_count`, or `token_version`. To replace these too, add `token` or the full name to `fields`. A name that ends in `token` can hold a one-time code, so its number is replaced.

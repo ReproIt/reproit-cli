@@ -71,6 +71,10 @@ impl Checked {
                 let warning = output::warning_line(report);
                 vec![format!("PASS {label}: {}{warning}", output::verdict_text(report))]
             }
+            Replayed::Capture(Ok(report)) if self.passed() => {
+                let note = report.note.map_or(String::new(), |note| format!(": {note}"));
+                vec![format!("PASS {label}{note}")]
+            }
             _ if self.passed() => vec![format!("PASS {label}")],
             Replayed::Capture(Ok(report)) if diverged => vec![output::report_text(report)],
             Replayed::Trace(Ok(run)) if diverged => vec![run.text()],
@@ -122,6 +126,12 @@ impl Tally {
             (0, 0, 1..) => ("error", 2),
         }
     }
+}
+
+/// The number of passing success checks, whose pass only means that nothing changed.
+#[must_use]
+pub fn unchanged(checked: &[Checked]) -> usize {
+    checked.iter().filter(|c| c.verdict() == Some(Verdict::Pass)).count()
 }
 
 /// The text of the run, one or more lines per check.

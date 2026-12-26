@@ -440,14 +440,19 @@ A success check with a recorded response is diffed. `--diff` reports the diff fo
 | `keep <id>` | Writes `.reproit/checks/<id>.cap` only on `fixed` or `pass` |
 | `remove <id>` | Deletes from sink and checks. `--kept-only` deletes only the check (`"removed_from_sink": false`) |
 | `rename <id> <name>` | Sets the display name of a kept check or trace. `""` clears it |
+| `show <id>` | Prints the request and each recorded call with its decoded reply. Alias: `inspect`. Flags: `--full`, `--json` |
 | `list` | Newest first. Flags: `--kept`, `--all`, `--success` |
 
-- `check` prints `PASS [bug|success] <id>` (exit 0) or `REGRESSION ...` (exit 1). Divergence is exit 3. With no checks it prints `no checks found` (exit 0).
+- `check` prints `PASS [bug|success] <id>: <note>` (exit 0) or `REGRESSION ...` (exit 1). Divergence is exit 3. With no checks it prints `no checks found` (exit 0).
 - When Cloud refuses the report (401, 402, 403), passing checks exit 2. `--markdown` prints a GitHub step summary.
 - `keep --answer <key> <file>` (repeatable) is stored. `--update` starts from the kept check and adds or replaces answers. A warning on stderr names each `--answer` key that no replayed call used.
 - `list --json` gives `{"bugs", "traces", "unreadable", "warnings", "dropped_ambiguous", "ambiguous_by_protocol"}`, with `kept` on each row.
 - `<id> --json` gives `result`, `id`, `name`, `capture_status`, `status`, `error`, `upstream_sockets`, `kind` (`failure`/`success`), `diverged`, and `behavior`.
 - It also gives `warning` (one sentence) and `different_failure` (`recorded` and `replayed`, each with `status` and `error`) when they apply. `check --json` and the trace report have the same fields.
+- `note` says what a pass shows: `bug fixed` for a bug, and a text that starts with `UNCHANGED` for a success check with a recorded response. It is left out for other results.
+- `diverged.startup` is `true` when the call came before the replayed request or job. `diverged.hint` names a likely cause, when there is one.
+- `show --json` gives `request`, `outcome`, `source` (`sink` or `kept check`), `call_count`, and `calls`. Each call has `n`, `phase` (`startup` or `request`), `key`, `call`, and `reply`. A SQL reply has `results`, each with `columns`, `rows`, and `row_count`, or with `command` or `affected_rows`. A reply that cannot be decoded has only `undecoded_bytes`.
+- `show` gives at most 50 rows for each result, 200 calls, and 2,000 characters for each text. `--full` lifts these limits. `show` starts no app.
 
 ### Notices
 

@@ -6,7 +6,7 @@ use std::fmt::Write;
 use reproit_record::{ErrorIdentity, Kind};
 
 use crate::replay::Report;
-use crate::tally::{Checked, Replayed, Tally};
+use crate::tally::{self, Checked, Replayed, Tally};
 
 /// The summary of the checks of one run.
 #[must_use]
@@ -27,6 +27,12 @@ pub fn summary(checked: &[Checked]) -> String {
          upstream_sockets: {sockets}\n\n| pass | regression | diverged | error |\n\
          |---:|---:|---:|---:|\n| {pass} | {fails} | {diverged} | {errors} |\n",
     );
+    if tally::unchanged(checked) > 0 {
+        out.push_str(
+            "\nA success flow only checks for changes. A pass does not show that the behavior is \
+             correct.\n",
+        );
+    }
     for check in checked.iter().filter(|c| !c.passed()) {
         let verdict = check.verdict().map_or("error", |v| v.name());
         let (id, details) = match &check.replayed {
@@ -52,7 +58,9 @@ fn details(report: &Report) -> Vec<String> {
     }
     if let Some(div) = &report.diverged {
         let key = div["actual"]["key"].as_str().unwrap_or("?");
-        return vec![format!("the code made a call that production did not make: {key}")];
+        let call = format!("the code made a call that production did not make: {key}");
+        let hint = div["hint"].as_str().map(|hint| format!("hint: {hint}"));
+        return std::iter::once(call).chain(hint).collect();
     }
     let status = report.status.map_or("no status".to_owned(), |s| format!("status {s}"));
     let status = match &report.error {

@@ -15,7 +15,7 @@ Start in local dev or staging. Production capture is optional.
 | Rust | `reproit` | Tower layer (Axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` |
 | .NET 8 | `Reproit` | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` |
 
-[Setup](#setup), [Attribution](#attribution), [Background jobs](#background-jobs), [Hooks](#hooks), [Lambda and Vercel](#aws-lambda-and-vercel-functions), [Workers and Edge](#cloudflare-workers-and-vercel-edge)
+[Setup](#setup), [Startup and migrations](#startup-and-migrations), [Attribution](#attribution), [Background jobs](#background-jobs), [Hooks](#hooks), [Lambda and Vercel](#aws-lambda-and-vercel-functions), [Workers and Edge](#cloudflare-workers-and-vercel-edge)
 
 ## Setup
 
@@ -35,6 +35,42 @@ reproit proxy -- node server.mjs     # record
 ```
 
 Replace `node server.mjs` with your start command. `reproit init` saves it as `[app] command` in `.reproit/config.toml`, and replay starts the app with it. The app must listen on `PORT`, because replay sets it to a free port. The proxy swaps both URLs for its own ports in the environment of the app.
+
+### Startup and migrations
+
+Replay starts your app with `REPROIT_MODE=replay`. `reproit proxy` sets `REPROIT_MODE=record`. Without `reproit`, the variable is not set.
+
+In replay, the app has no database. Calls that the app made at startup during recording get their recorded replies. A startup call that is not in the recording stops the replay as `diverged` (exit 3) before the request or the job starts. The usual causes are a new migration, other DDL, and a changed warmup query. The output then has this line:
+
+```text
+hint: the app made this call at startup, before the replayed request or job began. Run migrations and warmup queries outside app boot, or skip them when REPROIT_MODE=replay
+```
+
+Run migrations as a separate deploy step. If the app must run them at boot, skip them in replay:
+
+```js
+if (process.env.REPROIT_MODE !== 'replay') await migrate();        // Node.js
+```
+
+```python
+if os.environ.get("REPROIT_MODE") != "replay":                     # Python
+    run_migrations()
+```
+
+```rust
+if std::env::var("REPROIT_MODE").as_deref() != Ok("replay") {      // Rust
+    migrate(&pool).await?;
+}
+```
+
+```csharp
+if (Environment.GetEnvironmentVariable("REPROIT_MODE") != "replay") // .NET
+    await db.Database.MigrateAsync();
+```
+
+Skip only startup work this way. If request code reads `REPROIT_MODE`, replay does not test the code that production runs.
+
+### Recording counters
 
 - Repeats of the same failure within 60 s are captured once. Change this with `[record] cooldown_secs`. Set it to 0 for load tests.
 - When the proxy exits, it prints its health counters as one JSON line on stderr.

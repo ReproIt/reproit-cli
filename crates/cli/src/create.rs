@@ -212,15 +212,20 @@ fn diverged(report: &Report) -> Done {
     let actual = report.diverged.as_ref().map_or(&Value::Null, |d| &d["actual"]);
     let key = actual["key"].as_str().unwrap_or_default();
     let snippet = CallKey::try_from(key.to_owned()).map_or(Value::Null, |k| snippet(&k, actual));
+    let hint = report.diverged.as_ref().map_or(&Value::Null, |d| &d["hint"]);
+    let hint_line = hint.as_str().map_or(String::new(), |hint| format!("\n  hint: {hint}"));
     let text = format!(
-        "diverged: the app made a call that the spec does not answer\n  call: {}\nAdd this to \
+        "diverged: the app made a call that the spec does not answer\n  call: {}{hint_line}\nAdd this to \
          \"calls\" in the spec, fill in the reply, and run reproit create again:\n  {}: {snippet}",
         serde_json::from_value(actual["call"].clone())
             .map_or_else(|_| actual["call"].to_string(), |call| output::call_line(&call)),
         Value::from(key),
     );
-    let json = json!({"result": "diverged", "call_key": key, "call": actual["call"],
+    let mut json = json!({"result": "diverged", "call_key": key, "call": actual["call"],
         "snippet": {key: snippet}});
+    if !hint.is_null() {
+        json["hint"] = hint.clone();
+    }
     Done { json, text, code: Verdict::Diverged.exit_code() }
 }
 

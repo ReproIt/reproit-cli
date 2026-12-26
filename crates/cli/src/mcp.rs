@@ -15,7 +15,7 @@ use crate::answers::{AnswerArgs, Source};
 use crate::commands::{self, Done, KeepMode, Scope};
 use crate::project::{Project, parse_id};
 use crate::values::{self, Overrides};
-use crate::{check, config, create, system};
+use crate::{check, config, create, show, system};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The longest request line. A longer one is refused, not buffered.
@@ -107,9 +107,18 @@ fn tools() -> Value {
             success checks.",
          "inputSchema": {"type": "object", "properties": {"kept": {"type": "boolean"},
              "all": {"type": "boolean"}, "success": {"type": "boolean"}}}},
+        {"name": "show", "description":
+            "Show what a capture recorded, without a replay: the request body, and each database, \
+            cache, HTTP, and broker call with its decoded reply (columns and rows for SQL). Read \
+            it before you write a fix: the recorded rows are the real data that the code failed \
+            on, such as a null or an unexpected value. Secrets are masked as [REDACTED] or \
+            tok_<hex>. full: lift the limits of 50 rows, 200 calls, and 2000 characters.",
+         "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id,
+             "full": {"type": "boolean"}}}},
         {"name": "replay", "description":
             "Replay a capture offline. result is fixed, still_fails, or diverged (pass or \
-            regression for a success check). behavior lists the response and write differences. \
+            regression for a success check). pass means unchanged from the recording, not \
+            correct: read note. diverged.hint names a likely cause. behavior lists the response and write differences. \
             Read warning when it is set: the replay failed for another reason than the recorded \
             one (different_failure), or the fix answers 4xx.",
          "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id,
@@ -121,7 +130,8 @@ fn tools() -> Value {
              "answers": answers, "update": {"type": "boolean"},
              "name": {"type": "string", "description": "display name of the kept check"}}}},
         {"name": "check", "description": "Replay every kept check. A success check that answers \
-            or writes differently has result regression and a behavior diff.",
+            or writes differently has result regression and a behavior diff. A pass of one only \
+            means that nothing changed, so verify the expected behavior yourself (see note).",
          "inputSchema": {"type": "object", "properties": {"diff": diff, "values": values,
              "answers": answers}}},
         {"name": "trace", "description":
@@ -185,6 +195,7 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
             let name = args["name"].as_str();
             commands::keep(&Project::open()?, &id, name, &answers, mode).await
         }
+        "show" => show::show(&Project::open()?, &id()?, flag("full")).await,
         "replay" => {
             let id = id()?;
             let answers = answer_args(&args["answers"])?;

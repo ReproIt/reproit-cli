@@ -9,111 +9,26 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use reproit_engine::{Redactor, Replayer, masked_inbound};
 use reproit_proxy::{HttpMode, Mode, Route};
-use reproit_record::{
-    Answer, CallKey, Capture, CaptureId, CaptureStatus, ErrorIdentity, Kind, Outcome,
-};
-use serde::Serialize;
-use serde_json::Value;
+use reproit_record::{Answer, CallKey, Capture, CaptureStatus, ErrorIdentity, Kind, Outcome};
 
 use crate::app::{App, Output};
 use crate::appenv::{EnvMode, app_env, mongo_db, replay_argv, trace_env, used_protocols};
-use crate::behavior::{self, Behavior};
-use crate::caveat::{self, DifferentFailure};
+use crate::behavior;
+use crate::caveat;
 use crate::hash_seed;
 use crate::portclash::{is_addr_in_use, output_is_addr_in_use};
 use crate::project::Project;
 use crate::request;
 use crate::servers::{self, Running, Spec};
-use crate::timezone;
+use crate::verdict::pass_note;
+pub use crate::verdict::{Report, Verdict};
+use crate::{startup, timezone};
 
 /// How long replay waits for the shim's `end` after the response.
 const END_WAIT: Duration = Duration::from_secs(2);
 /// A crash closes the request socket a moment before the exit status can be read.
 const EXIT_WAIT: Duration = Duration::from_millis(500);
 const LOOPBACK_ANY: &str = "127.0.0.1:0";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Verdict {
-    Fixed,
-    StillFails,
-    Diverged,
-    /// A success check still answers 2xx with no failed assert.
-    Pass,
-    /// A success check now fails, answers non-2xx, or fails an assert.
-    Regression,
-    /// Trace replay only: no request reached this service, so its failure cannot occur.
-    NotCalled,
-}
-
-impl Verdict {
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Fixed => "fixed",
-            Self::StillFails => "still_fails",
-            Self::Diverged => "diverged",
-            Self::NotCalled => "not_called",
-            Self::Pass => "pass",
-            Self::Regression => "regression",
-        }
-    }
-
-    #[must_use]
-    pub fn exit_code(self) -> i32 {
-        match self {
-            Self::Fixed | Self::NotCalled | Self::Pass => 0,
-            Self::StillFails | Self::Regression => 1,
-            Self::Diverged => 3,
-        }
-    }
-}
-
-/// One replay result, in the JSON shape of docs/protocol.md.
-#[derive(Clone, Debug, Serialize)]
-pub struct Report {
-    pub result: Verdict,
-    pub id: CaptureId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    pub capture_status: CaptureStatus,
-    pub kind: Kind,
-    pub status: Option<u16>,
-    pub error: Option<reproit_record::ErrorIdentity>,
-    pub upstream_sockets: u64,
-    /// The replay failed, but not with the recorded failure.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub different_failure: Option<DifferentFailure>,
-    /// What the result alone does not say. See `caveat.rs`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub warning: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diverged: Option<Value>,
-    /// What differs from the recorded response and writes. See `behavior.rs`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub behavior: Option<Behavior>,
-    /// See `StatsSnapshot::guessed_unbound`. `create` refuses a failure that this may explain.
-    #[serde(skip)]
-    pub guessed_unbound: u64,
-    /// Answers that no call of the replay matched. `keep` warns about the ones it was given.
-    #[serde(skip)]
-    pub unmatched_answers: Vec<CallKey>,
-}
-
-impl Report {
-    /// The printed answer commands load the sink capture. A kept check often has none (CI,
-    /// another machine), so its commands put the answer into the kept check.
-    pub(crate) fn answer_into_kept_check(&mut self) {
-        let Some(diverged) = &mut self.diverged else { return };
-        let from = format!("reproit {} ", self.id);
-        let to = format!("reproit keep --update {} ", self.id);
-        for field in ["answer", "answer_template"] {
-            if let Some(command) = diverged[field].as_str() {
-                diverged[field] = command.replacen(&from, &to, 1).into();
-            }
-        }
-    }
-}
 
 /// Runs the app against `capture` and reports the verdict. With `diff`, a bug capture gets its
 /// behavior diff too.
@@ -392,7 +307,7 @@ impl Service {
             .map(|d| d.masked(&self.redactor))
             .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
             .transpose()?
-            .map(|d| timezone::with_hint(d, &self.capture));
+            .map(|d| startup::with_hint(timezone::with_hint(d, &self.capture)));
         // A crash capture is fixed only by a real answer, so it needs a 2xx status. So does a
         // success check, which must keep its happy path.
         let success = self.capture.kind == Kind::Success;
@@ -429,6 +344,7 @@ impl Service {
         let recorded = self.capture.outcome.status;
         let refused = status.filter(|s| caveat::is_new_client_error(result, recorded, Some(*s)));
         let warning = caveat::warning(different_failure.as_ref(), refused);
+        let note = pass_note(result, diffed).filter(|_| warning.is_none());
         let unmatched_answers = self.replayer.unmatched_answers();
         Ok(Report {
             result,
@@ -441,6 +357,7 @@ impl Service {
             upstream_sockets,
             different_failure,
             warning,
+            note,
             diverged,
             behavior,
             guessed_unbound,
