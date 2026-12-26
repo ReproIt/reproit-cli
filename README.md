@@ -61,6 +61,15 @@ See [startup and migrations](docs/sdks.md#startup-and-migrations).
 
 On Windows, install the CLI in PowerShell with `irm https://reproit.com/install.ps1 | iex`.
 
+## Report a problem
+
+```bash
+reproit bugreport                          # versions, settings, and health counters
+reproit bugreport <id> --out report.json   # also the shape of one capture
+```
+
+The report is JSON for a GitHub issue. It has no row values, parameters, header values, bodies, URLs, or secrets, and it works before the project is fully set up. SQL table and column names and HTTP header names stay. Read it before you share it. See [what the report holds](docs/security.md#bug-reports).
+
 ## Languages and platforms
 
 | Language | Install | Frameworks |

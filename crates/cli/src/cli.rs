@@ -2,6 +2,7 @@
 //! capture ID goes to the replay parser and anything else goes to the subcommand parser.
 
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
@@ -12,7 +13,7 @@ use serde_json::{Value, json};
 use crate::answers::{AnswerArgs, AnswerFlags};
 use crate::commands::{self, Done, KeepMode, Scope};
 use crate::project::{Project, parse_id};
-use crate::{check, config, create, init, mcp, record, show, system, values};
+use crate::{bugreport, check, config, create, init, mcp, record, show, system, values};
 
 /// The exit code for config, key, capture, and app start errors.
 pub const EXIT_ERROR: i32 = 2;
@@ -173,6 +174,14 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Print a report for a GitHub issue: versions, settings, and counters, without app data.
+    Bugreport {
+        /// Add the shape of this capture: its messages and SQL, without values.
+        capture_id: Option<String>,
+        /// Write the report to this file.
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+    },
     /// Serve the tools over MCP on stdio.
     Mcp,
 }
@@ -317,6 +326,9 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
             return Ok(Outcome::Code(record::run(&Project::open()?, &argv).await?));
         }
         Command::Mcp => return Ok(Outcome::Code(mcp::serve().await)),
+        Command::Bugreport { capture_id, out } => {
+            bugreport::run(capture_id.as_deref(), out.as_deref()).await?
+        }
         Command::List { kept, all, success, .. } => {
             commands::list(&Project::open()?, Scope::from_flags(kept, all), success).await?
         }

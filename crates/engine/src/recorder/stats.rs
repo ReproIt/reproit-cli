@@ -35,3 +35,42 @@ pub struct RecordStats {
     /// Untagged calls that made 2 or more operations ambiguous, so the warning can name them.
     pub ambiguous_by_protocol: BTreeMap<Protocol, u64>,
 }
+
+impl RecordStats {
+    /// Adds the counts of another record process.
+    pub(crate) fn add(&mut self, other: Self) {
+        // Each field is named, so that a new counter cannot be left out.
+        let Self {
+            captures,
+            dropped_ambiguous,
+            dropped_unattributed,
+            dropped_too_large,
+            dropped_incomplete,
+            sink_errors,
+            evicted,
+            ops_started,
+            crashed,
+            dropped_at_stop,
+            suppressed_duplicates,
+            ignored_requests,
+            sampled_success,
+            ambiguous_by_protocol,
+        } = other;
+        self.captures += captures;
+        self.dropped_ambiguous += dropped_ambiguous;
+        self.dropped_unattributed += dropped_unattributed;
+        self.dropped_too_large += dropped_too_large;
+        self.dropped_incomplete += dropped_incomplete;
+        self.sink_errors += sink_errors;
+        self.evicted += evicted;
+        self.ops_started += ops_started;
+        self.crashed += crashed;
+        self.dropped_at_stop += dropped_at_stop;
+        self.suppressed_duplicates += suppressed_duplicates;
+        self.ignored_requests += ignored_requests;
+        self.sampled_success += sampled_success;
+        for (protocol, n) in ambiguous_by_protocol {
+            *self.ambiguous_by_protocol.entry(protocol).or_default() += n;
+        }
+    }
+}

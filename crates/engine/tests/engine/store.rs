@@ -81,6 +81,10 @@ async fn local_sink_and_store_round_trip() {
     store.save_stats("host-a", &stats).await.unwrap();
     std::fs::write(dir.join("stats-junk.json.sealed"), b"junk").unwrap();
     assert_eq!(store.load_stats().await.unwrap(), stats);
+    let other = RecordStats { dropped_too_large: 1, sink_errors: 3, ..stats.clone() };
+    store.save_stats("host-b", &other).await.unwrap();
+    let sum = RecordStats { dropped_ambiguous: 4, ..other };
+    assert_eq!(store.load_stats().await.unwrap(), sum);
     assert_eq!(store.list().await.unwrap(), std::slice::from_ref(&cap.id));
     store.remove(&cap.id).await.unwrap();
     assert_eq!(store.list().await.unwrap().len(), 0);

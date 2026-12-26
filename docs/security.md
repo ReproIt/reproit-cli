@@ -107,6 +107,26 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 - A lookup by a hash of a redacted token diverges in replay.
 - `[redact] inbound = false` keeps the inbound request exact, still encrypted. See the [tradeoff](config.md#redact).
 
+## Bug reports
+
+`reproit bugreport [<id>] [--out <path>]` writes JSON that you can read in full and then share. It copies only the values in this table. It does not redact a full dump.
+
+| Part | What it holds |
+|---|---|
+| Environment | CLI version, OS, and CPU type |
+| `dependencies` | Versions of the SDK, the runtime, and well-known frameworks and drivers, from `package.json`, `pyproject.toml`, `uv.lock`, `Cargo.toml`, and `*.csproj` in the project folder. Other packages are left out |
+| `config` | The settings in `.reproit/config.toml`. Switches, numbers, `[sink] kind`, and `postgres_tls` stay. Each other value is `<redacted>` |
+| `health` | The counters that `reproit proxy` saved in a local sink, or `null` with another sink |
+| `errors` | Problems that the command found, such as a missing key, in fixed words. The proxy keeps no log file, so its earlier warnings are not here |
+| `capture`, with an ID | Kind, status, protocols, and for each call the command, the message types, the Postgres column type OIDs, the HTTP status, the header names, and the SQL without values |
+
+- **Names stay.** The SQL keeps table and column names, and HTTP and broker calls keep header names. Check that these names are not private.
+- **SQL that is not clear is cut.** Where servers read a text in different ways, such as a backslash in a literal, the rest of the statement becomes `<cut>`.
+- **Call keys are left out**, because a key holds a digest of the values, and a short value can be guessed from it.
+- `replay_verdict` is always `null`, because no command saves the result of a replay. Say in the issue whether `reproit <id>` reproduced the failure.
+- Without an ID, the command opens no network connection. With an ID, it reads the capture from your sink.
+- It never reads `.env` files.
+
 ## HTTPS interception
 
 `reproit init` makes a local certificate authority (CA), so that the proxy can record HTTPS calls.

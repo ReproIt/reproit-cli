@@ -203,7 +203,7 @@ impl Store {
         Ok(())
     }
 
-    /// The ambiguity counts of all record processes, summed. A bad object counts as zero, so
+    /// The counts of all record processes, summed. A bad object counts as zero, so
     /// that it cannot hide the captures.
     /// # Errors
     /// The listing failed.
@@ -213,11 +213,7 @@ impl Store {
             let plain =
                 self.sink.get(name).await.and_then(|sealed| Ok(self.cipher.open(&sealed)?));
             let stats = plain.ok().and_then(|j| serde_json::from_slice::<RecordStats>(&j).ok());
-            let stats = stats.unwrap_or_default();
-            sum.dropped_ambiguous += stats.dropped_ambiguous;
-            for (protocol, n) in stats.ambiguous_by_protocol {
-                *sum.ambiguous_by_protocol.entry(protocol).or_default() += n;
-            }
+            sum.add(stats.unwrap_or_default());
         }
         Ok(sum)
     }

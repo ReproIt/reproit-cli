@@ -6,6 +6,7 @@ pub mod answers;
 pub mod app;
 pub mod appenv;
 pub mod behavior;
+pub mod bugreport;
 pub mod caveat;
 pub mod check;
 pub mod cli;
