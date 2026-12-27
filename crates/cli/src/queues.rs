@@ -1,19 +1,28 @@
 //! The job queues of the app that no `[env]` name covers, such as `CELERY_BROKER_URL` and
 //! `QUEUE_URL`. Record leaves them alone, because their traffic belongs to no request. Replay
 //! must not reach them, so each URL points at a local stand-in, whatever its variable is called.
+//! The same goes for a host with a port, and for the `.env` files that the app loads itself.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::path::Path;
 
 use serde::Serialize;
 
 use crate::config::EnvNames;
+use crate::dotenv;
 
 /// Celery reads this variable before the broker in its code, so replay always sets it. A broker
 /// that only the code names stays out of reach too.
 const CELERY: &str = "CELERY_BROKER_URL";
 /// Port 1 never answers.
 const CLOSED: &str = "127.0.0.1:1";
+/// A host for an app that can take the port from its code. No name under `.invalid` exists.
+const NO_HOST: &str = "reproit-replay.invalid";
+/// Parts of a name such as `REDIS_HOST` that say that it is a queue server.
+const QUEUES: &[&str] = &["REDIS", "VALKEY", "QUEUE", "BULL", "CELERY", "BROKER", "RABBIT", "AMQP"];
+/// Ports of mail, web, and SQL servers. `POSTGRES_QUEUE_HOST` is no queue server.
+const OTHER_PORTS: &[&str] = &["25", "80", "443", "465", "587", "1433", "3306", "5432", "27017"];
 /// The most queue variables that a capture keeps. It holds at most 32 with those of `[env]`.
 const MAX_KEPT: usize = 16;
 /// Ends the host of a URL, also of one inside JSON or quotes.
@@ -30,7 +39,7 @@ pub struct StandIns {
 #[derive(Debug, Default)]
 pub struct QueueEnv {
     pub set: Vec<(String, String)>,
-    /// The variables that the app has in the shell or had when it was recorded.
+    /// The variables that the app has in the shell or a file, or had when it was recorded.
     pub known: Vec<String>,
 }
 
@@ -66,8 +75,41 @@ fn server(scheme: &str) -> Option<Server> {
 /// The start of each `scheme://` in `value`, and the end of its scheme.
 fn schemes(value: &str) -> Vec<(usize, usize)> {
     let part = |c: char| c.is_ascii_alphanumeric() || "+.-".contains(c);
-    let ends = value.match_indices("://").map(|(end, _)| end);
-    ends.map(|end| (value[..end].trim_end_matches(part).len(), end)).collect()
+    let start = |end: usize| {
+        let from = value[..end].trim_end_matches(part).len();
+        // `${QUEUE_URL:-redis://...}`: a scheme starts with a letter.
+        from + value[from..end].find(|c: char| c.is_ascii_alphabetic()).unwrap_or(0)
+    };
+    value.match_indices("://").map(|(end, _)| (start(end), end)).collect()
+}
+
+/// The value for `name` when it is the host or the port of a queue server, by its name or by the
+/// port. A port alone counts only when it is a standard one, because `BULL_BOARD_PORT` is a port
+/// that the app listens on.
+fn host_or_port(name: &str, vars: &BTreeMap<String, String>, to: StandIns) -> Option<String> {
+    let upper = name.to_ascii_uppercase();
+    let prefix = ["HOSTNAME", "HOST", "PORT"].iter().find_map(|end| upper.strip_suffix(end))?;
+    let get = |end: &str| {
+        let wanted = format!("{prefix}{end}");
+        vars.iter().find(|(name, _)| name.eq_ignore_ascii_case(&wanted)).map(|(_, v)| v.as_str())
+    };
+    let (host, port) = (get("HOST").or_else(|| get("HOSTNAME")), get("PORT"));
+    let standard = matches!(port, Some("6379" | "5672"));
+    let named = host.is_some() && QUEUES.iter().any(|queue| prefix.contains(queue));
+    // An HTTP queue such as SQS goes through the HTTP proxy.
+    let other = host.is_some_and(|host| host.contains("://"))
+        || port.is_some_and(|port| OTHER_PORTS.contains(&port));
+    if prefix.is_empty() || other || !(standard || named) {
+        return None;
+    }
+    let amqp = matches!(port, Some("5672" | "5671"))
+        || ["RABBIT", "AMQP"].iter().any(|queue| prefix.contains(queue));
+    let addr = if amqp { to.amqp } else { to.redis };
+    Some(match port {
+        _ if upper.ends_with("PORT") => addr.port().to_string(),
+        Some(_) => addr.ip().to_string(),
+        None => NO_HOST.to_owned(),
+    })
 }
 
 /// `value` with each queue URL in it pointed at a stand-in, and true when one of them has none.
@@ -115,21 +157,56 @@ pub fn shell() -> impl Iterator<Item = (String, String)> {
     std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
 }
 
-/// The queue variables for the app in replay. `recorded` is `Capture::backend_env`, which gives
-/// the app its queue variables also on a machine that does not have them.
+/// The variables in the `.env` files of `dir`. A queue URL wins over another value of its name,
+/// because only the app knows which files it loads.
+#[must_use]
+pub fn files(dir: &Path) -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::<String, String>::new();
+    for (name, value) in dotenv::read(dir) {
+        let queue = |value: &str| {
+            let found = schemes(value).into_iter().map(|(start, end)| &value[start..end]);
+            found.map(str::to_ascii_lowercase).find(|scheme| server(scheme).is_some())
+        };
+        // A loader expands no variable that is set, so a value with a reference goes.
+        let value = match queue(&value) {
+            Some(scheme) if value.contains('$') => format!("{scheme}://"),
+            _ => value,
+        };
+        if vars.get(&name).is_none_or(|old| queue(old).is_none() && queue(&value).is_some()) {
+            vars.insert(name, value);
+        }
+    }
+    vars
+}
+
+/// The queue variables for the app in replay. `proxied` holds the variables that point at a proxy.
+/// An `[env]` name that is not there comes from `files` at most. `recorded` is
+/// `Capture::backend_env`, which gives the app its queue variables also on another machine.
 #[must_use]
 pub fn replay_env(
     shell: impl Iterator<Item = (String, String)>,
+    files: BTreeMap<String, String>,
     recorded: Option<&BTreeMap<String, String>>,
-    names: &EnvNames,
+    (names, proxied): (&EnvNames, &[(String, String)]),
     to: StandIns,
 ) -> QueueEnv {
-    let mut vars = recorded.cloned().unwrap_or_default();
-    vars.extend(shell);
-    let no_celery = !vars.contains_key(CELERY) && !names.contains(CELERY);
+    let mut own = recorded.cloned().unwrap_or_default();
+    own.extend(shell);
+    own.retain(|name, _| !names.contains(name));
+    let no_celery = !own.contains_key(CELERY) && !names.contains(CELERY);
+    let mut vars = files;
+    vars.retain(|name, _| !proxied.iter().any(|(proxied, _)| proxied == name));
+    vars.extend(own);
     let mut env = QueueEnv::default();
-    for (name, value) in vars.into_iter().filter(|(name, _)| !names.contains(name)) {
-        let Some((value, closed)) = rewrite(&value, to) else { continue };
+    for (name, value) in &vars {
+        let pair = || host_or_port(name, &vars, to).map(|value| (value, false));
+        let Some((value, closed)) = rewrite(value, to).or_else(pair) else { continue };
+        if value == NO_HOST {
+            eprintln!(
+                "reproit: ${name} names a queue server and no variable has its port, so the app \
+                 gets a host that does not exist. Set the port in a variable too"
+            );
+        }
         if closed {
             eprintln!(
                 "reproit: replay has no stand-in for the queue server in ${name}, so the app gets \
@@ -137,9 +214,9 @@ pub fn replay_env(
             );
         }
         env.known.push(name.clone());
-        env.set.push((name, value));
+        env.set.push((name.clone(), value));
     }
-    if no_celery {
+    if no_celery && !env.known.iter().any(|name| name == CELERY) {
         env.set.push((CELERY.to_owned(), format!("amqp://{}//", to.amqp)));
     }
     env

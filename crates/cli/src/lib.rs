@@ -13,6 +13,7 @@ pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod create;
+pub mod dotenv;
 pub mod hash_seed;
 pub mod init;
 pub mod key;

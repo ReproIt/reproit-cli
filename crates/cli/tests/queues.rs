@@ -9,7 +9,7 @@ use std::path::Path;
 use reproit_cli::appenv::redis_proxy_env;
 use reproit_cli::config::EnvNames;
 use reproit_cli::project::Project;
-use reproit_cli::queues::{StandIns, replay_env, with_shapes};
+use reproit_cli::queues::{self, StandIns, replay_env, with_shapes};
 use reproit_record::Capture;
 use serde_json::{Value, json};
 
@@ -28,6 +28,17 @@ fn stand_ins() -> StandIns {
 
 fn vars(list: &[(&str, &str)]) -> Vec<(String, String)> {
     list.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+}
+
+/// The variables of a folder whose `.env` holds `text`.
+fn files(text: &str) -> BTreeMap<String, String> {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join(".env"), text).unwrap();
+    std::fs::write(tmp.path().join(".env.example"), "SAMPLE_URL=redis://real").unwrap();
+    if text.contains("FAKE_URL") {
+        std::fs::write(tmp.path().join(".env.test"), "FAKE_URL=redis://real").unwrap();
+    }
+    queues::files(tmp.path())
 }
 
 /// No form of a queue URL may leave a real host in the variable, whatever its name is.
@@ -52,12 +63,8 @@ fn replay_points_every_queue_url_at_a_stand_in() {
         ("nats://real:4222", "nats://127.0.0.1:1"),
     ];
     for (value, want) in table {
-        let env = replay_env(
-            vars(&[("ANY_NAME", value)]).into_iter(),
-            None,
-            &EnvNames::default(),
-            stand_ins(),
-        );
+        let shell = vars(&[("ANY_NAME", value)]).into_iter();
+        let env = replay_env(shell, files(""), None, (&EnvNames::default(), &[]), stand_ins());
         assert_eq!(env.set[0], ("ANY_NAME".to_owned(), want.to_owned()), "{value}");
         assert_eq!(env.known, ["ANY_NAME"]);
     }
@@ -74,7 +81,7 @@ fn replay_leaves_other_variables_and_sets_the_celery_broker() {
         ("PLAIN", "redis"),
     ];
     let set = |shell: &[(&str, &str)], recorded: Option<&BTreeMap<String, String>>| {
-        replay_env(vars(shell).into_iter(), recorded, &names, stand_ins())
+        replay_env(vars(shell).into_iter(), files(""), recorded, (&names, &[]), stand_ins())
     };
     // The `[env]` names are the business of the proxies. Celery takes its broker from this
     // variable first, so a broker that only the code names is not reached.
@@ -100,6 +107,71 @@ fn replay_leaves_other_variables_and_sets_the_celery_broker() {
     assert_eq!(set(&[], Some(&recorded)).set, vars(&want));
 }
 
+/// What replay sets for an app with these variables in the shell and in `.env`.
+fn set(shell: &[(&str, &str)], file: &str, proxied: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let names = (&EnvNames::default(), &*vars(proxied));
+    let env = replay_env(vars(shell).into_iter(), files(file), None, names, stand_ins());
+    env.set.into_iter().filter(|(name, _)| name != "CELERY_BROKER_URL").collect()
+}
+
+#[test]
+fn replay_sets_the_queue_urls_of_dotenv_files() {
+    let file = "\u{feff}# redis://comment\nexport A_URL = \"redis://:pw@real:1/2\" # note\r\n\
+                B_URL='amqp://real/v'\nC_URL=redis://real/3 # note\nD_URL: redis://real\n\
+                E_URL=redis://${HOST}:${PORT}/0\nF_URL=${X:-rediss://real:1}\n\
+                KEY=\"line\nREDIS_HOST=in-a-key\n\"\nREDIS_URL=redis://real/4\n\
+                SHELL_URL=redis://real\nAPI=https://api.test\nDATABASE_URL=postgres://real/x\n";
+    let want = [
+        ("A_URL", "redis://127.0.0.1:3/2"),
+        ("B_URL", "amqp://127.0.0.1:4/v"),
+        ("C_URL", "redis://127.0.0.1:3/3"),
+        ("D_URL", "redis://127.0.0.1:3"),
+        ("E_URL", "redis://127.0.0.1:3"),
+        ("F_URL", "redis://127.0.0.1:3"),
+    ];
+    // A variable that is set wins over the file, and one that has a proxy keeps it.
+    let shell = [("SHELL_URL", "memory://")];
+    let proxied = [("REDIS_URL", "redis://127.0.0.1:9")];
+    assert_eq!(set(&shell, file, &proxied), BTreeMap::from_iter(vars(&want)));
+    // Without a proxy, the app would load the real one from the file.
+    assert_eq!(set(&[], file, &[])["REDIS_URL"], "redis://127.0.0.1:3/4");
+    // Another file can hold the queue that `.env` replaces. A template is no file of the app.
+    assert_eq!(files("FAKE_URL=memory://")["FAKE_URL"], "redis://real");
+    assert_eq!(files("").get("SAMPLE_URL"), None);
+}
+
+#[test]
+fn replay_points_the_host_and_port_of_a_queue_at_a_stand_in() {
+    let (redis, amqp) = (Some(("127.0.0.1", "3")), Some(("127.0.0.1", "4")));
+    for (prefix, port, want) in [
+        ("REDIS_", "6380", redis),
+        ("bullmq_", "57302", redis),
+        ("CACHE_", "6379", redis),
+        ("RABBITMQ_", "5673", amqp),
+        ("BROKER_", "5672", amqp),
+        ("SMTP_", "587", None),
+        ("DATABASE_", "5432", None),
+        ("PG", "5432", None),
+        ("POSTGRES_QUEUE_", "5432", None),
+        ("", "6379", None),
+    ] {
+        for end in ["HOST", "HOSTNAME"] {
+            let (host, port_name) = (format!("{prefix}{end}"), format!("{prefix}PORT"));
+            let file = format!("{port_name}={port}\n");
+            let got = set(&[(&host, "real")], &file, &[]);
+            let want = want.map(|(ip, port)| [(host.as_str(), ip), (port_name.as_str(), port)]);
+            let want = want.map_or(BTreeMap::new(), |pair| BTreeMap::from_iter(vars(&pair)));
+            assert_eq!(got, want, "{prefix}");
+        }
+    }
+    let alone = |name, value| set(&[(name, value)], "", &[]).remove(name);
+    // The app can take the standard port from its code, so no address with a server is safe.
+    assert_eq!(alone("REDIS_HOST", "real").as_deref(), Some("reproit-replay.invalid"));
+    assert_eq!(alone("REDIS_PORT", "6379").as_deref(), Some("3"));
+    assert_eq!(alone("BULL_BOARD_PORT", "3000"), None);
+    assert_eq!(alone("QUEUE_HOST", "https://sqs.test"), None);
+}
+
 #[test]
 fn the_tag_goes_to_each_redis_listener_and_to_no_other() {
     let [a, b] = [stand_ins().redis, stand_ins().amqp].map(Some);
@@ -109,20 +181,36 @@ fn the_tag_goes_to_each_redis_listener_and_to_no_other() {
     assert_eq!((value([a, None]), value([None, None])), ("127.0.0.1:3".into(), String::new()));
 }
 
+/// A variable as a dotenv loader gives it: `.env` does not override one that is set.
+fn loaded(name: &str) -> Option<String> {
+    let line = |text: String| {
+        let value = text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+        value.map(str::to_owned)
+    };
+    std::env::var(name).ok().or_else(|| line(std::fs::read_to_string(".env").ok()?))
+}
+
 /// Sends the commands of `SEND_ENV` to the queue in the request, then answers.
 #[test]
 fn app() {
     let Ok(send) = std::env::var(SEND_ENV) else { return };
     let status: u16 = std::env::var(STATUS_ENV).unwrap().parse().unwrap();
     let proxies = std::env::var("REPROIT_REDIS_PROXY").unwrap();
-    let jobs = std::env::var("JOBS").unwrap();
-    let jobs = jobs.strip_prefix("redis://").unwrap().split('/').next().unwrap();
-    assert!(proxies.split(',').count() == 2 && proxies.ends_with(jobs), "{proxies} {jobs}");
+    let jobs = match loaded("JOBS") {
+        Some(url) => {
+            let url = url.strip_prefix("redis://").unwrap();
+            url.rsplit('@').next().unwrap().split('/').next().unwrap().to_owned()
+        }
+        None => format!("{}:{}", loaded("QUEUE_HOST").unwrap(), loaded("QUEUE_PORT").unwrap()),
+    };
+    assert_eq!(proxies.split(',').count(), 2, "{proxies}");
     common::serve(16, |_| {
-        let mut queue = TcpStream::connect(jobs).unwrap();
+        let mut queue = TcpStream::connect(&jobs).unwrap();
+        // The live broker of the test never answers.
+        queue.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
         queue.write_all(format!("{send}\nQUIT\n").as_bytes()).unwrap();
         let mut replies = String::new();
-        queue.read_to_string(&mut replies).unwrap();
+        let _ = queue.read_to_string(&mut replies);
         (status, Some(json!({"status": status, "error": null})), replies)
     });
 }
@@ -176,4 +264,31 @@ async fn a_replay_that_reads_from_the_queue_is_never_fixed() {
     let out = reproit(dir, &env, &[&id]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
     assert!(text(&out).contains("the app sent GET to a job queue (JOBS)"), "{}", text(&out));
+}
+
+/// The queue has no URL in the shell: an app loads it from `.env`, or takes a host and a port.
+#[tokio::test]
+async fn a_queue_in_a_dotenv_file_or_a_host_and_port_stays_off_the_live_broker() {
+    let live = TcpListener::bind("127.0.0.1:0").unwrap();
+    live.set_nonblocking(true).unwrap();
+    let port = live.local_addr().unwrap().port().to_string();
+    let pair = format!("QUEUE_HOST=127.0.0.1\nQUEUE_PORT={port}\n");
+    let shell = [("QUEUE_HOST", "127.0.0.1"), ("QUEUE_PORT", port.as_str())];
+    let url = format!("JOBS=redis://:pw@127.0.0.1:{port}/1\n");
+    for (file, shell, names) in [
+        (url.as_str(), &[][..], &["JOBS"][..]),
+        (&pair, &[], &["QUEUE_HOST", "QUEUE_PORT"]),
+        ("", &shell, &["QUEUE_HOST", "QUEUE_PORT"]),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = project(tmp.path()).await.1.id.to_string();
+        std::fs::write(tmp.path().join(".env"), file).unwrap();
+        let env = [&[(SEND_ENV, "LPUSH celery a"), (STATUS_ENV, "200")][..], shell].concat();
+        let out = reproit(tmp.path(), &env, &[&id, "--json"]);
+        assert!(live.accept().is_err(), "{names:?}: the replay reached the live broker");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["queue"], json!({"messages": 1, "variables": names}), "{json}");
+        assert!(!text(&out).contains("pw"), "{}", text(&out));
+    }
 }

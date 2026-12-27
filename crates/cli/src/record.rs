@@ -91,8 +91,9 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         appenv::app_env(&mode, &running.addrs, &config.env, &inherited, bundle.as_deref())?;
     env.set.push(appenv::redis_proxy_env([running.addrs.redis, None]));
     env.set.extend(run_env(config, &recorder, shell(hash_seed::NAME).as_deref()));
+    let vars = queues::files(&project.root).into_iter().chain(queues::shell());
     let backends = appenv::backend_env(&running.addrs, &config.env, &inherited)?;
-    recorder.set_backend_env(queues::with_shapes(backends, queues::shell(), &config.env));
+    recorder.set_backend_env(queues::with_shapes(backends, vars, &config.env));
     // Handlers go in before the spawn: a child inherits an ignored SIGINT (as in a background
     // shell job), and Python, for one, then never stops on the forwarded signal.
     let mut signals = Signals::new()?;

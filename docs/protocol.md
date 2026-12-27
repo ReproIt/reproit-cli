@@ -78,7 +78,10 @@ A queue with its own variable, such as `CELERY_BROKER_URL` or `QUEUE_URL`, is no
 - Celery reads `CELERY_BROKER_URL` before the broker in its code. Replay sets it to the stand-in when neither the shell nor the capture has it.
 - The stand-in accepts messages from Celery and BullMQ. It delivers none and compares none. The output has a `QUEUE:` line, and `--json` has `queue` with `messages` and `variables`.
 - Any other command gets an error reply, because its true reply is not known. When the replayed code sends one, a result other than a failure is no verdict (exit 2).
-- A URL that is only in the code, in a file that the app loads, or in separate host and port variables is not replaced.
+- `.env` and `.env.*` in the project root count too (at most 32 files of 1 MiB, no `.example`, `.sample`, `.template`, or `.dist`). Replay sets their queue variables, because dotenv loaders leave a variable that is set. A variable in the shell wins. An `[env]` name that has no proxy in this replay, such as a `REDIS_URL` that only `.env` has, goes to the stand-in.
+- `<PREFIX>HOST` or `<PREFIX>HOSTNAME` with `<PREFIX>PORT` points at a stand-in when the prefix holds `REDIS`, `VALKEY`, `QUEUE`, `BULL`, `CELERY`, `BROKER`, `RABBIT`, or `AMQP`, or the port is 6379 or 5672. Well-known ports of web, mail, and SQL servers do not count.
+- Such a host with no port variable becomes a name that does not exist, and `reproit` prints the variable. The app can take the port from its code, and a real server can listen there.
+- **Limit:** replay cannot replace an address that is only in the code, in another config file, or in a `.env` file outside the project root. It also cannot stop a loader that overrides set variables (`override: true`, `load_dotenv(override=True)`). The app then reaches the real server, and `upstream_sockets` does not count it. For these apps, stop the queue server or block the network before a replay.
 
 ### Replay, trace, and jobs
 

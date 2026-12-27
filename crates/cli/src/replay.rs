@@ -151,9 +151,12 @@ impl Service {
         let inherited = |name: &str| std::env::var(name).ok();
         let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle.as_deref())?;
         let queue_env = running.stand_ins.map(|to| {
-            queues::replay_env(queues::shell(), capture.backend_env.as_ref(), &cfg.env, to)
+            let names = (&cfg.env, env.set.as_slice());
+            let files = queues::files(&project.root);
+            queues::replay_env(queues::shell(), files, capture.backend_env.as_ref(), names, to)
         });
         let queue_env = queue_env.unwrap_or_default();
+        env.unset.retain(|name| !queue_env.known.contains(name));
         env.set.extend(queue_env.set);
         let stand_in = running.stand_ins.map(|to| to.redis);
         env.set.push(redis_proxy_env([running.addrs.redis, stand_in]));
