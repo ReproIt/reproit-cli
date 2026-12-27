@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Control, type Frame, type Mode } from './control.ts';
 import { type Identity, attempt, identify, settledValues } from './hooks.ts';
-import { hookOutbound, newCtx, patchGlobals, type OpCtx, type Ticks } from './context.ts';
+import { CLOCK_MARKER, hookOutbound, newCtx, patchGlobals, type OpCtx, type Ticks } from './context.ts';
 
 const RECORD_WAIT_MS = 2_000;
 const REPLAY_WAIT_MS = 60_000;
@@ -298,6 +298,7 @@ export function finish(ctx: OpCtx, status: number, err: unknown,
     if (ctx.reason !== undefined) outcome['capture_reason'] = ctx.reason;
     const { values: recorded, ...rest } = ctx.rec;
     const values = settledValues(recorded);
+    if (rest.clock.length) values[CLOCK_MARKER] = ['app'];
     const ticks = ctx.src ? {} : Object.keys(values).length ? { ...rest, values } : rest;
     return control?.call({ t: 'end', op: ctx.op, outcome, ticks }, RECORD_WAIT_MS);
   } catch {

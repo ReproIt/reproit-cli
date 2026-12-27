@@ -13,6 +13,10 @@ export interface Recording {
   room(): boolean;
 }
 
+/** `reproit:` names hold what the SDK itself records, so the app can neither write nor read them. */
+export const isReservedName = (name: string): boolean =>
+  attempt(() => name.startsWith('reproit:'), false);
+
 /** The engine refuses a capture with a bad value name, so such a read is never recorded. */
 export function validValueName(name: string): boolean {
   // eslint-disable-next-line no-control-regex
@@ -95,7 +99,7 @@ export function recordAuth<T>(r: Recording, token: string, verify: (token: strin
 
 /** Calls `fn` and records a JSON copy of its result, or of the value its promise resolves to. */
 export function recordRead<T>(r: Recording, name: string, fn: () => T): T {
-  if (!validValueName(name)) return fn();
+  if (isReservedName(name) || !validValueName(name)) return fn();
   const fill = slot(r, () => (r.values[name] ??= []), PENDING);
   const out = fn();
   record(out, fill);
