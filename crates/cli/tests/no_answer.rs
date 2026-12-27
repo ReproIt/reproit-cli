@@ -16,12 +16,19 @@ use common::{Shim, app_port, edit_config, failed_capture, read_head, reproit, te
 const MODE_ENV: &str = "REPROIT_TEST_NO_ANSWER";
 /// Set: `app` also reports this error in its `end`.
 const ERROR_ENV: &str = "REPROIT_TEST_NO_ANSWER_ERROR";
+/// Set: `app` sends no `end`, as an SDK that saw the connection close.
+const SILENT_ENV: &str = "REPROIT_TEST_NO_ANSWER_SILENT";
 
 /// Sends `end` with status 200 and then no whole answer, as `MODE_ENV` says.
 #[test]
 fn app() {
     let Ok(mode) = std::env::var(MODE_ENV) else { return };
     let mut shim = Shim::connect(&std::env::var("REPROIT_CONTROL").unwrap());
+    if let Ok(op) = std::env::var("REPROIT_REPLAY_OP") {
+        let req = json!({"method": "JOB", "target": "/x", "headers": [], "body": {"text": ""}});
+        shim.frame(&json!({"id": 2, "t": "start", "op": op, "req": req}));
+        std::thread::sleep(std::time::Duration::from_secs(20));
+    }
     let listener = TcpListener::bind(("127.0.0.1", app_port())).unwrap();
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
@@ -33,7 +40,9 @@ fn app() {
         let error = std::env::var(ERROR_ENV).ok();
         let error = error.map(|message| json!({"kind": "Error", "message": message}));
         let outcome = json!({"status": 200, "error": error});
-        shim.frame(&json!({"id": 3, "t": "end", "op": "op", "outcome": outcome, "ticks": {}}));
+        if std::env::var(SILENT_ENV).is_err() {
+            shim.frame(&json!({"id": 3, "t": "end", "op": "op", "outcome": outcome, "ticks": {}}));
+        }
         let head = "HTTP/1.1 200 OK\r\n";
         let _ = match mode.as_str() {
             "hang" => {
@@ -48,6 +57,13 @@ fn app() {
             "whole" => {
                 write!(stream, "{head}transfer-encoding: chunked\r\n\r\n4\r\nhalf\r\n0\r\n\r\n")
             }
+            // An event stream that stays open by design.
+            "stream" => {
+                let _ = write!(stream, "{head}transfer-encoding: chunked\r\n\r\n4\r\nhalf\r\n");
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                Ok(())
+            }
+            "no-content" => write!(stream, "HTTP/1.1 204 X\r\ncontent-length: 9\r\n\r\n"),
             "until-close" => write!(stream, "{head}\r\nhalf"),
             other => panic!("{other}"),
         };
@@ -85,19 +101,27 @@ async fn a_request_without_a_whole_answer_is_never_fixed() {
         project.store.save(&capture).await.unwrap();
         for (mode, why) in [
             ("hang", "did not answer within 700 ms"),
+            ("stream", "did not answer within 700 ms"),
             ("drop", "no HTTP status line"),
             ("short", "before the end of the response"),
             ("short-chunks", "before the end of the response"),
         ] {
-            let (code, result, message) = replay(dir, capture.id.as_str(), &[(MODE_ENV, mode)]);
-            assert_eq!((code, result.as_str()), (Some(2), "error"), "{kind:?} {mode}: {message}");
-            assert!(message.contains(why), "{mode}: {message}");
+            for env in [&[(MODE_ENV, mode)][..], &[(MODE_ENV, mode), (SILENT_ENV, "1")]] {
+                let (code, result, message) = replay(dir, capture.id.as_str(), env);
+                assert_eq!((code, result.as_str()), (Some(2), "error"), "{env:?}: {message}");
+                assert!(message.contains(why), "{env:?}: {message}");
+            }
         }
-        for mode in ["whole", "until-close"] {
+        for mode in ["whole", "until-close", "no-content"] {
             let (code, result, _) = replay(dir, capture.id.as_str(), &[(MODE_ENV, mode)]);
             assert_eq!(code, Some(0), "{kind:?} {mode}: {result}");
         }
     }
+    // The answer to a HEAD request names the length of a body that it does not have.
+    capture.request.method = "HEAD".to_owned();
+    project.store.save(&capture).await.unwrap();
+    let (code, result, message) = replay(dir, capture.id.as_str(), &[(MODE_ENV, "short")]);
+    assert_eq!(code, Some(0), "{result}: {message}");
 }
 
 #[tokio::test]
@@ -124,7 +148,7 @@ async fn a_recorded_crash_or_a_reported_error_still_fails_without_an_answer() {
     let dir = tmp.path();
     let mut capture = failed_capture(1_797_166_490_000, None);
     let project = project(dir, &capture).await;
-    for mode in ["hang", "drop", "short"] {
+    for mode in ["hang", "drop", "short", "stream"] {
         let env = [(MODE_ENV, mode), (ERROR_ENV, "boom")];
         let (code, result, message) = replay(dir, capture.id.as_str(), &env);
         assert_eq!((code, result.as_str()), (Some(1), "still_fails"), "{mode}: {message}");
@@ -135,4 +159,15 @@ async fn a_recorded_crash_or_a_reported_error_still_fails_without_an_answer() {
         let (code, result, message) = replay(dir, capture.id.as_str(), &[(MODE_ENV, mode)]);
         assert_eq!((code, result.as_str()), (Some(1), "still_fails"), "{mode}: {message}");
     }
+}
+
+#[tokio::test]
+async fn a_job_that_hangs_still_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut capture = failed_capture(1_797_166_490_000, None);
+    capture.request.method = "JOB".to_owned();
+    project(dir, &capture).await;
+    let (code, result, message) = replay(dir, capture.id.as_str(), &[(MODE_ENV, "hang")]);
+    assert_eq!((code, result.as_str()), (Some(1), "still_fails"), "{message}");
 }
