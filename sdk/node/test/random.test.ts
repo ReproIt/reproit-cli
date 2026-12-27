@@ -167,3 +167,10 @@ test('outside an op every source is real', async () => {
   assert.ok(randomInt(3) < 3);
   assert.ok(await new Promise<number>((r) => randomInt(3, (_e, v) => r(v))) < 3);
 });
+
+test('one op records at most 1 MiB of random bytes, and no queue gets a gap', () => {
+  const ctx = newCtx('op', 't');
+  const all = als.run(ctx, () => [...Array.from({ length: 257 }, () => bytes(4096)), bytes(8)]);
+  assert.equal(new Set(all).size, 258); // the app always gets real bytes
+  assert.deepEqual({ ...ctx.rec.values }, { 'reproit:random/4096': all.slice(0, 256) });
+});

@@ -171,6 +171,15 @@ def test_only_a_bounded_request_is_taped(size: int, taped: bool) -> None:
     assert bits < 1 << size * 8 and ("values" in sent) == taped
 
 
+def test_an_op_records_at_most_one_mebibyte_and_no_queue_gets_a_gap() -> None:
+    def read() -> list[str]:
+        return [secrets.token_hex(4096) for _ in range(257)] + [secrets.token_hex(8)]
+
+    got, sent = in_op(None, read)
+    assert len(set(got)) == 258  # The app always gets real bytes.
+    assert sent["values"] == {"reproit:random/4096": got[:256]}
+
+
 @pytest.mark.parametrize(
     "call",
     ["secrets.token_bytes(-1)", "secrets.token_hex('4')", "secrets.randbelow(0)",

@@ -30,6 +30,8 @@ MAX_BODY_BYTES = 4 * 1024 * 1024
 TOO_LARGE, UNREADABLE = "too_large", "unreadable"  # The reasons of a `skip` frame.
 MAX_VALUE_NAME_BYTES = 256  # The engine refuses a capture with a longer name.
 MAX_RANDOM_BYTES = 4096  # A longer request for random bytes is not recorded.
+# The random bytes of one op. The engine refuses a frame over 8 MiB, and hex takes two characters.
+MAX_OP_RANDOM_BYTES = 1024 * 1024
 RESERVED_PREFIX = "reproit:"  # Names in `values` that only the SDK writes.
 # Tells replay that the clock list holds no reads of loggers, DB drivers, or pools.
 CLOCK_MARKER = "reproit:clock"
@@ -118,6 +120,8 @@ class Op:
         # no marker and replay must serve those reads again.
         self.old_clock = self.replay and bool(self.ticks["clock"]) and CLOCK_MARKER not in recorded
         self._byte_prngs: dict[int, random.Random] = {}
+        # Below zero, no more random bytes are recorded, so that no queue gets a gap.
+        self._random_left = MAX_OP_RANDOM_BYTES
         # The response body, only when the engine wants it. None again once it passes the cap.
         self.resp: bytearray | None = None
         self.resp_headers: list[list[str]] = []
@@ -181,7 +185,9 @@ class Op:
         name = f"{RESERVED_PREFIX}random/{n}"
         if not self.replay:
             value = real(n)
-            self.values.setdefault(name, []).append(value.hex())
+            self._random_left -= n
+            if self._random_left >= 0:
+                self.values.setdefault(name, []).append(value.hex())
             return value
         recorded = self._replay_values.get(name, [])
         at = next(self._value_pos.setdefault(name, itertools.count()))

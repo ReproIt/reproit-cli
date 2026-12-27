@@ -10,12 +10,12 @@ Start in local dev or staging. Production capture is optional.
 
 | Language | Package | Inbound | Outbound header | Deterministic values |
 |---|---|---|---|---|
-| Node.js 24+ | `@reproit/node` | Express, Fastify, `withReproit` (Next.js, Hono) | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `env()` |
-| Python 3.12+ | `reproit` | ASGI (FastAPI, Starlette), WSGI (Django) | `httpx`, `urllib`, `http.client` | `time`, `datetime`, `random`, `uuid4`, `env()` |
+| Node.js 24+ | `@reproit/node` | Express, Fastify, `withReproit` (Next.js, Hono) | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.randomInt`, `env()` |
+| Python 3.12+ | `reproit` | ASGI (FastAPI, Starlette), WSGI (Django) | `httpx`, `urllib`, `http.client` | `time`, `datetime`, `random`, `secrets`, `uuid4`, `uuid7` (Python 3.14), `env()` |
 | Rust | `reproit` | Tower layer (Axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` |
 | .NET 8 | `Reproit` | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` |
 
-[Setup](#setup), [Startup and migrations](#startup-and-migrations), [Attribution](#attribution), [Background jobs](#background-jobs), [Hooks](#hooks), [Lambda and Vercel](#aws-lambda-and-vercel-functions), [Workers and Edge](#cloudflare-workers-and-vercel-edge)
+[Setup](#setup), [Startup and migrations](#startup-and-migrations), [Attribution](#attribution), [Background jobs](#background-jobs), [Hooks](#hooks), [Clock and random values](#clock-and-random-values), [Lambda and Vercel](#aws-lambda-and-vercel-functions), [Workers and Edge](#cloudflare-workers-and-vercel-edge)
 
 ## Setup
 
@@ -565,6 +565,57 @@ captureNow('stale price served');                           // captures even on 
 - **Async in .NET:** the function can return `Task<T>`. A `ValueTask<T>` is recorded as `null`, because it can be read only once.
 - **Value:** override a recorded value with [`--value`](verification.md#feature-flags---value).
 - **Forced capture:** call it before the response ends or the job returns, because the outcome is sent then.
+
+## Clock and random values
+
+This section is about Node.js and Python. In Rust and .NET, only the functions in the first table are recorded.
+
+Record gives your app the real clock and real random bytes, and keeps a copy. Replay gives the copy back.
+
+| | Recorded and replayed | Always real |
+|---|---|---|
+| Node.js | `Date.now()`, `new Date()`, `Date()`, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.randomInt` | `crypto.randomBytes`, `randomFill`, `randomFillSync`, `generateKey` |
+| Python | `time.time`, `time.time_ns`, `datetime.now`, `datetime.utcnow`, `random`, `uuid.uuid4`, `uuid.uuid7`, and `token_bytes`, `token_hex`, `token_urlsafe`, `randbelow`, `choice`, `randbits` of `secrets` | `os.urandom`, `random.SystemRandom`, `uuid.uuid1` |
+
+**TLS and logins are never touched.** Database drivers make the nonce of a SCRAM-SHA-256 login from random bytes. A login can occur inside a request in record and not in replay, or the reverse.
+
+- TLS takes its random bytes from OpenSSL, below the hooks.
+- The functions in the last column stay real, because drivers and session libraries use them for nonces.
+- `pg` uses `getRandomValues` and `asyncpg` uses `secrets.token_bytes` for the nonce. The hooks see that a driver calls, give it the real function, and record nothing.
+- Each size of request has its own queue. Thus a request of another size shifts no value.
+- The operation IDs of the SDK come from the real source.
+
+**Loggers and drivers keep the real clock.** One more log line or a new connection in replay does not shift the clock of your app.
+
+| Runtime | Packages |
+|---|---|
+| Node.js | `pg`, `pg-pool`, `pg-protocol`, `pg-cursor`, `pg-query-stream`, `postgres`, `mysql`, `mysql2`, `mongodb`, `redis`, `@redis/*`, `ioredis`, `tedious`, `mssql`, `tarn`, `pino`, `winston`, `logform`, `bunyan`, `log4js`, `debug`, `morgan`, and Node.js itself |
+| Python | `logging`, `sqlalchemy.pool`, `sqlalchemy.dialects`, `asyncpg`, `psycopg`, `psycopg_pool`, `pymysql`, `pymongo`, `redis` |
+
+A capture of SDK 0.4.8 or earlier holds the clock reads of these packages, and replay still gives them back.
+
+### ID packages
+
+Some packages fill a pool of random bytes and use it for many requests. The recorded process had a part of its pool left, and replay starts a new process, so the IDs differ. Read such an ID through `recordValue`:
+
+```js
+const id = recordValue('order-id', () => nanoid());
+```
+
+| Package | Replays without `recordValue` |
+|---|---|
+| `uuid` 14 `v4`, `ulid` 3 | Yes |
+| `uuid` 14 `v7` | Yes, except when an earlier request made an ID in the same millisecond |
+| `uuid` 9 and 11 `v4` | Only when the SDK middleware is created before the app imports `uuid` |
+| `uuid` 9 and 11 other versions, `nanoid` 3 and 5, `@paralleldrive/cuid2` 3 | No |
+
+### Limits of random values
+
+- A request for more than 4096 bytes is not recorded. One operation records at most 1 MiB of random bytes.
+- **Python imports:** call `reproit.install()` before `from secrets import token_hex`.
+- **Python callbacks:** the function that calls `secrets` must name it. `default_factory=secrets.token_hex` and a call from an event loop callback outside a task stay real. Use `default_factory=lambda: secrets.token_hex()`.
+- **Bundled Node.js apps:** a bundle has no package names, so drivers and loggers in it count as app code. Logins still work, because record gives real bytes. In replay, a new connection can shift the clock and the 18-byte queue. Keep `pg` and your logger external to the bundle.
+- The capture holds the random bytes that a hook recorded. See [what stays exact](security.md#what-stays-exact-inside-the-encrypted-capture).
 
 ## AWS Lambda and Vercel Functions
 

@@ -12,6 +12,8 @@ const MAX_TICKS = 100_000;
 export const CLOCK_MARKER = 'reproit:clock';
 // A larger request is not an ID or a token, and it would make the capture large.
 const MAX_RANDOM_BYTES = 4_096;
+// The random bytes of one op. The engine refuses a frame over 8 MiB, and hex takes two characters.
+const MAX_OP_RANDOM_BYTES = 1024 * 1024;
 const HEADER = 'x-reproit-op';
 // A host, or a bracketed IPv6 address, with an optional port.
 const HOST_ENTRY = /^(\[[0-9a-f:.]+\]|[^:[\]]+)(?::(\d{1,5}))?$/;
@@ -39,6 +41,8 @@ export interface OpCtx {
   ownClock: boolean;
   /** One generator for each random queue, so that a spent queue does not shift another one. */
   spent: Map<string, () => number>;
+  /** Below zero, no more random bytes are recorded, so that no queue gets a gap. */
+  randomLeft: number;
   lastClock: number | undefined;
   rng: () => number;
   /** Set only when the engine wants the response. `over` means it passed the size cap. */
@@ -65,7 +69,7 @@ export function newCtx(op: string, trace: string, src?: Ticks): OpCtx {
       values: Object.create(null) as Required<Ticks>['values'] },
     count: 0, cursor: { clock: 0, rand: 0, uuid: 0, auth: 0 }, valueCursor: new Map(), lastClock: undefined, rng: seeded(op),
     ownClock: !src?.clock?.length || Object.hasOwn(src.values ?? {}, CLOCK_MARKER),
-    spent: new Map(),
+    spent: new Map(), randomLeft: MAX_OP_RANDOM_BYTES,
     resp: undefined,
   };
 }
@@ -150,7 +154,8 @@ function spentGenerator(c: OpCtx, name: string): () => number {
 function tapeBytes(c: OpCtx, view: Buffer): void {
   const name = `reproit:random/${view.length}`;
   if (!c.src) {
-    if (room(c)) (c.rec.values[name] ??= []).push(view.toString('hex'));
+    c.randomLeft -= view.length;
+    if (c.randomLeft >= 0 && room(c)) (c.rec.values[name] ??= []).push(view.toString('hex'));
     return;
   }
   const hex = served(c, name);

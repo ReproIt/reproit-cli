@@ -4,7 +4,7 @@ import util from 'node:util';
 // between a warm process and a replay, so a tape of them would shift the reads of the app.
 const KEEP_REAL = new Set(['pg', 'pg-pool', 'pg-protocol', 'pg-cursor', 'pg-query-stream',
   'postgres', 'mysql', 'mysql2', 'mongodb', 'redis', 'ioredis', 'tedious', 'mssql', 'pino',
-  'winston', 'logform', 'bunyan', 'log4js', 'debug', 'morgan']);
+  'winston', 'logform', 'bunyan', 'log4js', 'debug', 'morgan', 'tarn']);
 const KEEP_REAL_SCOPE = '@redis';
 const MAX_CACHED_SCRIPTS = 1_000;
 const SITES = { sourceMap: false };
