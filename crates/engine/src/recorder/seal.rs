@@ -82,7 +82,10 @@ impl Recorder {
         }
         match capture.validate(self.limits) {
             Ok(()) => return Some(capture),
-            Err(RecordError::TooLarge { .. }) => self.count(|s| s.dropped_too_large += 1),
+            // A success is only a sample, so it never counts as a drop.
+            Err(RecordError::TooLarge { .. }) => {
+                self.count(|s| s.dropped_too_large += u64::from(failure));
+            }
             // The shim sent a request or ticks that no capture may hold.
             Err(_) => {
                 self.drop_unsaved(&capture, "the shim sent a value no capture may hold");
