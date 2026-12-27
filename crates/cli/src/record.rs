@@ -20,6 +20,7 @@ use crate::config::Config;
 use crate::hash_seed;
 use crate::output;
 use crate::project::Project;
+use crate::queues;
 use crate::servers::{self, Spec};
 use crate::tail;
 use crate::timezone;
@@ -82,13 +83,17 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         nats: mode(Protocol::Nats, &names.nats).map(|mode| (config.proxy.nats.as_str(), mode)),
         amqp: mode(Protocol::Amqp, &names.amqp).map(|mode| (config.proxy.amqp.as_str(), mode)),
         kafka: mode(Protocol::Kafka, &names.kafka).map(|mode| (config.proxy.kafka.as_str(), mode)),
+        queues: None,
     };
     let running = servers::start(spec, recorder.clone(), recorder.clone()).await?;
     let mode = EnvMode::Record { no_proxy: &config.proxy.no_proxy };
     let mut env =
         appenv::app_env(&mode, &running.addrs, &config.env, &inherited, bundle.as_deref())?;
+    env.set.push(appenv::redis_proxy_env([running.addrs.redis, None]));
     env.set.extend(run_env(config, &recorder, shell(hash_seed::NAME).as_deref()));
-    recorder.set_backend_env(appenv::backend_env(&running.addrs, &config.env, &inherited)?);
+    let vars = queues::files(&project.root).into_iter().chain(queues::shell());
+    let backends = appenv::backend_env(&running.addrs, &config.env, &inherited)?;
+    recorder.set_backend_env(queues::with_shapes(backends, vars, &config.env));
     // Handlers go in before the spawn: a child inherits an ignored SIGINT (as in a background
     // shell job), and Python, for one, then never stops on the forwarded signal.
     let mut signals = Signals::new()?;
@@ -99,10 +104,6 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     };
     let code = if argv.is_empty() {
         print_env(&env.set)?;
-        eprintln!(
-            "reproit: proxies are ready. Start the app with these variables, or run: reproit \
-             proxy -- <command>"
-        );
         signals.next().await;
         0
     } else {
@@ -182,7 +183,12 @@ fn print_env(env: &[(String, String)]) -> Result<()> {
     for (name, value) in env {
         writeln!(out, "{name}={value}")?;
     }
-    Ok(out.flush()?)
+    out.flush()?;
+    eprintln!(
+        "reproit: proxies are ready. Start the app with these variables, or run: reproit proxy -- \
+         <command>"
+    );
+    Ok(())
 }
 
 #[cfg(unix)]

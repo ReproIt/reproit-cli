@@ -96,16 +96,16 @@ pub fn app_port() -> u16 {
 }
 
 /// The shim side of the control protocol. `frame` returns the reply.
-struct Shim(BufReader<TcpStream>);
+pub struct Shim(BufReader<TcpStream>);
 
 impl Shim {
-    fn connect(addr: &str) -> Self {
+    pub fn connect(addr: &str) -> Self {
         let mut shim = Self(BufReader::new(TcpStream::connect(addr).unwrap()));
         shim.frame(&json!({"id": 1, "t": "hello", "sdk": "test", "version": "0"}));
         shim
     }
 
-    fn frame(&mut self, frame: &Value) -> Value {
+    pub fn frame(&mut self, frame: &Value) -> Value {
         writeln!(self.0.get_mut(), "{frame}").unwrap();
         let mut line = String::new();
         self.0.read_line(&mut line).unwrap();

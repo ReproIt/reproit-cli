@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use reproit_proxy::{BodyKind, decode_chunked, parse_response_head, response_body_kind};
 use reproit_record::{Capture, HttpRequest, OpId, Origin};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -123,10 +124,26 @@ fn parse_status(response: &[u8]) -> Result<u16> {
     }
 }
 
+/// True when the connection closed before the end of the response. A response that this client
+/// cannot follow, such as one over the frame limit, counts as whole.
+fn is_cut(method: &str, response: &[u8]) -> bool {
+    let (head, used) = match parse_response_head(response) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return true,
+        Err(_) => return false,
+    };
+    let body = &response[used..];
+    match response_body_kind(method, head.status, &head.headers) {
+        Ok(BodyKind::Length(len)) => body.len() < len,
+        Ok(BodyKind::Chunked) => matches!(decode_chunked(body), Ok(None)),
+        Ok(BodyKind::Empty | BodyKind::UntilClose) | Err(_) => false,
+    }
+}
+
 /// Sends the request and reads the reply until the app closes the connection.
 ///
 /// # Errors
-/// The connection fails, the timeout passes, or the reply has no status line.
+/// The connection fails, the timeout passes, or the reply has no status line or is cut short.
 pub async fn send(capture: &Capture, port: u16, timeout: Duration) -> Result<u16> {
     let bytes = encode(&capture.request, capture.origin, &capture.op_id, port)?;
     let exchange = async {
@@ -140,5 +157,9 @@ pub async fn send(capture: &Capture, port: u16, timeout: Duration) -> Result<u16
         .await
         .with_context(|| format!("the app did not answer within {} ms", timeout.as_millis()))?
         .context("the replayed request failed")?;
-    parse_status(&response)
+    let status = parse_status(&response)?;
+    if is_cut(&capture.request.method, &response) {
+        bail!("the app closed the connection before the end of the response (status {status})");
+    }
+    Ok(status)
 }

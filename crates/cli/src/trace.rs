@@ -361,7 +361,7 @@ fn summary<'a>(
         let result = output::verdict_text(report);
         lines.push(format!("{from} -> {}: {status} -> {result}  capture {shown}", member.name));
         let passed = matches!(report.result, Verdict::Fixed | Verdict::NotCalled);
-        if !passed || report.warning.is_some() {
+        if !passed || report.warning.is_some() || report.queue.is_some() {
             lines.push(format!("  {}", output::report_text(report)));
         }
         services.push(json!({"service": member.name, "caller": from, "report": report}));

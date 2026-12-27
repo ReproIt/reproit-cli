@@ -33,6 +33,7 @@ app --NATS_URL, AMQP_URL,->  broker proxies    /
 |---|---|
 | `REPROIT_MODE` | `record` or `replay`. A shim without `REPROIT_CONTROL` does nothing |
 | `REPROIT_CONTROL` | `127.0.0.1:<port>` of the control server. It has no authentication, so `[proxy] control` must be a loopback address |
+| `REPROIT_REDIS_PROXY` | Comma-separated `host:port` of each Redis listener that takes `REPROIT.OP`: the Redis proxy, and in replay also the queue stand-in. Empty when none runs. A shim sends the tag to no other server. Without the variable, it tags every client |
 | `HTTP_PROXY`, `HTTPS_PROXY` (and lowercase) | `http://127.0.0.1:<port>` |
 | `NO_PROXY`, `no_proxy` | Replay: empty. Record: `[proxy] no_proxy` (default empty) |
 | `NODE_USE_ENV_PROXY` | `1` |
@@ -66,6 +67,21 @@ A `mongodb+srv://` URL or a host list becomes one host, the primary at start. Re
 - The URL scheme and database are the recorded ones. The capture keeps the scheme and path of each backend URL, never the user, password, host, or query.
 - With no recorded value, Postgres uses `postgresql://` and MongoDB the database of its recorded calls.
 - With no value in the shell, replay uses a fallback on port 1 (SQL logins `reproit:reproit`).
+
+### Job queues in replay
+
+A queue with its own variable, such as `CELERY_BROKER_URL` or `QUEUE_URL`, is not recorded. Record passes the variable on unchanged. Replay never lets the app reach the real server:
+
+- Each environment variable that is not an `[env]` name and holds a Redis, Valkey, or AMQP URL points at a local stand-in, whatever its name is. The login, the TLS options, and the host are replaced.
+- A broker URL with another scheme (Sentinel, Redis Cluster, NATS, Kafka, MQTT, Pulsar, STOMP, Beanstalk) points at port 1, which refuses connections. `reproit` prints the variable name.
+- The capture keeps the scheme and path of up to 16 of these variables, so replay sets them on a machine that does not have them.
+- Celery reads `CELERY_BROKER_URL` before the broker in its code. Replay sets it to the stand-in when neither the shell nor the capture has it.
+- The stand-in accepts messages from Celery and BullMQ. It delivers none and compares none. The output has a `QUEUE:` line, and `--json` has `queue` with `messages` and `variables`.
+- Any other command gets an error reply, because its true reply is not known. When the replayed code sends one, a result other than a failure is no verdict (exit 2).
+- `.env` and `.env.*` in the project root count too (at most 32 files of 1 MiB, no `.example`, `.sample`, `.template`, or `.dist`). Replay sets their queue variables, because dotenv loaders leave a variable that is set. A variable in the shell wins. An `[env]` name that has no proxy in this replay, such as a `REDIS_URL` that only `.env` has, goes to the stand-in.
+- `<PREFIX>HOST` or `<PREFIX>HOSTNAME` with `<PREFIX>PORT` points at a stand-in when the prefix holds `REDIS`, `VALKEY`, `QUEUE`, `BULL`, `CELERY`, `BROKER`, `RABBIT`, or `AMQP`, or the port is 6379 or 5672. Well-known ports of web, mail, and SQL servers do not count.
+- Such a host with no port variable becomes a name that does not exist, and `reproit` prints the variable. The app can take the port from its code, and a real server can listen there.
+- **Limit:** replay cannot replace an address that is only in the code, in another config file, or in a `.env` file outside the project root. It also cannot stop a loader that overrides set variables (`override: true`, `load_dotenv(override=True)`). The app then reaches the real server, and `upstream_sockets` does not count it. For these apps, stop the queue server or block the network before a replay.
 
 ### Replay, trace, and jobs
 
@@ -365,7 +381,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 When `dropped_ambiguous > 0`, `reproit proxy` prints a warning, on the first occurrence per protocol and after the exit stats:
 
 ```text
-WARNING: 3 failed requests were dropped: untagged concurrent redis traffic made them ambiguous. Use instrumentPg(pg) or instrumentRedis(Redis) in Node, PgConnection or instrument_redis() in Python. See docs/sdks.md#attribution.
+WARNING: 3 failed requests were dropped: untagged concurrent redis traffic made them ambiguous. Use instrumentPg(pg) or instrumentRedis(Redis) in Node, PgConnection or instrument_redis() in Python, ReproitCommandInterceptor (EF Core) or Reproit.TagSql in .NET. StackExchange.Redis cannot be tagged, so its requests are captured only when they do not overlap. See docs/sdks.md#attribution.
 ```
 
 - Stats go to the sink as `stats-<record ID>.json.sealed` at start, at most every 5 s while ambiguity changes, and at exit.
@@ -427,6 +443,8 @@ The result is:
 - `fixed` with a 4xx that production did not answer prints `fixed (status 422, client error)` and a warning. The app now refuses the request, which can be the right fix or a sign that it still does not work. The exit code stays 0.
 - A divergence that makes the app exit, before or after it listens, is still `diverged`. The output keeps the call key and the `--answer` command.
 - No verdict: the app never started a job.
+- No verdict: the request got no whole answer (a timeout, or a connection that closed early), and the `end` of the shim names no failure. An `end` with status 200 does not count then. A `process_crashed` capture is `still_fails` instead.
+- No verdict: the replayed code asked a [job queue](#job-queues-in-replay) for data, and the result is no failure.
 - No verdict: a failure capture gets a 401/403 to a request with masked inbound data.
 - No verdict: a failure capture gets a 2xx/3xx before the app made any of the recorded calls (a login redirect for a masked cookie, or missing in-memory state). A capture with no recorded calls gets a verdict as usual.
 
@@ -460,7 +478,7 @@ A success check with a recorded response is diffed. `--diff` reports the diff fo
 - When Cloud refuses the report (401, 402, 403), passing checks exit 2. A run with no checks reads from Cloud once, so a revoked key fails there too. `--markdown` prints a GitHub step summary.
 - `keep --answer <key> <file>` (repeatable) is stored. `--update` starts from the kept check and adds or replaces answers. A warning on stderr names each `--answer` key that no replayed call used.
 - `list --json` gives `{"bugs", "traces", "unreadable", "warnings", "dropped_ambiguous", "ambiguous_by_protocol"}`, with `kept` on each row.
-- `<id> --json` gives `result`, `id`, `name`, `capture_status`, `status`, `error`, `upstream_sockets`, `kind` (`failure`/`success`), `diverged`, and `behavior`.
+- `<id> --json` gives `result`, `id`, `name`, `capture_status`, `status`, `error`, `upstream_sockets`, `kind` (`failure`/`success`), `diverged`, and `behavior`. `queue` is present when a queue stand-in took messages.
 - It also gives `warning` (one sentence) and `different_failure` (`recorded` and `replayed`, each with `status` and `error`) when they apply. `check --json` and the trace report have the same fields.
 - `note` says what a pass shows: `bug fixed` for a bug, and a text that starts with `UNCHANGED` for a success check with a recorded response. It is left out for other results.
 - `diverged.startup` is `true` when the call came before the replayed request or job. `diverged.hint` names a likely cause, when there is one.

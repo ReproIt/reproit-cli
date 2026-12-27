@@ -90,7 +90,10 @@ async fn open_upstream(
             Err(err) => err,
         },
         Ok(b'N') if !tls.required => return Ok((Box::new(tcp), false)),
-        Ok(_) => ProxyError::Tls("the server does not support SSL, but SSL is required".into()),
+        Ok(_) => {
+            let why = tls.required_by.unwrap_or("SSL is required");
+            ProxyError::Tls(format!("the server does not support SSL, but {why}"))
+        }
         Err(err) => err,
     };
     if tls.required {

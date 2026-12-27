@@ -214,12 +214,18 @@ fn prepared_key(call: &Call) -> Option<CallKey> {
     same.then(|| Call::Postgres { steps: vec![run.clone()] }.key())
 }
 
-/// The SHA-1 of the script of an `EVAL` call, as `EVALSHA` names it.
+/// The name of a Redis script in `EVALSHA`: its SHA-1.
+#[must_use]
+pub fn script_sha1(text: &[u8]) -> String {
+    hex::encode(Sha1::digest(text))
+}
+
+/// The SHA-1 of the script of an `EVAL` call.
 fn eval_sha1(call: &Call) -> Option<String> {
     let Call::Redis { args } = call else { return None };
     let [name, script, ..] = args.as_slice() else { return None };
     let is_eval = name.to_bytes().ok()?.eq_ignore_ascii_case(b"EVAL");
-    is_eval.then(|| script.to_bytes().ok().map(|text| hex::encode(Sha1::digest(text))))?
+    is_eval.then(|| script.to_bytes().ok().map(|text| script_sha1(&text)))?
 }
 
 /// True when `effect` is an `EVALSHA` that ran the script `sha` with the arguments of `eval`.

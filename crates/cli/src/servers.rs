@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use reproit_engine::{Control, serve_control};
+use reproit_engine::{Control, script_sha1, serve_control};
 use reproit_proxy::{
     AmqpProxy, Ca, HttpMode, HttpProxy, HttpUpstreamTls, Hub, KafkaProxy, LoopbackTls, Mode,
-    MongoProxy, MssqlProxy, MysqlProxy, NatsProxy, PostgresProxy, RedisProxy, Route, Stats,
-    WireProxy, serve,
+    MongoProxy, MssqlProxy, MysqlProxy, NatsProxy, PostgresProxy, QueueProxy, RedisProxy, Route,
+    Stats, WireProxy, serve,
 };
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -15,6 +15,10 @@ use tokio::task::JoinHandle;
 
 use crate::appenv::Addrs;
 use crate::config::{DIR, EnvNames};
+use crate::queues::StandIns;
+
+/// A free loopback port.
+pub const ANY_PORT: &str = "127.0.0.1:0";
 
 /// What to start. A database, cache, or broker proxy with no entry does not run.
 pub struct Spec<'a> {
@@ -36,10 +40,13 @@ pub struct Spec<'a> {
     pub nats: Option<(&'a str, Mode)>,
     pub amqp: Option<(&'a str, Mode)>,
     pub kafka: Option<(&'a str, Mode)>,
+    /// Replay: what hears of the traffic to the stand-ins for the job queues of the app.
+    pub queues: Option<Arc<dyn Hub>>,
 }
 
 pub struct Running {
     pub addrs: Addrs,
+    pub stand_ins: Option<StandIns>,
     stats: Vec<(&'static str, Arc<Stats>)>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -106,6 +113,7 @@ pub async fn start(
             amqp: None,
             kafka: None,
         },
+        stand_ins: None,
         stats: Vec::new(),
         tasks: vec![tokio::spawn(async move {
             if let Err(err) = serve_control(control_listener, control).await {
@@ -160,6 +168,12 @@ pub async fn start(
         let listener = bind("kafka", addr).await?;
         running.addrs.kafka = Some(listener.local_addr()?);
         running.add(("kafka", spec.env), listener, KafkaProxy { mode }, &hub);
+    }
+    if let Some(hub) = &spec.queues {
+        let (redis, amqp) = (bind("queue", ANY_PORT).await?, bind("queue", ANY_PORT).await?);
+        running.stand_ins = Some(StandIns { redis: redis.local_addr()?, amqp: amqp.local_addr()? });
+        running.add(("queue", spec.env), redis, QueueProxy::new(script_sha1), hub);
+        running.add(("queue_amqp", spec.env), amqp, AmqpProxy { mode: Mode::Replay }, hub);
     }
     Ok(running)
 }
