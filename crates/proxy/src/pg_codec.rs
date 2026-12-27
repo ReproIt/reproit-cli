@@ -3,6 +3,7 @@
 
 use reproit_record::{OpId, PgType};
 
+use crate::sql_scan::comments;
 use crate::{ProxyError, check_size};
 
 const SSL_REQUEST: u32 = 80_877_103;
@@ -10,7 +11,6 @@ const GSSENC_REQUEST: u32 = 80_877_104;
 const CANCEL_REQUEST: u32 = 80_877_102;
 /// A startup packet is small. A bigger length means the bytes are not Postgres.
 const MAX_STARTUP_BYTES: usize = 10_000;
-const TAG_OPEN: &str = "/*reproit:";
 
 /// The first packet on a connection. `Cancel` and `Message` keep their raw bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,17 +186,26 @@ fn parse_bind(cur: &mut Cursor<'_>) -> Result<FrontendMsg, ProxyError> {
 }
 
 /// Removes the first `/*reproit:<op>*/` comment and one space after it, and returns the op ID.
-/// A comment with an op ID that is not valid stays in the SQL and gives no tag.
+/// A comment with an op ID that is not valid stays in the SQL and gives no tag. So does the same
+/// text in a literal, which is data of the app.
 #[must_use]
 pub fn strip_sql_tag(sql: &str) -> (Option<OpId>, String) {
-    let untouched = || (None, sql.to_owned());
-    let Some(start) = sql.find(TAG_OPEN) else { return untouched() };
-    let after = &sql[start + TAG_OPEN.len()..];
-    let Some(end) = after.find("*/") else { return untouched() };
-    let Ok(op) = OpId::try_from(after[..end].to_owned()) else { return untouched() };
-    let rest = &after[end + 2..];
-    let rest = rest.strip_prefix(' ').unwrap_or(rest);
-    (Some(op), format!("{}{rest}", &sql[..start]))
+    let parse = |text: &str| OpId::try_from(text.strip_prefix("reproit:")?.to_owned()).ok();
+    strip_comment(sql, false, parse)
+}
+
+/// Removes the first comment of `sql` that `parse` accepts, and one space after it.
+pub(crate) fn strip_comment(
+    sql: &str,
+    brackets: bool,
+    parse: impl Fn(&str) -> Option<OpId>,
+) -> (Option<OpId>, String) {
+    let found = |(at, text): (usize, &str)| Some((at, at + text.len() + 4, parse(text)?));
+    // Most SQL has no tag, so most calls need no scan.
+    let hit = sql.contains("reproit:").then(|| comments(sql, brackets).find_map(found));
+    let Some((start, end, op)) = hit.flatten() else { return (None, sql.to_owned()) };
+    let rest = &sql[end..];
+    (Some(op), format!("{}{}", &sql[..start], rest.strip_prefix(' ').unwrap_or(rest)))
 }
 
 /// Backend messages that replay writes.

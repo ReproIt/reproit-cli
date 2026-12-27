@@ -3,6 +3,7 @@
 mod common;
 
 use common::{pg_bind, pg_parse, pg_startup};
+use reproit_proxy::mssql_request::strip_mssql_tag;
 use reproit_proxy::{
     FrontendMsg, PgFrame, Startup, Trip, encode_msg, is_session_sql, parse_frontend, pg_frame,
     startup_frame, strip_sql_tag,
@@ -83,12 +84,41 @@ fn sql_tags() {
         ("/*reproit:bad op*/ select 1", None, "/*reproit:bad op*/ select 1"),
         ("/*reproit:abc select 1", None, "/*reproit:abc select 1"),
         ("select 1", None, "select 1"),
+        ("select 'it''s', $1 /*reproit:a*/ x", Some("a"), "select 'it''s', $1 x"),
+        ("/*reproit:a*/ select '/*reproit:b*/ '", Some("a"), "select '/*reproit:b*/ '"),
+        ("select '/*reproit:b*/ ', /*reproit:a*/ 1", Some("a"), "select '/*reproit:b*/ ', 1"),
     ];
     for (sql, tag, rest) in CASES {
         let (got_tag, got_rest) = strip_sql_tag(sql);
         assert_eq!(got_tag.as_ref().map(reproit_record::OpId::as_str), *tag, "{sql}");
         assert_eq!(got_rest, *rest, "{sql}");
     }
+}
+
+/// The data of the app stays as it is, also where the servers read the quotes in different ways.
+#[test]
+fn a_tag_in_a_literal_a_name_or_a_comment_stays() {
+    for sql in [
+        "INSERT INTO notes(body) VALUES ('see /*reproit:abc*/ here')",
+        "select 'it''s /*reproit:abc*/ '",
+        r"select 'a\' /*reproit:abc*/ '",
+        "select $$ ' /*reproit:abc*/ $$",
+        "select $q$ $$ /*reproit:abc*/ $q$",
+        r#"select 1 as "x /*reproit:abc*/ ""#,
+        "select 1 as `x /*reproit:abc*/ `",
+        "select 1 -- it's /*reproit:abc*/ x",
+        "select 1 # it's\n, '/*reproit:abc*/ '",
+        "select 1 --'\n, '/*reproit:abc*/ '",
+        "select 1 /* a /* ' */ ' */, '/*reproit:abc*/ '",
+        "select 'open /*reproit:abc*/ ",
+    ] {
+        assert_eq!(strip_sql_tag(sql), (None, sql.to_owned()));
+        assert_eq!(strip_mssql_tag(sql), (None, sql.to_owned()));
+    }
+    let named = "select [it's] /*reproit:a*/ from t where x = '/*reproit:b*/ '";
+    let (tag, rest) = strip_mssql_tag(named);
+    assert_eq!(tag.unwrap().as_str(), "a");
+    assert_eq!(rest, "select [it's] from t where x = '/*reproit:b*/ '");
 }
 
 fn step(sql: &str, params: &[Option<&str>], execute: bool) -> PgStep {

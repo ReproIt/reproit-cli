@@ -45,6 +45,40 @@ pub(crate) fn scan(sql: &str) -> Option<Vec<Token>> {
     Some(out)
 }
 
+/// The start and the inner text of each `/* ... */` comment of `sql`. The text of a literal, a
+/// name, or another comment is no comment. It ends early at text that two servers read in different
+/// ways, so that a tag is missed and never cut out of a value. `brackets` is for `[name]`.
+pub(crate) fn comments(sql: &str, brackets: bool) -> impl Iterator<Item = (usize, &str)> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let (start, rest) = (at, &sql[at..]);
+            let first = rest.chars().next()?;
+            if let Some(inner) = rest.strip_prefix("/*") {
+                let inner = &inner[..inner.find("*/")?];
+                at += inner.len() + 4;
+                // Only some servers nest comments.
+                return (!inner.contains("/*")).then_some((start, inner));
+            }
+            at += if first.is_whitespace() {
+                first.len_utf8()
+            } else if rest.starts_with("--") {
+                let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+                // MySQL needs a space here. Without one it reads two minus signs.
+                let sure = line[2..].starts_with(char::is_whitespace) || !line.contains(QUOTES);
+                sure.then_some(line.len())?
+            } else if brackets && first == '[' {
+                rest.find(']')? + 1
+            } else {
+                // `#` starts a comment in MySQL only.
+                (first != '#').then(|| token(rest, first))??.1
+            };
+        }
+    })
+}
+
+const QUOTES: [char; 4] = ['\'', '"', '`', '$'];
+
 fn constant_comment(text: &str, signs: &[char]) -> bool {
     !text.contains(signs)
 }

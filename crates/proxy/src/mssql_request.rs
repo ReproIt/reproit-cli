@@ -7,10 +7,9 @@ use reproit_record::{Body, Call, MssqlKind, MssqlParam, OpId};
 
 use crate::ProxyError;
 use crate::mssql_codec::{RPC, SQL_BATCH, TRANSACTION_MANAGER};
+use crate::pg_codec::strip_comment;
 
 const MAX_PARAMS: usize = 4096;
-const TAG_PREFIX: &str = "reproit:";
-const TAG_SCAN: usize = 8;
 /// The well-known procedure ID of `sp_executesql`.
 const SP_EXECUTESQL: u16 = 10;
 const NVARCHAR: u8 = 0xE7;
@@ -178,18 +177,10 @@ fn value_bytes(plp: bool, data: &[u8]) -> Vec<u8> {
 /// after it, and returns the op ID. A comment with an op ID that is not valid stays in the SQL.
 #[must_use]
 pub fn strip_mssql_tag(sql: &str) -> (Option<OpId>, String) {
-    for (start, _) in sql.match_indices("/*").take(TAG_SCAN) {
-        let rest = &sql[start + 2..];
-        let Some(end) = rest.find("*/") else { break };
-        let Some(id) = rest[..end].trim().strip_prefix(TAG_PREFIX) else { continue };
-        let id = id.trim();
-        let id = id.strip_prefix("op=").map_or(id, str::trim);
-        let Ok(op) = OpId::try_from(id.to_owned()) else { continue };
-        let after = &rest[end + 2..];
-        let after = after.strip_prefix(' ').unwrap_or(after);
-        return (Some(op), format!("{}{after}", &sql[..start]));
-    }
-    (None, sql.to_owned())
+    strip_comment(sql, true, |text| {
+        let id = text.trim().strip_prefix("reproit:")?.trim();
+        OpId::try_from(id.strip_prefix("op=").map_or(id, str::trim).to_owned()).ok()
+    })
 }
 
 pub(crate) fn utf16(bytes: &[u8]) -> Result<String, ProxyError> {

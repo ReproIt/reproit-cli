@@ -163,13 +163,15 @@ test('the Postgres tap gives overlapping requests their own calls and removes it
   await initStorage();
   const [a, b, tap] = [op('aaaa'), op('bbbb'), new PgTap()];
   enter(a, () => enter(b, () => {
-    assert.deepEqual(tap.sent(serialize.query('/*reproit:aaaa*/ SELECT 1')), serialize.query('SELECT 1'));
+    // Only the tag that the SDK put in front goes. The same text in a literal is data of the app.
+    assert.deepEqual(tap.sent(serialize.query("/*reproit:aaaa*/ SELECT '/*reproit:b*/ '")), serialize.query("SELECT '/*reproit:b*/ '"));
     tap.sent(serialize.query('/*reproit:bbbb*/ SELECT 2'));
     // Replies come in pieces that do not follow the messages.
     const bytes = Buffer.concat([frame('C', 'SELECT 1\0'), frame('Z', 'I'), frame('C', 'SELECT 2\0'), frame('Z', 'I')]);
     for (const byte of bytes) tap.received(Buffer.from([byte]));
   }));
   leave(a); leave(b);
+  assert.deepEqual(new PgTap().sent(serialize.query("SELECT '/*reproit:b*/ '")), serialize.query("SELECT '/*reproit:b*/ '"));
   assert.deepEqual([wires(a), wires(b)], [['CSELECT 1ZI'], ['CSELECT 2ZI']]);
   assert.deepEqual([a.ambiguous, b.ambiguous, a.lost, b.lost], [false, false, false, false]);
 });

@@ -7,6 +7,8 @@ import { type Op, attribute, slot, warn } from '../edge/ops.ts';
 import { isSession, isSetup } from './pg-session.ts';
 
 const TAG = /\/\*reproit:([A-Za-z0-9_-]{1,64})\*\/ ?/;
+/** `pg.ts` puts the tag in front. The same text later in the SQL can be in a literal. */
+const FRONT_TAG = new RegExp(`^${TAG.source}`);
 const PARSE_COMPLETE = Buffer.from([0x31, 0, 0, 0, 4]);
 const MAX_NAMES = 10_000;
 const NOTHING = Buffer.alloc(0);
@@ -155,8 +157,8 @@ export class PgTap {
   }
 
   private untag(sql: string): string {
-    this.tag ??= TAG.exec(sql)?.[1];
-    return sql.replace(TAG, '');
+    this.tag ??= FRONT_TAG.exec(sql)?.[1];
+    return sql.replace(FRONT_TAG, '');
   }
 
   private name<T>(map: Map<string, T>, name: string, value: T): void {
