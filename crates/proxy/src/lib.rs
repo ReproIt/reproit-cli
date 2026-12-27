@@ -49,6 +49,7 @@ mod pg_tx;
 mod pump;
 mod redis;
 mod redis_local;
+mod redis_tag;
 mod resp;
 mod session;
 mod session_prisma;

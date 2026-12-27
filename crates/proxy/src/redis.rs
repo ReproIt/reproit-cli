@@ -2,17 +2,17 @@
 //! replies through a FIFO, so pipelined clients work. Pub/sub of the app, MONITOR, push frames,
 //! and `CLIENT REPLY` break the one-reply-per-command rule, so they make the connection fail open.
 //!
-//! `REPROIT.OP <op>` tags the next command on the connection with an op ID. The proxy answers
-//! it itself and never sends it upstream.
+//! A tag command ([`Tags`]) names the op of the commands after it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reproit_record::{Answer, Body, Call, OpId, Protocol, RedisValue, Reply};
+use reproit_record::{Answer, Body, Call, Protocol, RedisValue, Reply};
 use tokio::net::TcpStream;
 
 use crate::pump::{Direction, Recorder, Step, pump_both, pump_replay};
 use crate::redis_local::{Local, is_confirmation, is_control_message, is_handshake};
+use crate::redis_tag::Tags;
 use crate::resp::{ReplyFrame, encode_value, parse_command, reply_frame};
 use crate::{Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_server};
 
@@ -33,8 +33,6 @@ const CLIENT_SETUP: &[&str] = &[
     "CAPA",
 ];
 const NO_REPLY_PAIRING: &[&str] = &["SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "MONITOR"];
-const TAG_COMMAND: &str = "REPROIT.OP";
-const BAD_TAG: &[u8] = b"-ERR reproit REPROIT.OP takes one op ID of 1 to 64 [A-Za-z0-9_-]\r\n";
 
 pub struct RedisProxy {
     pub mode: Mode,
@@ -53,7 +51,8 @@ impl WireProxy for RedisProxy {
                 record(client, server, hub, stats).await
             }
             Mode::Replay => {
-                pump_replay(client, &mut Replayer { hub, stats, local: Local::default() }).await
+                let (local, tags) = (Local::default(), Tags::default());
+                pump_replay(client, &mut Replayer { hub, stats, local, tags }).await
             }
         }
     }
@@ -68,7 +67,7 @@ async fn record(
     let rec = Arc::new(Recorder::new(Protocol::Redis, hub, stats));
     let relayed = Arc::new(AtomicBool::new(false));
     let (local, seen) = (Local::default(), Arc::clone(&relayed));
-    let mut up = Commands { rec: Arc::clone(&rec), tag: None, local, relayed };
+    let mut up = Commands { rec: Arc::clone(&rec), tags: Tags::default(), local, relayed };
     let mut down = Replies { rec: Arc::clone(&rec), relayed: seen };
     pump_both(client, server, (Vec::new(), Vec::new()), (&mut up, &mut down), &rec).await
 }
@@ -160,20 +159,9 @@ fn mask_config(reply: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The op ID of a `REPROIT.OP <op>` command. It must pass the same check as `x-reproit-op`.
-fn tag_op(args: &[Vec<u8>]) -> Option<OpId> {
-    let [_, op] = args else { return None };
-    OpId::try_from(std::str::from_utf8(op).ok()?.to_owned()).ok()
-}
-
-fn tag_reply(op: Option<&OpId>) -> &'static [u8] {
-    if op.is_some() { b"+OK\r\n" } else { BAD_TAG }
-}
-
 struct Commands {
     rec: Arc<Recorder>,
-    /// The op ID from `REPROIT.OP`, for the next command only.
-    tag: Option<OpId>,
+    tags: Tags,
     local: Local,
     relayed: Arc<AtomicBool>,
 }
@@ -183,13 +171,11 @@ impl Direction for Commands {
         let Some((args, used)) = parse_command(buf)? else { return Ok(Step::More) };
         if !args.is_empty() {
             let name = command_name(&args);
-            if name == TAG_COMMAND {
-                let op = tag_op(&args);
-                self.rec.push_local(tag_reply(op.as_ref()).to_vec())?;
-                self.tag = op;
+            if let Some(reply) = self.tags.reply(&name, &args) {
+                self.rec.push_local(reply.to_vec())?;
                 return Ok(Step::Consumed(used));
             }
-            let tag = self.tag.take();
+            let tag = self.tags.take(&name, &args);
             if let Some(replies) = self.local.replies(&name, &args) {
                 // Set before the bytes go out, so the reply always finds it.
                 self.relayed.fetch_or(name == "SUBSCRIBE", Ordering::AcqRel);
@@ -205,9 +191,15 @@ impl Direction for Commands {
                 return Err(ProxyError::Unsupported("redis command without one reply"));
             }
             let kind = command_kind(&name, &args);
-            let call = (kind != Kind::Unrecorded).then(|| redis_call(&args));
             // Inside `MULTI` the reply is `QUEUED`, which no other connection may get.
             let support = kind == Kind::Setup && !self.local.queuing;
+            let missing =
+                kind != Kind::Unrecorded && !support && self.tags.is_missing(tag.as_ref());
+            // `QUIT` reads and changes nothing, so no op misses it.
+            if missing && name != "QUIT" {
+                self.rec.miss();
+            }
+            let call = (kind != Kind::Unrecorded && !missing).then(|| redis_call(&args));
             self.rec.push(call, tag.as_ref(), support)?;
         }
         out.extend_from_slice(&buf[..used]);
@@ -244,7 +236,7 @@ impl Direction for Replies {
             Reply::Redis { wire: Body::from_bytes(masked.as_ref().unwrap_or(&kept)) }
         })?;
         out.extend_from_slice(bytes);
-        // A client that waits for a tag reply before it sends its next command gets it now.
+        // A tag reply that waited only for this reply.
         self.rec.take_local(out);
         Ok(Step::Consumed(used))
     }
@@ -258,6 +250,7 @@ struct Replayer {
     hub: Arc<dyn Hub>,
     stats: Arc<Stats>,
     local: Local,
+    tags: Tags,
 }
 
 impl Direction for Replayer {
@@ -274,10 +267,11 @@ impl Direction for Replayer {
             return Ok(Step::Consumed(used));
         }
         let name = command_name(&args);
-        if name == TAG_COMMAND {
-            out.extend_from_slice(tag_reply(tag_op(&args).as_ref()));
+        if let Some(reply) = self.tags.reply(&name, &args) {
+            out.extend_from_slice(reply);
             return Ok(Step::Consumed(used));
         }
+        self.tags.take(&name, &args);
         let hello3 = name == "HELLO" && args.get(1).is_some_and(|v| v.as_slice() == b"3");
         self.stats.add_call();
         if let Some(replies) = self.local.replies(&name, &args) {

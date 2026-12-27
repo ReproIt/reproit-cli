@@ -5,8 +5,6 @@ using StackExchange.Redis;
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddReproit();
 builder.Services.AddHttpClient();
-var app = builder.Build();
-app.UseReproit();
 
 var pgUri = new Uri(Environment.GetEnvironmentVariable("DATABASE_URL")!);
 var login = pgUri.UserInfo.Split(':');
@@ -20,13 +18,19 @@ var db = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder
 });
 
 var redisUri = new Uri(Environment.GetEnvironmentVariable("REDIS_URL")!);
-var redis = await ConnectionMultiplexer.ConnectAsync(new ConfigurationOptions
-{
-    EndPoints = { { redisUri.Host, redisUri.Port } },
-    AbortOnConnectFail = false,
-});
+ConfigurationOptions Redis(string? name = null) =>
+    new() { EndPoints = { { redisUri.Host, redisUri.Port } }, AbortOnConnectFail = false, ClientName = name };
+var redis = await ConnectionMultiplexer.ConnectAsync(Redis());
+builder.Services.AddReproitLease<IDatabase>(
+    shared: _ => redis.GetDatabase(),
+    connect: async name => (await ConnectionMultiplexer.ConnectAsync(Redis(name))).GetDatabase(),
+    command: (cache, command, op) => cache.ExecuteAsync(command, op),
+    close: cache => cache.Multiplexer.CloseAsync());
 
-app.MapGet("/orders/{id:int}", async (int id, IHttpClientFactory http) =>
+var app = builder.Build();
+app.UseReproit();
+
+app.MapGet("/orders/{id:int}", async (int id, IHttpClientFactory http, IDatabase cache) =>
 {
     var now = Reproit.UtcNow();
     var requestId = Reproit.NewGuid();
@@ -37,7 +41,7 @@ app.MapGet("/orders/{id:int}", async (int id, IHttpClientFactory http) =>
     {
         return Results.NotFound();
     }
-    var discount = (int?)await redis.GetDatabase().StringGetAsync($"discount:{id}") ?? 0;
+    var discount = (int?)await cache.StringGetAsync($"discount:{id}") ?? 0;
     var rates = await http.CreateClient().GetFromJsonAsync<Rates>($"{Environment.GetEnvironmentVariable("MOCK_URL")}/rates");
     var price = rows.GetInt32(2);
     return Results.Json(new { id, item = rows.GetString(1), price_cents = price, discount, rate = rates!.Rate, request_id = requestId, at = now });

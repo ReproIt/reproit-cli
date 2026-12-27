@@ -270,6 +270,9 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 ### Redis
 
 - `REPROIT.OP <op>` tags the next command. The proxy answers `+OK` in reply order and never forwards it. A malformed tag gets `-ERR`.
+- `REPROIT.HOLD <op>` tags every command until the next `REPROIT.HOLD`, for a connection that one operation at a time has for itself. The proxy answers it in the same way. `REPROIT.OP` still wins for the next command.
+  - The connection must have set the client name `reproit-lease` (`CLIENT SETNAME`), else the tag gets `-ERR`. A client sets its name again when it reconnects, so the proxy knows that the tag is gone.
+  - On such a connection, a call without a tag is recorded for no operation, and no capture of the operations in flight is kept (`dropped_incomplete`). Setup and `QUIT` do not count.
 - `ECHO` is relayed and never recorded. Replay sends back the bytes of the live call.
 - StackExchange.Redis opens a second connection that subscribes to `__Booksleeve_MasterChanged`. The proxy relays that subscription, its messages, and `UNSUBSCRIBE`, and records none of them. Replay confirms the subscription and sends no message.
 - `SUBSCRIBE` to any other channel, `PSUBSCRIBE`, `SSUBSCRIBE`, `MONITOR`, `CLIENT REPLY`, and other push frames fail open. In replay such a call diverges.
