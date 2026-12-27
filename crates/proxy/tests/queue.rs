@@ -32,7 +32,7 @@ impl Hub for Heard {
 /// The replies to `commands` on one connection, and what the engine heard.
 async fn talk(commands: &[&[&[u8]]]) -> (String, Vec<String>) {
     let hub = Arc::new(Heard::default());
-    let (addr, _stats) = start(QueueProxy::default(), &hub).await;
+    let (addr, _stats) = start(QueueProxy::new(sha1), &hub).await;
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let bytes: Vec<u8> = commands.iter().flat_map(|args| encode_command(args)).collect();
     stream.write_all(&bytes).await.unwrap();
@@ -98,9 +98,9 @@ async fn bullmq_adds_jobs_by_script() {
     assert_eq!(heard, ["publish", "publish"]);
 }
 
+/// Any name that differs for each script. The engine gives the real one.
 fn sha1(text: &[u8]) -> String {
-    use sha1::{Digest, Sha1};
-    format!("{:x}", Sha1::digest(text))
+    format!("{:040x}", text.len())
 }
 
 /// A made-up reply to a read could turn a failure into a false `fixed`.
@@ -126,7 +126,7 @@ async fn a_blocking_read_waits_until_the_client_leaves() {
         [(&[b"bzpopmin", b"bull:m:marker", b"5"], &[]), (&[b"BRPOP", b"mail", b"1"], &["BRPOP"])];
     for (command, want) in reads {
         let hub = Arc::new(Heard::default());
-        let (addr, _stats) = start(QueueProxy::default(), &hub).await;
+        let (addr, _stats) = start(QueueProxy::new(sha1), &hub).await;
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream.write_all(&encode_command(command)).await.unwrap();
         let read = tokio::time::timeout(Duration::from_millis(300), stream.read_u8()).await;

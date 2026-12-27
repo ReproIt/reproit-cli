@@ -20,7 +20,7 @@ pub use cloud::{CheckReport, Cloud, CloudSink};
 pub use control::{Closing, Control, serve_control};
 pub use dedup::{Dedup, route_shape};
 pub use error::EngineError;
-pub use matcher::KeyedCall;
+pub use matcher::{KeyedCall, script_sha1};
 pub use notify::{DEFAULT_COOLDOWN, Notifier, Target};
 pub use queue::QueueHub;
 pub use recorder::{RecordStats, Recorder};

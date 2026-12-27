@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use reproit_engine::{Control, serve_control};
+use reproit_engine::{Control, script_sha1, serve_control};
 use reproit_proxy::{
     AmqpProxy, Ca, HttpMode, HttpProxy, HttpUpstreamTls, Hub, KafkaProxy, LoopbackTls, Mode,
     MongoProxy, MssqlProxy, MysqlProxy, NatsProxy, PostgresProxy, QueueProxy, RedisProxy, Route,
@@ -172,7 +172,7 @@ pub async fn start(
     if let Some(hub) = &spec.queues {
         let (redis, amqp) = (bind("queue", ANY_PORT).await?, bind("queue", ANY_PORT).await?);
         running.stand_ins = Some(StandIns { redis: redis.local_addr()?, amqp: amqp.local_addr()? });
-        running.add(("queue", spec.env), redis, QueueProxy::default(), hub);
+        running.add(("queue", spec.env), redis, QueueProxy::new(script_sha1), hub);
         running.add(("queue_amqp", spec.env), amqp, AmqpProxy { mode: Mode::Replay }, hub);
     }
     Ok(running)

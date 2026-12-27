@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use reproit_record::{Body, Call};
-use sha1::{Digest, Sha1};
 use tokio::net::TcpStream;
 
 use crate::pump::{Direction, Step, pump_replay};
@@ -67,13 +66,22 @@ impl Script {
 }
 
 /// The state that the connections share.
-#[derive(Default)]
 pub struct QueueProxy {
+    /// Gives the SHA-1 of a script in hex.
+    sha1: fn(&[u8]) -> String,
     /// The queues that Celery bound to each exchange. It reads them back before a publish.
     bindings: Mutex<BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>>,
     /// Scripts by their SHA-1, as `EVALSHA` names them.
     scripts: Mutex<BTreeMap<String, Option<Script>>>,
     ids: AtomicU64,
+}
+
+impl QueueProxy {
+    #[must_use]
+    pub fn new(sha1: fn(&[u8]) -> String) -> Self {
+        let (bindings, scripts, ids) = Default::default();
+        Self { sha1, bindings, scripts, ids }
+    }
 }
 
 impl WireProxy for QueueProxy {
@@ -294,7 +302,7 @@ impl Connection {
 
     /// Keeps the kind of a script and gives its SHA-1.
     fn learn(&self, text: &[u8]) -> String {
-        let sha = format!("{:x}", Sha1::digest(text));
+        let sha = (self.queue.sha1)(text);
         let mut scripts = lock(&self.queue.scripts);
         if check_kept(scripts.len()).is_ok() {
             scripts.insert(sha.clone(), Script::of(text));
