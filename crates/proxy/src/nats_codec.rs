@@ -3,7 +3,7 @@
 
 use reproit_record::{Body, Call, OpId};
 
-use crate::{Parsed, ProxyError, check_size};
+use crate::{Parsed, ProxyError, check_size, decimal};
 
 /// The longest protocol line. `CONNECT` can hold a JWT, so this is well over a normal line.
 const MAX_LINE: usize = 64 * 1024;
@@ -194,9 +194,7 @@ type Body3 = (Vec<u8>, Vec<u8>, usize);
 /// Cuts the header block and payload after a line. `sizes` is `[payload]` or
 /// `[header bytes, total bytes]`. Returns the block, the payload, and the frame length.
 fn take_body(buf: &[u8], line_len: usize, sizes: &[&str]) -> Result<Option<Body3>, ProxyError> {
-    let number = |text: &str| {
-        text.parse::<usize>().map_err(|_| ProxyError::Malformed("bad NATS byte count"))
-    };
+    let number = |text: &str| decimal(text).ok_or(ProxyError::Malformed("bad NATS byte count"));
     let (header_len, total) = match sizes {
         [n] => (0, number(n)?),
         [hdr, total] => (number(hdr)?, number(total)?),
@@ -225,7 +223,8 @@ fn take_body(buf: &[u8], line_len: usize, sizes: &[&str]) -> Result<Option<Body3
 fn split_line(buf: &[u8]) -> Result<Option<(&str, usize)>, ProxyError> {
     let window = &buf[..buf.len().min(MAX_LINE + CRLF.len())];
     let Some(end) = window.windows(CRLF.len()).position(|pair| pair == CRLF) else {
-        return if buf.len() > MAX_LINE {
+        // The CR of a line at the limit can come before its LF.
+        return if buf.len() >= MAX_LINE + CRLF.len() {
             Err(ProxyError::Malformed("NATS line too long"))
         } else {
             Ok(None)

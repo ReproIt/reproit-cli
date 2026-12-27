@@ -5,7 +5,7 @@
 use reproit_record::OpId;
 
 use crate::http_raw::Fields;
-use crate::{ProxyError, check_size};
+use crate::{ProxyError, check_size, decimal};
 
 const MAX_HEADERS: usize = 128;
 pub(crate) const MAX_HEAD_BYTES: usize = 64 * 1024;
@@ -59,7 +59,7 @@ pub fn parse_request_head(buf: &[u8]) -> Result<Option<(RequestHead, usize)>, Pr
     let mut slots = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut req = httparse::Request::new(&mut slots);
     let used = match req.parse(buf) {
-        Ok(httparse::Status::Complete(used)) => used,
+        Ok(httparse::Status::Complete(used)) => head_size(used)?,
         Ok(httparse::Status::Partial) => return partial(buf),
         Err(_) => return Err(ProxyError::Malformed("http request head")),
     };
@@ -80,7 +80,7 @@ pub fn parse_response_head(buf: &[u8]) -> Result<Option<(ResponseHead, usize)>, 
     let mut slots = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut res = httparse::Response::new(&mut slots);
     let used = match res.parse(buf) {
-        Ok(httparse::Status::Complete(used)) => used,
+        Ok(httparse::Status::Complete(used)) => head_size(used)?,
         Ok(httparse::Status::Partial) => return partial(buf),
         Err(_) => return Err(ProxyError::Malformed("http response head")),
     };
@@ -93,11 +93,12 @@ pub fn parse_response_head(buf: &[u8]) -> Result<Option<(ResponseHead, usize)>, 
 }
 
 fn partial<T>(buf: &[u8]) -> Result<Option<T>, ProxyError> {
-    if buf.len() > MAX_HEAD_BYTES {
-        Err(ProxyError::TooLarge { size: buf.len() })
-    } else {
-        Ok(None)
-    }
+    head_size(buf.len()).map(|_| None)
+}
+
+/// A head that came in one read has the same limit as one that came in parts.
+fn head_size(size: usize) -> Result<usize, ProxyError> {
+    if size > MAX_HEAD_BYTES { Err(ProxyError::TooLarge { size }) } else { Ok(size) }
 }
 
 fn to_headers(raw: &[httparse::Header<'_>]) -> Result<Headers, ProxyError> {
@@ -159,8 +160,12 @@ pub fn is_bodiless(method: &str, status: u16) -> bool {
 }
 
 fn declared_kind(headers: &[(String, String)]) -> Result<Option<BodyKind>, ProxyError> {
-    if let Some(coding) = header(headers, "transfer-encoding") {
-        return if coding.trim().eq_ignore_ascii_case("chunked") {
+    let mut codings = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("transfer-encoding"));
+    if let Some((_, coding)) = codings.next() {
+        // A second header adds a coding to the first one.
+        let only_chunked =
+            coding.trim().eq_ignore_ascii_case("chunked") && codings.next().is_none();
+        return if only_chunked {
             Ok(Some(BodyKind::Chunked))
         } else {
             Err(ProxyError::Unsupported("transfer coding"))
@@ -168,8 +173,7 @@ fn declared_kind(headers: &[(String, String)]) -> Result<Option<BodyKind>, Proxy
     }
     let mut length = None;
     for (_, value) in headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("content-length")) {
-        let parsed: usize =
-            value.trim().parse().map_err(|_| ProxyError::Malformed("content-length"))?;
+        let parsed = decimal(value.trim()).ok_or(ProxyError::Malformed("content-length"))?;
         if length.is_some_and(|known| known != parsed) {
             return Err(ProxyError::Malformed("content-length copies differ"));
         }
@@ -294,7 +298,10 @@ fn chunk_size(line: &[u8]) -> Result<usize, ProxyError> {
     let size_text = line.split(|&b| b == b';').next().unwrap_or_default();
     std::str::from_utf8(size_text)
         .ok()
-        .and_then(|text| usize::from_str_radix(text.trim(), 16).ok())
+        .map(str::trim)
+        // `from_str_radix` also takes a `+`.
+        .filter(|text| text.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|text| usize::from_str_radix(text, 16).ok())
         .ok_or(ProxyError::Malformed("chunk size"))
 }
 

@@ -352,6 +352,12 @@ pub(crate) fn header_op<'a>(
         })
 }
 
+/// A size in decimal digits only. `str::parse` also takes a `+`, and a server that refuses it would
+/// not have run the call that a capture then holds.
+pub(crate) fn decimal(text: &str) -> Option<usize> {
+    text.bytes().all(|b| b.is_ascii_digit()).then(|| text.parse().ok())?
+}
+
 /// Checks a declared size against the frame limit.
 pub(crate) fn check_size(size: usize) -> Result<(), ProxyError> {
     if size > MAX_FRAME_BYTES { Err(ProxyError::TooLarge { size }) } else { Ok(()) }
