@@ -119,8 +119,9 @@ function patchNodeRedis(mod: NodeRedisModule): void {
  * Opt-in. Makes every Redis command in an operation go with a `REPROIT.OP <op>` tag, so the
  * Redis proxy can tell concurrent operations apart. The proxy answers the tag itself and never
  * sends it to the server. A client of another Redis, such as a queue with its own variable, gets no
- * tags when `REPROIT_REDIS_PROXY` names the proxies, and else none after the first refusal. Pass the `ioredis` `Redis` class (the default export) or the `redis`
- * (node-redis) module once, before the first command. It covers clients and node-redis pools.
+ * tags when `REPROIT_REDIS_PROXY` names the proxies, and else none after the first refusal. Pass the
+ * `ioredis` `Redis` class (the default export) or the `redis` (node-redis) module once, before the
+ * first command. It covers clients and node-redis pools.
  * Pipelines and MULTI are not tagged. Outside an operation, or with `REPROIT_CONTROL` unset,
  * nothing changes. Calling it again does nothing. Another module (node-redis before 6.4 exports
  * no `RedisClient`) is left untagged with one warning, so the app still starts.
