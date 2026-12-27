@@ -121,8 +121,14 @@ impl Trip {
         }
         let tag = self.tag.take();
         let tagged = tag.is_some();
-        let session =
-            steps.iter().all(|step| self.session.is_support(&step.sql, &step.params, tagged));
+        // The Parse of a statement has no values yet, so it is judged by those of its Bind.
+        let bound = |step: &PgStep| {
+            steps.iter().find(|run| run.execute && !step.execute && run.sql == step.sql)
+        };
+        let session = steps.iter().all(|step| {
+            let params = &bound(step).unwrap_or(step).params;
+            self.session.is_support(&step.sql, params, tagged)
+        });
         // The SQL of a prepare and the values of a Bind can come from the request.
         let values = |step: &PgStep| !step.params.is_empty() || has_literal(&step.sql, false);
         let prepares = !runs && !steps.iter().any(values);

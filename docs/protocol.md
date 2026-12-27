@@ -346,6 +346,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
   - A prepare with a literal goes only into captures whose op runs the same SQL.
   - MongoDB `hello`, `isMaster`, `ping`, `buildInfo`, `connectionStatus`, `endSessions`. Replay gives the recorded reply, or a plain `ok` without one. MongoDB logins are not recorded.
   - Driver session SQL: `SELECT @@max_allowed_packet`, `SELECT version()`, `SHOW`, `pg_type` lookups, `DISCARD`, `DEALLOCATE`, `RESET`, `UNLISTEN *`, `CLOSE ALL`, and an untagged `SET` or `set_config` of a known driver setting with a plain value, such as `client_encoding` or `TimeZone`.
+  - Setup of Prisma 8, also with a tag: `SELECT set_config($1, $2, false)` when each parameter pair names an output format, such as `DateStyle`, the catalog lookup of a table in the schema `prisma`, and the read of `prisma.signatures`. A `set_config` of any other name stays with its op.
 - **Values of a request never go into `support`.** Any other `SET`, such as `search_path`, `role`, `application_name`, or `app.user_id`, stays with its op. Replay answers a `SET` that the capture does not have, unless the op sets the same name to another value. The serverless recorders use the same list of settings on a warm connection.
 - **Postgres notifications** reach the app and are never recorded, so replay sends none.
 

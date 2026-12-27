@@ -51,6 +51,7 @@ mod redis;
 mod redis_local;
 mod resp;
 mod session;
+mod session_prisma;
 mod session_set;
 mod sql_scan;
 mod tls;

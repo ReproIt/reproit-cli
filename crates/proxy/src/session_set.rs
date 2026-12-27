@@ -45,7 +45,7 @@ pub(crate) fn plain(text: &str, extra: &str) -> bool {
 }
 
 /// The value of a setting such as `+00:00`, `America/New_York`, or `ISO, MDY`.
-fn plain_value(text: &str) -> bool {
+pub(crate) fn plain_value(text: &str) -> bool {
     plain(text, "_ ,.:/+-")
 }
 

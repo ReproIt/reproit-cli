@@ -376,3 +376,23 @@ fn a_set_that_the_capture_does_not_have_gets_a_made_up_reply() {
     assert_eq!(replayer.replay(&tx("SET app.user_id = '8'").call), None);
     assert!(replayer.divergence().is_some());
 }
+
+/// The name of the setting is in a parameter here, as in the setup of Prisma, and it is a tenant.
+#[test]
+fn a_tenant_in_the_parameters_of_set_config_diverges_when_it_changes() {
+    let set = |tenant: &str| {
+        let params = ["app.tenant", tenant].map(|text| Some(Body::Text(text.to_owned())));
+        let sql = "SELECT set_config($1, $2, false)".to_owned();
+        let step = PgStep { sql, params: params.into(), execute: true, ..PgStep::default() };
+        let reply = Reply::Postgres { wire: Body::Text("Z".to_owned()) };
+        Effect::new(Call::Postgres { steps: vec![step] }, reply)
+    };
+    let recorded = set("shop");
+    let effects = vec![recorded.clone()];
+    let replayer = Replayer::new(capture(effects, vec![], vec![]), BTreeMap::new());
+    drop(replayer.start(op("op1"), request(), TraceLink::default()));
+    let same = replayer.replay(&recorded.call);
+    assert_eq!(same, Some(Replayed::Recorded(recorded.reply)));
+    assert_eq!(replayer.replay(&set("other").call), None);
+    assert!(replayer.divergence().is_some());
+}
