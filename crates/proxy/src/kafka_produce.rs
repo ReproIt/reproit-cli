@@ -33,7 +33,7 @@ pub fn parse_produce(body: &[u8]) -> Result<ProduceRequest, ProxyError> {
     let mut topics = Vec::new();
     let mut records = Vec::new();
     for _ in 0..r.count(6)? {
-        let name = String::from_utf8_lossy(r.string()?).into_owned();
+        let name = r.name()?;
         let mut partitions = Vec::new();
         for _ in 0..r.count(8)? {
             let index = r.i32()?;
@@ -43,6 +43,9 @@ pub fn parse_produce(body: &[u8]) -> Result<ProduceRequest, ProxyError> {
             }
         }
         topics.push((name, partitions));
+    }
+    if r.remaining() > 0 {
+        return Err(ProxyError::Malformed("bytes after the topics"));
     }
     Ok(ProduceRequest { acks, topics, records })
 }

@@ -112,6 +112,15 @@ impl<'a> Reader<'a> {
         self.nullable_string()?.ok_or(BAD("null string"))
     }
 
+    /// A name. A broker takes only ASCII ones, and a lossy copy can be too long for its field.
+    ///
+    /// # Errors
+    /// The string is null, malformed, or not UTF-8.
+    pub fn name(&mut self) -> Result<String, ProxyError> {
+        let name = std::str::from_utf8(self.string()?).map_err(|_| BAD("name is not UTF-8"))?;
+        Ok(name.to_owned())
+    }
+
     /// Bytes with an `i32` length, which can be null (`None`).
     ///
     /// # Errors
@@ -318,6 +327,9 @@ pub fn parse_records(
         let count = batch.count(MIN_RECORD)?;
         for _ in 0..count {
             out.push(parse_record(&mut batch, topic, partition)?);
+        }
+        if batch.remaining() > 0 {
+            return Err(BAD("bytes after the records"));
         }
     }
     Ok(())
