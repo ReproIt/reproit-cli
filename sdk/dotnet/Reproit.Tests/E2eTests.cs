@@ -10,6 +10,7 @@ public sealed class E2eTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     internal static readonly string Repo = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Src())!, "..", "..", ".."));
     internal static readonly string Dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+    private const int Overlapping = 10;
     internal static readonly string[] Tools = ["initdb", "pg_ctl", "psql", "redis-server", "redis-cli"];
     private static string Src([CallerFilePath] string path = "") => path;
 
@@ -85,7 +86,14 @@ public sealed class E2eTests(Xunit.Abstractions.ITestOutputHelper output)
             builder.Logging.ClearProviders();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             mock = builder.Build();
-            mock.MapGet("/rates", () => Results.Json(new { rate = 1.5 }));
+            // Holds each request until all of them are in flight. They overlap, and each capture still has only its own calls.
+            var (arrived, all) = (0, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            mock.MapGet("/rates", async () =>
+            {
+                if (Interlocked.Increment(ref arrived) == Overlapping) all.SetResult();
+                await all.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                return Results.Json(new { rate = 1.5 });
+            });
             await mock.StartAsync();
             var proj = Directory.CreateDirectory(Path.Combine(tmp, "proj")).FullName;
             var example = Path.Combine(Repo, "sdk/dotnet/Reproit.Tests/Fixtures/E2eApp");
@@ -119,8 +127,9 @@ public sealed class E2eTests(Xunit.Abstractions.ITestOutputHelper output)
                     break;
                 await Task.Delay(200);
             }
-            Assert.Equal(HttpStatusCode.InternalServerError, (await client.GetAsync("/orders/7")).StatusCode);
-            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/orders/8")).StatusCode);
+            var responses = await Task.WhenAll(Enumerable.Range(0, Overlapping).Select(i => client.GetAsync(i == 5 ? "/orders/7" : "/orders/8")));
+            Assert.Equal(HttpStatusCode.InternalServerError, responses[5].StatusCode);
+            Assert.Equal(Overlapping - 1, responses.Count(r => r.StatusCode == HttpStatusCode.OK));
             Run("kill", ["-TERM", proxy.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)], proj);
             Assert.True(proxy.WaitForExit(30_000), "reproit proxy did not exit on SIGTERM");
             Run("bash", [script, "stop", svc], Repo);

@@ -26,8 +26,12 @@ impl TxStatement {
     #[must_use]
     pub fn of(call: &Call) -> Option<Self> {
         let Call::Postgres { steps } = call else { return None };
-        let [PgStep { sql, params, execute: true, .. }] = steps.as_slice() else { return None };
-        if params.is_empty() { Self::of_sql(sql) } else { None }
+        let (PgStep { sql, params, execute: true, .. }, prepares) = steps.split_last()? else {
+            return None;
+        };
+        // The extended protocol has a step for the Parse of the statement too.
+        let own = |p: &PgStep| !p.execute && p.sql == *sql && p.params.is_empty();
+        if params.is_empty() && prepares.iter().all(own) { Self::of_sql(sql) } else { None }
     }
 
     /// As `of`, for the SQL of a call that executes it and has no parameters.

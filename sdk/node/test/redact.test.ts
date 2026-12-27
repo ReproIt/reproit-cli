@@ -7,7 +7,7 @@ import { Redactor, maskText } from '../src/edge/redact.ts';
 // The same table as crates/capsule/tests/redaction.rs.
 const CASES = JSON.parse(fs.readFileSync(
   new URL('../../../crates/capsule/tests/redaction_cases.json', import.meta.url), 'utf8')) as
-  { text: [string, string][]; form: [string, string][]; short: [string, string, string][]; opaque_types: string[]; rewritten_types: string[] };
+  { text: [string, string][]; vendor: [string, string][]; form: [string, string][]; short: [string, string, string][]; opaque_types: string[]; rewritten_types: string[] };
 
 const norm = (text: string): string => text.replace(/tok_[0-9a-f]{16}/g, 'tok_*');
 const typed = (type: string): Headers => [['Content-Type', type]];
@@ -24,6 +24,17 @@ function capture(target: string, headers: Headers, body: string): Capture {
 
 test('quoted, JSON, and escaped secrets leave free text', () => {
   for (const [input, want] of CASES.text) assert.equal(maskText(input), want, input);
+});
+
+test('vendor tokens leave free text', () => {
+  // A `~` cuts each fake token, so that no whole key shape is in the file.
+  for (const [cut, masked] of CASES.vendor) {
+    const [input, want] = [cut.replace('~', ''), masked.replace('~', '')];
+    assert.equal(maskText(input), want, cut);
+    const c = capture('/', [], input);
+    new Redactor().redact(c);
+    assert.equal(norm(text(c.request.body)), want.replace('[REDACTED]', 'tok_*'), cut);
+  }
 });
 
 test('a quoted secret leaves the error message', () => {
@@ -105,7 +116,8 @@ test('a short secret leaves the error message and the reason', () => {
 
 test('adversarial input is redacted in linear time', () => {
   const pem = '-----BEGIN PRIVATE KEY-----'; // private-scan: allow (fake test fixture)
-  const units = ['-eyJ', pem, '-----BEGIN ', '"', "'", '\\', 'password=', 'password="', 'a:\\\\\\', "token: '\\", '-sk-', ' cookie:'];
+  const units = ['-eyJ', pem, '-----BEGIN ', '"', "'", '\\', 'password=', 'password="', 'a:\\\\\\', "token: '\\", '-sk-', ' cookie:',
+    'ghp_', 'xoxb-', 'AIza', 'glpat-', 'glpat-.', 'npm_', 'whsec_'];
   for (const [unit, size] of [['-eyJ', 1 << 18], ...units.map((u) => [u, 1 << 20])] as [string, number][]) {
     const input = unit.repeat(Math.floor(size / unit.length));
     const start = performance.now();

@@ -250,6 +250,22 @@ fn untagged_transaction_statements_take_the_op_of_their_transaction() {
     }
 }
 
+/// EF Core sets a savepoint around `SaveChanges`, which Npgsql sends with Parse, Bind, and Execute.
+#[test]
+fn a_savepoint_in_the_extended_protocol_takes_the_op_of_its_transaction() {
+    let run = |sql: &str| {
+        let [bind, execute] = [pg_bind("", &[], &[]), encode_msg(b'E', b"\0\0\0\0\0")];
+        vec![pg_parse("", sql), bind, execute, encode_msg(b'S', b"")]
+    };
+    let update = "/*reproit:a*/ UPDATE t SET n = 1";
+    let sent =
+        ["SAVEPOINT \"s\"", update, "SAVEPOINT \"s\"", "RELEASE SAVEPOINT \"s\"", "SELECT 1"];
+    let trips = run_trips(&sent.map(run).concat());
+    let got: Vec<_> = trips.iter().map(|(_, tag, support)| (tag.as_deref(), *support)).collect();
+    let owned = (Some("a"), false);
+    assert_eq!(got, [(None, true), owned, owned, owned, (None, false)]);
+}
+
 /// Setup and reset SQL that drivers send on a pooled connection is support. Else it goes to the
 /// op in flight, and a fresh replay process of a later request diverges on it.
 #[test]

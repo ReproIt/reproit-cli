@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use reproit_record::{Call, Effect, OpId, Protocol, Reply};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 
 use crate::activity::{Activity, Read};
 use crate::{Attribution, Hub, Io, MAX_FRAME_BYTES, Parsed, ProxyError, Stats, lock};
@@ -83,7 +84,11 @@ where
     let own = Activity::default();
     let act = shared.unwrap_or(&own);
     let mut out = Vec::new();
+    let replies = relay.and_then(|(rec, from_app)| (!from_app).then_some(rec));
     loop {
+        if let Some(rec) = replies {
+            rec.take_local(&mut out);
+        }
         let (pos, stop) = run_steps(&buf, &mut out, dir, relay.map(|(rec, _)| rec));
         writer.write_all(&out).await?;
         // TLS can keep the end of a large write in its own buffer until a flush.
@@ -109,13 +114,25 @@ where
         }
         buf.reserve(READ_CHUNK);
         // An idle connection closes like one at its end: no codec takes that for a whole reply.
-        if act.read(&mut reader, &mut buf).await? != Read::Data {
+        let read = tokio::select! {
+            read = act.read(&mut reader, &mut buf) => read?,
+            () = local_reply(replies) => continue,
+        };
+        if read != Read::Data {
             if relay.is_some() {
                 // Pass on a partial frame too: record mode never drops client bytes.
                 writer.write_all(&buf).await?;
             }
             return writer.shutdown().await;
         }
+    }
+}
+
+/// Waits until the proxy has a reply of its own. The server may then have nothing to send.
+async fn local_reply(rec: Option<&Recorder>) {
+    match rec {
+        Some(rec) => rec.local.notified().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -271,12 +288,14 @@ pub(crate) struct Recorder {
     /// The one-way switch from recording to raw relay, shared by both directions.
     stopped: AtomicBool,
     queue: Mutex<VecDeque<Pending>>,
+    /// Wakes the direction to the app for a reply from `push_local`.
+    local: Notify,
 }
 
 impl Recorder {
     pub(crate) fn new(protocol: Protocol, hub: Arc<dyn Hub>, stats: Arc<Stats>) -> Self {
         let queue = Mutex::new(VecDeque::new());
-        Self { protocol, hub, stats, stopped: AtomicBool::new(false), queue }
+        Self { protocol, hub, stats, stopped: AtomicBool::new(false), queue, local: Notify::new() }
     }
 
     /// Stops recording this connection for good. The first time, it warns and tells the hub
@@ -291,6 +310,11 @@ impl Recorder {
 
     fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
+    }
+
+    /// A call that is recorded for no op, although any op in flight can have made it.
+    pub(crate) fn miss(&self) {
+        self.hub.lost();
     }
 
     /// A call is complete on the client side. It is attributed now, while its operation is
@@ -308,7 +332,9 @@ impl Recorder {
     /// A reply that the proxy makes itself goes to the client after the replies of the calls
     /// before it, so a pipelining client still gets its replies in order.
     pub(crate) fn push_local(&self, reply: Vec<u8>) -> Result<(), ProxyError> {
-        self.enqueue(Pending::Local(reply))
+        self.enqueue(Pending::Local(reply))?;
+        self.local.notify_one();
+        Ok(())
     }
 
     fn enqueue(&self, pending: Pending) -> Result<(), ProxyError> {

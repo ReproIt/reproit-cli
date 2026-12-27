@@ -28,6 +28,30 @@
       "-----BEGIN PRIVATE KEY----- no end private-scan: allow (fake)"
     ]
   ],
+  "vendor": [
+    ["xghp_~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xgho_~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xghs_~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xghu_~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xghr_~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xgithub_pat_~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xxoxb-~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xxoxp-~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xxoxa-~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xxapp-~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xAIza~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xglpat-~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["xnpm_~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
+    ["got whsec_~CANARY0123456789abcdefghijKLMNOPQRST+/=", "got [REDACTED]"],
+    ["token=glpat-~CANARY0123456789abcdefghijKLMNOPQRST.01.0a1b2c3d4", "token=[REDACTED]"],
+    ["got AK~IACANARY0123456789, stop", "got [REDACTED], stop"],
+    ["got AS~IACANARY0123456789tail", "got [REDACTED]tail"],
+    ["xAS~IACANARY0123456789", "xAS~IACANARY0123456789"],
+    ["npm_config_cache npm_lifecycle_event npm_package_version", "npm_config_cache npm_lifecycle_event npm_package_version"],
+    ["npm_config_registry_with_a_very_long_name_of_more_than_30", "npm_config_registry_with_a_very_long_name_of_more_than_30"],
+    ["ghp_short gho_ github_pat_ xoxb-1 xapp-name AIzaShort glpat-short whsec_short ASIA", "ghp_short gho_ github_pat_ xoxb-1 xapp-name AIzaShort glpat-short whsec_short ASIA"],
+    ["EURASIA ASIAN_MARKETS", "EURASIA ASIAN_MARKETS"]
+  ],
   "form": [
     [
       "grant_type=refresh_token&client_secret=abc&refresh%5Ftoken=r%2F1&n=a+b%20c",
