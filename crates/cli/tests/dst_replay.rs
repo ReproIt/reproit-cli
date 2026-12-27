@@ -10,7 +10,9 @@
 //! app process. See `crates/record/tests/dst/mod.rs` for how to run more seeds or one seed.
 
 use std::collections::BTreeMap;
-use std::net::TcpListener;
+use std::io::ErrorKind;
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -78,9 +80,30 @@ fn check(plan: &Plan) {
 /// machine in a long soak, because a closed connection keeps its ports for some time.
 fn listener() -> Arc<TcpListener> {
     thread_local! {
-        static LISTENER: Arc<TcpListener> = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+        static LISTENER: Arc<TcpListener> = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            Arc::new(listener)
+        };
     }
     LISTENER.with(Arc::clone)
+}
+
+/// The next client, or `None` when the other side of `finished` is gone and no client waits. So a
+/// client that cannot connect fails the seed and does not hang it.
+fn accept(listener: &TcpListener, finished: &Receiver<()>) -> Option<TcpStream> {
+    loop {
+        let over = finished.try_recv() == Err(TryRecvError::Disconnected);
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                return Some(stream);
+            }
+            Err(err) if err.kind() != ErrorKind::WouldBlock => panic!("{err}"),
+            Err(_) if over => return None,
+            Err(_) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
 }
 
 /// What `Service` does, with the app on a thread and no process.
@@ -123,7 +146,7 @@ fn replay(plan: &Plan) -> anyhow::Result<Report> {
                 app::serve(plan, &mut engine, &listener, &finished);
             });
             let sent = runtime.block_on(request::send(&plan.capture, port, timeout));
-            finish.send(()).unwrap();
+            drop(finish);
             app.join().unwrap();
             judge.answered(sent, ended(&judge))
         })

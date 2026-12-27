@@ -127,7 +127,7 @@ pub fn serve(
     finished: &Receiver<()>,
 ) {
     plan.boot.iter().for_each(|call| engine.call(call));
-    let (mut stream, _) = listener.accept().unwrap();
+    let Some(mut stream) = crate::accept(listener, finished) else { return };
     // Empty when the replay timed out before it sent the request.
     read_head(&mut stream);
     let open = answer(plan, engine, stream);

@@ -3,8 +3,7 @@
 
 use std::fmt;
 use std::io::Write;
-use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 
 use reproit_cli::answers::AnswerArgs;
 use reproit_cli::check::{self, CheckOpts};
@@ -17,8 +16,8 @@ use crate::dst::{self, Rng};
 
 /// Cargo sets it for every test, so the suite needs no change of its own environment.
 const KEY_ENV: &str = "CARGO_PKG_NAME";
-/// Seeds that once found a bug: a refusal with a cut body, with each framing.
-const REGRESSIONS: &[u64] = &[2, 20];
+/// Seeds that once found a bug: a refusal with a cut body, with each sink.
+const REGRESSIONS: &[u64] = &[71, 88, 237];
 /// Over the 8 MiB that the client reads of a reply.
 const HUGE: usize = (8 << 20) + 1;
 
@@ -90,7 +89,7 @@ impl Reply {
 /// Runs the real `check` in a new project without kept checks.
 pub fn run(reply: &Reply) -> Done {
     let listener = crate::listener();
-    let accepted = AtomicBool::new(false);
+    let (finish, finished) = mpsc::channel();
     let port = listener.local_addr().unwrap().port();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join(".reproit");
@@ -107,19 +106,15 @@ pub fn run(reply: &Reply) -> Done {
     let opts = CheckOpts { report, markdown, ..CheckOpts::default() };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let (mut stream, _) = listener.accept().unwrap();
-            accepted.store(true, Ordering::SeqCst);
+        scope.spawn(move || {
+            let Some(mut stream) = crate::accept(&listener, &finished) else { return };
             assert_ne!(read_head(&mut stream), "");
             // The client stops to read a reply that is too large.
             let _ = stream.write_all(&reply.bytes[..reply.sent]);
         });
         let (values, answers) = (Overrides::default(), AnswerArgs::default());
         let done = runtime.block_on(check::check(&project, &[], &values, &answers, opts));
-        // Ends `accept` when the client never connected, so that the test fails and does not hang.
-        if !accepted.load(Ordering::SeqCst) {
-            let _ = TcpStream::connect(("127.0.0.1", port));
-        }
+        drop(finish);
         done.unwrap()
     })
 }
@@ -128,6 +123,11 @@ pub fn run(reply: &Reply) -> Done {
 fn a_refused_key_never_exits_0() {
     dst::run("-p reproit-cli --test dst_replay a_refused_key", REGRESSIONS, |rng| {
         let reply = Reply::new(rng);
+        // One seed in four. With every seed, a soak of 10,000 seeds needs more ports than macOS
+        // has, together with the seeds of the replay.
+        if rng.chance(75) {
+            return;
+        }
         let done = run(&reply);
         let shown = format!("{}\n{reply}", done.text);
         if reply.refuses() {
