@@ -4,11 +4,12 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use reproit_proxy::{BodyKind, decode_chunked, parse_response_head, response_body_kind};
+use anyhow::{Context, Result};
 use reproit_record::{Capture, HttpRequest, OpId, Origin};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+use crate::response::Response;
 
 /// Headers that belong to one connection, or that this client sets itself.
 const SKIP: [&str; 11] = [
@@ -25,8 +26,7 @@ const SKIP: [&str; 11] = [
     "x-reproit-op",
 ];
 
-/// The longest response this client keeps. Replay needs only the status line.
-const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+const READ_BYTES: usize = 64 * 1024;
 
 /// How the request tells the app where its body ends. An app can read these headers, so replay
 /// sends the form that the app saw. Else code that fails without a length gets one and passes.
@@ -106,60 +106,25 @@ pub fn encode(req: &HttpRequest, origin: Origin, op: &OpId, port: u16) -> Result
     Ok(out)
 }
 
-/// The status code on the first line of an HTTP/1.x response.
-///
-/// # Errors
-/// The response does not start with a status line.
-fn parse_status(response: &[u8]) -> Result<u16> {
-    let line_end = response.iter().position(|b| *b == b'\n').unwrap_or(response.len());
-    let line = String::from_utf8_lossy(&response[..line_end]);
-    let mut parts = line.split_whitespace();
-    let version = parts.next().unwrap_or_default();
-    let status = parts.next().and_then(|s| s.parse::<u16>().ok());
-    match status {
-        Some(status) if version.starts_with("HTTP/1.") && (100..=599).contains(&status) => {
-            Ok(status)
-        }
-        _ => bail!("the app sent no HTTP status line: {:?}", line.trim_end()),
-    }
-}
-
-/// True when the connection closed before the end of the response. A response that this client
-/// cannot follow, such as one over the frame limit, counts as whole.
-fn is_cut(method: &str, response: &[u8]) -> bool {
-    let (head, used) = match parse_response_head(response) {
-        Ok(Some(parsed)) => parsed,
-        Ok(None) => return true,
-        Err(_) => return false,
-    };
-    let body = &response[used..];
-    match response_body_kind(method, head.status, &head.headers) {
-        Ok(BodyKind::Length(len)) => body.len() < len,
-        Ok(BodyKind::Chunked) => matches!(decode_chunked(body), Ok(None)),
-        Ok(BodyKind::Empty | BodyKind::UntilClose) | Err(_) => false,
-    }
-}
-
 /// Sends the request and reads the reply until the app closes the connection.
 ///
 /// # Errors
 /// The connection fails, the timeout passes, or the reply has no status line or is cut short.
 pub async fn send(capture: &Capture, port: u16, timeout: Duration) -> Result<u16> {
     let bytes = encode(&capture.request, capture.origin, &capture.op_id, port)?;
+    let failed = "the replayed request failed";
     let exchange = async {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
-        stream.write_all(&bytes).await?;
-        let mut response = Vec::new();
-        stream.take(MAX_RESPONSE_BYTES).read_to_end(&mut response).await?;
-        Ok::<_, std::io::Error>(response)
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.context(failed)?;
+        stream.write_all(&bytes).await.context(failed)?;
+        let (mut response, mut buf) = (Response::to(&capture.request.method), vec![0; READ_BYTES]);
+        loop {
+            match stream.read(&mut buf).await.context(failed)? {
+                0 => return response.closed(),
+                read => response.feed(&buf[..read])?,
+            }
+        }
     };
-    let response = tokio::time::timeout(timeout, exchange)
+    tokio::time::timeout(timeout, exchange)
         .await
         .with_context(|| format!("the app did not answer within {} ms", timeout.as_millis()))?
-        .context("the replayed request failed")?;
-    let status = parse_status(&response)?;
-    if is_cut(&capture.request.method, &response) {
-        bail!("the app closed the connection before the end of the response (status {status})");
-    }
-    Ok(status)
 }

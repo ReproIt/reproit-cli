@@ -6,27 +6,25 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
-use reproit_engine::{QueueHub, Redactor, Replayer, masked_inbound};
+use anyhow::{Result, anyhow, bail};
+use reproit_engine::{QueueHub, Replayer};
 use reproit_proxy::{HttpMode, Mode, Route};
-use reproit_record::{Answer, CallKey, Capture, CaptureStatus, ErrorIdentity, Kind, Outcome};
+use reproit_record::{Answer, CallKey, Capture, CaptureStatus, Outcome};
 
 use crate::app::{App, Output};
 use crate::appenv::{
     EnvMode, app_env, mongo_db, redis_proxy_env, replay_argv, trace_env, used_protocols,
 };
-use crate::behavior;
-use crate::caveat;
 use crate::hash_seed;
-use crate::last_replay::{self, LastReplay};
+use crate::judge::{self, Judge};
+use crate::last_replay;
 use crate::portclash::{is_addr_in_use, output_is_addr_in_use};
 use crate::project::Project;
-use crate::queues::{self, QueueNote};
+use crate::queues;
 use crate::request;
 use crate::servers::{self, ANY_PORT, Running, Spec};
-use crate::verdict::pass_note;
+use crate::timezone;
 pub use crate::verdict::{Report, Verdict};
-use crate::{startup, timezone};
 
 /// How long replay waits for the shim's `end` after the response.
 const END_WAIT: Duration = Duration::from_secs(2);
@@ -50,7 +48,7 @@ pub async fn replay(
         let port = servers::free_ports(1)?[0];
         let mut service =
             Service::start(project, capture.clone(), answers.clone(), Arc::new([]), port).await?;
-        service.diff = diff;
+        service.judge.diff = diff;
         let outcome = match service.ready().await {
             Ok(()) => service.drive().await,
             Err(err) => Err(err),
@@ -80,18 +78,7 @@ fn warn_unsaved(saved: Result<()>) {
 
 /// One app under replay: its proxies with no upstream, its replayer, and the app process.
 pub struct Service {
-    pub capture: Capture,
-    /// Diff a bug capture too. A success capture with a recorded response is always diffed.
-    pub diff: bool,
-    ignore_fields: Vec<String>,
-    /// Calls to other services of a trace go live to them and never reach the replayer, so the
-    /// count of served calls says nothing there.
-    routed: bool,
-    replayer: Arc<Replayer>,
-    queue: Arc<QueueHub>,
-    /// The variables that point at a queue stand-in.
-    queue_vars: Vec<String>,
-    redactor: Redactor,
+    judge: Judge,
     running: Running,
     app: App,
     port: u16,
@@ -168,17 +155,18 @@ impl Service {
         let app = App::spawn(&argv, &project.root, &env, out)?;
         let ready_timeout = Duration::from_millis(cfg.app.ready_timeout_ms);
         let request_timeout = Duration::from_millis(cfg.app.request_timeout_ms);
-        let redactor = project.redactor();
-        let ignore_fields = cfg.check.ignore_response_fields.clone();
-        Ok(Self {
+        let judge = Judge {
             capture,
             diff: false,
-            ignore_fields,
+            ignore_fields: cfg.check.ignore_response_fields.clone(),
             routed: other_services,
             replayer,
             queue,
             queue_vars: queue_env.known,
-            redactor,
+            redactor: project.redactor(),
+        };
+        Ok(Self {
+            judge,
             running,
             app,
             port,
@@ -193,7 +181,7 @@ impl Service {
     /// # Errors
     /// The app exits or does not listen in `[app] ready_timeout_ms`.
     pub async fn ready(&mut self) -> Result<()> {
-        if self.capture.is_job() {
+        if self.judge.capture.is_job() {
             return Ok(());
         }
         let ready = self.app.wait_ready(self.port, &self.port_env, self.ready_timeout).await;
@@ -209,7 +197,7 @@ impl Service {
     /// `PORT_RACE_GRACE` to exit once its output names one. Other replays never wait.
     pub(crate) async fn lost_port_race(&mut self) -> bool {
         const PORT_RACE_GRACE: Duration = Duration::from_secs(2);
-        if self.capture.is_job() {
+        if self.judge.capture.is_job() {
             return false;
         }
         let grace = if output_is_addr_in_use(&self.app.output_so_far()) {
@@ -229,7 +217,7 @@ impl Service {
     /// The redacted tail of the app's output, which often names the cause of a crash.
     async fn last_output(&mut self) -> String {
         let mut tail = self.app.tail().await;
-        self.redactor.text(&mut tail);
+        self.judge.redactor.text(&mut tail);
         if tail.is_empty() { tail } else { format!("\n  app output:\n    {tail}") }
     }
 
@@ -239,8 +227,8 @@ impl Service {
     async fn exited(&mut self, status: ExitStatus) -> Result<Outcome> {
         let output = self.last_output().await;
         let message = format!("the app exited before it answered ({status}){output}");
-        if self.capture.status == CaptureStatus::ProcessCrashed {
-            return Ok(failed("app_exited", message));
+        if self.judge.capture.status == CaptureStatus::ProcessCrashed {
+            return Ok(judge::failed("app_exited", message));
         }
         bail!("{message}")
     }
@@ -250,10 +238,10 @@ impl Service {
     /// # Errors
     /// The request gets no whole answer, and no failed outcome or divergence explains it.
     pub async fn drive(&mut self) -> Result<Option<Outcome>> {
-        if self.capture.is_job() {
+        if self.judge.capture.is_job() {
             return self.drive_job().await;
         }
-        let (capture, timeout) = (&self.capture, self.request_timeout);
+        let (capture, timeout) = (&self.judge.capture, self.request_timeout);
         let sent = tokio::select! {
             // An answer that came in just before the exit still counts as the answer.
             biased;
@@ -265,41 +253,29 @@ impl Service {
         {
             return self.exited(status?).await.map(Some);
         }
-        let ended = self.replayer.wait_end(END_WAIT).await;
-        match sent {
-            Ok(status) => Ok(Some(ended.unwrap_or_else(|| Outcome::new(status, None)))),
-            // No whole answer came, so an `end` that names no failure is false: an SDK can send
-            // one when replay drops the connection. An `end` that names one is still a verdict.
-            Err(_) if ended.as_ref().is_some_and(Outcome::is_failure) => Ok(ended),
-            // A divergence can make the app drop the request, which is still a verdict.
-            Err(_) if self.replayer.divergence().is_some() => Ok(None),
-            // The recorded request got no answer either, so no answer is the same failure.
-            Err(err) if self.capture.status == CaptureStatus::ProcessCrashed => {
-                Ok(Some(failed("no_response", format!("{err:#}"))))
-            }
-            Err(err) => Err(err),
-        }
+        let ended = self.judge.replayer.wait_end(END_WAIT).await;
+        self.judge.answered(sent, ended)
     }
 
     /// A job sends `end` without waiting, so an app that exits right after it still counts.
     async fn drive_job(&mut self) -> Result<Option<Outcome>> {
-        let name = self.capture.job_name().unwrap_or_default().to_owned();
+        let name = self.judge.capture.job_name().unwrap_or_default().to_owned();
         tokio::select! {
             biased;
-            outcome = self.replayer.wait_end(self.request_timeout) => match outcome {
-                None if !self.replayer.started() => Err(never_ran(&name, "in time")),
+            outcome = self.judge.replayer.wait_end(self.request_timeout) => match outcome {
+                None if !self.judge.replayer.started() => Err(never_ran(&name, "in time")),
                 None => {
                     let message = format!("job {name:?} did not end in time");
-                    Ok(Some(failed("no_response", message)))
+                    Ok(Some(judge::failed("no_response", message)))
                 }
                 ended => Ok(ended),
             },
             status = self.app.wait() => {
                 let status = status?;
-                match self.replayer.wait_end(END_WAIT).await {
+                match self.judge.replayer.wait_end(END_WAIT).await {
                     Some(outcome) => Ok(Some(outcome)),
                     // An exit before the job says nothing about the job, also for a crash capture.
-                    None if !self.replayer.started() => {
+                    None if !self.judge.replayer.started() => {
                         let output = self.last_output().await;
                         let why = format!("before it exited ({status}){output}");
                         Err(never_ran(&name, &why))
@@ -310,145 +286,34 @@ impl Service {
         }
     }
 
-    /// The outcome of a hop that another service called, if one came.
-    pub async fn hop_outcome(&self) -> Option<Outcome> {
-        self.replayer.wait_end(END_WAIT).await
+    /// The outcome of a hop that another service called, or `None` when none did.
+    ///
+    /// # Errors
+    /// See [`Judge::hop`].
+    pub async fn hop_outcome(&mut self) -> Result<Option<Outcome>> {
+        let replayer = &self.judge.replayer;
+        let mut ended = replayer.wait_end(END_WAIT).await;
+        // The caller can answer without it, so a hop that runs gets the time of any request.
+        if ended.is_none() && replayer.started() {
+            ended = tokio::select! {
+                ended = replayer.wait_end(self.request_timeout) => ended,
+                _ = self.app.wait() => replayer.wait_end(END_WAIT).await,
+            };
+        }
+        self.judge.hop(ended)
     }
 
     /// Stops the app and the proxies and gives the verdict. `None` with no divergence means that
     /// no request reached the app, which only a trace hop allows.
     ///
     /// # Errors
-    /// `outcome` is an error, or a divergence cannot be encoded.
+    /// See [`Judge::report`].
     pub async fn finish(self, outcome: Result<Option<Outcome>>) -> Result<Report> {
         self.app.kill().await;
-        let (upstream_sockets, guessed_unbound) =
-            (self.running.upstream_sockets(), self.running.guessed_unbound());
+        let sockets = (self.running.upstream_sockets(), self.running.guessed_unbound());
         drop(self.running);
-        // A divergence that kills the app is the cause of its exit, so it stays the verdict and
-        // keeps its call key. Without one, the failure to answer is an error.
-        let outcome = match outcome {
-            Err(_) if self.replayer.divergence().is_some() => None,
-            other => other?,
-        };
-        // Masked here, before the report exists, so text, JSON, and MCP output all get it.
-        let divergence = self.replayer.divergence();
-        let diverged = divergence
-            .clone()
-            .map(|d| d.masked(&self.redactor))
-            .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
-            .transpose()?
-            .map(|d| startup::with_hint(timezone::with_hint(d, &self.capture)));
-        // A crash capture is fixed only by a real answer, so it needs a 2xx status. So does a
-        // success check, which must keep its happy path.
-        let success = self.capture.kind == Kind::Success;
-        let strict = success || self.capture.status == CaptureStatus::ProcessCrashed;
-        let fails = |o: &Outcome| o.is_failure() || (strict && !(200..300).contains(&o.status));
-        if let (None, Some(o)) = (&diverged, &outcome)
-            && !fails(o)
-        {
-            refuse_unjudged(&self.capture, &self.replayer, self.routed, o)?;
-            refuse_queue_read(&self.capture, &self.queue, &self.queue_vars)?;
-        }
-        let diffed = self.diff || (success && self.capture.outcome.response.is_some());
-        let behavior = match (&diverged, &outcome) {
-            (None, Some(o)) if diffed => {
-                let unused = self.replayer.unused_effects();
-                behavior::diff(&self.capture, o, unused, &self.ignore_fields, &self.redactor)
-            }
-            _ => None,
-        };
-        let result = match (&diverged, &outcome) {
-            (Some(_), _) => Verdict::Diverged,
-            (None, Some(o)) if fails(o) && success => Verdict::Regression,
-            (None, Some(_)) if success && behavior.is_some() => Verdict::Regression,
-            (None, Some(o)) if fails(o) => Verdict::StillFails,
-            (None, Some(_)) if success => Verdict::Pass,
-            (None, Some(_)) => Verdict::Fixed,
-            (None, None) => Verdict::NotCalled,
-        };
-        let status = outcome.as_ref().map(|o| o.status);
-        let mask = |error| caveat::mask_error(&self.redactor, error);
-        let different_failure = outcome
-            .as_ref()
-            .filter(|_| result == Verdict::StillFails)
-            .and_then(|o| caveat::different_failure(&self.capture, o, mask));
-        let recorded = self.capture.outcome.status;
-        let refused = status.filter(|s| caveat::is_new_client_error(result, recorded, Some(*s)));
-        let warning = caveat::warning(different_failure.as_ref(), refused);
-        let note = pass_note(result, diffed).filter(|_| warning.is_none());
-        let messages = self.queue.messages();
-        let queue = (messages > 0).then_some(QueueNote { messages, variables: self.queue_vars });
-        let unmatched_answers = self.replayer.unmatched_answers();
-        Ok(Report {
-            result,
-            id: self.capture.id.clone(),
-            name: self.capture.name,
-            capture_status: self.capture.status,
-            kind: self.capture.kind,
-            status,
-            error: outcome.and_then(|o| o.shown_error()).map(mask),
-            upstream_sockets,
-            different_failure,
-            warning,
-            note,
-            diverged,
-            behavior,
-            queue,
-            guessed_unbound,
-            unmatched_answers,
-            structure: LastReplay::new(self.capture.id, result, divergence.as_ref()),
-        })
+        self.judge.report(outcome, sockets)
     }
-}
-
-/// Refuses a verdict that the replay cannot support. The app answered a non-failure, but
-/// the request may never have reached the failing code.
-fn refuse_unjudged(
-    capture: &Capture,
-    replayer: &Replayer,
-    routed: bool,
-    outcome: &Outcome,
-) -> Result<()> {
-    let id = &capture.id;
-    let status = outcome.status;
-    // A request without its secrets that the app refuses proves nothing about the fix.
-    if matches!(status, 401 | 403) && masked_inbound(capture) {
-        bail!(
-            "{id}: the app answered {status} to the replayed request, whose secrets were \
-             redacted at record time, so replay cannot judge the fix. Wrap the token check in \
-             the shim verify-auth hook, or record with `[redact] inbound = false`"
-        );
-    }
-    // A fix that skips some recorded calls on purpose still used others. Only an app that
-    // made none of them answered before it reached the code that failed. An answer counts as
-    // a served call, and a success check is judged by its own diff.
-    let recorded = capture.effects.len();
-    let early = (200..400).contains(&status) && capture.kind != Kind::Success;
-    if early && !routed && recorded > 0 && replayer.calls_served() == 0 {
-        bail!(
-            "{id}: the app answered {status} without making any of the {recorded} recorded \
-             calls, so the replayed request probably never reached the failing code and \
-             replay cannot judge the fix. Redacted inbound data (a cookie or a token) or \
-             state from an earlier request (a session or an OAuth state held in memory) can \
-             cause this. Record with `[redact] inbound = false`, or seed the state in the \
-             app when `REPROIT_MODE` is `replay`"
-        );
-    }
-    Ok(())
-}
-
-/// Refuses a verdict on code that asked a job queue for data. The queue is not in the capture, so
-/// the app did not see what production saw.
-fn refuse_queue_read(capture: &Capture, queue: &QueueHub, variables: &[String]) -> Result<()> {
-    let Some(command) = queue.first_read() else { return Ok(()) };
-    bail!(
-        "{}: the app sent {command} to a job queue{}, which is not recorded. The stand-in for \
-         it in replay only accepts new jobs, so replay cannot judge the fix. To record a Redis \
-         that the app reads, name its variable in `[env] redis`",
-        capture.id,
-        queues::named(variables)
-    )
 }
 
 /// The app never started the recorded job, so replay has no verdict on it.
@@ -458,9 +323,4 @@ fn never_ran(name: &str, why: &str) -> anyhow::Error {
          job, then call the SDK's replay-jobs function before the consumer starts \
          (see docs/sdks.md#background-jobs)"
     )
-}
-
-fn failed(kind: &str, message: String) -> Outcome {
-    let error = ErrorIdentity { kind: kind.to_owned(), message, frame: None };
-    Outcome::new(500, Some(error))
 }

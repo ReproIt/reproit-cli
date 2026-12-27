@@ -290,7 +290,7 @@ async fn replay_once(
     }
     for ((service, member), slot) in started.iter_mut().zip(members).zip(&mut outcomes) {
         if is_hop(member) {
-            *slot = Some(Ok(service.hop_outcome().await));
+            *slot = Some(service.hop_outcome().await);
         }
     }
     // Another process that took a port can answer for its service, so the outcome says nothing.
