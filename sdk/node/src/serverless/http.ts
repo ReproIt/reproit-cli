@@ -4,6 +4,7 @@ import dc from 'node:diagnostics_channel';
 import type http from 'node:http';
 import { type Body, MAX_BODY_BYTES, bodyOf, callUrl } from '../edge/capsule.ts';
 import { current, hopFree, internal, slot } from '../edge/ops.ts';
+import { shared } from '../hooks.ts';
 
 type Method = (this: unknown, ...args: unknown[]) => unknown;
 type Fill = ReturnType<typeof slot>;
@@ -25,7 +26,7 @@ class Chunks {
 }
 
 const calls = new WeakMap<http.ClientRequest, Sent>();
-let installed = false;
+const tap = shared('reproit.http', () => ({ installed: false }));
 
 /** Calls `before` with the arguments of each call of `target[name]`. Nested calls count once. */
 function watch(target: object, name: string, before: (args: unknown[]) => void): void {
@@ -76,8 +77,8 @@ function answered(req: http.ClientRequest, res: http.IncomingMessage): void {
 
 /** Watches the HTTP clients of the process, once. Outside an op nothing is copied. */
 export function recordNodeHttp(): void {
-  if (installed) return;
-  installed = true;
+  if (tap.installed) return;
+  tap.installed = true;
   const safely = (fn: () => void): void => { try { fn(); } catch { const op = current(); if (op) op.lost = true; } };
   dc.subscribe('http.client.request.created', (m) =>
     safely(() => started((m as { request: http.ClientRequest }).request)));

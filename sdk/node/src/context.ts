@@ -5,7 +5,7 @@ import dc from 'node:diagnostics_channel';
 import { syncBuiltinESMExports } from 'node:module';
 import { callerKeepsReal } from './caller.ts';
 import { type Recording, cutReason, guards, isReservedName, recordAuth,
-  recordRead } from './hooks.ts';
+  recordRead, shared } from './hooks.ts';
 
 const MAX_TICKS = 100_000;
 /** Marks a clock tape that has no reads of loggers and drivers. Older captures hold them. */
@@ -49,7 +49,7 @@ export interface OpCtx {
   resp: { chunks: Buffer[]; size: number; over: boolean } | undefined;
 }
 
-export const als = new AsyncLocalStorage<OpCtx>();
+export const als = shared('reproit.als', () => new AsyncLocalStorage<OpCtx>());
 
 // Captured before patching, because the shim itself must always use the real sources.
 const realNow = Date.now.bind(Date);
@@ -233,7 +233,8 @@ export function env(name: string): string | undefined {
   return real;
 }
 
-export class AuthReplayError extends Error {}
+export const AuthReplayError = shared('reproit.auth-error', () => class AuthReplayError extends Error {});
+export type AuthReplayError = InstanceType<typeof AuthReplayError>;
 
 /**
  * Verifies a token. Inside an operation the claims (never the token) are recorded or replayed,

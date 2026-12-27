@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { attempt, strictJson } from './hooks.ts';
+import { CLIENT_GONE, attempt, strictJson } from './hooks.ts';
 
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const RETRY_AFTER_MS = 5_000;
@@ -21,9 +21,9 @@ export interface Reply {
   capture_response?: unknown;
 }
 
-/** Ends an op that must leave no capture: 499 is no failure and no success to the engine. */
+/** Ends an op that must leave no capture. */
 const abandon = (op: unknown): Frame =>
-  ({ t: 'end', op, outcome: { status: 499, error: null }, ticks: {} });
+  ({ t: 'end', op, outcome: { status: CLIENT_GONE, error: null }, ticks: {} });
 
 /** One line. The engine refuses one that is too long or no JSON, and the op would stay open there
  *  and take the calls of later requests. So such a `start`, for example a body full of NUL bytes,

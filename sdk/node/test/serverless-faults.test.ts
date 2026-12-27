@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
 import { after, test } from 'node:test';
@@ -9,7 +10,7 @@ import { type Json, fakeCloud, listen } from './fake.ts';
 const KEY = 'ab'.repeat(32);
 const cloud = await fakeCloud('reproit_live_test');
 Object.assign(process.env, { REPROIT_KEY: KEY, REPROIT_API_KEY: 'reproit_live_test', REPROIT_CLOUD_URL: cloud.url });
-const { instrumentPg, withLambda, withVercel } = await import('../src/serverless/index.ts');
+const { captureNow, instrumentPg, withLambda, withVercel } = await import('../src/serverless/index.ts');
 after(() => cloud.close());
 
 const captures = (): Json[] => {
@@ -111,6 +112,33 @@ test('a Vercel response is over after the first end, although its bytes wait for
     server.close();
     server.closeAllConnections();
   }
+});
+
+test('a Vercel request whose client left is no 200, and it leaves no op behind', async () => {
+  const real = Date.now;
+  const handler = withVercel(async (req: http.IncomingMessage, _res: http.ServerResponse) => {
+    if (req.url === '/marked') captureNow('stale price');
+    await new Promise(() => {});
+  }, { cooldownSecs: 0 });
+  for (const wait of [0, 50]) {
+    // Without a wait the handler starts only after the connection is closed.
+    const server = http.createServer((req, res) => {
+      if (wait) return void handler(req, res);
+      res.once('close', () => void handler(req, res));
+    });
+    const port = await listen(server);
+    server.unref();
+    for (const path of ['/hang', '/marked']) {
+      const req = http.get({ port, path, agent: false }).on('error', () => {});
+      await once(server, 'request');
+      await new Promise((r) => setTimeout(r, wait));
+      req.destroy();
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(Date.now, real, `${path} is still open`);
+    }
+  }
+  const outcomes = captures().map((c) => c['outcome']);
+  assert.deepEqual(outcomes, [{ status: 499, error: null, capture_reason: 'stale price' }]);
 });
 
 /** A Postgres that accepts every login and answers each Sync with one empty result. */

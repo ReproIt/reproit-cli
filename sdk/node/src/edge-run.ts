@@ -9,6 +9,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { captureNow, recordValue, verifyAuth } from './context.ts';
+import { onClose } from './core.ts';
 import { setHost } from './edge/ops.ts';
 import { withReproit } from './web.ts';
 
@@ -42,11 +43,13 @@ function d1Stub(binding: string, replaying: boolean): unknown {
 }
 
 /** The Web `Request` of a Node request. */
-export function toRequest(req: http.IncomingMessage): Request {
+export function toRequest(req: http.IncomingMessage, res: http.ServerResponse): Request {
   const headers = new Headers();
   for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i] ?? '', req.rawHeaders[i + 1] ?? '');
   const method = req.method ?? 'GET';
-  const init: RequestInit & { duplex?: string } = { method, headers };
+  const left = new AbortController();
+  onClose(res, (cut) => { if (cut) left.abort(); });
+  const init: RequestInit & { duplex?: string } = { method, headers, signal: left.signal };
   if (method !== 'GET' && method !== 'HEAD') Object.assign(init, { body: Readable.toWeb(req), duplex: 'half' });
   return new Request(`http://${req.headers.host ?? 'localhost'}${req.url ?? '/'}`, init);
 }
@@ -76,7 +79,7 @@ export async function main(argv: string[]): Promise<void> {
   const ctx = { waitUntil: (p: unknown): void => { const q = Promise.resolve(p).catch(() => {}); pending.add(q); void q.finally(() => pending.delete(q)); } };
   const handle = withReproit((req: Request) => worker.fetch(req, env, ctx));
   const server = http.createServer((req, res) => {
-    handle(toRequest(req)).then((out) => respond(res, out), (err: unknown) => {
+    handle(toRequest(req, res)).then((out) => respond(res, out), (err: unknown) => {
       res.writeHead(500, { 'content-type': 'text/plain' }).end(String(err instanceof Error ? err.stack : err));
     });
   });

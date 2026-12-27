@@ -3,8 +3,19 @@
 
 /** The longest value name the engine accepts, as `MAX_VALUE_NAME_BYTES` in crates/record. */
 export const MAX_VALUE_NAME_BYTES = 256;
+/** The status of an op that got no complete answer: no failure and no success to the engine. */
+export const CLIENT_GONE = 499;
 const MAX_REASON_CHARS = 1_000;
 const enc = new TextEncoder();
+
+/**
+ * The one value of `name` for all copies of the SDK. A bundler such as Next.js can load it more than
+ * once, and the copies must share the current operation and what they did to the globals.
+ */
+export function shared<T>(name: string, make: () => T): T {
+  const all = globalThis as unknown as Record<symbol, T | undefined>;
+  return (all[Symbol.for(name)] ??= make());
+}
 
 /** Where one operation records what the app read. `room` is false past the tick limit. */
 export interface Recording {
@@ -57,8 +68,8 @@ function jsonCopy(v: unknown): unknown {
 }
 
 // A value slot that has not settled, or that failed. A value can be a real null, so null cannot
-// mark it.
-const PENDING = Symbol('pending');
+// mark it. One copy of the SDK can find the mark of another one.
+const PENDING = Symbol.for('reproit.pending');
 
 // Replay serves reads in call order, so a slot is taken at the call and filled when it settles.
 // Until then it holds `empty`: null for auth, which replays as a failed check, or PENDING.

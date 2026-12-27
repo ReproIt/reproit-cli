@@ -53,6 +53,8 @@ export interface FakeOpts {
   muteEnd?: boolean;
   /** Frame types that get no reply, as from an engine that hangs. */
   silent?: string[];
+  /** Holds back the reply to `start` for this time. */
+  startDelayMs?: number;
 }
 
 /** A loopback control server that speaks the NDJSON protocol. It keeps every frame it gets. */
@@ -91,7 +93,9 @@ export class FakeControl {
       : f.t === 'start' && mode === 'replay' ? { t: 'ticks', ticks: ticks ?? {}, payload, metadata }
       : f.t === 'start' && this.opts.capture ? { t: 'ok', capture_response: true }
       : { t: 'ok' };
-    sock.write(`${JSON.stringify({ id: f.id, ...reply })}\n`);
+    const send = () => void sock.write(`${JSON.stringify({ id: f.id, ...reply })}\n`);
+    if (f.t === 'start' && this.opts.startDelayMs) setTimeout(send, this.opts.startDelayMs);
+    else send();
   }
 
   async listen(): Promise<string> {

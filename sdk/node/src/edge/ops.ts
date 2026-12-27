@@ -1,7 +1,7 @@
 // The state of one request on the edge: its ticks, outbound calls, and failure marks. The ops of
 // concurrent requests stay apart through AsyncLocalStorage when the runtime has it. Without it
 // the ops that overlap are marked ambiguous and never captured, like the proxy does.
-import { type Identity, type Recording, cutReason, guards, identify, recordAuth, recordRead } from '../hooks.ts';
+import { type Identity, type Recording, cutReason, guards, identify, recordAuth, recordRead, shared } from '../hooks.ts';
 import { readBody } from './body.ts';
 import { type Effect, type Headers as Pairs, type Ticks, MAX_EFFECTS, MAX_TICKS, bodyOf, callUrl } from './capsule.ts';
 import { callKey } from './calls.ts';
@@ -33,9 +33,19 @@ export interface Host {
   verifyAuth<T>(token: string, verify: (token: string) => T): T;
   captureNow(reason: string): void;
 }
-let host: Host | undefined;
-export const setHost = (h: Host | undefined): void => { host = h; };
-export const getHost = (): Host | undefined => host;
+/** What all copies of the SDK in one process or isolate share. */
+const state = shared('reproit.edge', () => ({
+  host: undefined as Host | undefined,
+  storage: undefined as Storage | undefined,
+  live: new Set<Op>(),
+  /** The patches of the globals: how many ops need them, which set is the last, and its undo. */
+  depth: 0,
+  generation: 0,
+  undo: [] as (() => void)[],
+}));
+const { live } = state;
+export const setHost = (h: Host | undefined): void => { state.host = h; };
+export const getHost = (): Host | undefined => state.host;
 
 export function newOp(id: string, trace: string, parent: string | undefined, internalHosts: string[]): Op {
   const ticks: Ticks = { clock: [], rand: [], uuid: [], env: {}, auth: [], values: Object.create(null) as Ticks['values'] };
@@ -54,9 +64,6 @@ export function warn(kind: string, line: string, everyMs = 60_000): void {
   warned.set(kind, now);
   try { console.warn(`reproit: ${line}`); } catch { /* A warning never fails the app. */ }
 }
-
-let storage: Storage | undefined;
-const live = new Set<Op>();
 
 async function makeStorage(none: boolean): Promise<Storage> {
   type Als = new () => { run<T>(s: Op, f: () => T): T; getStore(): Op | undefined };
@@ -80,12 +87,12 @@ async function makeStorage(none: boolean): Promise<Storage> {
 
 /** Picks the isolation once. `none` forces the fallback, which tests use. */
 export async function initStorage(force?: 'none'): Promise<void> {
-  if (storage && !force) return;
-  storage = await makeStorage(force === 'none');
+  if (state.storage && !force) return;
+  state.storage = await makeStorage(force === 'none');
 }
 
 /** The op of the running code. */
-export const current = (): Op | undefined => storage?.get();
+export const current = (): Op | undefined => state.storage?.get();
 /** The live op with this ID, or without one the only live op. Several make all ambiguous. */
 export function attribute(id?: string): Op | undefined {
   if (id !== undefined) return [...live].find((o) => o.id === id);
@@ -187,10 +194,6 @@ async function edgeFetch(op: Op, real: typeof fetch, args: FetchArgs): Promise<R
   return res;
 }
 
-let depth = 0;
-let generation = 0;
-let undo: (() => void)[] = [];
-
 /** Wraps the function that is at `target[name]` now, which can be a patch of the app, such as a
  *  tracer. When the app has patched over the wrapper by the end, that patch stays. */
 function wrap<T extends object, K extends keyof T>(target: T, name: K, make: (real: T[K]) => T[K]): void {
@@ -203,7 +206,7 @@ function wrap<T extends object, K extends keyof T>(target: T, name: K, make: (re
   } catch {
     return; // Read-only here.
   }
-  undo.push(() => {
+  state.undo.push(() => {
     if (target[name] !== mine) return;
     if (before) Object.defineProperty(target, name, before);
     else delete target[name];
@@ -211,9 +214,9 @@ function wrap<T extends object, K extends keyof T>(target: T, name: K, make: (re
 }
 
 function patch(): void {
-  const mine = ++generation;
+  const mine = ++state.generation;
   // A patch of the app can hold on to a wrapper of an earlier request, which must not record.
-  const op = (): Op | undefined => (depth > 0 && mine === generation ? current() : undefined);
+  const op = (): Op | undefined => (state.depth > 0 && mine === state.generation ? current() : undefined);
   const tick = <V>(list: (ticks: Ticks) => V[], value: V): V => {
     const o = op();
     if (o && room(o)) list(o.ticks).push(value);
@@ -239,24 +242,24 @@ function patch(): void {
   }
 }
 function restore(): void {
-  for (const f of undo.reverse()) f();
-  undo = [];
+  for (const f of state.undo.reverse()) f();
+  state.undo = [];
 }
 
 /** Starts the op for the current request and patches the globals while any op is live. */
 export function enter<T>(op: Op, fn: () => T): T {
-  if (live.size > 0 && !storage?.isolates) {
+  if (live.size > 0 && !state.storage?.isolates) {
     op.ambiguous = true;
     for (const o of live) o.ambiguous = true;
   }
   live.add(op);
-  if (depth++ === 0) patch();
-  return storage ? storage.run(op, fn) : fn();
+  if (state.depth++ === 0) patch();
+  return state.storage ? state.storage.run(op, fn) : fn();
 }
 
 export function leave(op: Op): void {
   live.delete(op);
-  if (--depth <= 0) { depth = 0; restore(); }
+  if (--state.depth <= 0) { state.depth = 0; restore(); }
 }
 
 const recording = (op: Op): Recording => ({ auth: op.ticks.auth, values: op.ticks.values, room: () => room(op) });
@@ -264,7 +267,7 @@ const recording = (op: Op): Recording => ({ auth: op.ticks.auth, values: op.tick
 /** Reads in-memory state through `fn` and records the result under `name`. A promise is
  *  recorded when it resolves, so `await` it. Replay returns the recorded values in order. */
 export function recordValue<T>(name: string, fn: () => T): T {
-  if (host) return host.recordValue(name, fn);
+  if (state.host) return state.host.recordValue(name, fn);
   const op = current();
   return op ? recordRead(recording(op), name, fn) : fn();
 }
@@ -272,14 +275,14 @@ export function recordValue<T>(name: string, fn: () => T): T {
 /** Verifies a token. The claims, never the token, are recorded and replayed. Use `await` when
  *  `verify` is async: the replay answers at once. */
 export function verifyAuth<T>(token: string, verify: (token: string) => T): T {
-  if (host) return host.verifyAuth(token, verify);
+  if (state.host) return state.host.verifyAuth(token, verify);
   const op = current();
   return op ? recordAuth(recording(op), token, verify) : verify(token);
 }
 
 /** Marks the request as failed so it is captured also with a 2xx status. First reason wins. */
 export function captureNow(reason: string): void {
-  if (host) return host.captureNow(reason);
+  if (state.host) return state.host.captureNow(reason);
   const op = current();
   if (op) op.reason ??= cutReason(reason);
 }

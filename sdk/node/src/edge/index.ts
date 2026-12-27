@@ -1,7 +1,7 @@
 // In-process capture for Cloudflare Workers and Vercel Edge: no `reproit proxy` sidecar. A failed
 // request is redacted, sealed as RPIT1 with `REPROIT_KEY`, and uploaded to Repro It Cloud with
 // the same three calls as the CLI. Every error here fails open: live traffic is never affected.
-import { attempt } from '../hooks.ts';
+import { CLIENT_GONE, attempt } from '../hooks.ts';
 import { type BodyCopy, copyBody } from './body.ts';
 import { bodyOf } from './capsule.ts';
 import { type CaptureOptions, type Seen, beginOp, capture, readConfig } from './capture.ts';
@@ -65,10 +65,12 @@ export function withEdgeReproit<E extends Env = Env, C extends EdgeContext = Edg
     } finally {
       leave(op);
     }
-    const status = threw ? 500 : attempt(() => res?.status, undefined) ?? 500;
-    if (status >= 500 || threw || op.reason !== undefined) {
+    // An abort that the client caused is no failure of the app.
+    const gone = attempt(() => req.signal.aborted, false);
+    const status = gone ? CLIENT_GONE : threw ? 500 : attempt(() => res?.status, undefined) ?? 500;
+    if (status >= 500 || op.reason !== undefined) {
       const job = capture(op, { config, opts, seen, signal: () => AbortSignal.timeout(UPLOAD_WAIT_MS) },
-        { status, error: threw ? errorIdentity(err) : null }, () => body && inbound(req, body));
+        { status, error: threw && !gone ? errorIdentity(err) : null }, () => body && inbound(req, body));
       try { ctx.waitUntil(job); } catch { void job; }
     } else body?.drop();
     if (threw) throw err;

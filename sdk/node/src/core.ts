@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Control, type Frame, type Mode } from './control.ts';
-import { type Identity, attempt, identify, settledValues } from './hooks.ts';
+import { CLIENT_GONE, type Identity, attempt, identify, settledValues, shared } from './hooks.ts';
 import { CLOCK_MARKER, hookOutbound, newCtx, patchGlobals, type OpCtx, type Ticks } from './context.ts';
 
 const RECORD_WAIT_MS = 2_000;
@@ -23,20 +23,25 @@ export type Begin =
 export const PASS: Begin = { kind: 'pass' };
 const FAIL: Begin = { kind: 'fail' };
 
+/** What the hooks of this process share. Only one copy of the SDK patches it and has the link. */
+const shim = shared('reproit.shim', () => ({
+  installed: false,
+  control: undefined as Control | undefined,
+  caught: new WeakMap<object, unknown>(),
+}));
 /** Errors that reached the framework's error handler, keyed by the request object. */
-export const caught = new WeakMap<object, unknown>();
-let control: Control | undefined;
-let installed = false;
+export const { caught } = shim;
 
 /** Hooks the process once. With `REPROIT_CONTROL` unset nothing is patched. */
 export function install(): boolean {
-  if (installed) return control !== undefined;
-  installed = true;
+  if (shim.installed) return shim.control !== undefined;
+  shim.installed = true;
   const raw = process.env['REPROIT_CONTROL'] ?? '';
   const cut = raw.lastIndexOf(':');
   const port = Number(raw.slice(cut + 1));
   if (cut <= 0 || !Number.isInteger(port) || port < 1 || port > 65535) return false;
-  control = new Control(raw.slice(0, cut), port, process.env['REPROIT_MODE'] === 'replay');
+  const replay = process.env['REPROIT_MODE'] === 'replay';
+  const control = shim.control = new Control(raw.slice(0, cut), port, replay);
   patchGlobals();
   hookOutbound();
   void control.connect(RECORD_WAIT_MS);
@@ -168,7 +173,7 @@ function inboundIds(headers: [string, string][]): Ids {
  * While the engine hangs, a record op passes through at once (see `Control`).
  */
 export async function begin(req: StartReq, ids = inboundIds(req.headers)): Promise<Begin> {
-  const ctl = control;
+  const ctl = shim.control;
   const { body } = req;
   const replayEnv = process.env['REPROIT_MODE'] === 'replay';
   // In replay this is not the recorded request, which was read whole.
@@ -214,7 +219,7 @@ export function addChunk(ctx: OpCtx, chunk: Uint8Array): void {
 }
 
 /** Copies what a Node response writes, without changing it. Call it only when capturing. */
-export function tapResponse(ctx: OpCtx, res: ServerResponse): void {
+function tapResponse(ctx: OpCtx, res: ServerResponse): void {
   const take = (c: unknown, enc: unknown): void => {
     if (typeof c === 'string') addChunk(ctx, Buffer.from(c, typeof enc === 'string' ? (enc as BufferEncoding) : 'utf8'));
     else if (c instanceof Uint8Array) addChunk(ctx, c);
@@ -235,14 +240,23 @@ export function tapResponse(ctx: OpCtx, res: ServerResponse): void {
   }
 }
 
+/** Calls `fn` when the connection of `res` closes, or now if it closed already. `cut` says that the
+ *  app did not end the response before. */
+export function onClose(res: ServerResponse, fn: (cut: boolean) => void): void {
+  const closed = (): void => fn(!res.writableEnded);
+  if (res.closed) closed();
+  else res.once('close', closed);
+}
+
 /**
  * Calls `done` once, before the last byte of the response goes out. A client can stop the app as
  * soon as it has the answer, and a signal ends Node at once, so an `end` that is sent after the
- * response can be lost. `close` covers a client that went away.
+ * response can be lost. A response that never ends calls `gone` instead.
  */
-export function beforeResponseEnds(res: ServerResponse, done: () => void): void {
+function beforeResponseEnds(res: ServerResponse, done: () => void, gone: () => void): void {
   let called = false;
-  const once = (): void => { if (!called) { called = true; attempt(done, undefined); } };
+  const only = (fn: () => void): void => { if (!called) { called = true; attempt(fn, undefined); } };
+  const once = (): void => only(done);
   const { write, end, writeHead } = res as unknown as Record<string, (...a: unknown[]) => unknown>;
   let ending = false;
   let left: number | undefined; // the body bytes that a set `content-length` still announces
@@ -268,11 +282,18 @@ export function beforeResponseEnds(res: ServerResponse, done: () => void): void 
       return out;
     },
   });
-  res.once('close', once);
+  onClose(res, (cut) => only(cut ? gone : done));
+}
+
+/** Ends the op of a Node request with its response. */
+export function endWithResponse(ctx: OpCtx, req: IncomingMessage, res: ServerResponse): void {
+  beforeResponseEnds(res, () => finish(ctx, res.statusCode, caught.get(req), nodeHeaders(res)),
+    () => finishCut(ctx, caught.get(req), res.headersSent ? res.statusCode : undefined));
+  if (ctx.resp) tapResponse(ctx, res); // Outside the call above, so it has the last chunk first.
 }
 
 /** The response headers of a Node response, one pair per value. */
-export function nodeHeaders(res: ServerResponse): [string, string][] {
+function nodeHeaders(res: ServerResponse): [string, string][] {
   const out: [string, string][] = [];
   for (const [k, v] of Object.entries(res.getHeaders())) {
     for (const x of Array.isArray(v) ? v : [v]) out.push([k, String(x)]);
@@ -300,15 +321,28 @@ export function finish(ctx: OpCtx, status: number, err: unknown,
     const values = settledValues(recorded);
     if (rest.clock.length) values[CLOCK_MARKER] = ['app'];
     const ticks = ctx.src ? {} : Object.keys(values).length ? { ...rest, values } : rest;
-    return control?.call({ t: 'end', op: ctx.op, outcome, ticks }, RECORD_WAIT_MS);
+    return shim.control?.call({ t: 'end', op: ctx.op, outcome, ticks }, RECORD_WAIT_MS);
   } catch {
     // Fail open: a shim error must never reach the app.
     return undefined;
   }
 }
 
+/**
+ * Ends an op whose response never got complete. Most often the client went away, which is no failure
+ * and no success, so the status is 499. An error of the app or a 5xx that it sent stays a failure.
+ * Replay sends no `end` for a 499, because the engine must report that no answer came.
+ */
+export function finishCut(ctx: OpCtx, err?: unknown, sent = 0): void {
+  ctx.resp = undefined;
+  const status = err !== undefined ? 500 : sent >= 500 ? sent : CLIENT_GONE;
+  if (ctx.src && status === CLIENT_GONE && ctx.reason === undefined) return;
+  void finish(ctx, status, err);
+}
+
 /** Waits until the process can end without the loss of a frame. An op awaits it before it settles. */
-export const flushed = (): Promise<void> => control?.flushed(RECORD_WAIT_MS) ?? Promise.resolve();
+export const flushed = (): Promise<void> =>
+  shim.control?.flushed(RECORD_WAIT_MS) ?? Promise.resolve();
 
 /** Never throws, so the app's own error always stays. */
 export const errorIdentity = (err: unknown): Identity => identify(err, firstAppFrame);

@@ -5,7 +5,7 @@ import { after, test } from 'node:test';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { type EdgeOptions, withEdgeReproit } from '../src/edge/index.ts';
+import { type EdgeOptions, captureNow, withEdgeReproit } from '../src/edge/index.ts';
 import { fakeCloud, listen, type Json } from './fake.ts';
 
 const cloud = await fakeCloud('reproit_live_test');
@@ -326,4 +326,21 @@ test('fetch: a large upload is not kept until its reply', async () => {
   } finally {
     globalThis.fetch = real;
   }
+});
+
+test('a client that left makes no failure of the abort, but a failed assert stays one', async () => {
+  const leaving = (reason?: string) => {
+    const client = new AbortController();
+    const handler: Handler = async (req) => {
+      if (reason) captureNow(reason);
+      client.abort();
+      req.signal.throwIfAborted();
+      return new Response('x');
+    };
+    return run(handler, new Request('http://w.local/x', { signal: client.signal }));
+  };
+  const plain = await leaving();
+  assert.deepEqual([(plain.err as Error).name, plain.cap], ['AbortError', undefined]);
+  const { cap } = await leaving('stale price');
+  assert.deepEqual(cap!['outcome'], { status: 499, error: null, capture_reason: 'stale price' });
 });

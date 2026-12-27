@@ -1,6 +1,6 @@
 import { als, type OpCtx } from './context.ts';
 import { attempt } from './hooks.ts';
-import { addChunk, begin, finish, flushed, install, MAX_BODY_BYTES, NO_REPLAY, PASS, type Begin, type Skip, type StartReq } from './core.ts';
+import { addChunk, begin, finish, finishCut, flushed, install, MAX_BODY_BYTES, NO_REPLAY, PASS, type Begin, type Skip, type StartReq } from './core.ts';
 
 const FAILED = { status: 500 };
 
@@ -24,9 +24,12 @@ async function readCopy(req: Request): Promise<Buffer | Skip> {
   return Buffer.concat(chunks);
 }
 
-/** Copies the response body through a clone, so the app's response is never touched. */
+/** Copies the response body through a clone, so the app's response is never touched. It rejects when
+ *  the body of the app fails. */
 async function readResponse(ctx: OpCtx, res: Response): Promise<void> {
-  for await (const chunk of res.clone().body ?? []) {
+  const copy = attempt(() => res.clone(), undefined);
+  if (!copy) ctx.resp = undefined; // No `Response`, or one whose body is in use.
+  for await (const chunk of copy?.body ?? []) {
     addChunk(ctx, chunk);
     if (ctx.resp?.over) return;
   }
@@ -57,19 +60,28 @@ export function withReproit<Q extends Request, A extends unknown[]>(
     if (b.kind === 'fail') return new Response(NO_REPLAY, FAILED);
     if (b.kind === 'pass') return handler(req, ...rest);
     const ctx = b.ctx;
+    let open = true;
+    const end = (how: () => unknown): void => { if (open) { open = false; how(); } };
+    // The framework aborts this signal when the client leaves. A handler that never returns would
+    // keep its op open in the engine.
+    const gone = (): void => end(() => finishCut(ctx));
+    attempt(() => {
+      if (req.signal.aborted) gone();
+      else req.signal.addEventListener('abort', gone, { once: true });
+    }, undefined);
     let res: Response;
     try {
       res = await als.run(ctx, () => handler(req, ...rest));
     } catch (err) {
-      finish(ctx, 500, err);
+      end(() => finish(ctx, 500, err));
       await flushed();
       throw err;
     }
     // A handler can return no `Response` at all. The framework then answers 500.
-    const done = (): void => void finish(ctx, attempt(() => res.status, 500), undefined,
-      attempt(() => [...res.headers], []));
+    const done = (): void => end(() => finish(ctx, attempt(() => res.status, 500), undefined,
+      attempt(() => [...res.headers], [])));
     if (ctx.resp) {
-      const read = readResponse(ctx, res).then(done, () => { ctx.resp = undefined; done(); });
+      const read = readResponse(ctx, res).then(done, (err: unknown) => end(() => finishCut(ctx, err)));
       // `end` goes out before the response, or a stop of the app right after it can lose the
       // `end`. A body in memory is read within this turn. A stream is not held back.
       await Promise.race([read, new Promise((r) => setImmediate(r))]);
