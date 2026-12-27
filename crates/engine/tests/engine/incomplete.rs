@@ -113,16 +113,20 @@ async fn a_reply_soon_after_the_end_is_in_the_capture() {
     let store = local_store("ending");
     let recorder = recorder_over(&store);
     begin(&recorder, "a");
+    // A call that is done before the end must not end the wait for the late one.
+    let done = recorder.attribute(Protocol::Redis, Some(&op("a")));
+    recorder.record(done, redis(&["GET", "done"], "v"), false);
     let late = recorder.attribute(Protocol::Redis, Some(&op("a")));
     recorder.end(op("a"), outcome(500), Ticks::default());
     begin(&recorder, "b");
     assert_eq!(recorder.attribute(Protocol::Redis, None), Attribution::Op(op("b")));
+    settle().await;
     recorder.record(late, redis(&["GET", "k"], "v"), false);
     recorder.flush().await;
     let stats = recorder.stats();
     assert_eq!((stats.captures, stats.dropped_incomplete, stats.dropped_ambiguous), (1, 0, 0));
     let saved = store.load(&store.list().await.unwrap()[0]).await.unwrap();
-    assert_eq!((saved.op_id, saved.effects.len()), (op("a"), 1));
+    assert_eq!((saved.op_id, saved.effects.len()), (op("a"), 2));
 }
 
 #[tokio::test]

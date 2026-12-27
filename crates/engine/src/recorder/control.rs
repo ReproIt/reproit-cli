@@ -45,7 +45,13 @@ impl Recorder {
         self.shared.ending.fetch_add(1, Ordering::AcqRel);
         let (op, outcome, ticks) = (op.clone(), outcome.clone(), ticks.clone());
         runtime.spawn(async move {
-            let _ = tokio::time::timeout(REPLY_WAIT, settled.notified()).await;
+            // A call that was done before the end left a permit, so one wake proves nothing.
+            let all_done = async {
+                while recorder.state().ending.get(&op).is_some_and(|f| f.open_calls > 0) {
+                    settled.notified().await;
+                }
+            };
+            let _ = tokio::time::timeout(REPLY_WAIT, all_done).await;
             let capture = recorder.assemble(op, outcome, ticks, CaptureStatus::Failed);
             recorder.spawn_save(capture);
             recorder.shared.end_done();
