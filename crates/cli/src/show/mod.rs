@@ -3,13 +3,13 @@
 //!
 //! The view is redacted again, because database replies are stored exact. See `mask.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use reproit_engine::{Redactor, is_redacted};
 use reproit_proxy::{ServerFrame, mssql_tokens::recorded_login, parse_server};
 use reproit_record::{
-    Body, Call, CallKey, Capture, CaptureId, Effect, MssqlKind, Reply, collapse_sql,
+    Body, Call, CallKey, Capture, CaptureId, Effect, MssqlKind, PgStep, Reply, collapse_sql,
 };
 use serde_json::{Map, Value, json};
 
@@ -18,6 +18,7 @@ use crate::project::Project;
 
 mod bytes;
 mod mask;
+mod masker;
 mod mongo;
 mod mssql;
 mod mysql;
@@ -26,8 +27,9 @@ mod redis;
 mod text;
 mod tokens;
 
-use bytes::{Decoded, json_or_text, readable};
-use mask::{MASK, Statement, mask_claims, mask_text, mask_tokens};
+use bytes::{Column, Decoded, json_or_text, readable};
+use mask::Statement;
+use masker::{MASK, Masker, mask_claims, mask_tokens};
 pub use text::render;
 
 const MAX_ROWS: usize = 50;
@@ -60,10 +62,14 @@ pub fn view(mut capture: Capture, redactor: &Redactor, full: bool) -> Value {
         .chain(&capture.effects)
         .map(|e| (e.key.clone(), described(e, all())))
         .collect();
-    redactor.redact_shown(&mut capture);
+    let masker = Masker::new(redactor, redactor.redact_shown(&mut capture));
     let by_token = serde_json::to_string(&capture).is_ok_and(|text| is_redacted(&text));
-    let shown = Shown { redactor, encrypted, by_token, full };
+    let shown = Shown { masker: &masker, encrypted, by_token, full };
     let boot = capture.boot.len();
+    let by_key: HashMap<String, &Effect> = (capture.boot.iter().chain(&capture.effects))
+        .zip(&known)
+        .map(|(effect, (key, _))| (key.to_string(), effect))
+        .collect();
     let calls = capture.boot.iter().chain(&capture.effects).zip(known).enumerate();
     let max = if full { usize::MAX } else { MAX_CALLS };
     let calls: Vec<Value> = calls
@@ -94,7 +100,7 @@ pub fn view(mut capture: Capture, redactor: &Redactor, full: bool) -> Value {
     }
     if !capture.ticks.auth.is_empty() {
         let mut claims = json!(capture.ticks.auth);
-        mask_claims(&mut claims, redactor);
+        mask_claims(&mut claims, &masker);
         out["verify_auth"] = claims;
     }
     // Random bytes of the shim are left out: they can be the bytes of a token.
@@ -102,13 +108,18 @@ pub fn view(mut capture: Capture, redactor: &Redactor, full: bool) -> Value {
         capture.ticks.app_values().map(|(name, list)| (name.clone(), json!(list))).collect();
     if !values.is_empty() {
         let mut values = Value::Object(values);
-        redactor.mask_value(&mut values, &HashSet::new());
+        masker.value(&mut values);
         out["recorded_values"] = values;
     }
     if !capture.answers.is_empty() {
-        let answers = capture.answers.iter().map(|(key, a)| (key.to_string(), shown.answer(a)));
+        let answers = capture.answers.iter().map(|(key, a)| {
+            let key = key.to_string();
+            let answer = shown.answer(a, by_key.get(&key).copied());
+            (key, answer)
+        });
         out["answers"] = Value::Object(answers.collect::<Map<_, _>>());
     }
+    masker.echoes(&mut out);
     if !full {
         cut_texts(&mut out);
     }
@@ -145,7 +156,7 @@ fn only_sql(call: &Call) -> Option<String> {
 
 /// What the views of all calls share.
 struct Shown<'a> {
-    redactor: &'a Redactor,
+    masker: &'a Masker<'a>,
     encrypted: bool,
     /// The capture holds the placeholder of a secret.
     by_token: bool,
@@ -153,11 +164,31 @@ struct Shown<'a> {
 }
 
 impl Shown<'_> {
+    /// What the SQL of a call says about secrets. `None` for a call without SQL.
+    fn read(&self, call: &Call) -> Option<Statement> {
+        let read = |sql: &str, mysql| Some(Statement::read(sql, mysql, self.masker));
+        match call {
+            Call::Postgres { steps } => {
+                let all: Vec<&str> = ran(steps).map(|step| step.sql.as_str()).collect();
+                read(&all.join(";\n"), false)
+            }
+            Call::Mysql { sql, .. } => read(sql, true),
+            Call::Mssql { sql, .. } => read(sql, false),
+            _ => None,
+        }
+    }
+
     fn effect(&self, effect: &Effect, known: Option<&[pg::Field]>) -> (Value, Value) {
         let mut call = effect.call.clone();
         let by_token = serde_json::to_string(&call).is_ok_and(|text| is_redacted(&text));
-        self.redactor.mask_call(&mut call);
         let wire = reply_wire(&effect.reply);
+        let statement = self.read(&call);
+        if statement.is_none() {
+            // `Statement` masks SQL. A pattern that ran first could cut the start of a literal, and
+            // the rest of the literal would then read as SQL.
+            self.masker.mask_call(&mut call);
+        }
+        let statement = statement.unwrap_or_default();
         let sql = |statement: &Statement, decoded: Option<Decoded>| {
             decoded.map_or_else(|| undecoded(&wire), |reply| self.rows(statement, reply, by_token))
         };
@@ -168,19 +199,15 @@ impl Shown<'_> {
                 (call, self.http_reply(&effect.reply))
             }
             Call::Postgres { steps } => {
-                let ran = steps.iter().any(|step| step.execute);
-                let steps: Vec<_> = steps.iter().filter(|step| step.execute || !ran).collect();
-                let all: Vec<&str> = steps.iter().map(|step| step.sql.as_str()).collect();
-                let statement = Statement::read(&all.join(";\n"), false, self.redactor);
-                let each = steps.iter().map(|step| {
+                let each = ran(steps).map(|step| {
                     let params = step.params.iter().map(|p| p.as_ref().map_or(Value::Null, raw));
                     self.statement(&statement, &step.sql, params)
                 });
-                let call = json!({"statements": each.collect::<Vec<_>>(), "executed": ran});
+                let call = json!({"statements": each.collect::<Vec<_>>(), 
+                    "executed": steps.iter().any(|step| step.execute)});
                 (call, sql(&statement, pg::decode(&wire, known)))
             }
             Call::Mysql { sql: text, params, execute } => {
-                let statement = Statement::read(text, true, self.redactor);
                 let params = params.iter().map(|p| p.as_ref().map_or(Value::Null, raw));
                 let each = self.statement(&statement, text, params);
                 let call = json!({"statements": [each], "executed": execute});
@@ -192,10 +219,9 @@ impl Shown<'_> {
                 (call, reply)
             }
             Call::Mssql { sql: text, params, .. } => {
-                let statement = Statement::read(text, false, self.redactor);
                 let params = params.iter().map(|p| match mssql::param(p) {
                     Value::Null => Value::Null,
-                    _ if self.redactor.blocks(&p.name) => MASK.into(),
+                    _ if self.masker.blocks(&p.name) => MASK.into(),
                     value => value,
                 });
                 let each = self.statement(&statement, text, params);
@@ -203,16 +229,16 @@ impl Shown<'_> {
                 (call, sql(&statement, mssql::decode(&wire, self.encrypted)))
             }
             Call::Redis { args } => {
-                let (args, secret) = redis::args(args, self.redactor);
+                let (args, secret) = redis::args(args, self.masker);
                 let reply = redis::decode(&wire).map(|mut value| {
-                    redis::mask(&mut value, secret, by_token, self.redactor);
+                    redis::mask(&mut value, secret, by_token, self.masker);
                     json!({"value": value})
                 });
                 (json!({"args": args}), reply.unwrap_or_else(|| undecoded(&wire)))
             }
             Call::Mongo { db, command, doc } => {
                 let doc = doc.to_bytes().ok().and_then(|bytes| mongo::document(&bytes));
-                let names = doc.as_ref().map(|doc| mongo::aliases(doc, self.redactor));
+                let names = doc.as_ref().map(|doc| mongo::aliases(doc, self.masker));
                 let names = names.unwrap_or_default();
                 let shown = doc.map(|doc| self.document(doc, command, &names));
                 let call = json!({"db": db, "command": command, "document": shown});
@@ -238,7 +264,7 @@ impl Shown<'_> {
                         if by_token {
                             mask_tokens(&mut payload);
                         }
-                        mask_text(&mut payload, self.redactor);
+                        self.masker.value(&mut payload);
                         json!({"payload": payload})
                     }
                     _ => undecoded(wire),
@@ -272,15 +298,15 @@ impl Shown<'_> {
         params: impl Iterator<Item = Value>,
     ) -> Value {
         let params = params.map(|mut value| {
-            statement.mask_param(&mut value, self.redactor);
+            statement.mask_param(&mut value, self.masker);
             value
         });
-        let sql = statement.shown(sql, self.redactor);
+        let sql = statement.shown(sql, self.masker);
         json!({"sql": sql, "params": params.collect::<Vec<_>>()})
     }
 
     fn rows(&self, statement: &Statement, mut reply: Decoded, by_token: bool) -> Value {
-        statement.mask_reply(&mut reply, by_token, self.redactor);
+        statement.mask_reply(&mut reply, by_token, self.masker);
         let results = reply.results.into_iter().map(|mut set| {
             let mut out = Map::new();
             if let Some(columns) = &set.columns {
@@ -310,7 +336,7 @@ impl Shown<'_> {
     }
 
     fn document(&self, mut doc: Value, command: &str, aliases: &HashSet<String>) -> Value {
-        self.redactor.mask_value(&mut doc, aliases);
+        self.masker.aliased(&mut doc, aliases);
         // Record time keeps BSON exact, so no placeholder marks a session ID here.
         if let Some(map) = doc.as_object_mut().filter(|_| self.by_token) {
             map.iter_mut()
@@ -337,31 +363,48 @@ impl Shown<'_> {
                 if !value.is_object() && !value.is_array() {
                     value = text.into();
                 }
-                self.redactor.mask_value(&mut value, &HashSet::new());
+                self.masker.value(&mut value);
                 value
             }
             None => format!("<{} bytes>", body.len()).into(),
         }
     }
 
-    /// A kept answer. Rows have their names in another list, so the field rules cannot see them.
-    fn answer(&self, answer: &Value) -> Value {
+    /// A kept answer for the call of `effect`. Rows have their names in another list, so the field
+    /// rules cannot see them, and a Redis value has its name in the call.
+    fn answer(&self, answer: &Value, effect: Option<&Effect>) -> Value {
+        let call = effect.map(|effect| &effect.call);
         let mut answer = answer.clone();
-        let names = answer["columns"].as_array().cloned().unwrap_or_default();
-        let secret = |at: usize| {
-            names.get(at).and_then(Value::as_str).is_some_and(|name| self.redactor.blocks(name))
-        };
-        let rows = answer.get_mut("rows").and_then(Value::as_array_mut).into_iter().flatten();
-        for (at, cell) in
-            rows.filter_map(Value::as_array_mut).flat_map(|r| r.iter_mut().enumerate())
-        {
-            if secret(at) && !cell.is_null() {
-                *cell = MASK.into();
-            }
+        if let Some(Call::Redis { args }) = call {
+            let (_, secret) = redis::args(args, self.masker);
+            redis::mask(&mut answer, secret, false, self.masker);
         }
-        mask_text(&mut answer, self.redactor);
+        let statement = call.and_then(|call| self.read(call)).unwrap_or_default();
+        // Only the recorded reply of MySQL names the table column behind a view or an alias.
+        let reply = effect.filter(|effect| matches!(effect.call, Call::Mysql { .. }));
+        let reply = reply.and_then(|effect| mysql::decode(&reply_wire(&effect.reply)));
+        let sets = reply.into_iter().flat_map(|reply| reply.results);
+        let known: Vec<Column> = sets.filter_map(|set| set.columns).flatten().collect();
+        let names = answer["columns"].as_array().into_iter().flatten();
+        let names = names.map(|name| name.as_str().unwrap_or_default());
+        let column = |name: &str| {
+            let unknown = || Column { name: name.to_owned(), ..Column::default() };
+            known.iter().find(|column| column.name == name).cloned().unwrap_or_else(unknown)
+        };
+        let columns: Vec<Column> = names.map(column).collect();
+        let rows = answer.get_mut("rows").and_then(Value::as_array_mut).into_iter().flatten();
+        for row in rows.filter_map(Value::as_array_mut) {
+            statement.mask_answer(&columns, row, self.masker);
+        }
+        self.masker.value(&mut answer);
         answer
     }
+}
+
+/// The steps that ran, or all of them when the round trip only prepared a statement.
+fn ran(steps: &[PgStep]) -> impl Iterator<Item = &PgStep> {
+    let any = steps.iter().any(|step| step.execute);
+    steps.iter().filter(move |step| step.execute || !any)
 }
 
 /// A message without an answer, such as a NATS publish, is recorded with an empty reply.

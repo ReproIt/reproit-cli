@@ -174,6 +174,19 @@ fn a_form_secret_has_one_placeholder_encoded_and_decoded() {
     cap.effects[0].validate().unwrap();
 }
 
+/// The app can use a secret in another encoding, or one secret of a list.
+#[test]
+fn an_echo_of_a_secret_has_a_placeholder_in_each_encoding() {
+    for (body, echo) in cases("echo") {
+        let mut cap = capture("/", Vec::new(), &body);
+        let args = vec![Body::Text("GET".into()), Body::Text(echo.clone())];
+        cap.effects.push(Effect::new(Call::Redis { args }, Reply::Redis { wire: Body::default() }));
+        redact(&mut cap);
+        let Call::Redis { args } = &cap.effects[0].call else { unreachable!() };
+        assert_eq!(norm(args[1].as_text().unwrap()), "tok_*", "{body}: {echo}");
+    }
+}
+
 #[test]
 fn grpc_and_protobuf_bodies_stay_exact_and_their_headers_do_not() {
     // A length prefixed message that holds text which every rule would rewrite.

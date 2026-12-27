@@ -72,9 +72,9 @@ Redaction is on by default and runs before encryption. It covers captures, notic
 | Field name | `password`, `passwd`, `secret`, `token`, `apikey`, `accesskey`, `privatekey`, `credential`, `authorization`, `cardnumber`, `cvv`, `ssn` |
 | Pattern in text | Bearer tokens, JWTs, `AKIA...`, `ASIA...`, `sk_live_...`, `sk-...`, `reproit_live_...`, `whsec_...`, tokens of GitHub, GitLab, Slack, Google, and npm, private keys, presigned URL signatures, URL passwords |
 
-Replies of databases, caches, and brokers are the exception: they stay exact in the encrypted capture, because replay needs the exact bytes. `reproit show` and the MCP tool `show` decode these replies and redact them again before they print. They mask a column by its name, also behind an alias or as a JSON key, and mask the whole reply when they cannot follow a secret to its column. `show` also prints the `verify_auth` claims with these rules, and masks `jti`, `sid`, `nonce`, and session IDs in them. The subject, email, and roles stay. A secret with no known name or pattern, such as a code in a `notes` column, is still shown. Read the output before you share it.
+Replies of databases, caches, and brokers are the exception: they stay exact in the encrypted capture, because replay needs the exact bytes. `reproit show` and the MCP tool `show` decode these replies and redact them again before they print. They mask a column by its name, also behind an alias or as a JSON key, and mask the whole reply when they cannot follow a secret to its column. `show` also prints the `verify_auth` claims with these rules, and masks `jti`, `sid`, `nonce`, and session IDs in them. The subject, email, and roles stay. A value that `show` masks by its name is also masked where it occurs again in the output, when it has 8 bytes or more. A secret with no known name or pattern, such as a code in a `notes` column, is still shown, also when it equals a request secret that is already a placeholder in the capture. Read the output before you share it.
 
-A field matches when its name contains one of these words, without regard to case, `-`, `_`, or `.`. Fields are found in JSON, form bodies, the query, and quoted text.
+A field matches when its name contains one of these words, without regard to case, `-`, `_`, or `.`. Fields are found in JSON, also in a text that holds JSON, in form bodies, the query, and quoted text.
 
 A JSON number stays when only `token` matches its name and the name does not end in `token`, such as `max_tokens`, `token_count`, or `token_version`. To replace these too, add `token` or the full name to `fields`. A name that ends in `token` can hold a one-time code, so its number is replaced.
 
@@ -86,9 +86,11 @@ headers = ["x-internal-token"]
 fields = ["national_id"]
 ```
 
+Text that no replay reads has more rules: Cloud metadata, notices, proxy warnings, and the output of `show`. There, a name that ends in `pin` is blocked too. A number after a blocked name, a value after `name=`, and the value of a blocked column in a duplicate-key error are masked. Bytes in hex are masked when they name a secret or hold a token.
+
 ### Placeholders
 
-Each secret becomes `tok_<16 hex>`, an HMAC under a random key that exists only while one capture is redacted. A secret gets the same placeholder everywhere in the capture, so a token lookup still replays.
+Each secret becomes `tok_<16 hex>`, an HMAC under a random key that exists only while one capture is redacted. A secret gets the same placeholder everywhere in the capture, also where it is percent encoded or escaped for JSON, so a token lookup still replays.
 
 An app that verifies a token in process rejects the placeholder. Use the [`verifyAuth` hook](sdks.md#hooks), which records only the claims.
 

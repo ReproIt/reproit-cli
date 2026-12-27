@@ -12,6 +12,7 @@ mod common;
 use common::{mcp, reproit, text};
 mod build;
 use build::*;
+mod disguised;
 mod secrets;
 
 #[tokio::test]

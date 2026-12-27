@@ -158,7 +158,7 @@ fn stored_secrets_of_other_databases_do_not_reach_the_view() {
     assert_masked(cases);
 }
 
-fn assert_masked(cases: Vec<(&str, Effect)>) {
+pub fn assert_masked(cases: Vec<(&str, Effect)>) {
     for (name, effect) in cases {
         let view = shown(capture(vec![effect])).to_string();
         assert!(

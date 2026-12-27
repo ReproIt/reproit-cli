@@ -2,9 +2,12 @@
 
 use std::collections::HashSet;
 
-use bson::{Bson, Document};
+use bson::spec::BinarySubtype;
+use bson::{Binary, Bson, Document};
 use reproit_engine::Redactor;
 use serde_json::Value;
+
+use super::bytes::readable;
 
 /// Session and cluster fields, which say nothing about the data.
 const NOISE: &[&str] = &["$clusterTime", "operationTime", "lsid"];
@@ -15,10 +18,25 @@ pub fn document(bytes: &[u8]) -> Option<Value> {
     for name in NOISE {
         doc.remove(name);
     }
+    doc.iter_mut().for_each(|(_, value)| plain_bytes(value));
     Some(Bson::Document(doc).into_relaxed_extjson())
 }
 
-/// The names that a pipeline gives to a secret field: `{"$project": {"p": "$password"}}`.
+/// Writes generic bytes as text or hex, because no rule can read the base64 of extended JSON.
+fn plain_bytes(value: &mut Bson) {
+    match value {
+        Bson::Binary(Binary { subtype: BinarySubtype::Generic, bytes }) => {
+            let text = readable(bytes).as_str().unwrap_or_default().to_owned();
+            *value = Bson::Document(bson::doc! {"$binary": text});
+        }
+        Bson::Array(items) => items.iter_mut().for_each(plain_bytes),
+        Bson::Document(doc) => doc.iter_mut().for_each(|(_, value)| plain_bytes(value)),
+        _ => {}
+    }
+}
+
+/// The names that a command gives to a secret field: `{"$project": {"p": "$password"}}`, or to an
+/// expression that reads one: `{"filter": {"$expr": {"$eq": ["$password", "x"]}}}`.
 pub fn aliases(command: &Value, redactor: &Redactor) -> HashSet<String> {
     let mut out = HashSet::new();
     find_aliases(command, redactor, &mut out);
