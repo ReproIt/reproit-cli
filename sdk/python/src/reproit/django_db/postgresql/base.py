@@ -1,8 +1,9 @@
 """Django's PostgreSQL backend with the Repro It psycopg 3 classes under it.
 
 It reuses `PgConnection`, `PgCursor`, and `PgServerCursor`, so tagging has one implementation.
-Outside an operation `tag_sql` returns the SQL unchanged. Not supported: psycopg2 and
-`OPTIONS["pool"]`, because both bypass `PgConnection` and would send BEGIN and COMMIT untagged.
+Outside an operation `tag_sql` returns the SQL unchanged. With `OPTIONS["pool"]`, psycopg_pool makes
+plain connections, so BEGIN, COMMIT, and ROLLBACK have no tag. The cursors still tag each query, and
+the proxy gives an untagged COMMIT to the op of the query before it. psycopg2 is not supported.
 """
 
 from __future__ import annotations

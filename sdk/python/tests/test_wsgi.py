@@ -86,7 +86,7 @@ def test_wsgi_end_is_sent_before_the_server_has_the_last_chunk(
     if shape != "head":
         assert next(iter(body)) == b"a"
         ctl.wait_for("start")
-        assert not body._run.ended  # type: ignore[attr-defined]
+        assert not body._answer.ended  # type: ignore[attr-defined]
     next(iter(body))
     assert ctl.wait_for("end")[0]["outcome"]["status"] == 500
 

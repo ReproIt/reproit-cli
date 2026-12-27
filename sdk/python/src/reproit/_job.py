@@ -9,8 +9,9 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any, NamedTuple
 
 from . import _op
-from ._asgi import NO_REPLAY_DATA, error_identity
+from ._asgi import NO_REPLAY_DATA
 from ._client import REPLAY_START_TIMEOUT_S, Client
+from ._error import error_identity
 
 _replay_claim = threading.Lock()  # Taken once and never given back: only the first call replays.
 
