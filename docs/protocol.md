@@ -265,7 +265,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 ### Postgres
 
 - In record, `SSLRequest` gets `S` with a certificate of the local CA, or `N`. Replay answers `N`.
-- The proxy strips the first `/*reproit:<op>*/ ` from `Query` and `Parse`. A `Bind` takes the tag of its `Parse`.
+- The proxy strips the first `/*reproit:<op>*/ ` from `Query` and `Parse`. The same text in a literal, a quoted name, or another comment is data of the app and stays. The MySQL and SQL Server proxies do the same. A `Bind` takes the tag of its `Parse`.
 
 ### Redis
 
@@ -451,7 +451,7 @@ A success check with a recorded response is diffed. `--diff` reports the diff fo
 | `list` | Newest first. Flags: `--kept`, `--all`, `--success` |
 
 - `check` prints `PASS [bug|success] <id>: <note>` (exit 0) or `REGRESSION ...` (exit 1). Divergence is exit 3. With no checks it prints `no checks found` (exit 0).
-- When Cloud refuses the report (401, 402, 403), passing checks exit 2. `--markdown` prints a GitHub step summary.
+- When Cloud refuses the report (401, 402, 403), passing checks exit 2. A run with no checks sends an empty report, so a revoked key fails there too. `--markdown` prints a GitHub step summary.
 - `keep --answer <key> <file>` (repeatable) is stored. `--update` starts from the kept check and adds or replaces answers. A warning on stderr names each `--answer` key that no replayed call used.
 - `list --json` gives `{"bugs", "traces", "unreadable", "warnings", "dropped_ambiguous", "ambiguous_by_protocol"}`, with `kept` on each row.
 - `<id> --json` gives `result`, `id`, `name`, `capture_status`, `status`, `error`, `upstream_sockets`, `kind` (`failure`/`success`), `diverged`, and `behavior`.

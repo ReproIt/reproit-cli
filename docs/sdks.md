@@ -895,7 +895,7 @@ command = ["node", "node_modules/@reproit/node/dist/edge-run.js", "worker.mjs", 
 
 Replay runs the Worker on Node, offline, with the recorded values and replies. Use `reproit <id>`, `reproit keep`, and `reproit check` as usual.
 
-- `--d1 NAME` binds a stub that answers only from the capture.
+- `--d1 NAME` binds a stub that answers only from the capture. Another query, such as one that the fix changed, is a divergence (exit 3), also when the app catches the error. The output shows it as a `POST` to `http://d1.reproit.invalid/NAME/<method>`. To supply its result, pass the shown key to `--answer`. The `body` is what the D1 method returns.
 - Run replay from the project root, because the Worker imports `@reproit/node/edge` from there.
 - The runner passes `process.env` as `env`. Give `reproit` the same plain vars that the Worker had (such as an API base URL).
 

@@ -116,7 +116,7 @@ Commit `.reproit/checks/` and set the secret `REPROIT_KEY`. `REPROIT_API_KEY` is
 | 0 | All checks pass, or there are no checks |
 | 1 | Regression |
 | 3 | Diverged, with no regression |
-| 2 | Error. Also when Cloud refuses the report and all checks passed |
+| 2 | Error. Also when Cloud refuses the report and all checks passed, or there are no checks |
 
 Cloud API keys have a scope. Use a `ci` key in CI:
 
