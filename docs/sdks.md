@@ -131,7 +131,7 @@ The plugin applies to every route of the app. It needs Fastify 5 or later.
 
 It starts the operation in an `onRequest` hook, and Fastify runs hooks in the order in which you add them. Register `fastifyPlugin` before every plugin or hook that queries a database or calls a service in `onRequest`. The plugin reads the request body (up to 4 MiB) before later hooks run, also for a request that a later hook refuses.
 
-### Hono and Next.js
+### Hono
 
 ```bash
 npm install @reproit/node hono @hono/node-server pg
@@ -154,9 +154,96 @@ app.get('/orders/:id', async (c) => {
 serve({ fetch: withReproit(app.fetch), port: Number(process.env.PORT || 3000) });
 ```
 
-`withReproit` wraps a Web `Request` to `Response` handler. For a Next.js route handler, use `export const POST = withReproit(handler)`.
+`withReproit` wraps a Web `Request` to `Response` handler.
 
-### Prisma 7
+### Next.js
+
+```ts
+// next.config.ts
+import type { NextConfig } from 'next';
+
+const config: NextConfig = { serverExternalPackages: ['@reproit/node'] };
+export default config;
+```
+
+```ts
+// src/lib/db.ts
+import { instrumentPg } from '@reproit/node';
+import pg from 'pg';
+
+instrumentPg(pg); // once, before the first query
+export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+```
+
+```ts
+// app/api/orders/route.ts
+import { withReproit } from '@reproit/node';
+import { pool } from '../../../src/lib/db';
+
+export const POST = withReproit(async (request: Request) => {
+  const { id } = await request.json();
+  const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1', [id]);
+  return Response.json(rows[0] ?? null);
+});
+```
+
+- Wrap each exported route handler.
+- `serverExternalPackages` keeps one copy of the SDK. SDK 0.4.8 and earlier need it when `instrumentation.ts` loads the database module. Without it, they drop overlapping failures.
+- In a production build, the error frame names a chunk in `.next/server`, not your source file.
+
+### NestJS
+
+Nest answers an error in its own exception filter, so `expressErrors()` as middleware never sees it. Call it in a global filter:
+
+```ts
+// reproit.filter.ts
+import { type ArgumentsHost, Catch } from '@nestjs/common';
+import { BaseExceptionFilter } from '@nestjs/core';
+import { expressErrors } from '@reproit/node';
+
+const record = expressErrors();
+
+@Catch()
+export class ReproitFilter extends BaseExceptionFilter {
+  catch(error: unknown, host: ArgumentsHost) {
+    const http = host.switchToHttp();
+    record(error, http.getRequest(), http.getResponse(), () => super.catch(error, host));
+  }
+}
+```
+
+```ts
+// main.ts
+const app = await NestFactory.create(AppModule);
+app.use(expressMiddleware()); // before every other app.use()
+app.useGlobalFilters(new ReproitFilter(app.getHttpAdapter()));
+await replayJobs(); // after create(), before listen() or init()
+await app.listen(process.env.PORT || 3000);
+```
+
+- This setup is for the Express adapter.
+- If a filter of your own catches the error first, call `record(...)` in that filter too.
+
+With `@nestjs/bullmq`, register the job in a field of the processor. `NestFactory.create()` then registers it, and `listen()` starts the workers:
+
+```ts
+@Processor('payments')
+export class PaymentsProcessor extends WorkerHost {
+  private readonly charge = withReproitJob('charge', async (order: Order) => { /* ... */ });
+
+  process(job: Job) {
+    return this.charge(job.data, { id: job.id });
+  }
+}
+```
+
+In a job replay, `replayJobs()` ends the process before `onModuleInit` runs. Do not open a connection that the job needs in that hook.
+
+### Prisma
+
+Prisma 8 works with `postgres({ contract, pg: pool })` and `instrumentPg(pg)`, where `pool` is a `pg.Pool` of your app. Its session setup and contract signature read replay from any capture. Keep `verifyContractSignature` on.
+
+Prisma 7:
 
 ```bash
 npm install @reproit/node @prisma/client @prisma/adapter-pg pg
@@ -260,7 +347,8 @@ Serve the app with a threaded server, such as gunicorn `-k gthread`. Read the da
 - After a database error, Django sends `SELECT 1` when the response closes, to check the connection. The request has ended by then, so the call is not in the capture. `dropped_unattributed` counts it.
 - `QuerySet.iterator()` works under load.
 - `CONN_MAX_AGE` 0 and 60 both work.
-- `OPTIONS["pool"]` and psycopg2 do not work, because they bypass `PgConnection`. With psycopg2 the import fails with `ImproperlyConfigured`.
+- `OPTIONS["pool"]` works. The pool makes plain psycopg connections, so `BEGIN`, `COMMIT`, and `ROLLBACK` have no tag. A capture then has the `COMMIT` but no `BEGIN` or `ROLLBACK`.
+- psycopg2 does not work. The import fails with `ImproperlyConfigured`.
 - Checked with Django 6.1.4, psycopg 3.3.10, and gunicorn: 240 requests at 40 in flight gave 26 captures, each with only its own queries.
 
 ### Axum
@@ -297,6 +385,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+With `sqlx` 0.9, wrap the tagged SQL in `AssertSqlSafe`, because without it `sqlx` takes only a `&'static str`:
+
+```rust
+use sqlx::AssertSqlSafe;
+
+const ORDER: &str = "SELECT total_cents FROM orders WHERE id = $1";
+let row = sqlx::query(AssertSqlSafe(reproit::tag_sql(ORDER))).bind(id).fetch_optional(&pool).await?;
+```
+
+`AssertSqlSafe` turns off only the compile-time check against SQL that is built at run time. It does not check or escape anything. Keep the SQL a constant and pass each value with `.bind()`.
 
 `ReproitLayer::from_env()` does nothing when `REPROIT_CONTROL` is unset. To set the address yourself, use `ReproitLayer::new("127.0.0.1:7410", reproit::Mode::Record)`.
 
@@ -354,6 +453,61 @@ class ShopContext(DbContextOptions<ShopContext> options) : DbContext(options)
 ```
 
 The interceptor tags each EF Core command. For a raw command, call `Reproit.TagSql` on the SQL text.
+
+#### JWT bearer tokens
+
+Replay has a redacted token, so `AddJwtBearer` needs a handler that uses `VerifyAuth`:
+
+```csharp
+using System.Security.Claims;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
+using ReproitSdk;
+
+class RecordedJwtHandler : JsonWebTokenHandler
+{
+    public override async Task<TokenValidationResult> ValidateTokenAsync(string token, TokenValidationParameters rules)
+    {
+        TokenValidationResult? live = null;
+        try
+        {
+            var claims = await Reproit.VerifyAuth(token, async t =>
+            {
+                live = await base.ValidateTokenAsync(t, rules);
+                if (!live.IsValid) throw live.Exception;
+                return live.ClaimsIdentity.Claims.Select(c => new[] { c.Type, c.Value }).ToArray();
+            });
+            return live ?? new TokenValidationResult // replay
+            {
+                IsValid = true,
+                SecurityToken = new JsonWebToken("{}", "{}"), // the recorded token is redacted
+                ClaimsIdentity = new ClaimsIdentity(claims.Select(c => new Claim(c[0], c[1])),
+                    "Bearer", rules.NameClaimType, rules.RoleClaimType),
+            };
+        }
+        catch (Exception e)
+        {
+            return new TokenValidationResult { IsValid = false, Exception = e };
+        }
+    }
+}
+```
+
+```csharp
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
+{
+    o.Authority = "https://login.example.com";
+    o.Audience = "shop";
+    o.TokenHandlers.Clear();
+    o.TokenHandlers.Add(new RecordedJwtHandler { MapInboundClaims = true });
+});
+
+app.UseReproit(); // first
+app.UseAuthentication();
+app.UseAuthorization();
+```
+
+With `Authority`, the first request after a start also downloads the signing keys, and its capture holds these calls. Replay does not make them. If the request makes no other call, `reproit` cannot judge a fix and says so. Captures of later requests do not have this limit.
 
 #### SQL Server
 
