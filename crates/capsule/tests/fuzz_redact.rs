@@ -8,10 +8,13 @@ use std::collections::BTreeSet;
 
 #[path = "../../record/tests/dst/mod.rs"]
 mod dst;
+#[path = "fuzz_redact/replay.rs"]
+mod replay;
 #[path = "fuzz_redact/secret.rs"]
 mod secret;
 
 use dst::Rng;
+use replay::{assert_replays, printed};
 use secret::{ALNUM, FRONTS, Kind, Secret, assert_gone, hex, json_escaped, percent};
 
 const TEST: &str = "-p reproit-capsule --test fuzz_redact";
@@ -47,18 +50,22 @@ const BARE: [&str; 9] = [
 ];
 
 /// Seeds that failed before a fix.
-const CLOUD_SEEDS: [u64; 7] = [
-    15,  // a token after the letter of an escape, as in `\n`
-    6,   // a number or a driver error with the name of the secret
-    10,  // a token in hex
-    8,   // one secret of a list under a blocked name
-    7,   // a number in JSON inside JSON
-    3,   // a percent encoded echo
-    252, // a `whsec_` token with `%2B` in it
+const CLOUD_SEEDS: [u64; 8] = [
+    6,   // a token after the letter of an escape, as in `\n`
+    8,   // a number or a driver error with the name of the secret
+    24,  // a token in hex
+    12,  // one secret of a list under a blocked name
+    23,  // a number in JSON inside JSON
+    5,   // a percent encoded echo
+    3,   // a number in a recorded value
+    443, // a `whsec_` token with `%2B` in it
 ];
-const PLACEHOLDER_SEEDS: [u64; 2] = [
-    21,  // an echo in JSON or percent encoding
-    149, // a `whsec_` token with `%2B` in it
+const REPLAY_SEEDS: [u64; 5] = [
+    2,  // the spaces and the order of names in JSON inside JSON
+    1,  // a secret with an escape in JSON inside JSON
+    10, // a secret that is a JSON text itself
+    25, // a number in a recorded value
+    0,  // a secret that holds another one, or is a part of a cookie line
 ];
 
 struct Case<'a> {
@@ -67,6 +74,10 @@ struct Case<'a> {
     all: Vec<Secret>,
     /// Found in the input: gone from the whole capture, when it is long enough to spread.
     input: Vec<Secret>,
+    /// The numbers and the lists in a text that holds JSON. They stay exact in the capture, because
+    /// the app can use that text as it is.
+    inner: Vec<Secret>,
+    in_text: bool,
 }
 
 impl Case<'_> {
@@ -100,12 +111,23 @@ impl Case<'_> {
             if out.contains_key(name) {
                 continue;
             }
-            let secret = Secret::named(self.rng);
+            let mut secret = Secret::named(self.rng);
+            if self.rng.chance(5) {
+                // The whole text is the secret, not only the value in it.
+                secret = Secret::new(self.rng, Kind::Long);
+                secret.text = format!("{{\"n\": 1, \"k\": \"{0}{0}\"}}", secret.text);
+            }
             let number = secret.is_number() && self.rng.chance(60);
-            let text = self.input(secret);
+            let list = self.rng.chance(10);
+            let text = if self.in_text && (number || list) {
+                self.inner.push(secret.clone());
+                secret.text
+            } else {
+                self.input(secret)
+            };
             let value = if number { text.parse::<u64>().unwrap().into() } else { text.into() };
             // A list or an object under a sensitive name is one secret.
-            out.insert(name.into(), if self.rng.chance(10) { json!([value]) } else { value });
+            out.insert(name.into(), if list { json!([value]) } else { value });
         }
         if self.rng.chance(40) {
             let text = self.sentence();
@@ -114,6 +136,14 @@ impl Case<'_> {
         if self.rng.chance(20) {
             let token = self.token();
             out.insert(token, 1.into());
+        }
+        if self.rng.chance(20) {
+            // A body also holds log lines, URLs, and an ID that is equal to a secret elsewhere.
+            let cookie = format!("GET /\nCookie: a={}\nHost: b", self.echo(str::to_owned));
+            let log = if self.rng.chance(30) { cookie } else { self.message() };
+            out.insert("log".into(), log.into());
+            let id = self.echo(str::to_owned);
+            out.insert("id".into(), id.parse::<u64>().map_or(id.into(), Value::from));
         }
         if depth > 0 && self.rng.chance(50) {
             let inner = self.object(depth - 1);
@@ -174,10 +204,17 @@ impl Case<'_> {
             }
             1 => self.sentence(),
             // A queue event holds each message as text.
-            2 => json!({"body": self.object(0).to_string()}).to_string(),
+            2 => {
+                self.in_text = true;
+                let inner = self.object(1);
+                self.in_text = false;
+                let inner = printed(self.rng, &inner);
+                printed(self.rng, &json!({"body": inner, "n": 7}))
+            }
             _ => {
                 mime("application/json");
-                self.object(2).to_string()
+                let body = self.object(2);
+                printed(self.rng, &body)
             }
         })
     }
@@ -233,7 +270,8 @@ impl Case<'_> {
         match self.rng.below(12) {
             // Any secret of the input, also a short one, raw or as a driver quotes it.
             0 | 1 if !self.input.is_empty() => {
-                let text = self.rng.pick(&self.input).text.clone();
+                let known: Vec<&Secret> = self.input.iter().chain(&self.inner).collect();
+                let text = self.rng.pick(&known).text.clone();
                 let form = self.rng.pick(&[str::to_owned, json_escaped, percent])(&text);
                 self.rng
                     .pick(&["no user for {}!", "invalid uuid: \"{}\"", "Duplicate entry '{}'"])
@@ -266,7 +304,8 @@ impl Case<'_> {
 }
 
 fn build(rng: &mut Rng) -> (Capture, Vec<Secret>, Vec<Secret>) {
-    let mut case = Case { rng, all: Vec::new(), input: Vec::new() };
+    let mut case =
+        Case { rng, all: Vec::new(), input: Vec::new(), inner: Vec::new(), in_text: false };
     let mut headers = case.headers(false);
     let body = case.body(&mut headers);
     let path = if case.rng.chance(30) { case.token() } else { "keep".to_owned() };
@@ -297,6 +336,7 @@ fn build(rng: &mut Rng) -> (Capture, Vec<Secret>, Vec<Secret>) {
     }
     let response = HttpResponse { status: 500, headers: reply_headers, body: reply };
     capture.outcome.response = Some(response);
+    case.all.append(&mut case.inner);
     (capture, case.all, case.input)
 }
 
@@ -327,7 +367,7 @@ fn no_planted_secret_reaches_the_cloud_metadata() {
 /// The app gets the placeholder of a token and looks it up, so each place must hold the same one.
 #[test]
 fn one_secret_has_one_placeholder_in_a_capture_and_another_in_the_next() {
-    dst::run(TEST, &PLACEHOLDER_SEEDS, |rng| {
+    dst::run(TEST, &[], |rng| {
         let (mut capture, _, _) = build(rng);
         let kind = *rng.pick(&[Kind::Long, Kind::Symbols, Kind::Token]);
         let secret = Secret::new(rng, kind).text;
@@ -370,6 +410,18 @@ fn one_secret_has_one_placeholder_in_a_capture_and_another_in_the_next() {
         });
         assert!(redacted[0].is_disjoint(&redacted[1]), "two captures share a placeholder");
         assert_eq!(redacted[0].len(), redacted[1].len());
+    });
+}
+
+/// In replay, the app gets the redacted texts and sends them on, and the recorded calls must match.
+#[test]
+fn a_text_that_the_app_sends_on_matches_its_recorded_call() {
+    dst::run(TEST, &REPLAY_SEEDS, |rng| {
+        let (mut capture, _, _) = build(rng);
+        let keep = rng.chance(20);
+        let redactor = Redactor::new(&[], &[]);
+        let redactor = if keep { redactor.keep_inbound() } else { redactor };
+        assert_replays(&mut capture, &redactor, keep);
     });
 }
 

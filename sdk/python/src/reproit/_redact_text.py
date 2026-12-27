@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from functools import lru_cache
 from typing import Any
 
 MASK = "[REDACTED]"
@@ -29,6 +30,7 @@ START = (
     r"(?:\b|(?<=\\[abefnrtv0])|(?<=\\u[0-9A-Fa-f]{4})|(?<=\\x[0-9A-Fa-f]{2})"
     rf"|(?<=%[0-9A-Fa-f]{{2}})|{_COLORS})"
 )
+_SECRET_EQUALS = r"(?:password|passwd|pwd|secret|api_key|apikey|token|reproit_key)\s*=\s*"
 # Group 1, when present, is the secret part of the match. This engine backtracks, so a pattern with
 # an `end` group always matches, up to where no later start can succeed, and counts only when `end`
 # is set. That keeps it linear.
@@ -56,13 +58,14 @@ PATTERNS = [
         r"{start sk-}[A-Za-z0-9_-]{8,}",
         r"(?i){start cookie:}\s*([^\r\n]+)",
         # `_` also starts a name, as in `client_secret=`. A leading backslash is an escaped quote.
-        rf"(?i)(?=_?[parst])(?:{START}|_)(?:password|passwd|pwd|secret|api_key|apikey|token|reproit_key)\s*=\s*"
+        # The lookahead holds the whole match, so that a miss does not try each form of a start.
+        rf"(?i)(?=_?{_SECRET_EQUALS}\\*[^\s&;\"'\\])(?:{START}|_){_SECRET_EQUALS}"
         r"(\\*[^\s&;\"'\\][^\s&;\"']*)",
     )
 ]
 # A name, then `:` or `=`, up to the opening quote: `name='`, `"name": "`, and escaped forms.
 QUOTED = re.compile(
-    r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)(?:\\*[\"'])?\]?[ \t]*[:=][ \t]*(\\*)([\"'])"
+    r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]++)(?:\\*[\"'])?\]?[ \t]*[:=][ \t]*(\\*)([\"'])"
 )
 # A whole backslash run is one step, so that a long run is not scanned again from each of them.
 VALUE_STOP = re.compile(r"\\+[\"']?|[\"'\r\n]")
@@ -70,7 +73,7 @@ VALUE_STOP = re.compile(r"\\+[\"']?|[\"'\r\n]")
 # without quotes, and the value of a unique column in a driver error. Record time leaves them,
 # because in the code or the markup of a reply they are most often no secrets. The last two take the
 # rest of the line when they fail, since no later start in it can succeed.
-_NAME = r"(?<![A-Za-z0-9_.-])(?P<name>[A-Za-z0-9_.-]+)"
+_NAME = r"(?<![A-Za-z0-9_.-])(?P<name>[A-Za-z0-9_.-]++)"
 NUMBER = re.compile(_NAME + r"(?:\\*[\"'])?\s*[:=]\s*(?P<value>-?[0-9][0-9.]*)")
 BARE = re.compile(_NAME + r"=(?P<value>\\*[^\s&;\"'\\][^\s&;\"']*)")
 DRIVER = (
@@ -86,6 +89,7 @@ DRIVER = (
 HEX = re.compile(r"(0x|\\x)((?:[0-9A-Fa-f]{2}){4,})")
 
 
+@lru_cache(maxsize=1024)
 def field_form(name: str) -> str:
     return re.sub(r"[-_.]", "", name).lower()
 
@@ -121,7 +125,7 @@ def _value_end(text: str, start: int, quote: str, depth: int) -> int:
     return len(text)
 
 
-def _is_secret_name(fields: list[str], name: str) -> bool:
+def is_secret_name(fields: list[str], name: str) -> bool:
     form = field_form(name)
     return is_blocked(fields, name) or form.endswith("pwd") or form == "reproitkey"
 
@@ -148,7 +152,7 @@ def _replace_quoted(text: str, is_secret: Callable[[str], bool], swap: Callable[
 
 
 def replace(text: str, fields: list[str], swap: Callable[[str], str]) -> str:
-    text = _replace_quoted(text, lambda name: _is_secret_name(fields, name), swap)
+    text = _replace_quoted(text, lambda name: is_secret_name(fields, name), swap)
     for pattern in PATTERNS:
 
         def one(match: re.Match[str], pattern: re.Pattern[str] = pattern) -> str:
@@ -169,7 +173,7 @@ def mask_hex(text: str, fields: list[str]) -> str:
     def one(match: re.Match[str]) -> str:
         plain = bytes.fromhex(match[2]).decode("utf-8", "replace")
         words = re.split(r"[^\w-]", plain)
-        named = any(_is_secret_name(fields, word) or _is_pin(word) for word in words)
+        named = any(is_secret_name(fields, word) or _is_pin(word) for word in words)
         hides = named or replace(plain, fields, lambda _: MASK) != plain
         return match[1] + MASK if hides else match[0]
 
@@ -191,11 +195,11 @@ def mask(text: str) -> str:
 
     def named(name: str, value: str) -> bool:
         counts = re.fullmatch(r"-?[0-9][0-9.]*", value) and is_count(FIELDS, name, 0)
-        return not counts and (_is_secret_name(FIELDS, name) or _is_pin(name))
+        return not counts and (is_secret_name(FIELDS, name) or _is_pin(name))
 
     def ends(name: str, _: str) -> bool:
         form = field_form(name)
-        return _is_secret_name([], form) or _is_pin(form) or form.endswith(tuple(FIELDS))
+        return is_secret_name([], form) or _is_pin(form) or form.endswith(tuple(FIELDS))
 
     text = mask_hex(replace(text, FIELDS, lambda _: MASK), FIELDS)
     text = _replace_quoted(text, _is_pin, lambda _: MASK)

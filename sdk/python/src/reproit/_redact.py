@@ -15,7 +15,18 @@ from typing import Any
 from urllib.parse import quote, unquote_plus
 
 from ._capture import call_key, dumps
-from ._redact_text import FIELDS, MASK, field_form, is_blocked, is_count, mask, mask_hex, replace
+from ._redact_json import Edit, edit_json
+from ._redact_text import (
+    FIELDS,
+    MASK,
+    field_form,
+    is_blocked,
+    is_count,
+    is_secret_name,
+    mask,
+    mask_hex,
+    replace,
+)
 
 __all__ = ["Redactor", "mask"]
 
@@ -23,7 +34,7 @@ PLACEHOLDER = re.compile("tok_[0-9a-f]{16}")
 MIN_SPREAD = 8
 # A shorter secret is masked only as a whole word. Inside other words it is most often chance.
 MIN_INSIDE = 4
-# With more secrets than this, one pass over a text finds those that occur in it.
+# With more secrets than this, one pass over a text replaces those that occur in it.
 MAX_SEARCHES = 32
 HEADERS = [
     "authorization",
@@ -117,8 +128,14 @@ class Redactor:
         self._issued: set[str] = set()
         # An encoded secret and its decoded form, which share one placeholder.
         self._alias: dict[str, str] = {}
+        self._whole: set[str] = set()
+        # Secrets inside a text that holds JSON, which stay there. The app can use that text as it
+        # is, so a rewrite would break replay. Only the outcome text loses them.
+        self._inner: set[str] = set()
+        # The first pass finds the secrets and leaves each text as it is.
+        self._collecting = False
         self._spread_list: list[str] = []
-        self._spread_heads: dict[str, list[str]] = {}
+        self._spread_heads: dict[str, list[int]] = {}
         self._head_lengths: set[int] = set()
 
     def _token(self, secret: str) -> str:
@@ -129,17 +146,28 @@ class Redactor:
             mac = hmac.new(self._key, secret.encode("utf-8", "replace"), hashlib.sha256)
             token = self._found[secret] = f"tok_{mac.hexdigest()[:16]}"
             self._issued.add(token)
-        return token
+        return secret if self._collecting else token
+
+    def _note(self, secret: str) -> str:
+        if secret not in self._issued:
+            self._inner.add(secret)
+        return secret
 
     def _pair_token(self, raw: str) -> str:
         """The placeholder of a query or form value. The app decodes it, so the decoded value is
         the secret that later calls hold."""
-        secret = unquote_plus(raw)
+        return self._encoded_token(raw, unquote_plus(raw))
+
+    def _encoded_token(self, raw: str, secret: str) -> str:
+        if secret == raw or raw in self._issued:
+            return self._token(raw)
+        # The rule that found it first knows best what a `+` means.
+        if self._collecting and raw in self._alias:
+            return raw
         token = self._token(secret)
-        if secret != raw and raw not in self._issued:
-            self._alias[raw] = secret
-            self._found[raw] = token
-        return token
+        self._alias[raw] = secret
+        self._found[raw] = self._found.get(secret, secret)
+        return raw if self._collecting else token
 
     def _pairs(self, text: str) -> str:
         return _mask_pairs(text, self._fields, self._pair_token)
@@ -152,23 +180,47 @@ class Redactor:
         if time.monotonic() >= self._until:
             raise TimeoutError("redaction took too long")
 
-    def _free(self, text: str) -> str:
+    def _free(self, text: str, nested: bool = False) -> str:
+        """Replace the secret patterns in `text`, and in JSON also the texts of the blocked fields.
+        `nested` is for a queue event, whose messages are JSON in strings: there each scalar under
+        a blocked name is replaced. Elsewhere the numbers and lists in such a string stay."""
         self._check_time()
+        if (edited := edit_json(text, self._field_edit(nested))) is not None:
+            return edited
+        # In a URL, a `+` of a token stays or is encoded. It is never a space.
+        return replace(
+            text,
+            self._fields,
+            lambda raw: self._encoded_token(raw, unquote_plus(raw.replace("+", "%2B"))),
+        )
 
-        def swap(raw: str) -> str:
-            # In a URL, a `+` of a token stays or is encoded. It is never a space.
-            return self._pair_token(raw.replace("+", "%2B")) if "%" in raw else self._token(raw)
+    def _field_edit(self, nested: bool) -> Edit:
+        hide = self._token if nested else self._note
 
-        return replace(text, self._fields, swap)
+        def edit(names: list[str], value: str | int | float, in_list: bool) -> str | None:
+            text = value if isinstance(value, str) else dumps(value)
+            name = names[-1] if names else ""
+            hidden = text
+            if cookie := next((f for f in map(field_form, names) if f in COOKIE_FIELDS), None):
+                hidden = self._cookie_field(cookie, text, hide)
+            elif text and not is_count(self._fields, name, value):
+                if isinstance(value, str) and not in_list and is_secret_name(self._fields, name):
+                    return self._token(text)
+                if any(is_blocked(self._fields, n) for n in (names if nested else [name])):
+                    hidden = hide(text)
+            if hidden != text or not isinstance(value, str):
+                return hidden if hidden != text else None
+            return self._free(text, nested)
+
+        return edit
 
     def _blocked(self, value: Any) -> bool:
-        """Replace blocked JSON fields in place, also inside strings that hold a JSON object or
-        array, such as the body of a queue record. True when one changed."""
+        """Replace blocked JSON fields in place. True when one changed."""
         changed = False
         items = value.items() if isinstance(value, dict) else enumerate(value)
         for key, item in list(items):
             if isinstance(key, str) and field_form(key) in COOKIE_FIELDS:
-                clean = self._cookie_field(field_form(key), item)
+                clean = self._cookie_field(field_form(key), item, self._token)
                 changed |= clean != item
                 value[key] = clean
             elif isinstance(key, str) and is_blocked(self._fields, key):
@@ -178,14 +230,6 @@ class Redactor:
                     changed = True
             elif isinstance(item, (dict, list)):
                 changed |= self._blocked(item)
-            elif isinstance(item, str) and item.lstrip()[:1] in ("{", "["):
-                try:
-                    inner = json.loads(item)
-                    if isinstance(inner, (dict, list)) and self._blocked(inner):
-                        value[key] = dumps(inner)
-                        changed = True
-                except (ValueError, RecursionError):
-                    pass
         return changed
 
     def _list_secrets(self, value: Any) -> None:
@@ -201,7 +245,7 @@ class Redactor:
             else:
                 self._list_secrets(item)
 
-    def _body(self, body: Body, headers: Headers | None = None) -> None:
+    def _body(self, body: Body, nested: bool = False, headers: Headers | None = None) -> None:
         kind = _body_kind(headers or [])
         if "text" not in body or kind == "opaque":
             return
@@ -213,65 +257,93 @@ class Redactor:
             # A JSON body under a form content type, as `curl -d` sends it, is JSON above.
             if kind == "form":
                 body["text"] = self._pairs(body["text"])
-        body["text"] = self._free(body["text"])
+        body["text"] = self._free(body["text"], nested)
 
     def _header_list(self, headers: Headers) -> None:
         for header in headers:
             name = header[0].lower()
             if name in self._headers:
-                header[1] = self._blocked_header(name, header[1])
+                header[1] = self._blocked_header(name, header[1], self._token)
             else:
                 header[1] = self._free(header[1])
 
-    def _cookie_field(self, form: str, value: Any) -> Any:
+    def _cookie_field(self, form: str, value: Any, swap: Callable[[str], str]) -> Any:
         """The value of a cookie field: header text, a list of it, or values by cookie name."""
         if isinstance(value, str):
             if not value.strip():
                 return value
             header = "set-cookie" if form == "setcookie" else "cookie"
-            return self._blocked_header(header, value) if "=" in value else self._token(value)
+            return self._blocked_header(header, value, swap) if "=" in value else swap(value)
         if isinstance(value, list):
-            return [self._cookie_field(form, item) for item in value]
-        return _strings(value, lambda text: self._token(text) if text else text)
+            return [self._cookie_field(form, item, swap) for item in value]
+        return _strings(value, lambda text: swap(text) if text else text)
 
-    def _cookie(self, pair: str) -> str:
+    def _cookie(self, pair: str, swap: Callable[[str], str]) -> str:
         name, mark, value = pair.partition("=")
-        return f"{name}={self._token(value.strip())}" if mark and value.strip() else pair
+        return f"{name}={swap(value.strip())}" if mark and value.strip() else pair
 
-    def _blocked_header(self, name: str, value: str) -> str:
+    def _blocked_header(self, name: str, value: str, swap: Callable[[str], str]) -> str:
         if name == "cookie":
-            return ";".join(map(self._cookie, value.split(";")))
+            return ";".join(self._cookie(pair, swap) for pair in value.split(";"))
         if name == "set-cookie":
             pair, mark, attrs = value.partition(";")
-            return self._cookie(pair) + mark + attrs
+            return self._cookie(pair, swap) + mark + attrs
         scheme, _, cred = value.partition(" ")
         if scheme.isascii() and scheme.isalpha() and cred.strip():
-            return f"{scheme} {self._token(cred.strip())}"
-        return self._token(value)
+            return f"{scheme} {swap(cred.strip())}"
+        return swap(value)
 
     def _spread(self, text: str) -> str:
-        for secret in self._occurring(text):
+        """Replace the found secrets. The app can send on a string of a body as it is, so a string
+        has the same result inside the body and alone."""
+
+        def edit(_names: list[str], value: str | int | float, _in_list: bool) -> str | None:
+            text = value if isinstance(value, str) else dumps(value)
+            edited = self._spread(text)
+            return edited if edited != text else None
+
+        # A secret can be a JSON text itself, which goes whole.
+        if text in self._whole:
+            return self._found[text]
+        if (edited := edit_json(text, edit)) is not None:
+            return edited
+        if len(self._spread_list) > MAX_SEARCHES:
+            return self._scan(text)
+        for secret in self._spread_list:
             self._check_time()
             if secret in text:
-                text = text.replace(secret, self._token(self._alias.get(secret, secret)))
+                text = text.replace(secret, self._found[secret])
         return text
 
-    def _occurring(self, text: str) -> list[str]:
-        """The secrets to look for in `text`, longest first. A search for each one is too slow for a
-        body with thousands of secrets, so then their first characters are looked up at each
-        position."""
-        if len(self._spread_list) <= MAX_SEARCHES:
-            return self._spread_list
-        hits: set[str] = set()
-        heads = self._spread_heads
-        for start in range(0, len(text), 65_536):
-            self._check_time()
-            for at in range(start, min(start + 65_536, len(text))):
-                for length in self._head_lengths:
-                    if (same := heads.get(text[at : at + length])) is not None:
-                        self._check_time()
-                        hits.update(s for s in same if text.startswith(s, at))
-        return sorted(hits, key=len, reverse=True)
+    def _spread_value(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: self._spread_value(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._spread_value(item) for item in value]
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            text = self._spread(dumps(value))
+            return value if text == dumps(value) else text
+        return self._spread(value) if isinstance(value, str) else value
+
+    def _scan(self, text: str) -> str:
+        """Replace many secrets in one pass, the longest one at each place. Thousands of secrets can
+        have the same start, but they have few lengths."""
+        out: list[str] = []
+        copied = at = 0
+        while at < len(text):
+            if at % 1024 == 0:
+                self._check_time()
+            for head in self._head_lengths:
+                lengths = self._spread_heads.get(text[at : at + head], ())
+                end = next((at + n for n in lengths if text[at : at + n] in self._whole), at)
+                if end > at:
+                    out += (text[copied:at], self._found[text[at:end]])
+                    copied = end
+                    break
+            else:
+                end = at + 1
+            at = end
+        return "".join((*out, text[copied:]))
 
     def _spread_body(self, body: Body, headers: Headers | None = None) -> None:
         if "text" in body and _body_kind(headers or []) != "opaque":
@@ -281,20 +353,31 @@ class Redactor:
         for header in headers:
             header[1] = self._spread(header[1])
 
-    def _collect(self) -> None:
+    def _collect(self, outcome: bool = False) -> None:
         """Set the secrets to spread, longest first, so that a secret that holds another goes
         whole."""
         # The forms of an encoded secret come from its decoded form.
         for secret in [s for s in self._found if s not in self._alias]:
-            for form in _encodings(secret) - self._found.keys():
-                self._alias[form] = secret
-                self._found[form] = self._found[secret]
+            for form in _encodings(secret):
+                if form not in self._found:
+                    self._alias[form] = secret
+                    self._found[form] = self._found[secret]
         # The minimum counts UTF-8 bytes, as in Rust, so a head can be shorter than the minimum.
-        long = (s for s in self._found if _utf8_len(s) >= MIN_SPREAD)
+        # An app gets a short secret decoded, where it stays, so its longer encoded form stays too,
+        # except in the outcome text.
+        long = (
+            s
+            for s in self._found
+            if _utf8_len(s) >= MIN_SPREAD
+            and (outcome or _utf8_len(self._alias.get(s, s)) >= MIN_SPREAD)
+        )
         self._spread_list = sorted(long, key=len, reverse=True)
         self._spread_heads = {}
         for secret in self._spread_list:
-            self._spread_heads.setdefault(secret[:MIN_SPREAD], []).append(secret)
+            lengths = self._spread_heads.setdefault(secret[:MIN_SPREAD], [])
+            if len(secret) not in lengths:
+                lengths.append(len(secret))
+        self._whole = set(self._spread_list)
         self._head_lengths = {len(head) for head in self._spread_heads}
 
     def _outcome_text(self, text: str) -> str:
@@ -352,38 +435,46 @@ class Redactor:
                 self._spread_body(arg)
         effect["key"] = call_key(effect["call"])
 
-    def redact(self, capture: dict[str, Any]) -> None:
-        """Replace the secrets of `capture` with placeholders and compute the call keys."""
+    def _received(self, capture: dict[str, Any]) -> None:
+        """Apply the field and pattern rules to all that replay gives the app."""
         request, job = capture["request"], capture.get("job")
         self._header_list(request["headers"])
         self._body(request["body"], headers=request["headers"])
         if job:
-            self._body(job["payload"])
+            self._body(job["payload"], nested=True)
         request["target"] = self._free(self._query(request["target"]))
-        effects = [*capture["effects"], *capture["boot"], *capture["support"]]
-        for effect in effects:
-            if "http" in effect["reply"]:
-                self._header_list(effect["reply"]["http"]["headers"])
-                reply = effect["reply"]["http"]
+        for effect in [*capture["effects"], *capture["boot"], *capture["support"]]:
+            if reply := effect["reply"].get("http"):
+                self._header_list(reply["headers"])
                 self._body(reply["body"], headers=reply["headers"])
-        # Replay gives recorded values and auth claims to the app as it gives replies.
         ticks = capture["ticks"]
-        values: list[list[Any]] = [*ticks.get("values", {}).values(), ticks["auth"]]
-        for each in values:
+        for each in [*ticks.get("values", {}).values(), ticks["auth"]]:
             self._blocked(each)
             each[:] = _strings(each, self._free)
+
+    def redact(self, capture: dict[str, Any]) -> None:
+        """Replace the secrets of `capture` with placeholders and compute the call keys."""
+        # First only find the secrets. All texts then lose them in the same order, so a text that
+        # the app got and sent on is the same in both places, also when two secrets overlap.
+        self._collecting = True
+        self._received(copy.deepcopy(capture))
+        self._collecting = False
         self._collect()
+        request, job, ticks = capture["request"], capture.get("job"), capture["ticks"]
         self._spread_headers(request["headers"])
         self._spread_body(request["body"], request["headers"])
         if job:
             self._spread_body(job["payload"])
         request["target"] = self._spread(request["target"])
-        for effect in effects:
+        for effect in [*capture["effects"], *capture["boot"], *capture["support"]]:
             self._effect(effect)
-        for each in values:
-            each[:] = _strings(each, self._spread)
+        for each in [*ticks.get("values", {}).values(), ticks["auth"]]:
+            each[:] = self._spread_value(each)
+        self._received(capture)
         # The error text and the assert reason reach Cloud and notices in clear.
-        self._collect()
+        for secret in self._inner:
+            self._token(secret)
+        self._collect(outcome=True)
         outcome = capture["outcome"]
         if error := outcome["error"]:
             error["message"] = self._outcome_text(error["message"])

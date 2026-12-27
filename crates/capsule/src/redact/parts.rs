@@ -83,3 +83,58 @@ pub(super) fn in_json_text(text: &mut String, change: impl FnOnce(&mut Value) ->
     }
     changed
 }
+
+/// Runs `edit` on each string and number of the JSON object or list in `text`, with the name of its
+/// field, and writes only the changed ones again, as strings. Every other byte stays, because an
+/// app can use the text as it is. Returns `None` when `text` is no object or list.
+pub(super) fn edit_json(
+    text: &str,
+    mut edit: impl FnMut(Option<&str>, Scalar) -> Option<String>,
+) -> Option<String> {
+    if !text.trim_start().starts_with(['{', '[']) {
+        return None;
+    }
+    serde_json::from_str::<Value>(text).ok()?;
+    let bytes = text.as_bytes();
+    let (mut out, mut copied, mut at) = (String::new(), 0, 0);
+    let mut name: Option<String> = None;
+    while let Some(&byte) = bytes.get(at) {
+        let from = at;
+        at += 1;
+        let changed = match byte {
+            b'"' => {
+                while bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
+                let string: String = serde_json::from_str(&text[from..at]).ok()?;
+                let is_name = text[at..].trim_start().starts_with(':');
+                let changed = edit(name.as_deref(), Scalar::Text(&string));
+                name = is_name.then_some(string);
+                changed
+            }
+            b'-' | b'0'..=b'9' => {
+                while matches!(bytes[at], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
+                    at += 1;
+                }
+                edit(name.as_deref(), Scalar::Number(&text[from..at]))
+            }
+            b'{' | b'[' | b',' => {
+                name = None;
+                None
+            }
+            _ => None,
+        };
+        if let Some(changed) = changed {
+            out += &text[copied..from];
+            out += &Value::from(changed).to_string();
+            copied = at;
+        }
+    }
+    Some(out + &text[copied..])
+}
+
+pub(super) enum Scalar<'a> {
+    Text(&'a str),
+    Number(&'a str),
+}

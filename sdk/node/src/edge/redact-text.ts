@@ -84,7 +84,7 @@ function valueEnd(text: string, from: number, quote: string, depth: number): num
   return text.length;
 }
 
-const isSecretName = (fields: string[], name: string): boolean => {
+export const isSecretName = (fields: string[], name: string): boolean => {
   const form = fieldForm(name);
   return isBlocked(fields, name) || form.endsWith('pwd') || form === 'reproitkey';
 };

@@ -4,12 +4,13 @@
 use std::collections::{BTreeSet, HashSet};
 
 use regex::Regex;
-use reproit_record::Capture;
+use reproit_record::{Body, Call, Capture};
 use serde_json::Value;
 
-use super::cookie::is_cookie_field;
+use super::cookie::{blocked_header, is_cookie_field};
 use super::encoded::encodings;
-use super::parts::in_json_text;
+use super::pairs::mask_pairs;
+use super::parts::{call_headers, each_part, in_json_text};
 use super::spread::{MIN_SPREAD, Spread};
 use super::text::{is_pin, is_secret_name};
 use super::{MASK, Redactor, blocked_fields, describes_token, field_form, is_redacted};
@@ -64,6 +65,45 @@ impl Redactor {
         });
         self.mask_names(value, extra, found);
         self.mask_strings(value);
+    }
+
+    /// Masks the secrets of a call that is shown, not replayed, such as a divergence: blocked
+    /// headers, blocked JSON, query, and form fields, and secret patterns. Live calls are not
+    /// redacted at record time, so this is the last step before a person or a log sees one.
+    /// The key stays as it is, so the output still names the call.
+    pub fn mask_call(&self, call: &mut Call) {
+        for headers in call_headers(call) {
+            for (name, value) in headers.iter_mut() {
+                let name = name.to_ascii_lowercase();
+                if self.headers.contains(&name) {
+                    *value = blocked_header(&name, value, &mut |_| MASK.to_owned());
+                } else {
+                    self.text(value);
+                }
+            }
+        }
+        if let Call::Http { url, .. } = call {
+            if let Some((path, query)) = url.split_once('?') {
+                *url = format!("{path}?{}", mask_pairs(&self.fields, query, |_| MASK.into()));
+            }
+            self.text(url);
+        }
+        each_part(call, &mut |text| self.text(text), &mut |body| self.mask_body(body));
+    }
+
+    fn mask_body(&self, body: &mut Body) {
+        let Body::Text(text) = body else { return };
+        match serde_json::from_str::<Value>(text) {
+            Ok(json) => {
+                let mut masked = json.clone();
+                self.mask_value(&mut masked, &HashSet::new(), &mut BTreeSet::new());
+                if masked != json {
+                    *text = masked.to_string();
+                }
+            }
+            Err(_) => *text = mask_pairs(&self.fields, text, |_| MASK.into()),
+        }
+        self.text(text);
     }
 
     /// Masks each of the secrets `found` wherever `value` holds it, also encoded or in hex. A

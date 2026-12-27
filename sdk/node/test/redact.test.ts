@@ -7,7 +7,7 @@ import { Redactor, maskText } from '../src/edge/redact.ts';
 // The same table as crates/capsule/tests/redaction.rs.
 const CASES = JSON.parse(fs.readFileSync(
   new URL('../../../crates/capsule/tests/redaction_cases.json', import.meta.url), 'utf8')) as
-  { text: [string, string][]; vendor: [string, string][]; form: [string, string][]; short: [string, string, string][]; echo: [string, string][]; opaque_types: string[]; rewritten_types: string[] };
+  { text: [string, string][]; vendor: [string, string][]; form: [string, string][]; short: [string, string, string][]; echo: [string, string][]; inner: [string, string, string][]; opaque_types: string[]; rewritten_types: string[] };
 
 const norm = (text: string): string => text.replace(/tok_[0-9a-f]{16}/g, 'tok_*');
 const typed = (type: string): Headers => [['Content-Type', type]];
@@ -78,6 +78,30 @@ test('an echo of a secret has a placeholder in each encoding', () => {
     c.effects.push({ key: '', call: { redis: { args } }, reply: { redis: { wire: { text: '' } } } });
     new Redactor().redact(c);
     assert.equal(norm(args[1]!.text), 'tok_*', `${body}: ${echo}`);
+  }
+});
+
+test('JSON in a string is the same in the body and in a call', () => {
+  // The app can store a queue message as it is, so the recorded call must hold the same bytes.
+  for (const row of CASES.inner) {
+    const [inner, want, secret] = row.map((t) => t.replaceAll('~', '')) as [string, string, string];
+    const body = JSON.stringify({ Records: [{ body: inner }] });
+    for (const isJob of [false, true]) {
+      const c = capture('/', [], isJob ? '' : body);
+      if (isJob) c.job = { name: 'j', payload: { text: body } };
+      c.outcome.error = { kind: 'E', message: `bad: ${secret}`, frame: null };
+      const param = { text: inner };
+      const step = { sql: 'INSERT INTO q VALUES ($1)', params: [param], execute: true };
+      c.effects.push({ key: '', call: { postgres: { steps: [step] } }, reply: { postgres: { wire: { text: '' } } } });
+      new Redactor().redact(c);
+      const sent = JSON.parse(text(c.job?.payload ?? c.request.body)) as { Records: { body: string }[] };
+      const given = sent.Records[0]!.body;
+      assert.equal(param.text, given, inner);
+      // In a job, the numbers and lists of a message are replaced too.
+      if (isJob) assert.ok(!given.includes(secret), given);
+      else assert.equal(norm(given), want, inner);
+      assert.ok(!c.outcome.error.message.includes(secret), inner);
+    }
   }
 });
 
