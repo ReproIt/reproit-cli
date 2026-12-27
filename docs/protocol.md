@@ -421,6 +421,7 @@ The result is:
 - `fixed` with a 4xx that production did not answer prints `fixed (status 422, client error)` and a warning. The app now refuses the request, which can be the right fix or a sign that it still does not work. The exit code stays 0.
 - A divergence that makes the app exit, before or after it listens, is still `diverged`. The output keeps the call key and the `--answer` command.
 - No verdict: the app never started a job.
+- No verdict: the request got no whole answer (a timeout, or a connection that closed early), and the `end` of the shim names no failure. An `end` with status 200 does not count then. A `process_crashed` capture is `still_fails` instead.
 - No verdict: a failure capture gets a 401/403 to a request with masked inbound data.
 - No verdict: a failure capture gets a 2xx/3xx before the app made any of the recorded calls (a login redirect for a masked cookie, or missing in-memory state). A capture with no recorded calls gets a verdict as usual.
 

@@ -229,7 +229,7 @@ impl Service {
     /// Sends the recorded request, or waits for the job, and returns the outcome.
     ///
     /// # Errors
-    /// The request fails and no outcome or divergence explains it.
+    /// The request gets no whole answer, and no failed outcome or divergence explains it.
     pub async fn drive(&mut self) -> Result<Option<Outcome>> {
         if self.capture.is_job() {
             return self.drive_job().await;
@@ -246,11 +246,12 @@ impl Service {
         {
             return self.exited(status?).await.map(Some);
         }
-        if let Some(outcome) = self.replayer.wait_end(END_WAIT).await {
-            return Ok(Some(outcome));
-        }
+        let ended = self.replayer.wait_end(END_WAIT).await;
         match sent {
-            Ok(status) => Ok(Some(Outcome::new(status, None))),
+            Ok(status) => Ok(Some(ended.unwrap_or_else(|| Outcome::new(status, None)))),
+            // No whole answer came, so an `end` that names no failure is false: an SDK can send
+            // one when replay drops the connection. An `end` that names one is still a verdict.
+            Err(_) if ended.as_ref().is_some_and(Outcome::is_failure) => Ok(ended),
             // A divergence can make the app drop the request, which is still a verdict.
             Err(_) if self.replayer.divergence().is_some() => Ok(None),
             // The recorded request got no answer either, so no answer is the same failure.
