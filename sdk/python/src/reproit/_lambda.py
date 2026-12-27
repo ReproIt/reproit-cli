@@ -168,7 +168,6 @@ class _Recorder:
         outcome = {"status": status, "error": error}
         if tape.reason is not None:
             outcome["capture_reason"] = tape.reason
-        ticks = {**tape.ticks, "values": tape.values} if tape.values else dict(tape.ticks)
         capture = {
             "format": 1,
             "id": f"f-{now:013d}-{os.urandom(4).hex()}",
@@ -180,7 +179,7 @@ class _Recorder:
             "effects": tape.effects,
             "boot": [],
             "support": tape.support,
-            "ticks": ticks,
+            "ticks": tape.sent_ticks(),
             "trace_id": tape.trace,
         }
         if self.service is not None:

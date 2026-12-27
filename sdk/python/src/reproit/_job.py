@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import json
 import os
-import secrets
 import threading
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any, NamedTuple
@@ -46,13 +45,14 @@ def _begin(
         text = json.dumps(payload, allow_nan=False)
     headers = [[k, v] for k, v in metadata.items()]
     req = {"method": "JOB", "target": f"/{name}", "headers": headers, "body": {"text": text or ""}}
-    trace, parent = (o.trace, o.id) if (o := _op.current()) else (secrets.token_hex(16), None)
+    # IDs come from `os.urandom`: in an outer op, `secrets` would take from its tape.
+    trace, parent = (o.trace, o.id) if (o := _op.current()) else (os.urandom(16).hex(), None)
     replay = mode == "replay"
     skip: str | None = None
     if replay and os.environ.get("REPROIT_REPLAY_JOB") == name and _replay_claim.acquire(False):
         op_id = _op.valid_id(os.environ.get("REPROIT_REPLAY_OP"))
     elif mode == "record":
-        op_id = secrets.token_hex(8)
+        op_id = os.urandom(8).hex()
         if text is None:
             skip = _op.UNREADABLE
         elif not _fits(text, metadata):
