@@ -3,7 +3,8 @@
 
 use std::fmt;
 use std::io::Write;
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use reproit_cli::answers::AnswerArgs;
 use reproit_cli::check::{self, CheckOpts};
@@ -88,7 +89,8 @@ impl Reply {
 
 /// Runs the real `check` in a new project without kept checks.
 pub fn run(reply: &Reply) -> Done {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = crate::listener();
+    let accepted = AtomicBool::new(false);
     let port = listener.local_addr().unwrap().port();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join(".reproit");
@@ -107,6 +109,7 @@ pub fn run(reply: &Reply) -> Done {
     std::thread::scope(|scope| {
         scope.spawn(|| {
             let (mut stream, _) = listener.accept().unwrap();
+            accepted.store(true, Ordering::SeqCst);
             assert_ne!(read_head(&mut stream), "");
             // The client stops to read a reply that is too large.
             let _ = stream.write_all(&reply.bytes[..reply.sent]);
@@ -114,7 +117,9 @@ pub fn run(reply: &Reply) -> Done {
         let (values, answers) = (Overrides::default(), AnswerArgs::default());
         let done = runtime.block_on(check::check(&project, &[], &values, &answers, opts));
         // Ends `accept` when the client never connected, so that the test fails and does not hang.
-        let _ = TcpStream::connect(("127.0.0.1", port));
+        if !accepted.load(Ordering::SeqCst) {
+            let _ = TcpStream::connect(("127.0.0.1", port));
+        }
         done.unwrap()
     })
 }

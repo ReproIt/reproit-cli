@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use reproit_cli::judge::Judge;
@@ -74,6 +74,15 @@ fn check(plan: &Plan) {
     assert_eq!(code, want, "{lines:?}: {plan}");
 }
 
+/// The listener of this worker thread. A new port for each seed would use up the ports of the
+/// machine in a long soak, because a closed connection keeps its ports for some time.
+fn listener() -> Arc<TcpListener> {
+    thread_local! {
+        static LISTENER: Arc<TcpListener> = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+    }
+    LISTENER.with(Arc::clone)
+}
+
 /// What `Service` does, with the app on a thread and no process.
 fn replay(plan: &Plan) -> anyhow::Result<Report> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -102,7 +111,7 @@ fn replay(plan: &Plan) -> anyhow::Result<Report> {
         let ended = if plan.hop == Some(true) { ended(&judge) } else { None };
         judge.hop(ended)
     } else {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = listener();
         let port = listener.local_addr().unwrap().port();
         let hangs = matches!(plan.answer.fate, Fate::Hang(_));
         let timeout = if hangs { HANG_TIMEOUT } else { PATIENCE };
