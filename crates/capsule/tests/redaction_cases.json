@@ -26,7 +26,16 @@
     [
       "-----BEGIN PRIVATE KEY----- no end private-scan: allow (fake)",
       "-----BEGIN PRIVATE KEY----- no end private-scan: allow (fake)"
-    ]
+    ],
+    ["bad {\"cvv\":1234,\"max_tokens\":5}, { user_pwd: 4321 }", "bad {\"cvv\":[REDACTED],\"max_tokens\":5}, { user_pwd: [REDACTED] }"],
+    ["newPassword=abc card_number=4111 bypass=no", "newPassword=[REDACTED] card_number=[REDACTED] bypass=no"],
+    ["user_pin='12 34' map pin 12, spin 5", "user_pin='[REDACTED]' map pin 12, spin 5"],
+    ["Key (id, api_key)=(7, a)b) already exists.", "Key (id, api_key)=([REDACTED]) already exists."],
+    ["Key (token_count)=(5) already exists.", "Key (token_count)=(5) already exists."],
+    ["Key (name)=(ada) already exists.", "Key (name)=(ada) already exists."],
+    ["Duplicate entry 'a'b' for key 'u.api_key'", "Duplicate entry '[REDACTED]' for key 'u.api_key'"],
+    ["Duplicate entry 'ada' for key 'u.name'", "Duplicate entry 'ada' for key 'u.name'"],
+    ["bytes \\x70617373776f72643d61 0x64656164626565662d31", "bytes \\x[REDACTED] 0x64656164626565662d31"]
   ],
   "vendor": [
     ["xghp_~CANARY0123456789abcdefghijKLMNOPQRST, stop", "x[REDACTED], stop"],
@@ -50,7 +59,16 @@
     ["npm_config_cache npm_lifecycle_event npm_package_version", "npm_config_cache npm_lifecycle_event npm_package_version"],
     ["npm_config_registry_with_a_very_long_name_of_more_than_30", "npm_config_registry_with_a_very_long_name_of_more_than_30"],
     ["ghp_short gho_ github_pat_ xoxb-1 xapp-name AIzaShort glpat-short whsec_short ASIA", "ghp_short gho_ github_pat_ xoxb-1 xapp-name AIzaShort glpat-short whsec_short ASIA"],
-    ["EURASIA ASIAN_MARKETS", "EURASIA ASIAN_MARKETS"]
+    ["EURASIA ASIAN_MARKETS", "EURASIA ASIAN_MARKETS"],
+    ["a\\nsk_live_~CANARY0123, stop", "a\\n[REDACTED], stop"],
+    ["a\\u0000sk_live_~CANARY0123, stop", "a\\u0000[REDACTED], stop"],
+    ["a\\x01sk_live_~CANARY0123, stop", "a\\x01[REDACTED], stop"],
+    ["a%0Ask_live_~CANARY0123, stop", "a%0A[REDACTED], stop"],
+    ["a\u001b[31msk_live_~CANARY0123, stop", "a\u001b[31m[REDACTED], stop"],
+    ["a%5B1;31msk_live_~CANARY0123, stop", "a%5B1;31m[REDACTED], stop"],
+    ["a\\tAK~IACANARY0123456789, stop", "a\\t[REDACTED], stop"],
+    ["a\\neyJ~h.eyJz.c2ln, stop", "a\\n[REDACTED], stop"],
+    ["got whsec_~CANARY0123456789%2Babc%2fdef%3D, stop", "got [REDACTED], stop"]
   ],
   "form": [
     [
@@ -73,7 +91,25 @@
     ["{\"password\":\"пар\"}", "wrong: пар!", "wrong: [REDACTED]!"],
     ["{\"cvv\":123}", "cvv 123 of card 91234 (123)", "cvv [REDACTED] of card 91234 ([REDACTED])"],
     ["{\"password\":\"abc\",\"token\":\"abc-d\"}", "abc-d abc abcd", "[REDACTED] [REDACTED] abcd"],
-    ["{\"password\":\"\",\"user\":\"ada\"}", "no user ada", "no user ada"]
+    ["{\"password\":\"\",\"user\":\"ada\"}", "no user ada", "no user ada"],
+    ["{\"payload\":\"{\\\"cvv\\\":4567}\"}", "bad 4567", "bad [REDACTED]"],
+    ["{\"tokens\":[\"abcd\",4567]}", "bad abcd or 4567", "bad [REDACTED] or [REDACTED]"],
+    ["{\"cvv\":4567}", "tok_0123456789abcdef of 4567", "tok_0123456789abcdef of [REDACTED]"],
+    ["{\"password\":\"a\\\"b\"}", "bad a%22b or a\\\"b", "bad [REDACTED] or [REDACTED]"]
+  ],
+  "echo": [
+    ["{\"password\":\"p/ä \\\"w+(1)\"}", "p/ä \"w+(1)"],
+    ["{\"password\":\"p/ä \\\"w+(1)\"}", "p/ä \\\"w+(1)"],
+    ["{\"password\":\"p/ä \\\"w+(1)\"}", "p/ä \\\\\\\"w+(1)"],
+    ["{\"password\":\"p/ä \\\"w+(1)\"}", "p%2F%C3%A4%20%22w%2B%281%29"],
+    ["{\"password\":\"p/ä \\\"w+(1)\"}", "p%2f%c3%a4+%22w%2b%281%29"],
+    ["{\"password\":\"p/ä \\\"w+(1)\"}", "p%2F%C3%A4%20%22w%2B(1)"],
+    ["{\"password\":\"p/ä \\\"w+(1)\"}", "p/%C3%A4%20%22w%2B%281%29"],
+    ["{\"payload\":\"{\\\"password\\\":\\\"nested \\\\\\\"one\\\\\\\"\\\"}\"}", "nested \"one\""],
+    ["{\"payload\":\"{\\\"cvv\\\":12345678}\"}", "12345678"],
+    ["{\"tokens\":[\"first-secret\",12345678]}", "first-secret"],
+    ["{\"tokens\":[\"first-secret\",12345678]}", "12345678"],
+    ["{\"credential\":{\"name\":\"n\",\"token\":\"inner-secret\"}}", "inner-secret"]
   ],
   "opaque_types": [
     "application/grpc",

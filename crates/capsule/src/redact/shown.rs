@@ -8,29 +8,40 @@ use reproit_record::Capture;
 use serde_json::Value;
 
 use super::cookie::is_cookie_field;
-use super::text::is_secret_name;
-use super::{MASK, Redactor, blocked_fields, describes_token, field_form, strings_mut};
+use super::encoded::encodings;
+use super::parts::in_json_text;
+use super::spread::{MIN_SPREAD, Spread};
+use super::text::{is_pin, is_secret_name};
+use super::{MASK, Redactor, blocked_fields, describes_token, field_form, is_redacted};
 
 impl Redactor {
     /// Redacts `capture` with the present rules, also the inbound request that
     /// `[redact] inbound = false` keeps exact. Placeholders from record time stay as they are.
-    /// The call keys change with their calls, so read them before.
+    /// The call keys change with their calls, so read them before. Returns the secrets that it
+    /// found, for `mask_found`.
     ///
     /// # Panics
     /// When the OS random source fails.
-    pub fn redact_shown(&self, capture: &mut Capture) {
+    pub fn redact_shown(&self, capture: &mut Capture) -> BTreeSet<String> {
         let key = crate::try_random().expect("the OS random source failed");
         let text = serde_json::to_string(capture).unwrap_or_default();
         let placeholder = Regex::new("tok_[0-9a-f]{16}").expect("fixed pattern");
         let issued: BTreeSet<String> =
             placeholder.find_iter(&text).map(|found| found.as_str().to_owned()).collect();
-        Self { inbound: true, ..self.clone() }.run(capture, key, issued);
+        let error = capture.outcome.error.as_mut().map(|error| &mut error.kind);
+        error.into_iter().chain(&mut capture.name).for_each(|text| self.text(text));
+        let found = Self { inbound: true, ..self.clone() }.run(capture, key, issued);
+        let (error, reason) = (&mut capture.outcome.error, &mut capture.outcome.capture_reason);
+        let error = error.iter_mut().flat_map(|e| [Some(&mut e.message), e.frame.as_mut()]);
+        error.flatten().chain(reason).for_each(|text| self.text(text));
+        found
     }
 
-    /// True when a value with this name is a secret: a blocked field, a password, or a cookie.
+    /// True when a value with this name is a secret: a blocked field, a password, a PIN, or a
+    /// cookie.
     #[must_use]
     pub fn blocks(&self, name: &str) -> bool {
-        is_secret_name(&self.fields, name) || is_cookie_field(name)
+        is_secret_name(&self.fields, name) || is_cookie_field(name) || is_pin(name)
     }
 
     /// True for a number that stays under a name that `blocks` accepts, such as `token_count`.
@@ -39,43 +50,108 @@ impl Redactor {
         describes_token(&self.fields, name, value) && !field_form(name).ends_with("pwd")
     }
 
-    /// Masks the blocked fields and the secret patterns in a JSON value that is shown. The value
-    /// of a name in `extra` is a secret too.
-    pub fn mask_value(&self, value: &mut Value, extra: &HashSet<String>) {
-        blocked_fields(&self.fields, value, &mut |_| MASK.to_owned());
-        let secret_number = |name: &str, v: &Value| self.blocks(name) && !self.counts(name, v);
-        mask_names(value, &|name| extra.contains(name) || self.blocks(name), &secret_number);
-        strings_mut(value, &mut |text| self.text(text));
+    /// Masks the blocked fields and the secret patterns in a JSON value that is shown, and adds the
+    /// values of the fields to `found`. The value of a name in `extra` is a secret too.
+    pub fn mask_value(
+        &self,
+        value: &mut Value,
+        extra: &HashSet<String>,
+        found: &mut BTreeSet<String>,
+    ) {
+        blocked_fields(&self.fields, value, &mut |secret| {
+            found.insert(secret.to_owned());
+            MASK.to_owned()
+        });
+        self.mask_names(value, extra, found);
+        self.mask_strings(value);
+    }
+
+    /// Masks each of the secrets `found` wherever `value` holds it, also encoded or in hex. A
+    /// short one stays, because it matches unrelated text.
+    pub fn mask_found(&self, value: &mut Value, found: &BTreeSet<String>) {
+        let mut all = found.clone();
+        for secret in found.iter().filter(|secret| secret.len() >= MIN_SPREAD) {
+            all.extend(encodings(secret));
+            all.insert(hex::encode(secret));
+        }
+        // A mask can stand where a list of secrets was.
+        all.retain(|secret| !is_redacted(secret));
+        let spread = Spread::new(all.iter());
+        mask_scalars(value, &mut |scalar| match scalar {
+            Value::String(text) => spread.apply(text, |_| MASK.to_owned()),
+            Value::Number(n)
+                if n.to_string().len() >= MIN_SPREAD && all.contains(&n.to_string()) =>
+            {
+                *scalar = MASK.into();
+            }
+            _ => {}
+        });
+    }
+
+    /// Masks the texts and the numbers under each secret name.
+    fn mask_names(
+        &self,
+        value: &mut Value,
+        extra: &HashSet<String>,
+        found: &mut BTreeSet<String>,
+    ) -> bool {
+        let mut changed = false;
+        match value {
+            Value::Object(map) => {
+                for (name, value) in map.iter_mut() {
+                    if self.counts(name, value) {
+                        continue;
+                    }
+                    if self.blocks(name) || extra.contains(name) {
+                        mask_scalars(value, &mut |scalar| {
+                            let text = scalar.as_str().map_or(scalar.to_string(), str::to_owned);
+                            if (scalar.is_number() || scalar.is_string()) && !text.is_empty() {
+                                found.insert(text);
+                                *scalar = MASK.into();
+                                changed = true;
+                            }
+                        });
+                    } else {
+                        changed |= self.mask_names(value, extra, found);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    changed |= self.mask_names(item, extra, found);
+                }
+            }
+            Value::String(text) => {
+                return in_json_text(text, |inner| self.mask_names(inner, extra, found));
+            }
+            _ => {}
+        }
+        changed
+    }
+
+    /// Masks the patterns in each text and in each name of an object.
+    fn mask_strings(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => self.text(text),
+            Value::Array(items) => items.iter_mut().for_each(|item| self.mask_strings(item)),
+            Value::Object(map) => {
+                let pairs = std::mem::take(map).into_iter().map(|(mut name, mut value)| {
+                    self.patterns.replace(&self.fields, &mut name, |_| MASK.to_owned());
+                    self.mask_strings(&mut value);
+                    (name, value)
+                });
+                *map = pairs.collect();
+            }
+            _ => {}
+        }
     }
 }
 
-/// Masks the texts under each name that `secret` accepts, and the number that `number` accepts.
-fn mask_names(
-    value: &mut Value,
-    secret: &impl Fn(&str) -> bool,
-    number: &impl Fn(&str, &Value) -> bool,
-) {
+/// Calls `with` on each value that holds no other value.
+fn mask_scalars(value: &mut Value, with: &mut impl FnMut(&mut Value)) {
     match value {
-        Value::Object(map) => {
-            for (name, value) in map.iter_mut() {
-                if value.is_number() && number(name, value) {
-                    *value = MASK.into();
-                } else if secret(name) {
-                    strings_mut(value, &mut |text| {
-                        if !text.is_empty() {
-                            MASK.clone_into(text);
-                        }
-                    });
-                } else {
-                    mask_names(value, secret, number);
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                mask_names(item, secret, number);
-            }
-        }
-        _ => {}
+        Value::Array(items) => items.iter_mut().for_each(|item| mask_scalars(item, with)),
+        Value::Object(map) => map.values_mut().for_each(|item| mask_scalars(item, with)),
+        scalar => with(scalar),
     }
 }

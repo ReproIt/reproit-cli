@@ -3,10 +3,11 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::MASK;
+use super::placeholder::{PLACEHOLDER_LEN, has_placeholder};
 
 /// A shorter secret is replaced only where it was found, never inside other text, where a short
 /// value such as the cookie `lang=en` would hit unrelated bytes.
-const MIN_SPREAD: usize = 8;
+pub(super) const MIN_SPREAD: usize = 8;
 /// With more secrets than this, one pass over a text finds those that occur in it. A search for
 /// each one takes seconds for a body with thousands of secrets.
 const MAX_SEARCHES: usize = 32;
@@ -32,6 +33,12 @@ pub(super) fn mask_short(found: &BTreeSet<String>, text: &mut String) {
     let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
     let (mut out, mut at) = (String::new(), 0);
     while let Some(first) = text[at..].chars().next() {
+        // The hex digits of a placeholder can hold a short number by chance.
+        if has_placeholder(text.get(at..at + PLACEHOLDER_LEN).unwrap_or_default()) {
+            out.push_str(&text[at..at + PLACEHOLDER_LEN]);
+            at += PLACEHOLDER_LEN;
+            continue;
+        }
         let hit = lengths.iter().rev().map(|len| at + len).find(|end| {
             text.get(at..*end).is_some_and(|word| {
                 let joined = |inner: Option<char>, outer| is_word(inner) && is_word(outer);

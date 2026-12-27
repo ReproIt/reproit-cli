@@ -27,15 +27,19 @@ use reproit_record::{Body, Call, Capture, Effect, JOB_METHOD, Reply};
 use serde_json::Value;
 
 mod cookie;
+mod encoded;
 mod job;
 mod pairs;
+mod parts;
 mod placeholder;
 mod shown;
 mod spread;
 mod text;
 
 use cookie::{blocked_header, cookie_field, is_cookie_field};
+use encoded::encodings;
 use pairs::{BodyKind, body_kind, mask_pairs, percent_decode};
+use parts::{call_headers, each_part, in_json_text, strings_mut};
 use placeholder::placeholder;
 pub(crate) use placeholder::stable_hash;
 pub use placeholder::{is_redacted, masked_inbound};
@@ -120,7 +124,13 @@ impl Redactor {
         self.run(capture, key, BTreeSet::new());
     }
 
-    fn run(&self, capture: &mut Capture, key: [u8; 32], issued: BTreeSet<String>) {
+    /// Returns the secrets that it found.
+    fn run(
+        &self,
+        capture: &mut Capture,
+        key: [u8; 32],
+        issued: BTreeSet<String>,
+    ) -> BTreeSet<String> {
         // A job goes through the rules of a request.
         capture.merge_job();
         let mut pass = Pass {
@@ -157,7 +167,8 @@ impl Redactor {
         let values = capture.ticks.values.values_mut().flatten();
         values.chain(&mut capture.ticks.auth).for_each(|value| pass.value(value));
         let kept_out = |s: &str| kept.as_ref().is_some_and(|(t, f)| t.contains(s) || f.contains(s));
-        pass.spread = Spread::new(pass.found.iter().filter(|s| !kept_out(s)));
+        let found = pass.found.iter().filter(|s| !kept_out(s)).cloned().collect();
+        pass.spread_all(found);
         if self.inbound {
             let req = &mut capture.request;
             pass.spread_http(&mut req.headers, &mut req.body);
@@ -171,7 +182,7 @@ impl Redactor {
         let values = capture.ticks.values.values_mut().flatten().chain(&mut capture.ticks.auth);
         values.for_each(|value| strings_mut(value, &mut |text| pass.spread(text)));
         // The error text and the assert reason reach Cloud and notices in clear.
-        pass.spread = Spread::new(pass.found.iter());
+        pass.spread_all(pass.found.clone());
         let (error, reason) = (capture.outcome.error.as_mut(), &mut capture.outcome.capture_reason);
         let error = error.into_iter().flat_map(|e| [Some(&mut e.message), e.frame.as_mut()]);
         for text in error.flatten().chain(reason.as_mut()) {
@@ -181,13 +192,20 @@ impl Redactor {
         // A frame is a place in the code and part of the fingerprint, so a short match is chance.
         let message = capture.outcome.error.as_mut().map(|e| &mut e.message);
         let texts = message.into_iter().chain(&mut capture.outcome.capture_reason);
-        texts.for_each(|text| mask_short(&pass.found, text));
+        let found = pass.with_encodings(pass.found.clone());
+        texts.for_each(|text| {
+            // First, because a short secret can match a part of the hex by chance.
+            self.patterns.mask_hex(&self.fields, text);
+            mask_short(&found, text);
+        });
         capture.split_job();
+        pass.found
     }
 
-    /// Masks the secret patterns in free text, for example in a failure notice.
+    /// Masks the secrets of a free text that is only read, for example in a failure notice.
     pub fn text(&self, text: &mut String) {
         self.patterns.replace(&self.fields, text, |_| MASK.to_owned());
+        self.patterns.mask_read_only(&self.fields, text);
     }
 
     /// Masks the secrets of a call that is shown, not replayed, such as a divergence: blocked
@@ -238,11 +256,29 @@ fn is_blocked_field(fields: &[String], name: &str) -> bool {
 /// True for a number whose name only mentions a token, such as `token_count` or `token_version`:
 /// it counts or describes one. A name that ends in `token` can hold a one-time code, so its number
 /// stays a secret, as does one that a field of the user blocks, also a `token` of the user.
-fn describes_token(fields: &[String], name: &str, value: &Value) -> bool {
+fn counts_tokens(fields: &[String], name: &str) -> bool {
     let form = field_form(name);
-    value.is_number()
-        && !form.ends_with("token")
-        && fields.iter().filter(|f| form.contains(f.as_str())).eq(["token"])
+    !form.ends_with("token") && fields.iter().filter(|f| form.contains(f.as_str())).eq(["token"])
+}
+
+/// Calls `with` on each secret inside the list or object of a blocked field. The field goes whole,
+/// but the app uses the values one by one.
+fn list_secrets(fields: &[String], value: &mut Value, with: &mut impl FnMut(&str) -> String) {
+    let Value::Array(items) = value else {
+        blocked_fields(fields, &mut value.clone(), with);
+        return;
+    };
+    for item in items {
+        match item {
+            Value::String(text) if !text.is_empty() => drop(with(text)),
+            Value::Number(number) => drop(with(&number.to_string())),
+            item => list_secrets(fields, item, with),
+        }
+    }
+}
+
+fn describes_token(fields: &[String], name: &str, value: &Value) -> bool {
+    value.is_number() && counts_tokens(fields, name)
 }
 
 /// Rewrites blocked JSON fields in place with `with`. Returns whether anything changed.
@@ -263,6 +299,7 @@ fn blocked_fields(
                     && value.as_str() != Some("")
                     && !describes_token(fields, key, value)
                 {
+                    list_secrets(fields, value, with);
                     let secret = value.as_str().map_or_else(|| value.to_string(), Into::into);
                     *value = Value::String(with(&secret));
                     changed = true;
@@ -273,74 +310,8 @@ fn blocked_fields(
         Value::Array(items) => {
             items.iter_mut().fold(false, |acc, v| blocked_fields(fields, v, with) | acc)
         }
+        Value::String(text) => in_json_text(text, |inner| blocked_fields(fields, inner, with)),
         _ => false,
-    }
-}
-
-/// Calls `text` on the SQL and `body` on the bodies, params, and args of a call. HTTP headers
-/// and URLs are not parts: each caller treats them itself.
-fn each_part(
-    call: &mut Call,
-    text: &mut impl FnMut(&mut String),
-    body: &mut impl FnMut(&mut Body),
-) {
-    match call {
-        Call::Http { body: b, .. } | Call::Mongo { doc: b, .. } => body(b),
-        Call::Postgres { steps } => {
-            for step in steps {
-                text(&mut step.sql);
-                step.params.iter_mut().flatten().for_each(&mut *body);
-            }
-        }
-        Call::Redis { args } => args.iter_mut().for_each(body),
-        Call::Mysql { sql, params, .. } => {
-            text(sql);
-            params.iter_mut().flatten().for_each(body);
-        }
-        Call::Mssql { sql, params, .. } => {
-            text(sql);
-            params.iter_mut().filter_map(|p| p.value.as_mut()).for_each(body);
-        }
-        Call::Nats { subject, payload: b, .. } => {
-            text(subject);
-            body(b);
-        }
-        Call::Amqp { exchange, routing_key, body: b, .. } => {
-            text(exchange);
-            text(routing_key);
-            body(b);
-        }
-        Call::Kafka { records } => {
-            for record in records {
-                text(&mut record.topic);
-                record.key.iter_mut().chain(&mut record.value).for_each(&mut *body);
-            }
-        }
-    }
-}
-
-/// The header lists of a call: one for HTTP, NATS, and AMQP, one per record for Kafka.
-fn call_headers(call: &mut Call) -> Vec<&mut Vec<(String, String)>> {
-    match call {
-        Call::Http { headers, .. } | Call::Nats { headers, .. } | Call::Amqp { headers, .. } => {
-            vec![headers]
-        }
-        Call::Kafka { records } => records.iter_mut().map(|r| &mut r.headers).collect(),
-        Call::Postgres { .. }
-        | Call::Redis { .. }
-        | Call::Mysql { .. }
-        | Call::Mongo { .. }
-        | Call::Mssql { .. } => Vec::new(),
-    }
-}
-
-/// Calls `f` on every string in `value`, but not on object keys.
-fn strings_mut(value: &mut Value, f: &mut impl FnMut(&mut String)) {
-    match value {
-        Value::String(text) => f(text),
-        Value::Array(items) => items.iter_mut().for_each(|v| strings_mut(v, f)),
-        Value::Object(map) => map.values_mut().for_each(|v| strings_mut(v, f)),
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
 }
 
@@ -357,7 +328,7 @@ struct Pass<'a> {
     found: BTreeSet<String>,
     /// The placeholders given out, which a later rule must not take for a secret.
     issued: BTreeSet<String>,
-    /// A percent encoded secret and its decoded form, which share one placeholder.
+    /// An encoded secret and its decoded form, which share one placeholder.
     alias: BTreeMap<String, String>,
     spread: Spread,
 }
@@ -435,7 +406,29 @@ impl Pass<'_> {
 
     fn free(&mut self, text: &mut String) {
         let redactor = self.redactor;
-        redactor.patterns.replace(&redactor.fields, text, |secret| self.token(secret));
+        redactor.patterns.replace(&redactor.fields, text, |raw| {
+            // In a URL, a `+` of a token stays or is encoded. It is never a space.
+            let raw = if raw.contains('%') { &raw.replace('+', "%2B") } else { raw };
+            if raw.contains('%') { self.pair_token(raw) } else { self.token(raw) }
+        });
+    }
+
+    /// `secrets` with the forms that an app or a driver writes in a URL or in JSON.
+    fn with_encodings(&mut self, mut secrets: BTreeSet<String>) -> BTreeSet<String> {
+        for secret in secrets.clone() {
+            // The forms of an encoded secret come from its decoded form.
+            let known = self.alias.contains_key(&secret);
+            for form in encodings(&secret).into_iter().filter(|_| !known) {
+                if secrets.insert(form.clone()) {
+                    self.alias.insert(form, secret.clone());
+                }
+            }
+        }
+        secrets
+    }
+
+    fn spread_all(&mut self, secrets: BTreeSet<String>) {
+        self.spread = Spread::new(self.with_encodings(secrets).iter());
     }
 
     fn spread(&self, text: &mut String) {

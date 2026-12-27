@@ -95,6 +95,16 @@ def test_a_form_secret_has_one_placeholder_encoded_and_decoded() -> None:
     assert [a["text"] for a in args[1:]] == [token, token]
 
 
+def test_an_echo_of_a_secret_has_a_placeholder_in_each_encoding() -> None:
+    for body, echo in CASES["echo"]:
+        failed = capture("/", [], body)
+        args = [{"text": "GET"}, {"text": echo}]
+        reply = {"redis": {"wire": {"text": ""}}}
+        failed["effects"] = [{"call": {"redis": {"args": args}}, "reply": reply}]
+        Redactor().redact(failed)
+        assert norm(args[1]["text"]) == "tok_*", f"{body}: {echo}"
+
+
 def test_grpc_and_protobuf_bodies_stay_exact_and_their_headers_do_not() -> None:
     body = "\0\0\0\0\x22sk-abcdefgh1234 password='p4ss-w0rd'"
     secret = "header-secret-123456"

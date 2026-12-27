@@ -1,11 +1,10 @@
 //! Redis commands and replies as JSON, in the shapes of a Redis `--answer`.
 
-use reproit_engine::Redactor;
 use reproit_record::Body;
 use serde_json::{Map, Value, json};
 
 use super::bytes::{float, number, readable};
-use super::mask::{MASK, mask_text, mask_tokens};
+use super::masker::{MASK, Masker, mask_tokens, names_secret};
 
 const MAX_DEPTH: usize = 32;
 /// A longer argument is a value, not a key or a field name.
@@ -60,21 +59,21 @@ fn value(rest: &mut &[u8], depth: usize) -> Option<Value> {
 }
 
 /// The arguments for display, and whether they name a secret, which the reply then holds.
-pub fn args(args: &[Body], redactor: &Redactor) -> (Vec<Value>, bool) {
+pub fn args(args: &[Body], masker: &Masker) -> (Vec<Value>, bool) {
     let mut secret = false;
     let shown = args.iter().enumerate().map(|(at, arg)| {
         let mut value = arg.to_bytes().map_or(Value::Null, |bytes| readable(&bytes));
         let name = value.as_str().filter(|text| at > 0 && text.len() <= MAX_NAME_CHARS);
         if secret {
             value = MASK.into();
-        } else if let Some(name) = name.filter(|name| redactor.blocks(name)) {
+        } else if let Some(name) = name.filter(|name| names_secret(name, masker)) {
             secret = true;
             // `token:<secret>`: the secret can be a part of the key.
             if let Some((prefix, _)) = name.split_once(':') {
                 value = format!("{prefix}:{MASK}").into();
             }
         }
-        mask_text(&mut value, redactor);
+        masker.value(&mut value);
         value
     });
     (shown.collect(), secret)
@@ -89,13 +88,13 @@ fn is_status(map: &Map<String, Value>) -> bool {
 }
 
 /// Masks a reply. A list can hold names and values in turn, as `HGETALL` does.
-pub fn mask(value: &mut Value, secret: bool, by_token: bool, redactor: &Redactor) {
+pub fn mask(value: &mut Value, secret: bool, by_token: bool, masker: &Masker) {
     match value {
         Value::Array(items) => {
             let mut after_name = false;
             for item in items {
-                let is_name = item.as_str().is_some_and(|text| redactor.blocks(text));
-                mask(item, secret || after_name, by_token, redactor);
+                let is_name = item.as_str().is_some_and(|text| masker.blocks(text));
+                mask(item, secret || after_name, by_token, masker);
                 after_name = is_name;
             }
         }
@@ -105,5 +104,5 @@ pub fn mask(value: &mut Value, secret: bool, by_token: bool, redactor: &Redactor
         _ if by_token => mask_tokens(value),
         _ => {}
     }
-    mask_text(value, redactor);
+    masker.value(value);
 }

@@ -4,15 +4,12 @@
 
 use std::collections::HashSet;
 
-use reproit_engine::{Redactor, is_redacted};
 use serde_json::Value;
 
 use super::bytes::{Column, Decoded, ResultSet};
+use super::masker::{MASK, Masker, mask_tokens, names_secret, words};
 use super::tokens::{Token, tokens};
 
-pub const MASK: &str = "[REDACTED]";
-/// The shortest text that can be a session ID or an API key.
-const MIN_TOKEN_CHARS: usize = 16;
 /// How often an alias of an alias is followed.
 const MAX_ALIAS_DEPTH: usize = 8;
 
@@ -27,13 +24,23 @@ enum Doubt {
     All,
 }
 
+/// What a result column holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Holds {
+    Data,
+    /// Perhaps a secret, so its value says nothing about an equal text elsewhere.
+    Doubt,
+    Secret,
+}
+
 /// What the text of a statement says about secrets.
 #[derive(Debug, Default)]
 pub struct Statement {
     /// Result names whose expression reads a secret column.
     tainted: HashSet<String>,
-    /// The first select list, when it names each of its columns: whether each one is a secret.
-    list: Option<Vec<bool>>,
+    /// Whether each entry of the first select list is a secret. Empty after a `*`, which stands for
+    /// any number of columns.
+    list: Vec<bool>,
     /// The statement compares, sets, or inserts a secret column, so its values can be secrets.
     writes_secret: bool,
     doubt: Doubt,
@@ -49,14 +56,32 @@ struct Item<'a> {
 }
 
 impl Item<'_> {
-    /// The name that the result column gets: the alias, or the name of a function.
-    fn name(&self) -> Option<&str> {
-        let name = |t: &'_ Token| matches!(t, Token::Name(_));
-        let found = match self.tokens.last() {
-            Some(Token::Name(_)) => self.tokens.last(),
-            _ => self.tokens.iter().find(|t| name(t)),
-        };
-        found.and_then(|t| if let Token::Name(name) = t { Some(name.as_str()) } else { None })
+    /// The names that the result column can get: the alias, or without one the name of a function.
+    fn names(&self, sql: &str) -> Vec<String> {
+        // SQL Server: `SELECT p = password`.
+        if let [Token::Name(alias), Token::Symbol('='), ..] = self.tokens {
+            return vec![alias.clone()];
+        }
+        match self.tokens {
+            [.., Token::Name(name)] if name != "end" => return vec![name.clone()],
+            // `password AS 'p'`, or in MySQL `password "p"`.
+            [_, .., Token::Literal(from, to)] => {
+                return vec![sql[*from..*to].trim_matches(['\'', '"']).to_lowercase()];
+            }
+            _ => {}
+        }
+        // A `CAST` gets the name of the function inside it.
+        let functions = (0..self.tokens.len()).filter_map(|at| match &self.tokens[at..] {
+            [Token::Name(name), Token::Symbol('('), ..] => Some(name),
+            [Token::Name(name), ..] if at == 0 => Some(name),
+            _ => None,
+        });
+        let mut names: Vec<String> = functions.cloned().collect();
+        if names.iter().any(|name| name == "trim") {
+            // The names of `trim(...)` in Postgres.
+            names.extend(["btrim", "ltrim", "rtrim"].map(str::to_owned));
+        }
+        names
     }
 
     fn reads(&self, secret: &impl Fn(&str) -> bool) -> bool {
@@ -179,39 +204,49 @@ fn ends_list(word: &str) -> bool {
 
 impl Statement {
     #[must_use]
-    pub fn read(sql: &str, mysql: bool, redactor: &Redactor) -> Self {
+    pub fn read(sql: &str, mysql: bool, masker: &Masker) -> Self {
         let tokens = tokens(sql, mysql);
         let (items, ranges) = select_items(&tokens);
         let mut tainted = HashSet::new();
         for _ in 0..MAX_ALIAS_DEPTH {
-            let secret = |name: &str| redactor.blocks(name) || tainted.contains(name);
+            let secret = |name: &str| masker.blocks(name) || tainted.contains(name);
             let read = items.iter().filter(|item| item.reads(&secret));
-            let found: HashSet<String> = read.filter_map(|i| i.name().map(str::to_owned)).collect();
+            let found: HashSet<String> = read.flat_map(|item| item.names(sql)).collect();
             if found.is_subset(&tainted) {
                 break;
             }
             tainted.extend(found);
         }
-        let secret = |name: &str| redactor.blocks(name) || tainted.contains(name);
+        let secret = |name: &str| masker.blocks(name) || tainted.contains(name);
         let star = items.iter().any(Item::is_star);
-        let main: Vec<bool> = items.iter().filter(|i| i.main).map(|i| i.reads(&secret)).collect();
+        let list = items.iter().filter(|item| item.main && !star).map(|item| item.reads(&secret));
+        let list = list.collect();
         let outside = columns(&tokens)
             .filter(|(at, _)| !ranges.iter().any(|(from, to)| (from..to).contains(&at)))
-            .any(|(_, name)| redactor.blocks(name));
+            .any(|(_, name)| masker.blocks(name));
         let inside = items.iter().any(|item| item.has_value() && item.reads(&secret));
+        // `ALTER USER a IDENTIFIED BY 'x'`.
+        let outside = outside || tokens.contains(&Token::Name("identified".to_owned()));
+        // A JSON literal: `d @> '{"password": "x"}'`.
+        let in_json = tokens.iter().any(|token| match token {
+            Token::Literal(from, to) => {
+                sql[*from..*to].contains('{') && names_secret(&sql[*from..*to], masker)
+            }
+            _ => false,
+        });
         let named = outside || !tainted.is_empty();
         let token_table = tokens.iter().any(|token| {
             matches!(token, Token::Name(name) if name.contains("session") || name.contains("token"))
         });
         let unread_secret = tokens.iter().any(|token| match token {
             Token::Literal(from, to) if *to == sql.len() && sql[*from..].contains('\\') => {
-                has_secret_word(&sql[*from..], redactor)
+                names_secret(&sql[*from..], masker)
             }
             _ => false,
         });
         Self {
-            list: (!star && !main.is_empty()).then_some(main),
-            writes_secret: outside || inside || unread_secret,
+            list,
+            writes_secret: outside || inside || in_json || unread_secret,
             doubt: match unread_secret {
                 true => Doubt::All,
                 false if named && renames_by_position(&tokens) => Doubt::All,
@@ -226,7 +261,7 @@ impl Statement {
 
     /// `sql` for display. Its literals are masked when one of them can be a secret.
     #[must_use]
-    pub fn shown(&self, sql: &str, redactor: &Redactor) -> String {
+    pub fn shown(&self, sql: &str, masker: &Masker) -> String {
         let mut out = String::new();
         let (mut copied, mut limit) = (0, false);
         for token in tokens(sql, self.mysql).into_iter().filter(|_| self.writes_secret) {
@@ -243,144 +278,104 @@ impl Statement {
             }
         }
         out += &sql[copied..];
-        redactor.text(&mut out);
+        masker.text(&mut out);
         reproit_record::collapse_sql(&out)
     }
 
-    pub fn mask_param(&self, value: &mut Value, redactor: &Redactor) {
+    pub fn mask_param(&self, value: &mut Value, masker: &Masker) {
         if self.writes_secret && !value.is_null() {
             *value = MASK.into();
         }
-        mask_text(value, redactor);
+        masker.value(value);
     }
 
-    /// Whether each column of `set` holds secrets.
-    fn secret_columns(&self, columns: &[Column], unnamed: bool, redactor: &Redactor) -> Vec<bool> {
-        let list = self.list.as_ref().filter(|list| list.len() == columns.len());
-        let secret = |(at, column): (usize, &Column)| {
+    /// What each column holds.
+    fn secret_columns(&self, columns: &[Column], unnamed: bool, masker: &Masker) -> Vec<Holds> {
+        let complete = self.list.len() == columns.len();
+        let holds = |(at, column): (usize, &Column)| {
             let name = column.name.to_lowercase();
             // Without names, only a complete select list can say that a column is safe.
-            let unknown = unnamed && list.is_none();
+            let unknown = unnamed && !complete;
             let nameless = matches!(name.as_str(), "" | "?column?") && self.doubt != Doubt::None;
-            (unknown || nameless || self.doubt == Doubt::All)
-                || redactor.blocks(&name)
-                || redactor.blocks(&column.origin)
+            // MySQL names a column by the text of its expression.
+            if names_secret(&name, masker)
+                || masker.blocks(&column.origin)
                 || self.tainted.contains(&name)
-                || list.is_some_and(|list| list[at])
+                || (complete && self.list[at])
+            {
+                Holds::Secret
+            } else if unknown || nameless || self.doubt == Doubt::All {
+                Holds::Doubt
+            } else {
+                Holds::Data
+            }
         };
-        columns.iter().enumerate().map(secret).collect()
+        columns.iter().enumerate().map(holds).collect()
+    }
+
+    fn mask_cell(value: &mut Value, column: &Column, holds: Holds, masker: &Masker) {
+        let mut secret = words(&column.name).filter(|word| masker.blocks(word)).peekable();
+        let counts = secret.peek().is_some() && secret.all(|word| masker.counts(word, value));
+        if holds == Holds::Data || value.is_null() || counts {
+            return;
+        }
+        if holds == Holds::Secret { masker.named(value) } else { *value = MASK.into() }
+    }
+
+    /// Masks the rows of a kept answer, whose names are in another list.
+    pub fn mask_answer(&self, columns: &[Column], row: &mut [Value], masker: &Masker) {
+        let holds = self.secret_columns(columns, false, masker);
+        for ((value, column), holds) in row.iter_mut().zip(columns).zip(holds) {
+            Self::mask_cell(value, column, holds, masker);
+        }
     }
 
     /// Masks a decoded reply. `by_token` is true when the call holds the placeholder of a secret:
     /// the rows then can hold that secret under any name, such as the `id` of a session.
-    pub fn mask_reply(&self, reply: &mut Decoded, by_token: bool, redactor: &Redactor) {
+    pub fn mask_reply(&self, reply: &mut Decoded, by_token: bool, masker: &Masker) {
         let unnamed = reply.unnamed;
         let by_token = by_token || self.token_table;
         for ResultSet { columns, rows, .. } in &mut reply.results {
             let columns = columns.as_deref().unwrap_or_default();
-            let secret = self.secret_columns(columns, unnamed, redactor);
+            let secret = self.secret_columns(columns, unnamed, masker);
             for row in rows {
-                for ((value, column), secret) in row.iter_mut().zip(columns).zip(&secret) {
-                    if *secret && !value.is_null() && !redactor.counts(&column.name, value) {
-                        *value = MASK.into();
-                    }
+                for ((value, column), holds) in row.iter_mut().zip(columns).zip(&secret) {
+                    Self::mask_cell(value, column, *holds, masker);
                     if by_token && column.text {
                         mask_tokens(value);
                     }
-                    mask_text(value, redactor);
+                    masker.value(value);
                 }
             }
         }
         if let Some(error) = &mut reply.error {
             let doubt = by_token || self.writes_secret;
-            mask_message(&mut error.message, doubt, redactor);
+            mask_message(&mut error.message, doubt, masker);
             if let Some(detail) = &mut error.detail {
-                mask_message(detail, doubt, redactor);
+                mask_message(detail, doubt, masker);
             }
         }
-    }
-}
-
-fn has_secret_word(text: &str, redactor: &Redactor) -> bool {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|word| redactor.blocks(word))
-}
-
-/// Masks the fields and patterns of a value, also inside a text that holds JSON.
-pub fn mask_text(value: &mut Value, redactor: &Redactor) {
-    if let Value::String(text) = value
-        && text.starts_with(['{', '['])
-        && let Ok(mut json @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str(text)
-    {
-        redactor.mask_value(&mut json, &HashSet::new());
-        *text = json.to_string();
-    }
-    redactor.mask_value(value, &HashSet::new());
-}
-
-/// The claims that identify a session or a token. Their names hold no word of a secret.
-const SESSION_CLAIMS: [&str; 6] =
-    ["jti", "sid", "nonce", "session_id", "sessionId", "session_state"];
-
-/// Masks the claims that `verify_auth` returned. A subject stays, because it is not a secret and it
-/// says whose request it was.
-pub fn mask_claims(claims: &mut Value, redactor: &Redactor) {
-    redactor.mask_value(claims, &SESSION_CLAIMS.map(str::to_owned).into());
-    each_text(claims, &mut |text| mask_text(text, redactor));
-}
-
-fn each_text(value: &mut Value, with: &mut impl FnMut(&mut Value)) {
-    match value {
-        Value::String(_) => with(value),
-        Value::Array(items) => items.iter_mut().for_each(|item| each_text(item, with)),
-        Value::Object(map) => map.values_mut().for_each(|item| each_text(item, with)),
-        _ => {}
-    }
-}
-
-/// A long word with a digit or an upper case letter, which an email address or a slug is not.
-fn is_token(text: &str) -> bool {
-    text.len() >= MIN_TOKEN_CHARS
-        && !text.contains(|c: char| c.is_whitespace() || c == '@')
-        && !text.starts_with(['{', '['])
-        && text.contains(|c: char| c.is_ascii_digit() || c.is_uppercase())
-        && !is_redacted(text)
-}
-
-/// Masks each text that can be a session ID or a key.
-pub fn mask_tokens(value: &mut Value) {
-    match value {
-        Value::String(text) => {
-            if is_token(text) {
-                MASK.clone_into(text);
-            } else if let Ok(mut json @ (Value::Object(_) | Value::Array(_))) =
-                serde_json::from_str(text)
-            {
-                mask_tokens(&mut json);
-                *text = json.to_string();
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(mask_tokens),
-        Value::Object(map) => {
-            // Extended JSON of MongoDB: an object ID, a date, and the name of a collection.
-            let plain = |name: &str| matches!(name, "$oid" | "$date" | "ns");
-            map.iter_mut().filter(|(name, _)| !plain(name)).for_each(|(_, v)| mask_tokens(v));
-        }
-        _ => {}
     }
 }
 
 /// Masks the values that a server quotes in an error: `Key (email)=(a@b.c) already exists`,
 /// `Duplicate entry 'x' for key 'y'`, and the row after `Failing row contains`.
-fn mask_message(message: &mut String, doubt: bool, redactor: &Redactor) {
-    if doubt || message.contains("row contains") || has_secret_word(message, redactor) {
+fn mask_message(message: &mut String, doubt: bool, masker: &Masker) {
+    if doubt || message.contains("row contains") || names_secret(message, masker) {
         *message = quoted_masked(message);
     }
-    redactor.text(message);
+    masker.text(message);
 }
 
 /// The words before a name that Postgres quotes with `"`, as it does a value.
 const NAMED: [&str; 8] =
     ["column ", "relation ", "constraint ", "table ", "index ", "type ", "function ", "schema "];
+
+/// The words before a name that the other servers quote with `'`, as they do a value.
+const QUOTED_NAMES: [&str; 6] =
+    ["constraint ", "object ", "Table ", "Unknown column ", "for key ", "for column "];
+/// What follows a value in `'` that can hold a `'`.
+const VALUE_ENDS: [&str; 3] = ["' for key", "' for column", "' to data type"];
 
 fn quoted_masked(message: &str) -> String {
     let mut out = String::new();
@@ -406,7 +401,9 @@ fn quoted_masked(message: &str) -> String {
         }
         // A value can hold the closing sign, so the text after the value says where it ends.
         let end = if rest[at..].starts_with('\'') {
-            inner.find("' for key").or_else(|| inner.find('\''))
+            let ends = VALUE_ENDS.iter().find_map(|end| inner.find(end));
+            let named = QUOTED_NAMES.iter().any(|word| rest[..at].ends_with(word));
+            ends.or_else(|| if named { inner.find('\'') } else { inner.rfind('\'') })
         } else if rest[..at].ends_with(['=', ' ']) {
             inner.rfind(')')
         } else {

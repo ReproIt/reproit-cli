@@ -7,7 +7,7 @@ import { Redactor, maskText } from '../src/edge/redact.ts';
 // The same table as crates/capsule/tests/redaction.rs.
 const CASES = JSON.parse(fs.readFileSync(
   new URL('../../../crates/capsule/tests/redaction_cases.json', import.meta.url), 'utf8')) as
-  { text: [string, string][]; vendor: [string, string][]; form: [string, string][]; short: [string, string, string][]; opaque_types: string[]; rewritten_types: string[] };
+  { text: [string, string][]; vendor: [string, string][]; form: [string, string][]; short: [string, string, string][]; echo: [string, string][]; opaque_types: string[]; rewritten_types: string[] };
 
 const norm = (text: string): string => text.replace(/tok_[0-9a-f]{16}/g, 'tok_*');
 const typed = (type: string): Headers => [['Content-Type', type]];
@@ -69,6 +69,16 @@ test('a form secret has one placeholder, encoded and decoded', () => {
   const token = text(c.request.body).replace('password=', '');
   assert.match(token, /^tok_[0-9a-f]{16}$/);
   assert.deepEqual(args.slice(1).map(text), [token, token]);
+});
+
+test('an echo of a secret has a placeholder in each encoding', () => {
+  for (const [body, echo] of CASES.echo) {
+    const c = capture('/', [], body);
+    const args = [{ text: 'GET' }, { text: echo }];
+    c.effects.push({ key: '', call: { redis: { args } }, reply: { redis: { wire: { text: '' } } } });
+    new Redactor().redact(c);
+    assert.equal(norm(args[1]!.text), 'tok_*', `${body}: ${echo}`);
+  }
 });
 
 test('gRPC and protobuf bodies stay exact, and their headers do not', () => {
