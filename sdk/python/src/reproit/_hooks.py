@@ -291,7 +291,7 @@ def install_hooks() -> None:
         # CPython does this for its own instance. Else each child gives the same sequence.
         os.register_at_fork(after_in_child=inst.seed)
     uuid.uuid4 = _uuid4
-    if _op.real_uuid7 is not None:
+    if sys.version_info >= (3, 14):
         uuid.uuid7 = _uuid7
     _patch_secrets()  # `SystemRandom` keeps no state, so a forked child needs no reseed.
     _tag_http_connection()
