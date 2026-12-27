@@ -212,12 +212,13 @@ fn a_check_with_no_kept_checks_still_proves_the_key() {
     let run = |args: &[&str]| common::reproit(dir, &[("REPROIT_API_KEY", KEY)], args);
     let good = run(&["check"]);
     assert_eq!(good.status.code(), Some(0), "{}", text(&good));
-    assert_eq!(cloud.seen("POST /v1/checks/report").len(), 1, "{}", text(&good));
+    assert!(text(&good).contains("it accepts the API key"), "{}", text(&good));
+    assert_eq!(cloud.seen("").len(), 1, "one read, and no empty report");
     let refused = common::fake_cloud(401, "");
     assert!(common::reproit(dir, &[], &["init", "--cloud", &refused]).status.success());
     let bad = run(&["check"]);
     assert_eq!(bad.status.code(), Some(2), "{}", text(&bad));
-    let want = "\nthe report was refused (401): REPROIT_API_KEY is invalid or revoked";
+    let want = "\nthe API key was refused (401): REPROIT_API_KEY is invalid or revoked";
     assert!(text(&bad).contains(want), "{}", text(&bad));
     let bad: Value = serde_json::from_slice(&run(&["check", "--json"]).stdout).unwrap();
     assert_eq!(bad["reported"], json!(false), "{bad}");

@@ -54,6 +54,11 @@ fn commit_and_branch(root: &Path) -> Result<(String, String)> {
 /// # Errors
 /// git, the API key, or the request fails.
 pub async fn send(project: &Project, results: &[CheckReport], baseline: bool) -> Result<String> {
+    if results.is_empty() {
+        // The smallest read lets Cloud refuse a revoked key, which must not leave CI green.
+        project.cloud()?.baseline(None, 1).await.context("cannot reach Repro It Cloud")?;
+        return Ok("no checks to report to Repro It Cloud, and it accepts the API key".to_owned());
+    }
     let (commit, branch) = commit_and_branch(&project.root)?;
     let sent = project.cloud()?.report(&commit, &branch, results, baseline).await;
     sent.context("cannot report to Repro It Cloud")?;

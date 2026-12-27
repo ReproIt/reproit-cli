@@ -260,9 +260,7 @@ impl Cloud {
                 json!({"id": r.id, "kind": r.kind, "result": result})
             })
             .collect();
-        // An empty report goes out too, so that Cloud can refuse the key.
-        for n in 0..results.len().div_ceil(MAX_REPORT).max(1) {
-            let batch = results.chunks(MAX_REPORT).nth(n).unwrap_or_default();
+        for batch in results.chunks(MAX_REPORT) {
             let mut body = json!({"commit": commit, "branch": branch, "results": batch});
             // Only sent when set, so that an older Cloud server still takes the report.
             if baseline {

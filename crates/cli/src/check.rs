@@ -187,7 +187,8 @@ pub async fn check(
                     if code == 0 && !checked.is_empty() { "checks passed, but " } else { "" };
                 code = if code == 0 { 2 } else { code };
                 json["report_error"] = json!(text);
-                format!("{passed}the report was refused ({status}): {text}")
+                let what = if checked.is_empty() { "API key" } else { "report" };
+                format!("{passed}the {what} was refused ({status}): {text}")
             }
             _ => format!("WARNING: {err:#}"),
         });
