@@ -183,7 +183,8 @@ pub async fn check(
         let line = sent.unwrap_or_else(|err| match err.downcast_ref() {
             // Cloud does not take this key, so CI must not stay green without reports.
             Some(EngineError::Refused { status, text }) => {
-                let passed = if code == 0 { "checks passed, but " } else { "" };
+                let passed =
+                    if code == 0 && !checked.is_empty() { "checks passed, but " } else { "" };
                 code = if code == 0 { 2 } else { code };
                 json["report_error"] = json!(text);
                 format!("{passed}the report was refused ({status}): {text}")

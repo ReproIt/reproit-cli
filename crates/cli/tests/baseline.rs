@@ -203,6 +203,26 @@ fn from_cloud_fails_clearly_without_cloud_or_a_baseline() {
     assert!(text(&no_key).contains("REPROIT_API_KEY is not set."), "{}", text(&no_key));
 }
 
+/// With no kept check there is nothing to report, but a key that Cloud refuses must still fail CI.
+#[test]
+fn a_check_with_no_kept_checks_still_proves_the_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (cloud, _) = project(dir, 0);
+    let run = |args: &[&str]| common::reproit(dir, &[("REPROIT_API_KEY", KEY)], args);
+    let good = run(&["check"]);
+    assert_eq!(good.status.code(), Some(0), "{}", text(&good));
+    assert_eq!(cloud.seen("POST /v1/checks/report").len(), 1, "{}", text(&good));
+    let refused = common::fake_cloud(401, "");
+    assert!(common::reproit(dir, &[], &["init", "--cloud", &refused]).status.success());
+    let bad = run(&["check"]);
+    assert_eq!(bad.status.code(), Some(2), "{}", text(&bad));
+    let want = "\nthe report was refused (401): REPROIT_API_KEY is invalid or revoked";
+    assert!(text(&bad).contains(want), "{}", text(&bad));
+    let bad: Value = serde_json::from_slice(&run(&["check", "--json"]).stdout).unwrap();
+    assert_eq!(bad["reported"], json!(false), "{bad}");
+}
+
 /// The app under replay. It answers `BODY_ENV`, or a zero total when replay sets the
 /// `opt_enabled` value to false, after a random delay so that replays finish out of order.
 #[test]
