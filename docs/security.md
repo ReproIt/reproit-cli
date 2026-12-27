@@ -70,7 +70,7 @@ Redaction is on by default and runs before encryption. It covers captures, notic
 |---|---|
 | Header name | `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token`, `x-amz-security-token` |
 | Field name | `password`, `passwd`, `secret`, `token`, `apikey`, `accesskey`, `privatekey`, `credential`, `authorization`, `cardnumber`, `cvv`, `ssn` |
-| Pattern in text | Bearer tokens, JWTs, `AKIA...`, `sk_live_...`, `sk-...`, `reproit_live_...`, private keys, presigned URL signatures, URL passwords |
+| Pattern in text | Bearer tokens, JWTs, `AKIA...`, `ASIA...`, `sk_live_...`, `sk-...`, `reproit_live_...`, `whsec_...`, tokens of GitHub, GitLab, Slack, Google, and npm, private keys, presigned URL signatures, URL passwords |
 
 Replies of databases, caches, and brokers are the exception: they stay exact in the encrypted capture, because replay needs the exact bytes. `reproit show` and the MCP tool `show` decode these replies and redact them again before they print. They mask a column by its name, also behind an alias or as a JSON key, and mask the whole reply when they cannot follow a secret to its column. `show` also prints the `verify_auth` claims with these rules, and masks `jti`, `sid`, `nonce`, and session IDs in them. The subject, email, and roles stay. A secret with no known name or pattern, such as a code in a `notes` column, is still shown. Read the output before you share it.
 
