@@ -1,0 +1,197 @@
+//! The verdict of a replay from what the app did: its answer, its `end`, and its calls. No
+//! process and no clock are here, so that a test can judge any run.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use reproit_engine::{QueueHub, Redactor, Replayer, masked_inbound};
+use reproit_record::{Capture, CaptureStatus, ErrorIdentity, Kind, Outcome};
+
+use crate::last_replay::LastReplay;
+use crate::queues::{self, QueueNote};
+use crate::verdict::{Report, Verdict, pass_note};
+use crate::{behavior, caveat, startup, timezone};
+
+/// What a replay is judged by.
+pub struct Judge {
+    pub capture: Capture,
+    /// Diff a bug capture too. A success capture with a recorded response is always diffed.
+    pub diff: bool,
+    pub ignore_fields: Vec<String>,
+    /// Calls to other services of a trace go live to them and never reach the replayer, so the
+    /// count of served calls says nothing there.
+    pub routed: bool,
+    pub replayer: Arc<Replayer>,
+    pub queue: Arc<QueueHub>,
+    /// The variables that point at a queue stand-in.
+    pub queue_vars: Vec<String>,
+    pub redactor: Redactor,
+}
+
+impl Judge {
+    /// The outcome of a request that got the answer `sent`, and the `end` of the shim.
+    ///
+    /// # Errors
+    /// The request got no whole answer, and no failed outcome or divergence explains it.
+    pub fn answered(&self, sent: Result<u16>, ended: Option<Outcome>) -> Result<Option<Outcome>> {
+        match sent {
+            Ok(status) => Ok(Some(ended.unwrap_or_else(|| Outcome::new(status, None)))),
+            // No whole answer came, so an `end` that names no failure is false: an SDK can send
+            // one when replay drops the connection. An `end` that names one is still a verdict.
+            Err(_) if ended.as_ref().is_some_and(Outcome::is_failure) => Ok(ended),
+            // A divergence can make the app drop the request, which is still a verdict.
+            Err(_) if self.replayer.divergence().is_some() => Ok(None),
+            // The recorded request got no answer either, so no answer is the same failure.
+            Err(err) if self.capture.status == CaptureStatus::ProcessCrashed => {
+                Ok(Some(failed("no_response", format!("{err:#}"))))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// The outcome of a trace hop from the `end` of its shim, if one came.
+    #[must_use]
+    pub fn hop(&self, ended: Option<Outcome>) -> Option<Outcome> {
+        ended
+    }
+
+    /// The verdict. `None` with no divergence means that no request reached the app, which only a
+    /// trace hop allows. `sockets` are the upstream sockets and the guessed unbound calls.
+    ///
+    /// # Errors
+    /// `outcome` is an error, or a divergence cannot be encoded.
+    pub fn report(
+        self,
+        outcome: Result<Option<Outcome>>,
+        (upstream_sockets, guessed_unbound): (u64, u64),
+    ) -> Result<Report> {
+        // A divergence that kills the app is the cause of its exit, so it stays the verdict and
+        // keeps its call key. Without one, the failure to answer is an error.
+        let outcome = match outcome {
+            Err(_) if self.replayer.divergence().is_some() => None,
+            other => other?,
+        };
+        // Masked here, before the report exists, so text, JSON, and MCP output all get it.
+        let divergence = self.replayer.divergence();
+        let diverged = divergence
+            .clone()
+            .map(|d| d.masked(&self.redactor))
+            .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
+            .transpose()?
+            .map(|d| startup::with_hint(timezone::with_hint(d, &self.capture)));
+        // A crash capture is fixed only by a real answer, so it needs a 2xx status. So does a
+        // success check, which must keep its happy path.
+        let success = self.capture.kind == Kind::Success;
+        let strict = success || self.capture.status == CaptureStatus::ProcessCrashed;
+        let fails = |o: &Outcome| o.is_failure() || (strict && !(200..300).contains(&o.status));
+        if let (None, Some(o)) = (&diverged, &outcome)
+            && !fails(o)
+        {
+            refuse_unjudged(&self.capture, &self.replayer, self.routed, o)?;
+            refuse_queue_read(&self.capture, &self.queue, &self.queue_vars)?;
+        }
+        let diffed = self.diff || (success && self.capture.outcome.response.is_some());
+        let behavior = match (&diverged, &outcome) {
+            (None, Some(o)) if diffed => {
+                let unused = self.replayer.unused_effects();
+                behavior::diff(&self.capture, o, unused, &self.ignore_fields, &self.redactor)
+            }
+            _ => None,
+        };
+        let result = match (&diverged, &outcome) {
+            (Some(_), _) => Verdict::Diverged,
+            (None, Some(o)) if fails(o) && success => Verdict::Regression,
+            (None, Some(_)) if success && behavior.is_some() => Verdict::Regression,
+            (None, Some(o)) if fails(o) => Verdict::StillFails,
+            (None, Some(_)) if success => Verdict::Pass,
+            (None, Some(_)) => Verdict::Fixed,
+            (None, None) => Verdict::NotCalled,
+        };
+        let status = outcome.as_ref().map(|o| o.status);
+        let mask = |error| caveat::mask_error(&self.redactor, error);
+        let different_failure = outcome
+            .as_ref()
+            .filter(|_| result == Verdict::StillFails)
+            .and_then(|o| caveat::different_failure(&self.capture, o, mask));
+        let recorded = self.capture.outcome.status;
+        let refused = status.filter(|s| caveat::is_new_client_error(result, recorded, Some(*s)));
+        let warning = caveat::warning(different_failure.as_ref(), refused);
+        let note = pass_note(result, diffed).filter(|_| warning.is_none());
+        let messages = self.queue.messages();
+        let queue = (messages > 0).then_some(QueueNote { messages, variables: self.queue_vars });
+        let unmatched_answers = self.replayer.unmatched_answers();
+        Ok(Report {
+            result,
+            id: self.capture.id.clone(),
+            name: self.capture.name,
+            capture_status: self.capture.status,
+            kind: self.capture.kind,
+            status,
+            error: outcome.and_then(|o| o.shown_error()).map(mask),
+            upstream_sockets,
+            different_failure,
+            warning,
+            note,
+            diverged,
+            behavior,
+            queue,
+            guessed_unbound,
+            unmatched_answers,
+            structure: LastReplay::new(self.capture.id, result, divergence.as_ref()),
+        })
+    }
+}
+
+/// Refuses a verdict that the replay cannot support. The app answered a non-failure, but
+/// the request may never have reached the failing code.
+fn refuse_unjudged(
+    capture: &Capture,
+    replayer: &Replayer,
+    routed: bool,
+    outcome: &Outcome,
+) -> Result<()> {
+    let id = &capture.id;
+    let status = outcome.status;
+    // A request without its secrets that the app refuses proves nothing about the fix.
+    if matches!(status, 401 | 403) && masked_inbound(capture) {
+        bail!(
+            "{id}: the app answered {status} to the replayed request, whose secrets were \
+             redacted at record time, so replay cannot judge the fix. Wrap the token check in \
+             the shim verify-auth hook, or record with `[redact] inbound = false`"
+        );
+    }
+    // A fix that skips some recorded calls on purpose still used others. Only an app that
+    // made none of them answered before it reached the code that failed. An answer counts as
+    // a served call, and a success check is judged by its own diff.
+    let recorded = capture.effects.len();
+    let early = (200..400).contains(&status) && capture.kind != Kind::Success;
+    if early && !routed && recorded > 0 && replayer.calls_served() == 0 {
+        bail!(
+            "{id}: the app answered {status} without making any of the {recorded} recorded \
+             calls, so the replayed request probably never reached the failing code and \
+             replay cannot judge the fix. Redacted inbound data (a cookie or a token) or \
+             state from an earlier request (a session or an OAuth state held in memory) can \
+             cause this. Record with `[redact] inbound = false`, or seed the state in the \
+             app when `REPROIT_MODE` is `replay`"
+        );
+    }
+    Ok(())
+}
+
+/// Refuses a verdict on code that asked a job queue for data. The queue is not in the capture, so
+/// the app did not see what production saw.
+fn refuse_queue_read(capture: &Capture, queue: &QueueHub, variables: &[String]) -> Result<()> {
+    let Some(command) = queue.first_read() else { return Ok(()) };
+    bail!(
+        "{}: the app sent {command} to a job queue{}, which is not recorded. The stand-in for \
+         it in replay only accepts new jobs, so replay cannot judge the fix. To record a Redis \
+         that the app reads, name its variable in `[env] redis`",
+        capture.id,
+        queues::named(variables)
+    )
+}
+
+pub(crate) fn failed(kind: &str, message: String) -> Outcome {
+    let error = ErrorIdentity { kind: kind.to_owned(), message, frame: None };
+    Outcome::new(500, Some(error))
+}

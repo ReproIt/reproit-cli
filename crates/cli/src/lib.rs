@@ -16,6 +16,7 @@ pub mod create;
 pub mod dotenv;
 pub mod hash_seed;
 pub mod init;
+pub mod judge;
 pub mod key;
 pub mod last_replay;
 pub mod markdown;
