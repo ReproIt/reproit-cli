@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use reproit_engine::{QueueHub, Redactor, Replayer, masked_inbound};
 use reproit_record::{Capture, CaptureStatus, ErrorIdentity, Kind, Outcome};
 
@@ -49,10 +49,17 @@ impl Judge {
         }
     }
 
-    /// The outcome of a trace hop from the `end` of its shim, if one came.
-    #[must_use]
-    pub fn hop(&self, ended: Option<Outcome>) -> Option<Outcome> {
-        ended
+    /// The outcome of a trace hop from the `end` of its shim, if one came. The service that made
+    /// the request got the answer, so a missing `end` is the only sign of a hop that hung.
+    ///
+    /// # Errors
+    /// As [`Judge::answered`], for a hop that started the request and never ended it.
+    pub fn hop(&self, ended: Option<Outcome>) -> Result<Option<Outcome>> {
+        if ended.is_some() || !self.replayer.started() {
+            return Ok(ended);
+        }
+        let id = &self.capture.id;
+        self.answered(Err(anyhow!("{id}: the app never ended the request of the trace")), None)
     }
 
     /// The verdict. `None` with no divergence means that no request reached the app, which only a

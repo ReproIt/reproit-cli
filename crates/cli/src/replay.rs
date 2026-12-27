@@ -286,9 +286,21 @@ impl Service {
         }
     }
 
-    /// The outcome of a hop that another service called, if one came.
-    pub async fn hop_outcome(&self) -> Option<Outcome> {
-        self.judge.hop(self.judge.replayer.wait_end(END_WAIT).await)
+    /// The outcome of a hop that another service called, or `None` when none did.
+    ///
+    /// # Errors
+    /// See [`Judge::hop`].
+    pub async fn hop_outcome(&mut self) -> Result<Option<Outcome>> {
+        let replayer = &self.judge.replayer;
+        let mut ended = replayer.wait_end(END_WAIT).await;
+        // The caller can answer without it, so a hop that runs gets the time of any request.
+        if ended.is_none() && replayer.started() {
+            ended = tokio::select! {
+                ended = replayer.wait_end(self.request_timeout) => ended,
+                _ = self.app.wait() => replayer.wait_end(END_WAIT).await,
+            };
+        }
+        self.judge.hop(ended)
     }
 
     /// Stops the app and the proxies and gives the verdict. `None` with no divergence means that
