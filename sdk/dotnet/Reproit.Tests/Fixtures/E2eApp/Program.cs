@@ -19,17 +19,11 @@ var db = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder
     Database = pgUri.AbsolutePath.TrimStart('/'),
 });
 
-// Only GET and SET-style commands cross the recording proxy: skip the setup chatter that a
-// replay without a server could not answer.
 var redisUri = new Uri(Environment.GetEnvironmentVariable("REDIS_URL")!);
 var redis = await ConnectionMultiplexer.ConnectAsync(new ConfigurationOptions
 {
     EndPoints = { { redisUri.Host, redisUri.Port } },
     AbortOnConnectFail = false,
-    SetClientLibrary = false,
-    ClientName = "e2e",
-    TieBreaker = "",
-    CommandMap = CommandMap.Create(["INFO", "CONFIG", "CLUSTER", "SUBSCRIBE", "ECHO", "SET"], available: false),
 });
 
 app.MapGet("/orders/{id:int}", async (int id, IHttpClientFactory http) =>

@@ -10,10 +10,6 @@ static async Task<IDatabase> ConnectAsync(string variable)
     var redis = await ConnectionMultiplexer.ConnectAsync(new ConfigurationOptions
     {
         EndPoints = { { uri.Host, uri.Port } },
-        SetClientLibrary = false,
-        ClientName = "e2e",
-        TieBreaker = "",
-        CommandMap = CommandMap.Create(["INFO", "CONFIG", "CLUSTER", "SUBSCRIBE", "ECHO", "SET"], available: false),
     });
     return redis.GetDatabase();
 }
