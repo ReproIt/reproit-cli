@@ -43,6 +43,16 @@ def test_quoted_json_and_escaped_secrets_leave_free_text() -> None:
         assert mask(text) == want, text
 
 
+def test_vendor_tokens_leave_free_text() -> None:
+    # A `~` cuts each fake token, so that no whole key shape is in the file.
+    for cut, masked in CASES["vendor"]:
+        text, want = cut.replace("~", ""), masked.replace("~", "")
+        assert mask(text) == want, cut
+        failed = capture("/", [], text)
+        Redactor().redact(failed)
+        assert norm(failed["request"]["body"]["text"]) == want.replace("[REDACTED]", "tok_*"), cut
+
+
 def test_a_quoted_secret_leaves_the_error_message() -> None:
     message = """login failed: password='s3cret pw' {"token": "s3cret-token"}"""
     failed = capture("/", [], "")
@@ -118,7 +128,8 @@ def test_a_secret_counts_its_utf8_bytes_not_its_characters() -> None:
 def test_adversarial_input_is_redacted_in_linear_time() -> None:
     pem = "-----BEGIN PRIVATE KEY-----"  # private-scan: allow (fake test fixture)
     units = ["-eyJ", pem, "-----BEGIN ", '"', "'", "\\", "password=", 'password="', "a:\\\\\\",
-             "token: '\\", "-sk-", " cookie:"]  # fmt: skip
+             "token: '\\", "-sk-", " cookie:", "ghp_", "xoxb-", "AIza", "glpat-", "glpat-.",
+             "npm_", "whsec_"]  # fmt: skip
     for unit, size in [("-eyJ", 1 << 18), *((unit, 1 << 20) for unit in units)]:
         text = unit * (size // len(unit))
         start = time.monotonic()
