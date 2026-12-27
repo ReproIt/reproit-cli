@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use reproit_capsule::{Redactor, masked_inbound, metadata};
 use reproit_record::{
     Body, Call, Capture, CaptureId, CaptureStatus, Effect, ErrorIdentity, FORMAT, HttpRequest,
-    Kind, OpId, Origin, Outcome, Reply, Ticks,
+    Kind, OpId, Origin, Outcome, PgStep, Reply, Ticks,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const CASES: &str = include_str!("redaction_cases.json");
 
@@ -187,6 +187,45 @@ fn an_echo_of_a_secret_has_a_placeholder_in_each_encoding() {
     }
 }
 
+/// An app gets a short secret decoded, where it stays exact, so its longer encoded form stays too.
+#[test]
+fn a_short_secret_stays_exact_outside_its_field_in_each_encoding() {
+    let mut cap = capture("/?token=a%20b%2Fc&note=a%20b%2Fc", Vec::new(), "");
+    redact(&mut cap);
+    assert_eq!(norm(&cap.request.target), "/?token=tok_*&note=a%20b%2Fc");
+}
+
+/// A queue message is JSON in a string. The app gets the string from the capture and can store it as
+/// it is, so the recorded call must hold the same bytes. A number or a list stays exact in it, but
+/// not in the error.
+#[test]
+fn json_in_a_string_is_the_same_in_the_body_and_in_a_call() {
+    let all: Value = serde_json::from_str(CASES).unwrap();
+    let cases: Vec<[String; 3]> = serde_json::from_value(all["inner"].clone()).unwrap();
+    let cases = cases.into_iter();
+    for [inner, want, secret] in cases.map(|case| case.map(|text| text.replace('~', ""))) {
+        let body = json!({"Records": [{"body": inner}]}).to_string();
+        let mut cap = capture("/", Vec::new(), &body);
+        let params = vec![Some(Body::Text(inner.clone()))];
+        let sql = "INSERT INTO q VALUES ($1)".to_owned();
+        let step = PgStep { sql, params, execute: true, ..PgStep::default() };
+        let call = Call::Postgres { steps: vec![step] };
+        cap.effects.push(Effect::new(call, Reply::Postgres { wire: Body::default() }));
+        let message = format!("bad: {secret}");
+        cap.outcome.error = Some(ErrorIdentity { kind: "E".into(), message, frame: None });
+        redact(&mut cap);
+        let body: Value = serde_json::from_str(cap.request.body.as_text().unwrap()).unwrap();
+        let given = body["Records"][0]["body"].as_str().unwrap();
+        assert_eq!(norm(given), want);
+        let mut live = cap.effects[0].call.clone();
+        let Call::Postgres { steps } = &mut live else { unreachable!() };
+        assert_eq!(steps[0].params[0].as_ref().unwrap().as_text(), Some(given));
+        steps[0].params[0] = Some(Body::Text(given.to_owned()));
+        assert_eq!(live.key(), cap.effects[0].key);
+        assert!(!cap.outcome.error.unwrap().message.contains(&secret), "{secret}");
+    }
+}
+
 #[test]
 fn grpc_and_protobuf_bodies_stay_exact_and_their_headers_do_not() {
     // A length prefixed message that holds text which every rule would rewrite.
@@ -222,6 +261,21 @@ fn grpc_and_protobuf_bodies_stay_exact_and_their_headers_do_not() {
         let mut cap = capture("/", typed(&content_type), body);
         redact(&mut cap);
         assert_ne!(cap.request.body.as_text(), Some(body), "{content_type}");
+    }
+}
+
+#[test]
+fn many_secrets_with_the_same_start_take_linear_time() {
+    let form: Vec<String> = (0..20_000).map(|n| format!("token=token-value-{n:06}")).collect();
+    let items: Vec<Value> =
+        (0..20_000).map(|n| json!({"token": format!("token-value-{n:06}")})).collect();
+    let form_type = typed("application/x-www-form-urlencoded");
+    for (headers, body) in [(form_type, form.join("&")), (Vec::new(), json!(items).to_string())] {
+        let mut cap = capture("/", headers, &body);
+        let start = std::time::Instant::now();
+        redact(&mut cap);
+        assert!(!cap.request.body.as_text().unwrap().contains("token-value-"));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 }
 

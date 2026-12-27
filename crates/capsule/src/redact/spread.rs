@@ -1,6 +1,7 @@
 //! The secrets of one capture that are replaced wherever they occur.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::MASK;
 use super::placeholder::{PLACEHOLDER_LEN, has_placeholder};
@@ -8,7 +9,7 @@ use super::placeholder::{PLACEHOLDER_LEN, has_placeholder};
 /// A shorter secret is replaced only where it was found, never inside other text, where a short
 /// value such as the cookie `lang=en` would hit unrelated bytes.
 pub(super) const MIN_SPREAD: usize = 8;
-/// With more secrets than this, one pass over a text finds those that occur in it. A search for
+/// With more secrets than this, one pass over a text replaces those that occur in it. A search for
 /// each one takes seconds for a body with thousands of secrets.
 const MAX_SEARCHES: usize = 32;
 
@@ -18,8 +19,10 @@ type Head = [u8; MIN_SPREAD];
 pub(super) struct Spread {
     /// Longest first, so that a secret that holds another goes whole.
     secrets: Vec<String>,
-    /// The secrets that start with the same bytes, by their place in `secrets`.
-    heads: HashMap<Head, Vec<usize>>,
+    /// The lengths of the secrets that start with the same bytes, longest first. Thousands of
+    /// secrets can have the same start, but they have few lengths.
+    heads: HashMap<Head, BTreeSet<Reverse<usize>>>,
+    all: HashSet<String>,
 }
 
 /// A shorter secret is masked only as a whole word. Inside other words it is most often chance.
@@ -56,37 +59,50 @@ pub(super) fn mask_short(found: &BTreeSet<String>, text: &mut String) {
 impl Spread {
     pub(super) fn new<'a>(found: impl Iterator<Item = &'a String>) -> Self {
         let mut secrets: Vec<String> = found.filter(|s| s.len() >= MIN_SPREAD).cloned().collect();
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        let mut heads: HashMap<Head, Vec<usize>> = HashMap::new();
-        for (at, secret) in secrets.iter().enumerate() {
+        secrets.sort_by_key(|s| Reverse(s.len()));
+        let mut heads: HashMap<Head, BTreeSet<Reverse<usize>>> = HashMap::new();
+        for secret in &secrets {
             if let Some(head) = secret.as_bytes().first_chunk() {
-                heads.entry(*head).or_default().push(at);
+                heads.entry(*head).or_default().insert(Reverse(secret.len()));
             }
         }
-        Self { secrets, heads }
+        let all = secrets.iter().cloned().collect();
+        Self { secrets, heads, all }
+    }
+
+    pub(super) fn has(&self, text: &str) -> bool {
+        self.all.contains(text)
     }
 
     /// Replaces each secret in `text` with `with(secret)`.
     pub(super) fn apply(&self, text: &mut String, with: impl Fn(&str) -> String) {
-        for at in self.occurring(text.as_bytes()) {
-            let secret = self.secrets[at].as_str();
+        if self.secrets.len() > MAX_SEARCHES {
+            return self.scan(text, with);
+        }
+        for secret in &self.secrets {
             if text.contains(secret) {
                 *text = text.replace(secret, &with(secret));
             }
         }
     }
 
-    /// The secrets to look for in `text`, in order.
-    fn occurring(&self, text: &[u8]) -> BTreeSet<usize> {
-        if self.secrets.len() <= MAX_SEARCHES {
-            return (0..self.secrets.len()).collect();
+    fn scan(&self, text: &mut String, with: impl Fn(&str) -> String) {
+        let (mut out, mut copied, mut at) = (String::new(), 0, 0);
+        while let Some(head) = text.as_bytes()[at..].first_chunk() {
+            let lengths = self.heads.get(head).into_iter().flatten();
+            let mut here = lengths.filter_map(|len| text.get(at..at + len.0));
+            let Some(secret) = here.find(|part| self.all.contains(*part)) else {
+                at += 1;
+                continue;
+            };
+            out.push_str(&text[copied..at]);
+            out.push_str(&with(secret));
+            at += secret.len();
+            copied = at;
         }
-        let mut hits = BTreeSet::new();
-        for at in 0..text.len() {
-            let Some(head) = text[at..].first_chunk() else { break };
-            let same = self.heads.get(head).into_iter().flatten();
-            hits.extend(same.filter(|i| text[at..].starts_with(self.secrets[**i].as_bytes())));
+        if copied > 0 {
+            out.push_str(&text[copied..]);
+            *text = out;
         }
-        hits
     }
 }

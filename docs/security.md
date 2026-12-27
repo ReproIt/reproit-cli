@@ -74,7 +74,7 @@ Redaction is on by default and runs before encryption. It covers captures, notic
 
 Replies of databases, caches, and brokers are the exception: they stay exact in the encrypted capture, because replay needs the exact bytes. `reproit show` and the MCP tool `show` decode these replies and redact them again before they print. They mask a column by its name, also behind an alias or as a JSON key, and mask the whole reply when they cannot follow a secret to its column. `show` also prints the `verify_auth` claims with these rules, and masks `jti`, `sid`, `nonce`, and session IDs in them. The subject, email, and roles stay. A value that `show` masks by its name is also masked where it occurs again in the output, when it has 8 bytes or more. A secret with no known name or pattern, such as a code in a `notes` column, is still shown, also when it equals a request secret that is already a placeholder in the capture. Read the output before you share it.
 
-A field matches when its name contains one of these words, without regard to case, `-`, `_`, or `.`. Fields are found in JSON, also in a text that holds JSON, in form bodies, the query, and quoted text.
+A field matches when its name contains one of these words, without regard to case, `-`, `_`, or `.`. Fields are found in JSON, also in a text that holds JSON, in form bodies, the query, and quoted text. A text that holds JSON keeps each other byte, with its spaces and the order of its names, because an app can use the text as it is.
 
 A JSON number stays when only `token` matches its name and the name does not end in `token`, such as `max_tokens`, `token_count`, or `token_version`. To replace these too, add `token` or the full name to `fields`. A name that ends in `token` can hold a one-time code, so its number is replaced.
 
@@ -104,6 +104,7 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 | Environment values read with the `env(name)` hook | They are not searched. Do not read a secret through this hook. Read it from the environment directly |
 | Random bytes that the SDK records, such as those of `secrets.token_hex` or `crypto.getRandomValues` | Replay must give the same ID again. A token that your app makes from them can be rebuilt from the capture. `reproit show` leaves them out |
 | A secret under 8 bytes, outside the field that held it | A short value matches unrelated text. The error message and the assert reason are not exact: they reach Cloud and notices, so each short secret in them becomes `[REDACTED]`. A secret under 4 bytes is masked there only as a whole word |
+| A number, a list, or an object under a blocked name, or a cookie field, in a text that holds JSON, such as a queue message in an HTTP body | A new text would not match the call that your app makes from it. The other strings under a blocked name are replaced. The error message, the assert reason, and `reproit show` do not show these values. The Node and Python SDKs replace each value in the event of a job |
 | A secret with no known name or pattern | Redaction cannot find it |
 
 - The proxy never records the login exchange of NATS, AMQP, and Kafka, or a MongoDB login.
