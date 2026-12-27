@@ -79,7 +79,7 @@ async function lambda(spec: string): Promise<http.RequestListener> {
     const event = restoredEvent(saved, { method: req.method, target: pathname + search, headers: [...req.headers], body });
     return lambdaResponse(await handler(event, lambdaContext()));
   });
-  return (req, res) => void handle(toRequest(req)).then((out) => respond(res, out)).catch((err: unknown) => crash(res, err));
+  return (req, res) => void handle(toRequest(req, res)).then((out) => respond(res, out)).catch((err: unknown) => crash(res, err));
 }
 
 function crash(res: http.ServerResponse, err: unknown): void {
@@ -127,7 +127,7 @@ async function vercel(file: string): Promise<http.RequestListener> {
   return (req, res) => {
     const web = fetchOf ?? mod[req.method ?? 'GET'] as Handler | undefined;
     const run = async (): Promise<unknown> => {
-      if (web) return respond(res, await web(toRequest(req)) as Response);
+      if (web) return respond(res, await web(toRequest(req, res)) as Response);
       if (typeof entry !== 'function') throw new Error(`${file} has no handler for ${String(req.method)}`);
       const read = await collectBody(req);
       const body = typeof read === 'string' ? Buffer.alloc(0) : read;

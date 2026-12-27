@@ -4,7 +4,8 @@ import { type Body, MAX_BODY_BYTES, bodyOf } from '../edge/capsule.ts';
 import { type Seen, beginOp } from '../edge/capture.ts';
 import { withEdgeReproit } from '../edge/index.ts';
 import { type Op, enter, getHost, leave } from '../edge/ops.ts';
-import { collectBody, nodeStart } from '../core.ts';
+import { CLIENT_GONE } from '../hooks.ts';
+import { collectBody, nodeStart, onClose } from '../core.ts';
 import { expressErrors, expressMiddleware } from '../express.ts';
 import { withReproit } from '../web.ts';
 import { DEFAULT_TIMEOUT_SECS, type ServerlessOptions, config, flush, identityOf, isIgnored, within } from './flush.ts';
@@ -106,9 +107,12 @@ function nodeHandler(handler: NodeHandler, opts: ServerlessOptions, seen: Seen):
       void work.finally(release);
       return Reflect.apply(send, res, args);
     }) as typeof res.end;
-    res.once('close', () => end(200)); // The client went away, or the handler never answered.
     try {
-      return await enter(op, () => handler(req, res));
+      return await enter(op, () => {
+        // An early close ends the op here, so it must be live already.
+        onClose(res, (cut) => void end(cut ? CLIENT_GONE : res.statusCode));
+        return handler(req, res);
+      });
     } catch (err) {
       void end(500, { cause: err });
       throw err;

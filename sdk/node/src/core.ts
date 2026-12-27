@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Control, type Frame, type Mode } from './control.ts';
-import { type Identity, attempt, identify, settledValues } from './hooks.ts';
+import { CLIENT_GONE, type Identity, attempt, identify, settledValues } from './hooks.ts';
 import { CLOCK_MARKER, hookOutbound, newCtx, patchGlobals, type OpCtx, type Ticks } from './context.ts';
 
 const RECORD_WAIT_MS = 2_000;
@@ -214,7 +214,7 @@ export function addChunk(ctx: OpCtx, chunk: Uint8Array): void {
 }
 
 /** Copies what a Node response writes, without changing it. Call it only when capturing. */
-export function tapResponse(ctx: OpCtx, res: ServerResponse): void {
+function tapResponse(ctx: OpCtx, res: ServerResponse): void {
   const take = (c: unknown, enc: unknown): void => {
     if (typeof c === 'string') addChunk(ctx, Buffer.from(c, typeof enc === 'string' ? (enc as BufferEncoding) : 'utf8'));
     else if (c instanceof Uint8Array) addChunk(ctx, c);
@@ -235,14 +235,23 @@ export function tapResponse(ctx: OpCtx, res: ServerResponse): void {
   }
 }
 
+/** Calls `fn` when the connection of `res` closes, or now if it closed already. `cut` says that the
+ *  app did not end the response before. */
+export function onClose(res: ServerResponse, fn: (cut: boolean) => void): void {
+  const closed = (): void => fn(!res.writableEnded);
+  if (res.closed) closed();
+  else res.once('close', closed);
+}
+
 /**
  * Calls `done` once, before the last byte of the response goes out. A client can stop the app as
  * soon as it has the answer, and a signal ends Node at once, so an `end` that is sent after the
- * response can be lost. `close` covers a client that went away.
+ * response can be lost. A response that never ends calls `gone` instead.
  */
-export function beforeResponseEnds(res: ServerResponse, done: () => void): void {
+function beforeResponseEnds(res: ServerResponse, done: () => void, gone: () => void): void {
   let called = false;
-  const once = (): void => { if (!called) { called = true; attempt(done, undefined); } };
+  const only = (fn: () => void): void => { if (!called) { called = true; attempt(fn, undefined); } };
+  const once = (): void => only(done);
   const { write, end, writeHead } = res as unknown as Record<string, (...a: unknown[]) => unknown>;
   let ending = false;
   let left: number | undefined; // the body bytes that a set `content-length` still announces
@@ -268,11 +277,18 @@ export function beforeResponseEnds(res: ServerResponse, done: () => void): void 
       return out;
     },
   });
-  res.once('close', once);
+  onClose(res, (cut) => only(cut ? gone : done));
+}
+
+/** Ends the op of a Node request with its response. */
+export function endWithResponse(ctx: OpCtx, req: IncomingMessage, res: ServerResponse): void {
+  beforeResponseEnds(res, () => finish(ctx, res.statusCode, caught.get(req), nodeHeaders(res)),
+    () => finishCut(ctx, caught.get(req), res.headersSent ? res.statusCode : undefined));
+  if (ctx.resp) tapResponse(ctx, res); // Outside the call above, so it has the last chunk first.
 }
 
 /** The response headers of a Node response, one pair per value. */
-export function nodeHeaders(res: ServerResponse): [string, string][] {
+function nodeHeaders(res: ServerResponse): [string, string][] {
   const out: [string, string][] = [];
   for (const [k, v] of Object.entries(res.getHeaders())) {
     for (const x of Array.isArray(v) ? v : [v]) out.push([k, String(x)]);
@@ -305,6 +321,18 @@ export function finish(ctx: OpCtx, status: number, err: unknown,
     // Fail open: a shim error must never reach the app.
     return undefined;
   }
+}
+
+/**
+ * Ends an op whose response never got complete. Most often the client went away, which is no failure
+ * and no success, so the status is 499. An error of the app or a 5xx that it sent stays a failure.
+ * Replay sends no `end` for a 499, because the engine must report that no answer came.
+ */
+export function finishCut(ctx: OpCtx, err?: unknown, sent = 0): void {
+  ctx.resp = undefined;
+  const status = err !== undefined ? 500 : sent >= 500 ? sent : CLIENT_GONE;
+  if (ctx.src && status === CLIENT_GONE && ctx.reason === undefined) return;
+  void finish(ctx, status, err);
 }
 
 /** Waits until the process can end without the loss of a frame. An op awaits it before it settles. */

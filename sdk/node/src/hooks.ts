@@ -3,6 +3,8 @@
 
 /** The longest value name the engine accepts, as `MAX_VALUE_NAME_BYTES` in crates/record. */
 export const MAX_VALUE_NAME_BYTES = 256;
+/** The status of an op that got no complete answer: no failure and no success to the engine. */
+export const CLIENT_GONE = 499;
 const MAX_REASON_CHARS = 1_000;
 const enc = new TextEncoder();
 
