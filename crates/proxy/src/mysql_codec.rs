@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use reproit_record::{Body, Call, OpId};
 
+use crate::sql_scan::runs_text;
 use crate::{Parsed, ProxyError, check_size, strip_sql_tag};
 
 pub const CLIENT_PROTOCOL_41: u32 = 0x200;
@@ -199,9 +200,9 @@ pub fn placeholder_count(sql: &str) -> u16 {
             b'-' if tail[1..].starts_with('-') && !tail[2..].starts_with(|c: char| c > ' ') => {
                 tail.find('\n').unwrap_or(tail.len())
             }
-            // The server runs the text of `/*! */` and `/*M! */`.
-            b'/' if tail[1..].starts_with('*') && !tail[2..].starts_with(['!', 'M']) => {
-                tail.find("*/").map_or(tail.len(), |end| end + 2)
+            b'/' if tail[1..].starts_with('*') && !runs_text(&tail[2..]) => {
+                // The `*` that opens the comment does not close it: `/*/` has no end.
+                tail[2..].find("*/").map_or(tail.len(), |end| end + 4)
             }
             _ => 1,
         };
