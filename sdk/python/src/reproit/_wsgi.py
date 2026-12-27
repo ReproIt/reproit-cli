@@ -11,13 +11,9 @@ from typing import Any
 from urllib.parse import quote
 
 from . import _op
-from ._asgi import (
-    NO_REPLAY_DATA,
-    error_identity,
-    start_request,
-    started_op,
-)
+from ._asgi import NO_REPLAY_DATA, start_request, started_op
 from ._client import Client
+from ._error import error_identity
 from ._op import MAX_BODY_BYTES, TOO_LARGE, UNREADABLE
 
 Environ = dict[str, Any]

@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import base64
-import contextlib
 import os
 import sys
-import sysconfig
-import traceback
 from collections import deque
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
@@ -15,6 +12,7 @@ from typing import Any
 from . import _op
 from ._aconn import AsyncConn
 from ._client import Client
+from ._error import error_identity, is_app_file, watch_django
 from ._hooks import HEADER
 from ._op import MAX_BODY_BYTES, TOO_LARGE, UNREADABLE
 
@@ -23,16 +21,7 @@ Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 
-_NOT_APP = (os.path.dirname(__file__), sysconfig.get_paths()["stdlib"])
-_DEP_MARKERS = ("site-packages", "dist-packages", ".venv")
 NO_REPLAY_DATA = 'replay has no recorded data for this request. Run it with "reproit <id>".'
-
-
-def _is_app_file(path: str) -> bool:
-    """True for a real path in the folder of the app that is no dependency."""
-    cwd = os.path.realpath(os.getcwd()) + os.sep
-    vendored = any(marker in path for marker in _DEP_MARKERS)
-    return path.startswith(cwd) and not path.startswith(_NOT_APP) and not vendored
 
 
 def outer_middleware(app: Any) -> str | None:
@@ -45,22 +34,9 @@ def outer_middleware(app: Any) -> str | None:
         # `@app.middleware("http")` puts the function of the app in a Starlette class.
         code = getattr(item, "kwargs", {}).get("dispatch") or item.cls
         file = getattr(sys.modules.get(getattr(code, "__module__", "")), "__file__", None)
-        if outer is None and file and _is_app_file(os.path.realpath(file)):
+        if outer is None and file and is_app_file(os.path.realpath(file)):
             outer = str(getattr(code, "__name__", code))
     return None
-
-
-def error_identity(exc: BaseException) -> dict[str, Any]:
-    """The exception type, its message, and the innermost frame in app code. Never raises, because
-    an error here would replace the one of the app."""
-    frame = None
-    with contextlib.suppress(Exception):  # The working directory can be gone, for example.
-        cwd = os.path.realpath(os.getcwd())
-        for entry in traceback.extract_tb(exc.__traceback__):
-            path = os.path.realpath(entry.filename)
-            if _is_app_file(path):
-                frame = f"{os.path.relpath(path, cwd)}:{entry.lineno}"
-    return {"kind": type(exc).__name__, "message": _op.text_of(exc), "frame": frame}
 
 
 async def _read_request(
@@ -112,6 +88,7 @@ def start_request(
 
 def started_op(reply: Any, op_id: str, trace: str, replay: bool) -> _op.Op | None:
     """The op that a reply to `start` or `skip` begins. None when it does not fit the mode."""
+    watch_django()
     if replay and reply.get("t") == "ticks":
         op = _op.Op(op_id, reply["ticks"], trace)
         op.resp = bytearray()  # Replay always captures.

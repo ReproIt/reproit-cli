@@ -99,6 +99,8 @@ class Op:
     def __init__(self, op_id: str, replay: dict[str, Any] | None, trace: str) -> None:
         self.id, self.trace = op_id, trace
         self.reason: str | None = None
+        # The exception that the framework itself turned into a response.
+        self.unhandled: dict[str, Any] | None = None
         self.replay = replay is not None
         src = replay or {}
         self.ticks: dict[str, Any] = {
@@ -275,6 +277,8 @@ class Op:
         reason = {} if self.reason is None else {"capture_reason": self.reason}
         if not isinstance(status, int) or not 0 <= status <= 0xFFFF:
             status = 500  # The engine refuses the frame, and the op would stay open.
+        if error is None and status >= 500:
+            error = self.unhandled
         outcome: dict[str, Any] = {"status": status, "error": error, **reason}
         if self.resp is not None:
             try:

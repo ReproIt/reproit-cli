@@ -18,9 +18,9 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import _event, _http_tap, _op, _tape
-from ._asgi import error_identity
 from ._capture import TIMEZONE, body_of, dumps, metadata, route_shape, seal, valid
 from ._client import VERSION
+from ._error import error_identity, watch_django
 from ._hooks import install_hooks
 from ._redact import Redactor, mask
 
@@ -98,6 +98,7 @@ class _Recorder:
 
     def begin(self, event: Any, context: Any) -> tuple[_tape.Tape, dict[str, Any]] | None:
         """The tape of an invocation and its inbound part, or None to run it unrecorded."""
+        watch_django()
         inbound: dict[str, Any]
         trace = parent = None
         if http := _event.is_http(event):
@@ -209,7 +210,8 @@ class _Recorder:
             tape.reason = BATCH_REASON
         if status < 500 and not error and tape.reason is None:
             return
-        identity = error_identity(error) if error else None
+        unhandled = tape.unhandled if status >= 500 else None
+        identity = error_identity(error) if error else unhandled
         # One limit covers the redaction and the upload.
         budget = self.timeout_secs
         if remaining := getattr(context, "get_remaining_time_in_millis", None):
