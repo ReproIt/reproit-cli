@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import sys
@@ -11,6 +12,7 @@ from typing import Any
 
 from . import _op
 from ._aconn import AsyncConn
+from ._answer import Answer
 from ._client import Client
 from ._error import error_identity, is_app_file, watch_django
 from ._hooks import HEADER
@@ -21,6 +23,9 @@ Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 
+# The messages that carry the body. The last two are extensions for files, whose bytes stay unseen.
+_BODY = "http.response.body"
+_FILES = ("http.response.pathsend", "http.response.zerocopysend")
 NO_REPLAY_DATA = 'replay has no recorded data for this request. Run it with "reproit <id>".'
 
 
@@ -133,6 +138,36 @@ def _header_pairs(headers: Any) -> list[list[str]]:
     return [[k.decode("latin-1").lower(), v.decode("latin-1")] for k, v in headers]
 
 
+class _Client:
+    """The client of one request, which can go away before it has the whole response."""
+
+    def __init__(self, receive: Receive, buffered: deque[Message], read: bool) -> None:
+        self._receive, self._buffered = receive, buffered
+        self._read = read  # The body was read whole, so only a disconnect can still come.
+        self.gone = False
+
+    async def receive(self) -> Message:
+        if self._buffered:
+            return self._buffered.popleft()
+        if self.gone:
+            return {"type": "http.disconnect"}
+        msg = await self._receive()
+        self.gone = msg["type"] == "http.disconnect"
+        return msg
+
+    async def left(self) -> bool:
+        """Asks the server also when the app never did. It never waits: a server that knows of a
+        disconnect answers at once. A task of its own keeps a cancel away from the app."""
+        if not self.gone and self._read:
+            asking = asyncio.ensure_future(self._receive())
+            try:
+                await asyncio.sleep(0)
+            finally:
+                if not asking.cancel() and not asking.cancelled() and not asking.exception():
+                    self.gone = asking.result()["type"] == "http.disconnect"
+        return self.gone
+
+
 class ReproItMiddleware:
     def __init__(self, app: Callable[[Scope, Receive, Send], Awaitable[None]]) -> None:
         self.app = app
@@ -157,52 +192,63 @@ class ReproItMiddleware:
             return await self.app(scope, receive, send)
         buffered: deque[Message] = deque()
         request, skip = await _read_request(scope, receive, buffered)
-
-        async def replay_receive() -> Message:
-            return buffered.popleft() if buffered else await receive()
-
+        caller = _Client(receive, buffered, read=skip is None)
         op, refuse, conn = await _start(client, request, skip)
         if op is not None and conn is not None:
-            return await self._run(conn, op, scope, replay_receive, send)
+            return await self._run(conn, op, scope, caller, send)
         if refuse:
             await send({"type": "http.response.start", "status": refuse, "headers": []})
             body = f"reproit: {NO_REPLAY_DATA}".encode()
             return await send({"type": "http.response.body", "body": body})
-        return await self.app(scope, replay_receive, send)
+        return await self.app(scope, caller.receive, send)
 
     async def _run(
-        self, conn: AsyncConn, op: _op.Op, scope: Scope, recv: Receive, send: Send
+        self, conn: AsyncConn, op: _op.Op, scope: Scope, caller: _Client, send: Send
     ) -> None:
-        state: dict[str, Any] = {"status": 0, "error": None, "ended": False}
-
-        def end() -> None:
-            if not state["ended"]:
-                state["ended"] = True
-                conn.notify(op.end_frame(state["status"] or 500, state["error"]))
+        answer = Answer(conn.notify, op, scope["method"] == "HEAD")
+        kept = op.resp is not None  # Only then can a success matter to the engine.
+        lost = False  # The server refused a message, because the client went away.
 
         async def wrapped_send(msg: Message) -> None:
+            nonlocal lost
             if msg["type"] == "http.response.start":
-                state["status"] = msg.get("status")
+                answer.status = msg.get("status")
                 if op.resp is not None:
                     try:
-                        op.resp_headers = _header_pairs(msg.get("headers", []))
+                        answer.start(answer.status, _header_pairs(msg.get("headers", [])))
                     except Exception:  # Headers that are no bytes are for the server to refuse.
                         op.resp = None
-            elif msg["type"] == "http.response.body":
-                op.add_resp(msg.get("body", b""))
-            if msg["type"] == "http.response.body" and not msg.get("more_body"):
-                end()  # Before the last byte, so the engine knows the outcome when the client does.
+            elif msg["type"] == _BODY:
+                answer.add(msg.get("body", b""))
+            elif msg["type"] in _FILES:
+                op.resp = None
+            is_body = msg["type"] == _BODY or msg["type"] in _FILES
+            if is_body and not answer.ended and (answer.whole or not msg.get("more_body")):
+                # Before the last byte, so the engine knows the outcome when the client does.
+                gone = await caller.left() if kept else caller.gone
+                answer.abort() if gone else answer.end()
                 await conn.flushed()
-            await send(msg)
+            try:
+                await send(msg)
+            except OSError:
+                lost = True
+                raise
 
         token = _op.context.set(op)
         try:
-            await self.app(scope, recv, wrapped_send)
-        except Exception as exc:
-            state["error"] = error_identity(exc)
-            end()
+            await self.app(scope, caller.receive, wrapped_send)
+            # An app that stops in the middle of a response saw its client leave, as a rule.
+            if not answer.ended:
+                answer.abort() if await caller.left() or answer.status else answer.end()
+        except asyncio.CancelledError:
+            # Some servers cancel for a lost client. A timeout around this middleware is a failure.
+            if not answer.ended:
+                answer.abort() if await caller.left() else answer.end()
+            raise
+        except (Exception, SystemExit, KeyboardInterrupt) as exc:
+            answer.abort() if lost else answer.end(error_identity(exc))
             await conn.flushed()
             raise
         finally:
             _op.context.reset(token)
-            end()
+            answer.abort()  # Does nothing after an end.

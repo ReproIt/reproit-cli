@@ -159,7 +159,9 @@ A shim sends `skip` in place of `start` for a request or job that it cannot reco
 - `end` is fire-and-forget. Record sends the ticks that were read. Replay sends `"ticks":{}`.
 - The shim sends `end` before the last byte of the response, or before the job function returns. A signal can end the process as soon as the client or the queue has the result.
 - Only a streamed response in Node.js can end before its `end`.
-- When the app drops an op (a timeout, a cancelled task), the shim still sends `end`: status 500 for a job, and 499 in Rust for a request whose client went away.
+- When the app drops an op (a timeout, a cancelled task), the shim still sends `end`, with status 500 for a job.
+- **Client that goes away.** A request whose client leaves before it has the whole response is no success. In record the shim sends status 499 with no `response`, which writes no capture. It sends the real status when the app had already answered with 500 or more, and the error when the app failed for another reason. In replay the shim sends no `end`, so `reproit` reports that the app did not answer.
+- **WSGI limit.** A WSGI app cannot see a lost client before it returns its body, so there the shim sees only a body that the server closes early.
 - An `end` that is over 8 MiB or is not valid JSON costs the capture and never the request.
 - On exit, the engine reads a closed connection to its end, also when its replies no longer reach the app. So no `end` that the app sent before it exited is lost.
 

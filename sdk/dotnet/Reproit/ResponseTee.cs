@@ -11,6 +11,7 @@ internal sealed class ResponseTee : IHttpResponseBodyFeature
     private readonly IHttpResponseBodyFeature _inner;
     private readonly BodyCopy _copy = new();
     private TeeWriter? _writer;
+    private bool _completed;
 
     private ResponseTee(IHttpResponseBodyFeature inner) => (_inner, Stream) = (inner, new TeeStream(inner.Stream, _copy));
 
@@ -32,11 +33,20 @@ internal sealed class ResponseTee : IHttpResponseBodyFeature
     public PipeWriter Writer => _writer ??= new TeeWriter(_inner.Writer, _copy);
     public void DisableBuffering() => _inner.DisableBuffering();
     public Task StartAsync(CancellationToken cancellationToken = default) => _inner.StartAsync(cancellationToken);
-    public Task CompleteAsync() => _inner.CompleteAsync();
+    public Task CompleteAsync()
+    {
+        _completed = true;
+        return _inner.CompleteAsync();
+    }
 
     // The server would read the file past the copy, so the file goes through the stream, as Kestrel sends it.
     public Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default) =>
         SendFileFallback.SendFileAsync(Stream, path, offset, count, cancellationToken);
+
+    // True when the client could read all of the response, so that it can close before the handler returns.
+    public bool IsWhole(HttpContext ctx) => ctx.Response.HasStarted && (_completed || HttpMethods.IsHead(ctx.Request.Method)
+        || ctx.Response.StatusCode is StatusCodes.Status204NoContent or StatusCodes.Status304NotModified
+        || _copy.Length >= ctx.Response.ContentLength);
 
     // The `response` object for `end`, or null when the body went over the cap or a header cannot be read.
     public JsonObject? Capture(HttpResponse response)
@@ -64,8 +74,12 @@ internal sealed class BodyCopy
     // Null once the body is over the cap.
     private ArrayBufferWriter<byte>? _bytes = new();
 
+    // All bytes, also those past the cap.
+    public long Length { get; private set; }
+
     public void Add(ReadOnlySpan<byte> bytes)
     {
+        Length += bytes.Length;
         if (_bytes?.WrittenCount + bytes.Length > ReproitMiddleware.MaxBodyBytes) _bytes = null;
         _bytes?.Write(bytes);
     }

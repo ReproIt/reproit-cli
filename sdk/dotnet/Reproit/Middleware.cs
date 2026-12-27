@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Http.Timeouts;
 
 namespace ReproitSdk;
 
@@ -39,6 +40,8 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         }
         OpContext.Current = op;
         JsonObject? error = null;
+        // The token of the server. The app can put its own one in the context, for example for a timeout.
+        var client = ctx.RequestAborted;
         // The tee exists only when the engine wants this response, so other requests pay nothing.
         var tee = op.CaptureResponse ? ResponseTee.Install(ctx) : null;
         try
@@ -47,16 +50,25 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         }
         catch (Exception ex)
         {
-            error = ErrorIdentity(ex);
+            // The error that tells the app of a lost client is no failure of the app.
+            if (!(ex is OperationCanceledException or IOException && Left(ctx, client))) error = ErrorIdentity(ex);
             throw;
         }
         finally
         {
             tee?.Remove(ctx);
             var status = error is null ? ctx.Response.StatusCode : StatusCodes.Status500InternalServerError;
-            await EndAsync(control, op, status, error, error is null ? tee?.Capture(ctx.Response) : null);
+            var cut = error is null && Left(ctx, client) && tee?.IsWhole(ctx) != true;
+            // A 499 is no failure and no success. A failure that the app had answered stays one.
+            if (!cut) await EndAsync(control, op, status, error, error is null ? tee?.Capture(ctx.Response) : null);
+            // Replay sends nothing, because its request got no answer.
+            else if (!control.IsReplay) await EndAsync(control, op, status >= 500 ? status : StatusCodes.Status499ClientClosedRequest, null);
         }
     }
+
+    // The timeout middleware of ASP.NET Core cancels the same token, but its client gets a 504.
+    private static bool Left(HttpContext ctx, CancellationToken client) => client.IsCancellationRequested
+        && ctx.Features.Get<IHttpRequestTimeoutFeature>()?.RequestTimeoutToken.IsCancellationRequested != true;
 
     private static async Task<OpContext> BeginAsync(HttpContext ctx, Control control)
     {

@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import quote
 
 from . import _op
+from ._answer import Answer
 from ._asgi import NO_REPLAY_DATA, start_request, started_op
 from ._client import Client
 from ._error import error_identity
@@ -131,80 +132,48 @@ def _start(client: Client, request: dict[str, Any], skip: str | None) -> tuple[_
     return None, refuse
 
 
-class _Run:
-    """The state of one request: its op, its status, and the single end frame."""
-
-    def __init__(self, client: Client, op: _op.Op) -> None:
-        self.client, self.op = client, op
-        self.status = 0
-        self.error: dict[str, Any] | None = None
-        self.ended = False
-        self.left: int | None = None  # Body bytes that `Content-Length` still announces.
-
-    def note_start(self, status: str, headers: list[tuple[str, str]], head: bool) -> None:
-        self.status = int(status.split(" ", 1)[0])
-        if not isinstance(headers, (list, tuple)):
-            raise TypeError("reading an iterator would take the headers from the server")
-        pairs = [[k.lower(), v] for k, v in headers]
-        length = next((v for k, v in pairs if k == "content-length"), "")
-        if length.isdecimal():
-            self.left = 0 if head else int(length)
-        self.op.resp_headers = pairs
-
-    def end(self) -> None:
-        if not self.ended:
-            self.ended = True
-            self.client.notify(self.op.end_frame(self.status or 500, self.error))
-
-
 class _Body:
     """The response iterable. It keeps the op current while the server pulls chunks, and it
     sends the end frame once: before the chunk that completes the response, because a signal can
     end the process as soon as the client has it. With a length that nobody knows, the end goes
-    out when the chunks run out or the server closes the iterable."""
+    out when the chunks run out. A server that closes the iterable before that lost its client."""
 
-    def __init__(self, result: Iterable[bytes], run: _Run) -> None:
+    def __init__(self, result: Iterable[bytes], answer: Answer) -> None:
         self._chunks = len(result) if isinstance(result, (list, tuple)) else None
         self._iter: Iterator[bytes] = iter(result)
-        self._result, self._run = result, run
+        self._result, self._answer = result, answer
 
     def __iter__(self) -> _Body:
         return self
 
     def __next__(self) -> bytes:
-        token = _op.context.set(self._run.op)
+        token = _op.context.set(self._answer.op)
         try:
             chunk = next(self._iter)
         except StopIteration:
-            self._run.end()
+            self._answer.end()
             raise
-        except Exception as exc:
-            self._run.error = error_identity(exc)
-            self._run.end()
+        except BaseException as exc:  # A worker can stop a request with one that is no `Exception`.
+            self._answer.end(error_identity(exc))
             raise
         finally:
             _op.context.reset(token)
-        self._run.op.add_resp(chunk)
-        if self._completes(chunk):
-            self._run.end()
-        return chunk
-
-    def _completes(self, chunk: bytes) -> bool:
+        self._answer.add(chunk)
         if self._chunks is not None:
             self._chunks -= 1
-        if self._run.left is not None:
-            self._run.left -= len(chunk)
-        return self._chunks == 0 or (self._run.left is not None and self._run.left <= 0)
+        if self._chunks == 0 or self._answer.whole:
+            self._answer.end()
+        return chunk
 
     def close(self) -> None:
         # Django can send SQL here. Without a tag it would reach the other operations in flight.
-        token = _op.context.set(self._run.op)
+        token = _op.context.set(self._answer.op)
         try:
             if (close := getattr(self._result, "close", None)) is not None:
                 close()
         finally:
             _op.context.reset(token)
-            self._run.end()
+            self._answer.end() if self._chunks == 0 else self._answer.abort()
 
 
 class ReproItWsgiMiddleware:
@@ -221,21 +190,23 @@ class ReproItWsgiMiddleware:
                 start_response("500 Internal Server Error", [("Content-Type", "text/plain")])
                 return [f"reproit: {NO_REPLAY_DATA}".encode()]
             return self.app(environ, start_response)
-        run = _Run(client, op)
+        answer = Answer(client.notify, op, environ["REQUEST_METHOD"] == "HEAD")
 
         def wrapped_start(status: str, headers: list[tuple[str, str]], *rest: Any) -> Any:
             try:
-                run.note_start(status, headers, environ["REQUEST_METHOD"] == "HEAD")
+                answer.status = int(status.split(" ", 1)[0])
+                if not isinstance(headers, (list, tuple)):
+                    raise TypeError("reading an iterator would take the headers from the server")
+                answer.start(answer.status, [[k.lower(), v] for k, v in headers])
             except Exception:  # A status or header of a wrong type is for the server to refuse.
                 op.resp = None
             return start_response(status, headers, *rest)
 
         token = _op.context.set(op)
         try:
-            return _Body(self.app(environ, wrapped_start), run)  # Raises on a result of None.
-        except Exception as exc:
-            run.error = error_identity(exc)
-            run.end()
+            return _Body(self.app(environ, wrapped_start), answer)  # Raises on a result of None.
+        except BaseException as exc:
+            answer.end(error_identity(exc))
             raise
         finally:
             _op.context.reset(token)
