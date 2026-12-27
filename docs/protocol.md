@@ -359,7 +359,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 When `dropped_ambiguous > 0`, `reproit proxy` prints a warning, on the first occurrence per protocol and after the exit stats:
 
 ```text
-WARNING: 3 failed requests were dropped: untagged concurrent redis traffic made them ambiguous. Use instrumentPg(pg) or instrumentRedis(Redis) in Node, PgConnection or instrument_redis() in Python. See docs/sdks.md#attribution.
+WARNING: 3 failed requests were dropped: untagged concurrent redis traffic made them ambiguous. Use instrumentPg(pg) or instrumentRedis(Redis) in Node, PgConnection or instrument_redis() in Python, ReproitCommandInterceptor (EF Core) or Reproit.TagSql in .NET. StackExchange.Redis cannot be tagged, so its requests are captured only when they do not overlap. See docs/sdks.md#attribution.
 ```
 
 - Stats go to the sink as `stats-<record ID>.json.sealed` at start, at most every 5 s while ambiguity changes, and at exit.

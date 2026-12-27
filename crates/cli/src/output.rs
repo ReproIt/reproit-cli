@@ -196,7 +196,9 @@ pub fn warning(stats: &RecordStats) -> Option<String> {
         format!(
             "WARNING: {dropped} failed requests were dropped: untagged concurrent {traffic} \
              traffic made them ambiguous. Use instrumentPg(pg) or instrumentRedis(Redis) in \
-             Node, PgConnection or instrument_redis() in Python. See docs/sdks.md#attribution."
+             Node, PgConnection or instrument_redis() in Python, ReproitCommandInterceptor (EF \
+             Core) or Reproit.TagSql in .NET. StackExchange.Redis cannot be tagged, so its \
+             requests are captured only when they do not overlap. See docs/sdks.md#attribution."
         )
     })
 }
