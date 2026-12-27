@@ -12,7 +12,16 @@ interface NodeRedisModule {
   RedisClientPool?: { prototype: object };
 }
 type Fn = (this: unknown, ...args: unknown[]) => unknown;
-type IoredisClient = { status?: string; condition?: { subscriber?: unknown } | null };
+interface IoredisClient {
+  status?: string;
+  condition?: { subscriber?: unknown } | null;
+  stream?: { remotePort?: number };
+}
+interface NodeRedisClient {
+  _self: object;
+  options?: { socket?: { port?: number } };
+  socketEpoch?: number;
+}
 
 const PATCHED = Symbol.for('reproit.redis');
 const TAG = 'REPROIT.OP';
@@ -24,6 +33,31 @@ for (const name of ['SUBSCRIBE', 'PSUBSCRIBE', 'SSUBSCRIBE', 'MONITOR']) UNTAGGE
 function opFor(name: unknown): string | undefined {
   const op = als.getStore()?.op;
   return op && !UNTAGGED.has(String(name).toUpperCase()) ? op : undefined;
+}
+
+/**
+ * True when a connection to `port` can be one to a Redis proxy. `proxies` holds the addresses of
+ * the proxies as `host:port`, with a comma between them. Only the ports count, because one host has
+ * many names. When something is not known the answer is true: a lost tag loses captures, and a server
+ * that is no proxy refuses the first tag (see `sendTag`).
+ */
+export function behindProxy(port: number | undefined, proxies: string | undefined): boolean {
+  if (proxies === undefined || port === undefined) return true;
+  return proxies.split(',').some((a) => Number(a.slice(a.lastIndexOf(':') + 1)) === Number(port));
+}
+
+/** The connection of each client whose server does not know the tag. A reconnect asks again. */
+const refused = new WeakMap<object, unknown>();
+
+/** Sends a tag unless the server of `client` is no proxy. `connection` gives the current one. */
+function sendTag(client: object, port: number | undefined, connection: () => unknown,
+  send: () => Promise<unknown>): void {
+  if (!behindProxy(port, process.env['REPROIT_REDIS_PROXY'])) return;
+  if (refused.has(client) && refused.get(client) === connection()) return;
+  // The reply belongs to the shim, never to the app.
+  send().catch((err: unknown) => {
+    if (/unknown command/i.test(String(err))) refused.set(client, connection());
+  });
 }
 
 function patch(proto: object, method: string, wrap: (real: Fn) => Fn): void {
@@ -45,9 +79,11 @@ function patchIoredis(mod: IoredisModule): void {
     const client = this as IoredisClient;
     const op = opFor(command.name);
     if (op && !stream && client.status === 'ready' && !client.condition?.subscriber) {
-      const tag = new mod.Command(TAG, [op]);
-      tag.promise.catch(() => {}); // The reply belongs to the shim, never to the app.
-      Reflect.apply(real, this, [tag]);
+      sendTag(client, client.stream?.remotePort, () => client.stream, () => {
+        const tag = new mod.Command(TAG, [op]);
+        Reflect.apply(real, this, [tag]);
+        return tag.promise;
+      });
     }
     return Reflect.apply(real, this, args);
   });
@@ -62,8 +98,9 @@ function patchNodeRedis(mod: NodeRedisModule): void {
       const [argv, options] = args as [unknown[], { asap?: boolean } | undefined];
       const op = Array.isArray(argv) && !options?.asap ? opFor(argv[0]) : undefined;
       if (op) {
-        const tag = Reflect.apply(real, this, [[TAG, op], options]) as Promise<unknown>;
-        tag.catch(() => {}); // The reply belongs to the shim, never to the app.
+        const client = this as NodeRedisClient;
+        sendTag(client._self, client.options?.socket?.port, () => client.socketEpoch,
+          () => Reflect.apply(real, this, [[TAG, op], options]) as Promise<unknown>);
       }
       return Reflect.apply(real, this, args);
     });
@@ -81,7 +118,8 @@ function patchNodeRedis(mod: NodeRedisModule): void {
 /**
  * Opt-in. Makes every Redis command in an operation go with a `REPROIT.OP <op>` tag, so the
  * Redis proxy can tell concurrent operations apart. The proxy answers the tag itself and never
- * sends it to the server. Pass the `ioredis` `Redis` class (the default export) or the `redis`
+ * sends it to the server. A client of another Redis, such as a queue with its own variable, gets no
+ * tags when `REPROIT_REDIS_PROXY` names the proxies, and else none after the first refusal. Pass the `ioredis` `Redis` class (the default export) or the `redis`
  * (node-redis) module once, before the first command. It covers clients and node-redis pools.
  * Pipelines and MULTI are not tagged. Outside an operation, or with `REPROIT_CONTROL` unset,
  * nothing changes. Calling it again does nothing. Another module (node-redis before 6.4 exports
