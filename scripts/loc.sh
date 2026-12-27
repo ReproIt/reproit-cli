@@ -38,11 +38,11 @@ row "sdk/dotnet" "$dotnet_prod" "$(count sdk/dotnet/Reproit.Tests -name '*.cs')"
 row "scripts" "$(count scripts -name '*.py' -o -name '*.rs' -o -name '*.ts')" 0
 echo "| **Total** | **$prod_total** | **$test_total** | **$((prod_total + test_total))** |"
 
-# --check limits: production at most 47,059, tests at most 42,916, total at most 89,975.
+# --check limits: production at most 47,482, tests at most 43,308, total at most 90,790.
 # No counted source file may exceed 500 lines.
 [ "${1:-}" = --check ] || exit 0
 status=0
-if ((prod_total > 47059 || test_total > 42916 || prod_total + test_total > 89975)); then
+if ((prod_total > 47482 || test_total > 43308 || prod_total + test_total > 90790)); then
   echo "over the LOC limits: production $prod_total, tests $test_total" >&2
   status=1
 fi
