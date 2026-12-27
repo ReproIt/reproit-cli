@@ -666,9 +666,45 @@ A capture holds the job name, payload, metadata, result, and every database, cac
 
 ### Queue connection
 
-Give the queue its own variable, such as `QUEUE_URL` or `CELERY_BROKER_URL`, and point it at the real server. `reproit proxy` does not rewrite it.
+Give the queue its own variable, such as `QUEUE_URL` or `CELERY_BROKER_URL`, and point it at the real server. `reproit proxy` does not rewrite it, so jobs reach the real queue. In replay, the variable points at a local stand-in, whatever its name is. The real queue can be stopped.
+
+Replay also finds the queue in `.env` and `.env.*` in the project root, and in pairs such as `REDIS_HOST` and `REDIS_PORT`. Set both variables of a pair.
+
+**Limit:** replay cannot replace an address that is only in the code, in another config file, or in a `.env` file outside the project root. It also cannot stop a loader that overrides set variables (`override: true`). Such an app reaches the real queue in replay, so stop the queue server first. The exception is a Celery broker in the code: replay sets `CELERY_BROKER_URL`, which Celery reads first.
 
 If the queue shares `REDIS_URL` with the app, the polling of the consumer makes concurrent jobs ambiguous. BullMQ with 5 jobs at once kept 10 of 10 failures with its own variable and 4 of 10 with a shared one.
+
+### Web app and worker in one project
+
+Record each process with its own `reproit proxy`:
+
+```bash
+reproit proxy -- node web.mjs
+reproit proxy -- node worker.mjs
+```
+
+Both read the same `.reproit/config.toml`. To run them at the same time on one host, set each address in `[proxy]` to port 0, such as `control = "127.0.0.1:0"`. Each process then gets free ports.
+
+`[app] command` starts the web app, and it also replays the jobs of the worker. Put the job functions in a module that both import. In the web app, call the replay function before the server starts:
+
+```js
+import './jobs.mjs'; // calls withReproitJob
+await replayJobs();
+app.listen(process.env.PORT);
+```
+
+### Requests that add a job
+
+A request that calls Celery `task.delay()` or BullMQ `queue.add()` needs no more setup. In replay, the stand-in accepts the message, and the output says how many it took:
+
+```text
+QUEUE: a local stand-in took 1 message, and nothing went to the real queue (QUEUE_URL). Replay does not compare messages
+```
+
+- No worker gets the message. Replay the job from its own capture.
+- A job ID that BullMQ makes differs in replay. Pass `jobId` if the ID goes into the response or a later call.
+- Reads such as `AsyncResult.state` or `getJobCounts()` have no recorded reply. They get an error, and replay never says `fixed`.
+- To record a Redis that the app reads, name its variable in `[env] redis`.
 
 ### Celery, RQ, and Dramatiq
 
