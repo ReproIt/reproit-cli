@@ -30,6 +30,7 @@ pub mod record;
 pub mod replay;
 pub mod report;
 pub mod request;
+mod response;
 pub mod servers;
 pub mod show;
 pub mod startup;
