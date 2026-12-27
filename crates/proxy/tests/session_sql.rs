@@ -82,3 +82,47 @@ fn a_set_that_can_hold_a_request_value_is_not_support() {
         assert!(!is_session_sql(sql, false), "{sql}");
     }
 }
+
+/// The batch that Npgsql 8.0.6 sends on the first connection of a process. One of its comments
+/// is `-- Don't load system attributes`.
+#[test]
+fn the_type_lookup_of_npgsql_is_support() {
+    let batch = include_str!("fixtures/npgsql_8_types.sql");
+    assert!(batch.contains("-- Don't load"));
+    assert!(is_session_sql(batch, false));
+    assert!(is_session_sql(&batch.replace('\n', "\r\n"), false));
+    assert!(!is_session_sql(&format!("{batch}SELECT name FROM users"), false));
+}
+
+#[test]
+fn an_apostrophe_in_a_line_comment_opens_no_literal() {
+    let support = [
+        "SELECT oid FROM pg_type -- Don't",
+        "SELECT oid FROM pg_type -- Don't\r\nWHERE oid = 25",
+        "SELECT oid FROM pg_type WHERE typname = 'a' -- Don't\nOR typname = 'b'",
+        "SELECT oid FROM pg_type WHERE typname = '--' OR typname = 'b'",
+    ];
+    for sql in support {
+        assert!(is_session_sql(sql, false), "{sql}");
+    }
+    let app = [
+        // The SQL after the comment still counts, also between two apostrophes.
+        "SET timezone = 'UTC'; -- Don't\nSELECT email FROM users -- Don't",
+        "SET timezone = 'UTC'; -- Don't\r\nSELECT email FROM users",
+        "SELECT oid FROM pg_type WHERE typname = '-- Don''t'; SELECT email FROM users",
+        "SELECT oid FROM pg_type WHERE typname = '--'; SELECT email FROM users -- '",
+        // Postgres ends a comment at a lone CR, and MySQL does not.
+        "SET timezone = 'UTC'; -- Don't\rSELECT email FROM users",
+        // Postgres nests block comments, and MySQL does not.
+        "SET timezone = 'UTC' /* /* */ ; SELECT email FROM users /* */ */",
+        "/* a /* b */ SET timezone = 'UTC'",
+        // A quoted value can be of a request, and support goes into every later capture.
+        "SET timezone = 'UTC' -- user='ann'",
+        "SET timezone = 'UTC' -- WHERE name = N'ann'",
+        "SET timezone = 'UTC' -- 'ann'",
+        "SET timezone = 'UTC' -- Don't tell ann@example.com",
+    ];
+    for sql in app {
+        assert!(!is_session_sql(sql, false), "{sql}");
+    }
+}

@@ -20,7 +20,8 @@ pub(crate) enum Token {
 }
 
 /// The tokens of `sql`, or `None` when it has a backslash in a literal, a literal or comment
-/// with no end, or a comment that can hold a value of a request (`/*user='a@x'*/`).
+/// with no end, a comment that servers end at different places, or a comment that can hold a
+/// value of a request (`/*user='a@x'*/`), because support goes into every later capture.
 pub(crate) fn scan(sql: &str) -> Option<Vec<Token>> {
     let mut out = Vec::new();
     let mut rest = sql;
@@ -29,12 +30,12 @@ pub(crate) fn scan(sql: &str) -> Option<Vec<Token>> {
             first.len_utf8()
         } else if rest.starts_with("--") {
             let end = rest.find('\n').unwrap_or(rest.len());
-            // A driver explains its SQL here (Npgsql writes `typtype=b`), so `=` is no sign.
-            constant_comment(&rest[..end], &['@', '\'']).then_some(end)?
+            constant_line(&rest[..end]).then_some(end)?
         } else if rest.starts_with("/*") {
             let end = rest.find("*/")? + 2;
             // SQL commenters add `key='value'` pairs. MySQL runs the text of `/*! ... */`.
-            constant_comment(&rest[..end], &['@', '\'', '=', '!']).then_some(end)?
+            let text = &rest[2..end];
+            (!text.contains(['@', '\'', '=', '!']) && !text.contains("/*")).then_some(end)?
         } else {
             let (token, used) = token(rest, first)?;
             out.push(token);
@@ -79,8 +80,16 @@ pub(crate) fn comments(sql: &str, brackets: bool) -> impl Iterator<Item = (usize
 
 const QUOTES: [char; 4] = ['\'', '"', '`', '$'];
 
-fn constant_comment(text: &str, signs: &[char]) -> bool {
-    !text.contains(signs)
+/// True for a `--` comment without a sign of a value. A driver explains its SQL here, so `=`
+/// (Npgsql writes `typtype=b`) and an apostrophe inside a word (`Don't`) are no signs. Any other
+/// apostrophe can quote a value. Postgres ends the comment at a lone CR, and MySQL does not.
+fn constant_line(line: &str) -> bool {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let quotes = |(at, _): (usize, &str)| {
+        let letter = |c: char| c.is_alphabetic();
+        !(line[..at].ends_with(letter) && line[at + 1..].starts_with(letter))
+    };
+    !line.contains(['@', '\r']) && !line.match_indices('\'').any(quotes)
 }
 
 fn is_name(c: char) -> bool {

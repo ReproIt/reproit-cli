@@ -11,6 +11,7 @@
 
 use reproit_record::Body;
 
+use crate::session_prisma::{names_own_table, reads_signature, sets_formats};
 use crate::session_set::{plain, set_config, set_statement};
 use crate::sql_scan::{Token, scan};
 
@@ -83,6 +84,9 @@ impl Session {
     /// True when every statement of `sql` is session SQL that holds no value of a request.
     /// `tagged` means the app named an op for the call, so its `SET` stays with that op.
     pub(crate) fn is_support(&self, sql: &str, params: &[Option<Body>], tagged: bool) -> bool {
+        if sets_formats(sql, params) {
+            return true;
+        }
         let Some(tokens) = scan(sql) else { return false };
         let mut cursor = Cursor::new(&tokens);
         let mut found = false;
@@ -245,7 +249,7 @@ impl Statement<'_> {
             "unlisten" => rest == [Token::Symbol('*')],
             "show" => self.shows_settings(rest),
             "select" | "with" if statement.iter().any(|token| token.is_word("from")) => {
-                self.reads_type_catalogs(statement)
+                self.reads_type_catalogs(statement) || reads_signature(statement, self.params)
             }
             "select" => self.reads_only_session(rest),
             _ => false,
@@ -346,7 +350,7 @@ impl Statement<'_> {
         statement.iter().all(harmless)
             && self.params.iter().flatten().all(is_type_param)
             && tables(statement).is_some_and(|tables| {
-                tables.iter().any(|t| TYPE_CATALOGS.contains(t))
+                (tables.iter().any(|t| TYPE_CATALOGS.contains(t)) || names_own_table(self.params))
                     && tables
                         .iter()
                         .all(|t| TYPE_CATALOGS.contains(t) || SCHEMA_CATALOGS.contains(t))
@@ -358,7 +362,7 @@ impl Statement<'_> {
 const CATALOG_CHARS: &str = "_ .,-+*%^$\"(){}[]";
 
 /// A type name, or OIDs in text or in binary: 4 bytes, or an array of element type `oid` (26).
-fn is_type_param(param: &Body) -> bool {
+pub(crate) fn is_type_param(param: &Body) -> bool {
     let Ok(bytes) = param.to_bytes() else { return false };
     let oids = bytes.get(8..12) == Some(&26u32.to_be_bytes()[..]);
     bytes.len() == 4 || oids || std::str::from_utf8(&bytes).is_ok_and(|t| plain(t, CATALOG_CHARS))

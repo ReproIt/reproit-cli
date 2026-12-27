@@ -272,6 +272,9 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 ### Redis
 
 - `REPROIT.OP <op>` tags the next command. The proxy answers `+OK` in reply order and never forwards it. A malformed tag gets `-ERR`.
+- `ECHO` is relayed and never recorded. Replay sends back the bytes of the live call.
+- StackExchange.Redis opens a second connection that subscribes to `__Booksleeve_MasterChanged`. The proxy relays that subscription, its messages, and `UNSUBSCRIBE`, and records none of them. Replay confirms the subscription and sends no message.
+- `SUBSCRIBE` to any other channel, `PSUBSCRIBE`, `SSUBSCRIBE`, `MONITOR`, `CLIENT REPLY`, and other push frames fail open. In replay such a call diverges.
 
 ### MySQL
 
@@ -340,11 +343,12 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 - **MongoDB.** A key leaves out `lsid`, `$clusterTime`, `txnNumber`, `$readPreference`, `recoveryToken`, `readConcern.afterClusterTime`, and the tag, and sets every `ObjectId` to zero. Calls with the same key replay in recorded order.
 - **`support` list** (reusable in replay):
   - Postgres prepare-only trips without a literal or a parameter value. `messages` of a step (`P` Parse, `B` Bind, `D` Describe) tells two trips with one key apart.
-  - Redis setup: `HELLO`, `AUTH`, `SELECT`, `PING` without a message, `READONLY`, `INFO`, and the `CLIENT` forms that set up a connection. `CLIENT SETNAME` is not recorded.
+  - Redis setup: `HELLO`, `AUTH`, `SELECT`, `PING` without a message, `READONLY`, `INFO`, the `CLIENT` forms that set up a connection, and the handshake of StackExchange.Redis: `CONFIG GET` of `timeout`, `databases`, `slave-read-only`, or `replica-read-only`, `SENTINEL MASTERS`, `CLUSTER NODES`, and `GET __Booksleeve_TieBreak`. `CLIENT SETNAME` is not recorded.
   - MySQL prepares without a literal, and the greeting.
   - A prepare with a literal goes only into captures whose op runs the same SQL.
   - MongoDB `hello`, `isMaster`, `ping`, `buildInfo`, `connectionStatus`, `endSessions`. Replay gives the recorded reply, or a plain `ok` without one. MongoDB logins are not recorded.
   - Driver session SQL: `SELECT @@max_allowed_packet`, `SELECT version()`, `SHOW`, `pg_type` lookups, `DISCARD`, `DEALLOCATE`, `RESET`, `UNLISTEN *`, `CLOSE ALL`, and an untagged `SET` or `set_config` of a known driver setting with a plain value, such as `client_encoding` or `TimeZone`.
+  - Setup of Prisma 8, also with a tag: `SELECT set_config($1, $2, false)` when each parameter pair names an output format, such as `DateStyle`, the catalog lookup of a table in the schema `prisma`, and the read of `prisma.signatures`. A `set_config` of any other name stays with its op.
 - **Values of a request never go into `support`.** Any other `SET`, such as `search_path`, `role`, `application_name`, or `app.user_id`, stays with its op. Replay answers a `SET` that the capture does not have, unless the op sets the same name to another value. The serverless recorders use the same list of settings on a warm connection.
 - **Postgres notifications** reach the app and are never recorded, so replay sends none.
 

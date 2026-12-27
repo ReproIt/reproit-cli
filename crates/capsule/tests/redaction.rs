@@ -223,3 +223,63 @@ fn adversarial_text_is_scanned_in_linear_time() {
         assert!(start.elapsed().as_secs() < 5, "{unit}: {:?}", start.elapsed());
     }
 }
+
+/// The prefixes, lengths, and boundaries of the Cloud (`src/scrub.rs` there). The Node and Python
+/// redactors do not have them yet, so they are not in `redaction_cases.json`. Each fake is built
+/// from its parts, so that no whole key shape is in this file.
+#[test]
+fn vendor_tokens_leave_free_text() {
+    let run = "CANARY0123456789abcdefghijKLMNOPQRST";
+    let prefixes = [
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "ghu_",
+        "ghr_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xapp-",
+        "AIza",
+        "glpat-",
+        "npm_",
+    ];
+    let mut tokens: Vec<String> = prefixes.iter().map(|p| format!("{p}{run}")).collect();
+    tokens.push(format!("{}_{run}+/=", "whsec"));
+    tokens.extend(["AK", "AS"].map(|start| format!("{start}IA{}", &run[..16])));
+    // A GitLab token can have a routing part after a dot.
+    tokens.push(format!("{}-{run}.01.0a1b2c3d4", "glpat"));
+    let redactor = Redactor::new(&[], &[]);
+    let shown = |text: &str| {
+        let mut text = text.to_owned();
+        redactor.text(&mut text);
+        text
+    };
+    for token in &tokens {
+        assert_eq!(shown(&format!("got {token}, stop")), "got [REDACTED], stop", "{token}");
+        assert_eq!(shown(&format!("token={token}")), "token=[REDACTED]", "{token}");
+    }
+    // Text that sticks to the front hides no token, except for an access key ID.
+    for token in &tokens[..14] {
+        assert_eq!(shown(&format!("x{token}")), "x[REDACTED]", "{token}");
+    }
+    // A longer run does not hide an access key ID.
+    let long = format!("{}IA{}tail", "AS", &run[..16]);
+    assert_eq!(shown(&long), "[REDACTED]tail");
+
+    let id = format!("x{}", tokens[14]);
+    for same in [
+        id.as_str(),
+        "npm_config_cache npm_lifecycle_event npm_package_version",
+        "npm_config_registry_with_a_very_long_name_of_more_than_30",
+        "ghp_short gho_ github_pat_ xoxb-1 xapp-name AIzaShort glpat-short whsec_short ASIA",
+        "EURASIA ASIAN_MARKETS",
+    ] {
+        assert_eq!(shown(same), same);
+    }
+
+    let mut capture = capture("/hooks", vec![], &format!("bad key {}", tokens[0]));
+    redact(&mut capture);
+    assert_eq!(norm(capture.request.body.as_text().unwrap()), "bad key tok_*");
+}

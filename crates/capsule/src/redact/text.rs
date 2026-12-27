@@ -5,7 +5,7 @@ use regex::{Captures, Regex};
 use super::{field_form, is_blocked_field};
 
 /// Patterns for secrets in free text. Group 1, when present, is the secret part of the match.
-/// The Node and Python redactors run the same list on backtracking engines.
+/// The Node and Python redactors hold their own copy, for backtracking engines.
 const PATTERNS: &[&str] = &[
     // Query values of a presigned URL, such as X-Amz-Signature, and URL userinfo.
     r#"(?i)[?&](?:x-amz-[a-z0-9-]+|signature|expires|awsaccesskeyid|sig|token|access_token)=([^&\s"']+)"#,
@@ -14,7 +14,16 @@ const PATTERNS: &[&str] = &[
     r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
     r"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]+)",
     r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*",
-    r"\bAKIA[0-9A-Z]{16}\b",
+    // From here to `whsec_`, the prefixes, lengths, and boundaries are those of the Cloud. Nothing
+    // else looks like them, so text that sticks to the front must not hide the token.
+    r"\b(?:AKIA|ASIA)[0-9A-Z]{16}",
+    r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}(?:\.[A-Za-z0-9_-]+)*",
+    r"(?:xox[abp]|xapp)-[A-Za-z0-9-]{10,}",
+    r"AIza[A-Za-z0-9_-]{30,}",
+    r"glpat-[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]+)*",
+    // No `_` in the run, so that `npm_config_cache` stays.
+    r"npm_[A-Za-z0-9]{30,}",
+    r"whsec_[A-Za-z0-9+/=]{16,}",
     r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9_-]+",
     r"\bsk-[A-Za-z0-9_-]{8,}",
     // The whole header value after `Cookie:` in free text, such as a failure notice.
