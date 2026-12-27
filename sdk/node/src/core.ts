@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Control, type Frame, type Mode } from './control.ts';
-import { CLIENT_GONE, type Identity, attempt, identify, settledValues } from './hooks.ts';
+import { CLIENT_GONE, type Identity, attempt, identify, settledValues, shared } from './hooks.ts';
 import { CLOCK_MARKER, hookOutbound, newCtx, patchGlobals, type OpCtx, type Ticks } from './context.ts';
 
 const RECORD_WAIT_MS = 2_000;
@@ -23,20 +23,25 @@ export type Begin =
 export const PASS: Begin = { kind: 'pass' };
 const FAIL: Begin = { kind: 'fail' };
 
+/** What the hooks of this process share. Only one copy of the SDK patches it and has the link. */
+const shim = shared('reproit.shim', () => ({
+  installed: false,
+  control: undefined as Control | undefined,
+  caught: new WeakMap<object, unknown>(),
+}));
 /** Errors that reached the framework's error handler, keyed by the request object. */
-export const caught = new WeakMap<object, unknown>();
-let control: Control | undefined;
-let installed = false;
+export const { caught } = shim;
 
 /** Hooks the process once. With `REPROIT_CONTROL` unset nothing is patched. */
 export function install(): boolean {
-  if (installed) return control !== undefined;
-  installed = true;
+  if (shim.installed) return shim.control !== undefined;
+  shim.installed = true;
   const raw = process.env['REPROIT_CONTROL'] ?? '';
   const cut = raw.lastIndexOf(':');
   const port = Number(raw.slice(cut + 1));
   if (cut <= 0 || !Number.isInteger(port) || port < 1 || port > 65535) return false;
-  control = new Control(raw.slice(0, cut), port, process.env['REPROIT_MODE'] === 'replay');
+  const replay = process.env['REPROIT_MODE'] === 'replay';
+  const control = shim.control = new Control(raw.slice(0, cut), port, replay);
   patchGlobals();
   hookOutbound();
   void control.connect(RECORD_WAIT_MS);
@@ -168,7 +173,7 @@ function inboundIds(headers: [string, string][]): Ids {
  * While the engine hangs, a record op passes through at once (see `Control`).
  */
 export async function begin(req: StartReq, ids = inboundIds(req.headers)): Promise<Begin> {
-  const ctl = control;
+  const ctl = shim.control;
   const { body } = req;
   const replayEnv = process.env['REPROIT_MODE'] === 'replay';
   // In replay this is not the recorded request, which was read whole.
@@ -316,7 +321,7 @@ export function finish(ctx: OpCtx, status: number, err: unknown,
     const values = settledValues(recorded);
     if (rest.clock.length) values[CLOCK_MARKER] = ['app'];
     const ticks = ctx.src ? {} : Object.keys(values).length ? { ...rest, values } : rest;
-    return control?.call({ t: 'end', op: ctx.op, outcome, ticks }, RECORD_WAIT_MS);
+    return shim.control?.call({ t: 'end', op: ctx.op, outcome, ticks }, RECORD_WAIT_MS);
   } catch {
     // Fail open: a shim error must never reach the app.
     return undefined;
@@ -336,7 +341,8 @@ export function finishCut(ctx: OpCtx, err?: unknown, sent = 0): void {
 }
 
 /** Waits until the process can end without the loss of a frame. An op awaits it before it settles. */
-export const flushed = (): Promise<void> => control?.flushed(RECORD_WAIT_MS) ?? Promise.resolve();
+export const flushed = (): Promise<void> =>
+  shim.control?.flushed(RECORD_WAIT_MS) ?? Promise.resolve();
 
 /** Never throws, so the app's own error always stays. */
 export const errorIdentity = (err: unknown): Identity => identify(err, firstAppFrame);

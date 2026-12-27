@@ -1,5 +1,5 @@
 import { als } from './context.ts';
-import { attempt } from './hooks.ts';
+import { attempt, shared } from './hooks.ts';
 import { addChunk, begin, finish, flushed, install, MAX_BODY_BYTES, newId, NO_REPLAY, PASS, validId, type Begin,
   type Ids } from './core.ts';
 
@@ -10,8 +10,11 @@ export type JobHandler<P, R> = (payload: P, metadata: JobMetadata) => R | Promis
 export type ReproitJob<P, R> =
   (payload: P, metadata?: Record<string, unknown>) => Promise<Awaited<R>>;
 
-const handlers = new Map<string, JobHandler<unknown, unknown>>();
-let replayClaimed = false;
+const jobs = shared('reproit.jobs', () => ({
+  handlers: new Map<string, JobHandler<unknown, unknown>>(),
+  replayClaimed: false,
+}));
+const { handlers } = jobs;
 
 const replayName = (): string | undefined =>
   process.env['REPROIT_MODE'] === 'replay' ? process.env['REPROIT_REPLAY_JOB'] : undefined;
@@ -35,8 +38,8 @@ function jobBegin(name: string, payload: unknown, metadata: JobMetadata): Promis
   if (skip && outer) return Promise.resolve(PASS);
   if (process.env['REPROIT_MODE'] === 'replay') {
     // Only the first call with the replayed job name is the replayed op.
-    if (replayClaimed || replayName() !== name) return Promise.resolve(PASS);
-    replayClaimed = true;
+    if (jobs.replayClaimed || replayName() !== name) return Promise.resolve(PASS);
+    jobs.replayClaimed = true;
   }
   const ids: Ids = (mode) => {
     const op = mode === 'replay' ? validId(process.env['REPROIT_REPLAY_OP']) : newId(8);
@@ -133,7 +136,7 @@ export async function runJob(name: string, payload: unknown,
 export async function replayJobs(): Promise<void> {
   const name = replayName();
   const handler = name === undefined ? undefined : handlers.get(name);
-  if (name === undefined || !handler || replayClaimed || !install()) return;
+  if (name === undefined || !handler || jobs.replayClaimed || !install()) return;
   try {
     // The engine judges the outcome, so a job that fails is a finished replay too.
     await (await run(name, null, {}, handler)).ended;
