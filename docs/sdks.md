@@ -454,6 +454,21 @@ class ShopContext(DbContextOptions<ShopContext> options) : DbContext(options)
 
 The interceptor tags each EF Core command. For a raw command, call `Reproit.TagSql` on the SQL text.
 
+#### StackExchange.Redis
+
+```csharp
+var redis = await ConnectionMultiplexer.ConnectAsync(Options());
+builder.Services.AddReproitLease<IDatabase>(
+    shared: _ => redis.GetDatabase(),
+    connect: async name => (await ConnectionMultiplexer.ConnectAsync(Options(name))).GetDatabase(),
+    command: (db, command, op) => db.ExecuteAsync(command, op),
+    close: db => db.Multiplexer.CloseAsync());
+
+app.MapGet("/rate/{id}", async (string id, IDatabase cache) => (string?)await cache.StringGetAsync(id));
+```
+
+`Options(string? name = null)` returns your `ConfigurationOptions` with `ClientName = name`. Take `IDatabase` from DI in each handler. While `reproit proxy` records, each request gets its own connection. Otherwise it gets the shared one.
+
 #### JWT bearer tokens
 
 Replay has a redacted token, so `AddJwtBearer` needs a handler that uses `VerifyAuth`:
@@ -577,7 +592,7 @@ instrumentRedis(redis); // with ioredis: instrumentRedis(Redis)
 |---|---|---|
 | Node.js | `instrumentPg(pg)` | `instrumentRedis(...)` |
 | Python | `PgConnection`, `PgAsyncConnection`, `AsyncpgConnection` | `reproit.instrument_redis()` |
-| .NET | `ReproitCommandInterceptor` (EF Core) | Manual only |
+| .NET | `ReproitCommandInterceptor` (EF Core) | `AddReproitLease` (StackExchange.Redis) |
 | Rust | `tag_sql` | Manual only |
 
 | Tagger | Covers |
@@ -595,8 +610,13 @@ instrumentRedis(redis); // with ioredis: instrumentRedis(Redis)
 - SQLAlchemy with psycopg: a `stream()` query does not replay, because SQLAlchemy names its cursor after a memory address. Use asyncpg for these queries.
 - Redis taggers send `REPROIT.OP <op>` before each command. The proxy answers it and never forwards it.
 - Not tagged: pipelines, `MULTI`, pub/sub, and ioredis commands sent before `ready`.
-- StackExchange.Redis (.NET) cannot be tagged. It mixes the commands of all requests on one connection, so a tag can meet the command of another request.
-- StackExchange.Redis calls are recorded when one request or job is in flight. When they overlap, the captures are dropped and counted in `dropped_ambiguous`.
+- StackExchange.Redis (.NET) mixes the commands of all requests on one connection. Use `AddReproitLease`, else overlapping captures are dropped and counted in `dropped_ambiguous`.
+- `AddReproitLease` covers only the `IDatabase` that a request or job gets from its DI scope. Calls through `IConnectionMultiplexer` or a singleton stay untagged.
+- Do not rely on the order of fire-and-forget commands across requests while `reproit proxy` records, because each request has its own connection.
+- A Redis call that starts after its request ended is recorded for no request. Failures in flight at that moment are not captured (`dropped_incomplete`).
+- At most `maxConnections` (32) operations have their own connection. More use the shared one, untagged.
+- StackExchange.Redis needs no `CommandMap` change. Its handshake and its own `__Booksleeve_MasterChanged` subscription replay offline.
+- A subscription of the app (`SUBSCRIBE`, `PSUBSCRIBE`) is not recorded, and replay stops there as `diverged`.
 
 ## Background jobs
 
