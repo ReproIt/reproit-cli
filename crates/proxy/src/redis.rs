@@ -1,16 +1,18 @@
 //! The Redis proxy. One call is one command and its reply frame. Record pairs commands and
-//! replies through a FIFO, so pipelined clients work. Pub/sub, MONITOR, push frames, and
-//! `CLIENT REPLY` break the one-reply-per-command rule, so they make the connection fail open.
+//! replies through a FIFO, so pipelined clients work. Pub/sub of the app, MONITOR, push frames,
+//! and `CLIENT REPLY` break the one-reply-per-command rule, so they make the connection fail open.
 //!
 //! `REPROIT.OP <op>` tags the next command on the connection with an op ID. The proxy answers
 //! it itself and never sends it upstream.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use reproit_record::{Answer, Body, Call, OpId, Protocol, Reply};
+use reproit_record::{Answer, Body, Call, OpId, Protocol, RedisValue, Reply};
 use tokio::net::TcpStream;
 
 use crate::pump::{Direction, Recorder, Step, pump_both, pump_replay};
+use crate::redis_local::{Local, is_confirmation, is_control_message, is_handshake};
 use crate::resp::{ReplyFrame, encode_value, parse_command, reply_frame};
 use crate::{Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_server};
 
@@ -50,7 +52,9 @@ impl WireProxy for RedisProxy {
                 let server = connect_server(upstream, tls.as_deref(), &stats).await?;
                 record(client, server, hub, stats).await
             }
-            Mode::Replay => pump_replay(client, &mut Replayer { hub, stats, resp3: false }).await,
+            Mode::Replay => {
+                pump_replay(client, &mut Replayer { hub, stats, local: Local::default() }).await
+            }
         }
     }
 }
@@ -62,8 +66,10 @@ async fn record(
     stats: Arc<Stats>,
 ) -> std::io::Result<()> {
     let rec = Arc::new(Recorder::new(Protocol::Redis, hub, stats));
-    let mut up = Commands { rec: Arc::clone(&rec), tag: None };
-    let mut down = Replies { rec: Arc::clone(&rec) };
+    let relayed = Arc::new(AtomicBool::new(false));
+    let (local, seen) = (Local::default(), Arc::clone(&relayed));
+    let mut up = Commands { rec: Arc::clone(&rec), tag: None, local, relayed };
+    let mut down = Replies { rec: Arc::clone(&rec), relayed: seen };
     pump_both(client, server, (Vec::new(), Vec::new()), (&mut up, &mut down), &rec).await
 }
 
@@ -88,7 +94,7 @@ fn command_kind(name: &str, args: &[Vec<u8>]) -> Kind {
         ("CLIENT", Some(sub)) if CLIENT_SETUP.contains(&sub) => Kind::Setup,
         // A `PING` with a message gets that message back.
         ("CLIENT", _) | ("PING", Some(_)) => Kind::App,
-        _ if SETUP.contains(&name) => Kind::Setup,
+        _ if SETUP.contains(&name) || is_handshake(args) => Kind::Setup,
         _ => Kind::App,
     }
 }
@@ -168,6 +174,8 @@ struct Commands {
     rec: Arc<Recorder>,
     /// The op ID from `REPROIT.OP`, for the next command only.
     tag: Option<OpId>,
+    local: Local,
+    relayed: Arc<AtomicBool>,
 }
 
 impl Direction for Commands {
@@ -182,6 +190,15 @@ impl Direction for Commands {
                 return Ok(Step::Consumed(used));
             }
             let tag = self.tag.take();
+            if let Some(replies) = self.local.replies(&name, &args) {
+                // Set before the bytes go out, so the reply always finds it.
+                self.relayed.fetch_or(name == "SUBSCRIBE", Ordering::AcqRel);
+                for _ in replies {
+                    self.rec.push(None, None, false)?;
+                }
+                out.extend_from_slice(&buf[..used]);
+                return Ok(Step::Consumed(used));
+            }
             let client_reply = name == "CLIENT"
                 && args.get(1).is_some_and(|sub| sub.eq_ignore_ascii_case(b"REPLY"));
             if client_reply || NO_REPLY_PAIRING.contains(&name.as_str()) {
@@ -189,7 +206,9 @@ impl Direction for Commands {
             }
             let kind = command_kind(&name, &args);
             let call = (kind != Kind::Unrecorded).then(|| redis_call(&args));
-            self.rec.push(call, tag.as_ref(), kind == Kind::Setup)?;
+            // Inside `MULTI` the reply is `QUEUED`, which no other connection may get.
+            let support = kind == Kind::Setup && !self.local.queuing;
+            self.rec.push(call, tag.as_ref(), support)?;
         }
         out.extend_from_slice(&buf[..used]);
         Ok(Step::Consumed(used))
@@ -198,6 +217,8 @@ impl Direction for Commands {
 
 struct Replies {
     rec: Arc<Recorder>,
+    /// The connection asked for the control channel, so a message on it can come.
+    relayed: Arc<AtomicBool>,
 }
 
 impl Direction for Replies {
@@ -206,10 +227,14 @@ impl Direction for Replies {
         // Tag replies queued before this reply go first. If this step fails, they still go out
         // before the raw relay.
         self.rec.take_local(out);
-        if kind == ReplyFrame::Push {
+        let bytes = &buf[..used];
+        if self.relayed.load(Ordering::Acquire) && is_control_message(bytes) {
+            out.extend_from_slice(bytes);
+            return Ok(Step::Consumed(used));
+        }
+        if kind == ReplyFrame::Push && !is_confirmation(bytes) {
             return Err(ProxyError::Unsupported("redis push frame"));
         }
-        let bytes = &buf[..used];
         // A server that does not know `AUTH` or `HELLO` repeats the arguments in its error.
         let echo = bytes.starts_with(b"-ERR unknown command");
         let end = bytes.windows(11).position(|w| w == b", with args").filter(|_| echo);
@@ -232,8 +257,7 @@ impl Direction for Replies {
 struct Replayer {
     hub: Arc<dyn Hub>,
     stats: Arc<Stats>,
-    /// A `HELLO 3` succeeded on this connection, so answers use RESP3 nulls.
-    resp3: bool,
+    local: Local,
 }
 
 impl Direction for Replayer {
@@ -256,20 +280,26 @@ impl Direction for Replayer {
         }
         let hello3 = name == "HELLO" && args.get(1).is_some_and(|v| v.as_slice() == b"3");
         self.stats.add_call();
+        if let Some(replies) = self.local.replies(&name, &args) {
+            out.extend(replies.concat());
+            return Ok(Step::Consumed(used));
+        }
         let call = redis_call(&args);
-        let setup = SETUP.contains(&name.as_str());
+        let setup = SETUP.contains(&name.as_str()) || is_handshake(&args);
         let reply = match if setup { self.hub.replay_setup(&call) } else { self.hub.replay(&call) }
         {
             Some(Replayed::Recorded(Reply::Redis { wire })) => wire.to_bytes().ok(),
             Some(Replayed::Answer(Answer::Fault { fault, .. })) => {
                 return Ok(Step::Hangup { after_ms: fault.after_ms() });
             }
-            Some(Replayed::Answer(Answer::Redis(value))) => Some(encode_value(&value, self.resp3)),
+            Some(Replayed::Answer(Answer::Redis(value))) => {
+                Some(encode_value(&value, self.local.resp3))
+            }
             _ => None,
         };
-        let reply = reply.unwrap_or_else(|| self.fallback(&name));
+        let reply = reply.unwrap_or_else(|| self.fallback(&name, setup));
         if hello3 && !reply.starts_with(b"-") {
-            self.resp3 = true;
+            self.local.resp3 = true;
         }
         out.extend_from_slice(&reply);
         Ok(Step::Consumed(used))
@@ -279,12 +309,15 @@ impl Direction for Replayer {
 impl Replayer {
     /// The reply when replay has none: setup commands get a neutral answer, so a client can
     /// connect, and anything else is a divergence.
-    fn fallback(&self, name: &str) -> Vec<u8> {
+    fn fallback(&self, name: &str, setup: bool) -> Vec<u8> {
         match name {
             "PING" => b"+PONG\r\n".to_vec(),
             "HELLO" => b"-NOPROTO unsupported\r\n".to_vec(),
             "INFO" => b"$0\r\n\r\n".to_vec(),
-            _ if SETUP.contains(&name) => b"+OK\r\n".to_vec(),
+            "CONFIG" if setup => b"*0\r\n".to_vec(),
+            "SENTINEL" | "CLUSTER" if setup => b"-ERR unknown command\r\n".to_vec(),
+            "GET" if setup => encode_value(&RedisValue::Null, self.local.resp3),
+            _ if setup => b"+OK\r\n".to_vec(),
             _ => {
                 self.stats.add_divergent();
                 b"-ERR reproit replay diverged\r\n".to_vec()

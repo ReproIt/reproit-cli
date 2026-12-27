@@ -48,6 +48,7 @@ mod pg_trip;
 mod pg_tx;
 mod pump;
 mod redis;
+mod redis_local;
 mod resp;
 mod session;
 mod session_set;
