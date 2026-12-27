@@ -98,6 +98,12 @@ impl Replayer {
         self.state().phase != Phase::Boot
     }
 
+    /// True while the replayed request or job runs.
+    #[must_use]
+    pub fn running(&self) -> bool {
+        self.state().phase == Phase::Op
+    }
+
     #[must_use]
     pub fn divergence(&self) -> Option<Divergence> {
         self.state().divergence.clone()

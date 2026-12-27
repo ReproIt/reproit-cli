@@ -68,12 +68,12 @@ impl Checked {
                 vec![format!("ERROR {label}: {message}")]
             }
             Replayed::Capture(Ok(report)) if self.passed() && report.warning.is_some() => {
-                let warning = output::warning_line(report);
+                let warning = output::warning_line(report) + &output::queue_line(report);
                 vec![format!("PASS {label}: {}{warning}", output::verdict_text(report))]
             }
             Replayed::Capture(Ok(report)) if self.passed() => {
                 let note = report.note.map_or(String::new(), |note| format!(": {note}"));
-                vec![format!("PASS {label}{note}")]
+                vec![format!("PASS {label}{note}{}", output::queue_line(report))]
             }
             _ if self.passed() => vec![format!("PASS {label}")],
             Replayed::Capture(Ok(report)) if diverged => vec![output::report_text(report)],
@@ -82,7 +82,7 @@ impl Checked {
                 let summary = output::outcome_summary(report.status, report.error.as_ref());
                 let items = report.behavior.iter().flat_map(Behavior::items);
                 let items = items.map(|item| format!("  {item}"));
-                let warning = output::warning_line(report);
+                let warning = output::warning_line(report) + &output::queue_line(report);
                 let first = format!("REGRESSION {label}: {summary}{warning}");
                 std::iter::once(first).chain(items).collect()
             }

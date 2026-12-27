@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use reproit_engine::{Redactor, Replayer, masked_inbound};
+use reproit_engine::{QueueHub, Redactor, Replayer, masked_inbound};
 use reproit_proxy::{HttpMode, Mode, Route};
 use reproit_record::{Answer, CallKey, Capture, CaptureStatus, ErrorIdentity, Kind, Outcome};
 
@@ -19,8 +19,9 @@ use crate::hash_seed;
 use crate::last_replay::{self, LastReplay};
 use crate::portclash::{is_addr_in_use, output_is_addr_in_use};
 use crate::project::Project;
+use crate::queues::{self, QueueNote};
 use crate::request;
-use crate::servers::{self, Running, Spec};
+use crate::servers::{self, ANY_PORT, Running, Spec};
 use crate::verdict::pass_note;
 pub use crate::verdict::{Report, Verdict};
 use crate::{startup, timezone};
@@ -29,7 +30,6 @@ use crate::{startup, timezone};
 const END_WAIT: Duration = Duration::from_secs(2);
 /// A crash closes the request socket a moment before the exit status can be read.
 const EXIT_WAIT: Duration = Duration::from_millis(500);
-const LOOPBACK_ANY: &str = "127.0.0.1:0";
 
 /// Runs the app against `capture` and reports the verdict. With `diff`, a bug capture gets its
 /// behavior diff too.
@@ -86,6 +86,9 @@ pub struct Service {
     /// count of served calls says nothing there.
     routed: bool,
     replayer: Arc<Replayer>,
+    queue: Arc<QueueHub>,
+    /// The variables that point at a queue stand-in.
+    queue_vars: Vec<String>,
     redactor: Redactor,
     running: Running,
     app: App,
@@ -111,12 +114,13 @@ impl Service {
         let (ca, bundle) = project.interception()?.map_or((None, None), |(ca, b)| (Some(ca), b));
         let answers_keys: Vec<CallKey> = answers.keys().cloned().collect();
         let replayer = Replayer::new(capture.clone(), answers);
+        let queue = QueueHub::new(replayer.clone());
         let other_services = !routes.is_empty();
-        let any = || Some((LOOPBACK_ANY, Mode::Replay));
+        let any = || Some((ANY_PORT, Mode::Replay));
         let spec = Spec {
             env: &project.config.env,
-            control: LOOPBACK_ANY,
-            http: LOOPBACK_ANY,
+            control: ANY_PORT,
+            http: ANY_PORT,
             http_mode: HttpMode::Replay,
             upstream_tls: None,
             ca,
@@ -129,6 +133,7 @@ impl Service {
             nats: any(),
             amqp: any(),
             kafka: any(),
+            queues: Some(queue.clone()),
         };
         let running = servers::start(spec, replayer.clone(), replayer.clone()).await?;
         let cfg = &project.config;
@@ -143,6 +148,11 @@ impl Service {
         };
         let inherited = |name: &str| std::env::var(name).ok();
         let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle.as_deref())?;
+        let queue_env = running.stand_ins.map(|to| {
+            queues::replay_env(queues::shell(), capture.backend_env.as_ref(), &cfg.env, to)
+        });
+        let queue_env = queue_env.unwrap_or_default();
+        env.set.extend(queue_env.set);
         env.set.extend(trace_env(&cfg.trace, capture.is_job().then_some(&capture)));
         env.set.extend(timezone::replay_env(capture.timezone.as_deref()));
         env.set.extend(capture.python_hash_seed.map(hash_seed::env));
@@ -159,6 +169,8 @@ impl Service {
             ignore_fields,
             routed: other_services,
             replayer,
+            queue,
+            queue_vars: queue_env.known,
             redactor,
             running,
             app,
@@ -329,6 +341,7 @@ impl Service {
             && !fails(o)
         {
             refuse_unjudged(&self.capture, &self.replayer, self.routed, o)?;
+            refuse_queue_read(&self.capture, &self.queue, &self.queue_vars)?;
         }
         let diffed = self.diff || (success && self.capture.outcome.response.is_some());
         let behavior = match (&diverged, &outcome) {
@@ -357,6 +370,8 @@ impl Service {
         let refused = status.filter(|s| caveat::is_new_client_error(result, recorded, Some(*s)));
         let warning = caveat::warning(different_failure.as_ref(), refused);
         let note = pass_note(result, diffed).filter(|_| warning.is_none());
+        let messages = self.queue.messages();
+        let queue = (messages > 0).then_some(QueueNote { messages, variables: self.queue_vars });
         let unmatched_answers = self.replayer.unmatched_answers();
         Ok(Report {
             result,
@@ -372,6 +387,7 @@ impl Service {
             note,
             diverged,
             behavior,
+            queue,
             guessed_unbound,
             unmatched_answers,
             structure: LastReplay::new(self.capture.id, result, divergence.as_ref()),
@@ -413,6 +429,19 @@ fn refuse_unjudged(
         );
     }
     Ok(())
+}
+
+/// Refuses a verdict on code that asked a job queue for data. The queue is not in the capture, so
+/// the app did not see what production saw.
+fn refuse_queue_read(capture: &Capture, queue: &QueueHub, variables: &[String]) -> Result<()> {
+    let Some(command) = queue.first_read() else { return Ok(()) };
+    bail!(
+        "{}: the app sent {command} to a job queue{}, which is not recorded. The stand-in for \
+         it in replay only accepts new jobs, so replay cannot judge the fix. To record a Redis \
+         that the app reads, name its variable in `[env] redis`",
+        capture.id,
+        queues::named(variables)
+    )
 }
 
 /// The app never started the recorded job, so replay has no verdict on it.

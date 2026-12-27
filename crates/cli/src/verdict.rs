@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::behavior::Behavior;
 use crate::caveat::DifferentFailure;
 use crate::last_replay::LastReplay;
+use crate::queues::QueueNote;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -71,6 +72,9 @@ pub struct Report {
     /// What differs from the recorded response and writes. See `behavior.rs`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behavior: Option<Behavior>,
+    /// The messages that a local stand-in for a job queue took. They are not compared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueueNote>,
     /// See `StatsSnapshot::guessed_unbound`. `create` refuses a failure that this may explain.
     #[serde(skip)]
     pub guessed_unbound: u64,

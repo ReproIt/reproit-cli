@@ -23,6 +23,7 @@ pub mod mongo_srv;
 pub mod output;
 mod portclash;
 pub mod project;
+pub mod queues;
 pub mod record;
 pub mod replay;
 pub mod report;

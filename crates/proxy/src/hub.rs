@@ -71,6 +71,10 @@ pub trait Hub: Send + Sync + 'static {
     /// sends a protocol error to the app. The engine has already noted any divergence.
     fn replay(&self, call: &Call) -> Option<Replayed>;
 
+    /// Replay mode. The app asked a stand-in for a queue server for data with `command`. Nothing
+    /// was recorded, so the reply is an error or says that the queue is empty.
+    fn queue_read(&self, _command: &str) {}
+
     /// Replay mode. As `replay`, for a connection setup call that the proxy can answer itself
     /// (Postgres startup, the MySQL greeting, MongoDB `hello`, Redis setup), so a miss is no
     /// divergence. An authored capture has no recorded setup calls.

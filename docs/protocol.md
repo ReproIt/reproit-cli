@@ -67,6 +67,18 @@ A `mongodb+srv://` URL or a host list becomes one host, the primary at start. Re
 - With no recorded value, Postgres uses `postgresql://` and MongoDB the database of its recorded calls.
 - With no value in the shell, replay uses a fallback on port 1 (SQL logins `reproit:reproit`).
 
+### Job queues in replay
+
+A queue with its own variable, such as `CELERY_BROKER_URL` or `QUEUE_URL`, is not recorded. Record passes the variable on unchanged. Replay never lets the app reach the real server:
+
+- Each environment variable that is not an `[env]` name and holds a Redis, Valkey, or AMQP URL points at a local stand-in, whatever its name is. The login, the TLS options, and the host are replaced.
+- A broker URL with another scheme (Sentinel, Redis Cluster, NATS, Kafka, MQTT, Pulsar, STOMP, Beanstalk) points at port 1, which refuses connections. `reproit` prints the variable name.
+- The capture keeps the scheme and path of up to 16 of these variables, so replay sets them on a machine that does not have them.
+- Celery reads `CELERY_BROKER_URL` before the broker in its code. Replay sets it to the stand-in when neither the shell nor the capture has it.
+- The stand-in accepts messages from Celery and BullMQ. It delivers none and compares none. The output has a `QUEUE:` line, and `--json` has `queue` with `messages` and `variables`.
+- Any other command gets an error reply, because its true reply is not known. When the replayed code sends one, a result other than a failure is no verdict (exit 2).
+- A URL that is only in the code, in a file that the app loads, or in separate host and port variables is not replaced.
+
 ### Replay, trace, and jobs
 
 | Variable | Value |
@@ -422,6 +434,7 @@ The result is:
 - A divergence that makes the app exit, before or after it listens, is still `diverged`. The output keeps the call key and the `--answer` command.
 - No verdict: the app never started a job.
 - No verdict: the request got no whole answer (a timeout, or a connection that closed early), and the `end` of the shim names no failure. An `end` with status 200 does not count then. A `process_crashed` capture is `still_fails` instead.
+- No verdict: the replayed code asked a [job queue](#job-queues-in-replay) for data, and the result is no failure.
 - No verdict: a failure capture gets a 401/403 to a request with masked inbound data.
 - No verdict: a failure capture gets a 2xx/3xx before the app made any of the recorded calls (a login redirect for a masked cookie, or missing in-memory state). A capture with no recorded calls gets a verdict as usual.
 
@@ -455,7 +468,7 @@ A success check with a recorded response is diffed. `--diff` reports the diff fo
 - When Cloud refuses the report (401, 402, 403), passing checks exit 2. A run with no checks reads from Cloud once, so a revoked key fails there too. `--markdown` prints a GitHub step summary.
 - `keep --answer <key> <file>` (repeatable) is stored. `--update` starts from the kept check and adds or replaces answers. A warning on stderr names each `--answer` key that no replayed call used.
 - `list --json` gives `{"bugs", "traces", "unreadable", "warnings", "dropped_ambiguous", "ambiguous_by_protocol"}`, with `kept` on each row.
-- `<id> --json` gives `result`, `id`, `name`, `capture_status`, `status`, `error`, `upstream_sockets`, `kind` (`failure`/`success`), `diverged`, and `behavior`.
+- `<id> --json` gives `result`, `id`, `name`, `capture_status`, `status`, `error`, `upstream_sockets`, `kind` (`failure`/`success`), `diverged`, and `behavior`. `queue` is present when a queue stand-in took messages.
 - It also gives `warning` (one sentence) and `different_failure` (`recorded` and `replayed`, each with `status` and `error`) when they apply. `check --json` and the trace report have the same fields.
 - `note` says what a pass shows: `bug fixed` for a bug, and a text that starts with `UNCHANGED` for a success check with a recorded response. It is left out for other results.
 - `diverged.startup` is `true` when the call came before the replayed request or job. `diverged.hint` names a likely cause, when there is one.

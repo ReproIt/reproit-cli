@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::behavior::Behavior;
+use crate::queues::{self, QueueNote};
 use crate::replay::{Report, Verdict};
 
 /// The widest call description in a divergence line.
@@ -28,7 +29,7 @@ pub fn outcome_summary(status: Option<u16>, error: Option<&ErrorIdentity>) -> St
 pub fn report_text(report: &Report) -> String {
     let id = &label(report.name.as_deref(), &report.id);
     if let (Verdict::Diverged, Some(div)) = (report.result, &report.diverged) {
-        return divergence_text(id, div);
+        return divergence_text(id, div) + &queue_line(report);
     }
     let name = verdict_text(report);
     let summary = outcome_summary(report.status, report.error.as_ref());
@@ -40,7 +41,11 @@ pub fn report_text(report: &Report) -> String {
     let items = items.fold(String::new(), |all, item| all + "\n  " + &item);
     let note = report.note.filter(|_| report.result == Verdict::Pass);
     let note = note.map_or(String::new(), |note| format!("\n  NOTE: {note}"));
-    format!("{id} {name}: {summary}{crashed}{}{note}{items}", warning_line(report))
+    format!(
+        "{id} {name}: {summary}{crashed}{}{note}{items}{}",
+        warning_line(report),
+        queue_line(report)
+    )
 }
 
 /// The result name, with the status of a `fixed` that is a new client error. `fixed` alone reads
@@ -57,6 +62,18 @@ pub fn verdict_text(report: &Report) -> String {
 #[must_use]
 pub fn warning_line(report: &Report) -> String {
     report.warning.as_ref().map_or(String::new(), |why| format!("\n  WARNING: {why}"))
+}
+
+/// The messages that went to a queue stand-in, as an indented line of its own, or nothing.
+#[must_use]
+pub fn queue_line(report: &Report) -> String {
+    let Some(QueueNote { messages, variables }) = &report.queue else { return String::new() };
+    let s = if *messages == 1 { "" } else { "s" };
+    let names = queues::named(variables);
+    format!(
+        "\n  QUEUE: a local stand-in took {messages} message{s}, and nothing went to the real \
+         queue{names}. Replay does not compare messages"
+    )
 }
 
 fn divergence_text(id: &str, div: &Value) -> String {

@@ -146,7 +146,10 @@ impl Replayer {
                 let wait = r.u8()? & 1 != 0;
                 (!wait).then(|| (31, shortstr(&tag)))
             }
-            (60, 70) => Some((72, shortstr(""))),
+            (60, 70) => {
+                self.hub.queue_read("basic.get");
+                Some((72, shortstr("")))
+            }
             (85, 10) => {
                 if self.confirms.len() >= MAX_CHANNELS {
                     return Err(ProxyError::Unsupported("too many amqp channels"));

@@ -47,6 +47,7 @@ mod pg_replay;
 mod pg_trip;
 mod pg_tx;
 mod pump;
+mod queue;
 mod redis;
 mod resp;
 mod session;
@@ -99,6 +100,7 @@ pub use pg_codec::{
 };
 pub use pg_trip::{Trip, TripCall};
 pub use pg_tx::TxStatement;
+pub use queue::QueueProxy;
 pub use redis::RedisProxy;
 pub use resp::{ReplyFrame, encode_value, parse_command, reply_frame};
 pub use session::is_session_sql;

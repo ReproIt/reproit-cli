@@ -142,6 +142,14 @@ impl Default for EnvNames {
 }
 
 impl EnvNames {
+    /// True when `variable` holds the URL of one of the proxies.
+    #[must_use]
+    pub fn contains(&self, variable: &str) -> bool {
+        const PROXIES: [&str; 8] =
+            ["postgres", "redis", "mysql", "mssql", "mongodb", "nats", "amqp", "kafka"];
+        PROXIES.iter().any(|proxy| self.of(proxy) == Some(variable))
+    }
+
     /// The variable that holds the upstream URL of the proxy `name`. HTTP has none.
     #[must_use]
     pub fn of(&self, name: &str) -> Option<&str> {
