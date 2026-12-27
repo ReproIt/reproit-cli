@@ -189,6 +189,14 @@ pub fn app_env(
     Ok(out)
 }
 
+/// `REPROIT_REDIS_PROXY`: the address of every Redis listener that takes the `REPROIT.OP` tag. The
+/// SDK sends no tag to another server, so it is empty when no such listener runs.
+#[must_use]
+pub fn redis_proxy_env(proxies: [Option<SocketAddr>; 2]) -> (String, String) {
+    let all: Vec<String> = proxies.iter().flatten().map(ToString::to_string).collect();
+    ("REPROIT_REDIS_PROXY".to_owned(), all.join(","))
+}
+
 /// libpq variables that would break the leg from the app to the proxy.
 fn postgres_env(
     inherited: &dyn Fn(&str) -> Option<String>,

@@ -12,7 +12,9 @@ use reproit_proxy::{HttpMode, Mode, Route};
 use reproit_record::{Answer, CallKey, Capture, CaptureStatus, ErrorIdentity, Kind, Outcome};
 
 use crate::app::{App, Output};
-use crate::appenv::{EnvMode, app_env, mongo_db, replay_argv, trace_env, used_protocols};
+use crate::appenv::{
+    EnvMode, app_env, mongo_db, redis_proxy_env, replay_argv, trace_env, used_protocols,
+};
 use crate::behavior;
 use crate::caveat;
 use crate::hash_seed;
@@ -153,6 +155,8 @@ impl Service {
         });
         let queue_env = queue_env.unwrap_or_default();
         env.set.extend(queue_env.set);
+        let stand_in = running.stand_ins.map(|to| to.redis);
+        env.set.push(redis_proxy_env([running.addrs.redis, stand_in]));
         env.set.extend(trace_env(&cfg.trace, capture.is_job().then_some(&capture)));
         env.set.extend(timezone::replay_env(capture.timezone.as_deref()));
         env.set.extend(capture.python_hash_seed.map(hash_seed::env));

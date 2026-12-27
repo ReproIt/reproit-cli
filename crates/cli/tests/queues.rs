@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 
+use reproit_cli::appenv::redis_proxy_env;
 use reproit_cli::config::EnvNames;
 use reproit_cli::project::Project;
 use reproit_cli::queues::{StandIns, replay_env, with_shapes};
@@ -99,13 +100,24 @@ fn replay_leaves_other_variables_and_sets_the_celery_broker() {
     assert_eq!(set(&[], Some(&recorded)).set, vars(&want));
 }
 
+#[test]
+fn the_tag_goes_to_each_redis_listener_and_to_no_other() {
+    let [a, b] = [stand_ins().redis, stand_ins().amqp].map(Some);
+    let value = |proxies| redis_proxy_env(proxies).1;
+    assert_eq!(redis_proxy_env([a, b]).0, "REPROIT_REDIS_PROXY");
+    assert_eq!(value([a, b]), "127.0.0.1:3,127.0.0.1:4");
+    assert_eq!((value([a, None]), value([None, None])), ("127.0.0.1:3".into(), String::new()));
+}
+
 /// Sends the commands of `SEND_ENV` to the queue in the request, then answers.
 #[test]
 fn app() {
     let Ok(send) = std::env::var(SEND_ENV) else { return };
     let status: u16 = std::env::var(STATUS_ENV).unwrap().parse().unwrap();
+    let proxies = std::env::var("REPROIT_REDIS_PROXY").unwrap();
     let jobs = std::env::var("JOBS").unwrap();
     let jobs = jobs.strip_prefix("redis://").unwrap().split('/').next().unwrap();
+    assert!(proxies.split(',').count() == 2 && proxies.ends_with(jobs), "{proxies} {jobs}");
     common::serve(16, |_| {
         let mut queue = TcpStream::connect(jobs).unwrap();
         queue.write_all(format!("{send}\nQUIT\n").as_bytes()).unwrap();
