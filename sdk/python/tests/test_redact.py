@@ -105,6 +105,29 @@ def test_an_echo_of_a_secret_has_a_placeholder_in_each_encoding() -> None:
         assert norm(args[1]["text"]) == "tok_*", f"{body}: {echo}"
 
 
+def test_json_in_a_string_is_the_same_in_the_body_and_in_a_call() -> None:
+    """The app can store a queue message as it is, so the recorded call must hold the same bytes."""
+    for case in CASES["inner"]:
+        inner, want, secret = (text.replace("~", "") for text in case)
+        body = json.dumps({"Records": [{"body": inner}]})
+        for is_job in (False, True):
+            failed = capture("/", [], "" if is_job else body)
+            if is_job:
+                failed["job"] = {"name": "j", "payload": {"text": body}}
+            step = {"sql": "INSERT INTO q VALUES ($1)", "params": [{"text": inner}]}
+            call = {"postgres": {"steps": [{**step, "execute": True}]}}
+            failed["effects"] = [{"call": call, "reply": {"postgres": {"wire": {"text": ""}}}}]
+            failed["outcome"]["error"] = {"kind": "E", "message": f"bad: {secret}", "frame": None}
+            Redactor().redact(failed)
+            sent = failed["job"]["payload"] if is_job else failed["request"]["body"]
+            given = json.loads(sent["text"])["Records"][0]["body"]
+            [param] = call["postgres"]["steps"][0]["params"]
+            assert param["text"] == given, inner
+            # In a job, the numbers and lists of a message are replaced too.
+            assert secret not in given if is_job else norm(given) == want, inner
+            assert secret not in failed["outcome"]["error"]["message"], inner
+
+
 def test_grpc_and_protobuf_bodies_stay_exact_and_their_headers_do_not() -> None:
     body = "\0\0\0\0\x22sk-abcdefgh1234 password='p4ss-w0rd'"
     secret = "header-secret-123456"

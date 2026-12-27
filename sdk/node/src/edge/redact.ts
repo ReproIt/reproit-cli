@@ -6,8 +6,9 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { callKey } from './calls.ts';
 import { type Body, type Capture, type Effect, type Headers, hex } from './capsule.ts';
+import { editJson } from './redact-json.ts';
 import {
-  FIELDS, type Json, MASK, fieldForm, isBlocked, isTokenCount, maskHex, replacePatterns,
+  FIELDS, type Json, MASK, fieldForm, isBlocked, isSecretName, isTokenCount, maskHex, replacePatterns,
 } from './redact-text.ts';
 
 export { maskText } from './redact-text.ts';
@@ -16,7 +17,7 @@ const PLACEHOLDER = /^tok_[0-9a-f]{16}$/;
 const MIN_SPREAD = 8;
 /** A shorter secret is masked only as a whole word. Inside other words it is most often chance. */
 const MIN_INSIDE = 4;
-/** With more secrets than this, one pass over a text finds those that occur in it. */
+/** With more secrets than this, one pass over a text replaces those that occur in it. */
 const MAX_SEARCHES = 32;
 export const NO_LIMIT = Infinity;
 const HEADERS = ['authorization', 'cookie', 'set-cookie', 'proxy-authorization', 'x-api-key',
@@ -121,8 +122,15 @@ export class Redactor {
   private readonly issued = new Set<string>();
   /** An encoded secret and its decoded form, which share one placeholder. */
   private readonly alias = new Map<string, string>();
+  /** Secrets inside a text that holds JSON, which stay there. The app can use that text as it is,
+   *  so a rewrite would break replay. Only the outcome text loses them. */
+  private readonly inner = new Set<string>();
+  /** The first pass finds the secrets and leaves each text as it is. */
+  private collecting = false;
   private spreadList: string[] = [];
-  private spreadHeads = new Map<string, string[]>();
+  private whole = new Set<string>();
+  /** The lengths of the secrets with the same start, longest first. */
+  private spreadHeads = new Map<string, number[]>();
   private headLengths = new Set<number>();
   private readonly until: number;
 
@@ -144,19 +152,28 @@ export class Redactor {
       this.found.set(secret, token);
       this.issued.add(token);
     }
-    return token;
+    return this.collecting ? secret : token;
+  }
+
+  private note(secret: string): string {
+    if (!this.issued.has(secret)) this.inner.add(secret);
+    return secret;
   }
 
   /** The placeholder of a query or form value. The app decodes it, so the decoded value is the
    *  secret that later calls hold. */
   private pairToken(raw: string): string {
-    const secret = percentDecode(raw);
+    return this.encodedToken(raw, percentDecode(raw));
+  }
+
+  private encodedToken(raw: string, secret: string): string {
+    if (secret === raw || this.issued.has(raw)) return this.token(raw);
+    // The rule that found it first knows best what a `+` means.
+    if (this.collecting && this.alias.has(raw)) return raw;
     const token = this.token(secret);
-    if (secret !== raw && !this.issued.has(raw)) {
-      this.alias.set(raw, secret);
-      this.found.set(raw, token);
-    }
-    return token;
+    this.alias.set(raw, secret);
+    this.found.set(raw, this.found.get(secret) ?? secret);
+    return this.collecting ? raw : token;
   }
 
   private pairs(text: string): string {
@@ -172,14 +189,29 @@ export class Redactor {
     if (performance.now() >= this.until) throw new Error('redaction took too long');
   }
 
-  private free(text: string): string {
+  /** Replaces the secret patterns in `text`, and in JSON also the texts of the blocked fields.
+   *  `nested` is for a queue event, whose messages are JSON in strings: there each scalar under a
+   *  blocked name is replaced. Elsewhere the numbers and lists in such a string stay. */
+  private free(text: string, nested = false): string {
     this.checkTime();
+    const edited = editJson(text, (names, value, isNumber, inList) => {
+      const hide = (s: string): string => (nested ? this.token(s) : this.note(s));
+      const name = names.at(-1) ?? '';
+      const cookie = names.map(fieldForm).find((form) => COOKIE_FIELDS.includes(form));
+      let hidden = value;
+      if (cookie) hidden = cookieField(cookie, value, hide) as string;
+      else if (value && !(isNumber && isTokenCount(this.fields, name, Number(value)))) {
+        if (!isNumber && !inList && isSecretName(this.fields, name)) return this.token(value);
+        if ((nested ? names : [name]).some((n) => isBlocked(this.fields, n))) hidden = hide(value);
+      }
+      return hidden !== value || isNumber ? hidden : this.free(value, nested);
+    });
     // In a URL, a `+` of a token stays or is encoded. It is never a space.
-    return replacePatterns(text, this.fields, (s) =>
-      (s.includes('%') ? this.pairToken(s.replaceAll('+', '%2B')) : this.token(s)));
+    return edited ?? replacePatterns(text, this.fields, (s) =>
+      this.encodedToken(s, percentDecode(s.replaceAll('+', '%2B'))));
   }
 
-  /** Rewrites the blocked fields in place, also in a text that holds JSON. */
+  /** Rewrites the blocked fields in place. */
   private blockedFields(value: Json): boolean {
     if (!value || typeof value !== 'object') return false;
     let changed = false;
@@ -191,10 +223,7 @@ export class Redactor {
         changed ||= JSON.stringify(clean) !== JSON.stringify(x);
         obj[k] = clean;
       } else if (!isBlocked(this.fields, k)) {
-        if (typeof x === 'string') {
-          obj[k] = this.jsonText(x);
-          changed ||= obj[k] !== x;
-        } else if (this.blockedFields(x)) changed = true;
+        if (this.blockedFields(x)) changed = true;
       } else if (x !== null && x !== '' && !isTokenCount(this.fields, k, x)) {
         this.listSecrets(x);
         obj[k] = this.token(typeof x === 'string' ? x : JSON.stringify(x));
@@ -202,16 +231,6 @@ export class Redactor {
       }
     }
     return changed;
-  }
-
-  private jsonText(text: string): string {
-    if (!/^\s*[[{]/.test(text)) return text;
-    try {
-      const inner = JSON.parse(text) as Json;
-      return this.blockedFields(inner) ? JSON.stringify(inner) : text;
-    } catch {
-      return text;
-    }
   }
 
   /** Finds each secret inside the list or object of a blocked field. The field goes whole, but the
@@ -234,7 +253,7 @@ export class Redactor {
     }
   }
 
-  private bodyText(headers: Headers, body: Body): void {
+  private bodyText(headers: Headers, body: Body, nested = false): void {
     const kind = bodyKind(headers);
     if (!('text' in body) || kind === 'opaque') return;
     try {
@@ -244,40 +263,56 @@ export class Redactor {
       // A JSON body under a form content type, as `curl -d` sends it, is JSON above.
       if (kind === 'form') body.text = this.pairs(body.text);
     }
-    body.text = this.free(body.text);
+    body.text = this.free(body.text, nested);
   }
 
-  private payload(body: Body): void {
-    if (!('text' in body)) return;
-    const json = JSON.parse(body.text) as Json;
-    this.blockedFields(json);
-    body.text = this.free(JSON.stringify(json));
-  }
-
+  /** Replaces the found secrets. The app can send on a string of a body as it is, so a string has
+   *  the same result inside the body and alone. */
   private spread(text: string): string {
+    // A secret can be a JSON text itself, which goes whole.
+    if (this.whole.has(text)) return this.found.get(text)!;
+    const edited = editJson(text, (_names, value) => this.spread(value));
+    if (edited !== null) return edited;
+    if (this.spreadList.length > MAX_SEARCHES) return this.scan(text);
     let out = text;
-    for (const s of this.occurring(text)) {
+    for (const s of this.spreadList) {
       this.checkTime();
-      if (out.includes(s)) out = out.replaceAll(s, this.token(this.alias.get(s) ?? s));
+      if (out.includes(s)) out = out.replaceAll(s, this.found.get(s)!);
     }
     return out;
   }
 
-  /** The secrets to look for in `text`, longest first. A search for each one is too slow for a body
-   *  with thousands of secrets, so then their first characters are looked up at each position. */
-  private occurring(text: string): string[] {
-    if (this.spreadList.length <= MAX_SEARCHES) return this.spreadList;
-    const hits = new Set<string>();
-    for (let at = 0; at < text.length; at++) {
-      if (at % 65_536 === 0) this.checkTime();
-      for (const length of this.headLengths) {
-        const same = this.spreadHeads.get(text.slice(at, at + length));
-        if (!same) continue;
-        this.checkTime();
-        for (const s of same) if (!hits.has(s) && text.startsWith(s, at)) hits.add(s);
+  /** Replaces many secrets in one pass, the longest one at each place. Thousands of secrets can
+   *  have the same start, but they have few lengths. */
+  private scan(text: string): string {
+    let out = '';
+    let copied = 0;
+    for (let at = 0; at < text.length;) {
+      if (at % 1024 === 0) this.checkTime();
+      let end = at;
+      for (const head of this.headLengths) {
+        const lengths = this.spreadHeads.get(text.slice(at, at + head));
+        const length = lengths?.find((n) => this.whole.has(text.slice(at, at + n)));
+        if (!length) continue;
+        end = at + length;
+        out += text.slice(copied, at) + this.found.get(text.slice(at, end))!;
+        copied = end;
+        break;
       }
+      at = Math.max(end, at + 1);
     }
-    return byLength(hits);
+    return out + text.slice(copied);
+  }
+
+  private spreadValue(value: Json): Json {
+    if (typeof value === 'number') {
+      const text = this.spread(String(value));
+      return text === String(value) ? value : text;
+    }
+    if (typeof value === 'string') return this.spread(value);
+    if (Array.isArray(value)) return value.map((v) => this.spreadValue(v));
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, this.spreadValue(v)]));
   }
 
   private spreadHeaders(headers: Headers): void {
@@ -289,27 +324,31 @@ export class Redactor {
   }
 
   /** Sets the secrets to spread, longest first, so that a secret that holds another goes whole. */
-  private collect(): void {
+  private collect(outcome = false): void {
     for (const s of [...this.found.keys()]) {
       // The forms of an encoded secret come from its decoded form.
       if (this.alias.has(s)) continue;
       for (const form of encodings(s)) {
         if (this.found.has(form)) continue;
         this.alias.set(form, s);
-        this.found.set(form, this.token(s));
+        this.found.set(form, this.found.get(s)!);
       }
     }
     // The minimum counts UTF-8 bytes, as in Rust, so a head can be shorter than the minimum.
-    const long = [...this.found.keys()].filter((s) => utf8Length(s) >= MIN_SPREAD);
+    // An app gets a short secret decoded, where it stays, so its longer encoded form stays too,
+    // except in the outcome text.
+    const long = [...this.found.keys()].filter((s) => utf8Length(s) >= MIN_SPREAD
+      && (outcome || utf8Length(this.alias.get(s) ?? s) >= MIN_SPREAD));
     this.spreadList = byLength(long);
+    this.whole = new Set(long);
     this.spreadHeads = new Map();
     this.headLengths = new Set();
     for (const s of this.spreadList) {
       const head = s.slice(0, MIN_SPREAD);
       this.headLengths.add(head.length);
       const same = this.spreadHeads.get(head);
-      if (same) same.push(s);
-      else this.spreadHeads.set(head, [s]);
+      if (!same) this.spreadHeads.set(head, [s.length]);
+      else if (!same.includes(s.length)) same.push(s.length);
     }
   }
 
@@ -366,34 +405,46 @@ export class Redactor {
     e.key = callKey(call);
   }
 
-  /** Replaces the secrets of `c` with placeholders. */
-  redact(c: Capture): void {
+  /** Applies the field and pattern rules to all that replay gives the app. */
+  private received(c: Capture): void {
     const { request: req } = c;
     this.headerList(req.headers);
     this.bodyText(req.headers, req.body);
-    if (c.job) this.payload(c.job.payload);
+    if (c.job) this.bodyText([], c.job.payload, true);
     req.target = this.free(this.query(req.target));
-    const effects = [...c.effects, ...c.boot, ...c.support];
-    for (const { reply } of effects) {
+    for (const { reply } of [...c.effects, ...c.boot, ...c.support]) {
       if (!('http' in reply)) continue;
       this.headerList(reply.http.headers);
       this.bodyText(reply.http.headers, reply.http.body);
     }
     // Replay gives recorded values and auth claims to the app as it gives replies.
-    const values = [...Object.values(c.ticks.values), c.ticks.auth];
-    for (const list of values) {
+    for (const list of [...Object.values(c.ticks.values), c.ticks.auth]) {
       this.blockedFields(list);
       list.forEach((v, i) => { list[i] = stringsIn(v, (t) => this.free(t)); });
     }
+  }
+
+  /** Replaces the secrets of `c` with placeholders. */
+  redact(c: Capture): void {
+    // First only find the secrets. All texts then lose them in the same order, so a text that the
+    // app got and sent on is the same in both places, also when two secrets overlap.
+    this.collecting = true;
+    this.received(structuredClone(c));
+    this.collecting = false;
     this.collect();
+    const { request: req } = c;
     this.spreadHeaders(req.headers);
     this.spreadBody(req.body, req.headers);
     if (c.job) this.spreadBody(c.job.payload);
     req.target = this.spread(req.target);
-    effects.forEach((e) => this.effect(e));
-    for (const list of values) list.forEach((v, i) => { list[i] = stringsIn(v, (t) => this.spread(t)); });
+    [...c.effects, ...c.boot, ...c.support].forEach((e) => this.effect(e));
+    for (const list of [...Object.values(c.ticks.values), c.ticks.auth]) {
+      list.forEach((v, i) => { list[i] = this.spreadValue(v); });
+    }
+    this.received(c);
     // The error text and the assert reason reach Cloud and notices in clear.
-    this.collect();
+    for (const secret of this.inner) this.token(secret);
+    this.collect(true);
     const { error } = c.outcome;
     if (error) {
       error.message = this.outcomeText(error.message);
