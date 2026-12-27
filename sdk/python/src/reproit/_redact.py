@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
@@ -11,11 +12,14 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from typing import Any
-from urllib.parse import unquote_plus
+from urllib.parse import quote, unquote_plus
 
 from ._capture import call_key, dumps
+from ._redact_text import FIELDS, MASK, field_form, is_blocked, is_count, mask, mask_hex, replace
 
-MASK = "[REDACTED]"
+__all__ = ["Redactor", "mask"]
+
+PLACEHOLDER = re.compile("tok_[0-9a-f]{16}")
 MIN_SPREAD = 8
 # A shorter secret is masked only as a whole word. Inside other words it is most often chance.
 MIN_INSIDE = 4
@@ -31,59 +35,8 @@ HEADERS = [
     "x-csrf-token",
     "x-amz-security-token",
 ]
-FIELDS = [
-    "password",
-    "passwd",
-    "secret",
-    "token",
-    "apikey",
-    "accesskey",
-    "privatekey",
-    "credential",
-    "authorization",
-    "cardnumber",
-    "cvv",
-    "ssn",
-]
 # Exact names, so that a setting such as `cookieConsent` stays.
 COOKIE_FIELDS = ("cookie", "cookies", "setcookie")
-# Group 1, when present, is the secret part of the match. This engine backtracks, so a pattern with
-# an `end` group always matches, up to where no later start can succeed, and counts only when `end`
-# is set. That keeps it linear.
-PATTERNS = [
-    re.compile(p)
-    for p in (
-        r"(?i)[?&](?:x-amz-[a-z0-9-]+|signature|expires|awsaccesskeyid|sig|token|access_token)="
-        r"([^&\s\"']+)",
-        r"://([^/\s@\"']+)@",
-        r"\breproit_live_[A-Za-z0-9_-]+",
-        r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----"
-        r"(?:.*?(?P<end>-----END [A-Z ]*PRIVATE KEY-----)|.*)",
-        r"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]+)",
-        r"\beyJ[A-Za-z0-9_-]+(?P<end>\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)?",
-        # Vendor prefixes: text that sticks to the front must not hide the token.
-        r"\b(?:AKIA|ASIA)[0-9A-Z]{16}",
-        r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}(?:\.[A-Za-z0-9_-]+)*",
-        r"(?:xox[abp]|xapp)-[A-Za-z0-9-]{10,}",
-        r"AIza[A-Za-z0-9_-]{30,}",
-        r"glpat-[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]+)*",
-        r"npm_[A-Za-z0-9]{30,}",
-        r"whsec_[A-Za-z0-9+/=]{16,}",
-        r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9_-]+",
-        r"\bsk-[A-Za-z0-9_-]{8,}",
-        r"(?i)\bcookie:\s*([^\r\n]+)",
-        # `_` also starts a name, as in `client_secret=`. A leading backslash is an escaped quote.
-        r"(?i)(?:\b|_)(?:password|passwd|pwd|secret|api_key|apikey|token|reproit_key)\s*=\s*"
-        r"(\\*[^\s&;\"'\\][^\s&;\"']*)",
-    )
-]
-# A name, then `:` or `=`, up to the opening quote: `name='`, `"name": "`, and escaped forms.
-QUOTED = re.compile(
-    r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)(?:\\*[\"'])?\]?[ \t]*[:=][ \t]*(\\*)([\"'])"
-)
-# A whole backslash run is one step, so that a long run is not scanned again from each of them.
-VALUE_STOP = re.compile(r"\\+[\"']?|[\"'\r\n]")
-
 Headers = list[list[str]]
 Body = dict[str, str]
 
@@ -92,81 +45,13 @@ def _utf8_len(text: str) -> int:
     return len(text.encode("utf-8", "replace"))
 
 
-def _field_form(name: str) -> str:
-    return re.sub(r"[-_.]", "", name).lower()
-
-
-def _is_blocked(fields: list[str], name: str) -> bool:
-    form = _field_form(name)
-    return any(f in form for f in fields)
-
-
-def _is_count(fields: list[str], name: str, value: Any) -> bool:
-    """A number such as `max_tokens` or `token_count`, which only the built-in `token` matches. A
-    name that ends with `token` can hold a one-time code, so it stays blocked."""
-    form = _field_form(name)
-    number = isinstance(value, (int, float)) and not isinstance(value, bool)
-    return number and not form.endswith("token") and [f for f in fields if f in form] == ["token"]
-
-
-def _value_end(text: str, start: int, quote: str, depth: int) -> int:
-    """The end of a quoted value whose opening quote follows `depth` backslashes: the quote with the
-    same escaping, a quote of an outer string, or the end of the line, so an unterminated value is
-    masked too."""
-    for match in VALUE_STOP.finditer(text, start):
-        stop = match.group()
-        if stop[-1] in "\r\n":
-            return match.start()
-        if stop[-1] != quote:
-            continue
-        slashes = len(stop) - 1
-        if slashes < depth:
-            return match.start()
-        if slashes % (2 * depth + 2) == depth:
-            return match.end() - 1 - depth
-    return len(text)
-
-
-def _replace_quoted(text: str, fields: list[str], swap: Callable[[str], str]) -> str:
-    """Quoted values of blocked names, such as `password='a b'` or `{"token":"x"}`."""
-    out: list[str] = []
-    copied = at = 0
-    while head := QUOTED.search(text, at):
-        at = head.end()
-        form = _field_form(head[1])
-        if not (_is_blocked(fields, head[1]) or form.endswith("pwd") or form == "reproitkey"):
-            continue
-        end = _value_end(text, at, head[3], len(head[2]))
-        if end > at:
-            out += (text[copied:at], swap(text[at:end]))
-            copied = end
-        at = end
-    return "".join((*out, text[copied:]))
-
-
-def _replace(text: str, fields: list[str], swap: Callable[[str], str]) -> str:
-    text = _replace_quoted(text, fields, swap)
-    for pattern in PATTERNS:
-
-        def one(match: re.Match[str], pattern: re.Pattern[str] = pattern) -> str:
-            whole = match.group()
-            if "end" in pattern.groupindex:
-                return whole if match["end"] is None else swap(whole)
-            group = min(pattern.groups, 1)
-            start, end = (i - match.start() for i in match.span(group))
-            return whole[:start] + swap(match[group]) + whole[end:]
-
-        text = pattern.sub(one, text)
-    return text
-
-
 def _mask_pairs(text: str, fields: list[str], swap: Callable[[str], str]) -> str:
     """`name=value` pairs joined by `&` (a query or a form body) with the values of blocked names
     rewritten. Names match percent decoded. Every other byte stays."""
 
     def one(pair: str) -> str:
         name, _, value = pair.partition("=")
-        if not value or not _is_blocked(fields, unquote_plus(name)):
+        if not value or not is_blocked(fields, unquote_plus(name)):
             return pair
         return f"{name}={swap(value)}"
 
@@ -186,9 +71,21 @@ def _body_kind(headers: Headers) -> str:
     return "other"
 
 
-def mask(text: str) -> str:
-    """Mask the secret patterns in free text, for example in the metadata."""
-    return _replace(text, FIELDS, lambda _: MASK)
+def _encodings(secret: str) -> set[str]:
+    """The other forms of a secret: in JSON, in JSON inside JSON, and percent encoded. An app that
+    got it in one form can send it in another."""
+    if re.fullmatch(r"[A-Za-z0-9_.~-]*", secret):
+        return set()
+
+    def in_json(text: str) -> str:
+        return json.dumps(text, ensure_ascii=False)[1:-1]
+
+    forms = {in_json(secret), in_json(in_json(secret))}
+    for kept in ("", "!'()*", "/"):
+        upper = quote(secret, safe=kept, errors="replace")
+        for form in (upper, re.sub("%..", lambda pair: pair[0].lower(), upper)):
+            forms |= {form, form.replace("%20", "+")}
+    return forms - {secret}
 
 
 def _strings(value: Any, change: Callable[[str], str]) -> Any:
@@ -213,12 +110,12 @@ class Redactor:
     ) -> None:
         self._until = until
         self._headers = {*HEADERS, *(h.lower() for h in headers)}
-        self._fields = [*FIELDS, *(f for f in map(_field_form, fields) if f)]
+        self._fields = [*FIELDS, *(f for f in map(field_form, fields) if f)]
         self._key = os.urandom(32)
         self._found: dict[str, str] = {}
         # The placeholders given out, which a later rule must not take for a secret.
         self._issued: set[str] = set()
-        # A percent encoded secret and its decoded form, which share one placeholder.
+        # An encoded secret and its decoded form, which share one placeholder.
         self._alias: dict[str, str] = {}
         self._spread_list: list[str] = []
         self._spread_heads: dict[str, list[str]] = {}
@@ -257,41 +154,60 @@ class Redactor:
 
     def _free(self, text: str) -> str:
         self._check_time()
-        return _replace(text, self._fields, self._token)
 
-    def _blocked(self, value: Any, nested: bool = False) -> bool:
-        """Replace blocked JSON fields in place. With `nested`, also inside strings that hold a
-        JSON object or array, such as the body of a queue record. True when one changed."""
+        def swap(raw: str) -> str:
+            # In a URL, a `+` of a token stays or is encoded. It is never a space.
+            return self._pair_token(raw.replace("+", "%2B")) if "%" in raw else self._token(raw)
+
+        return replace(text, self._fields, swap)
+
+    def _blocked(self, value: Any) -> bool:
+        """Replace blocked JSON fields in place, also inside strings that hold a JSON object or
+        array, such as the body of a queue record. True when one changed."""
         changed = False
         items = value.items() if isinstance(value, dict) else enumerate(value)
         for key, item in list(items):
-            if isinstance(key, str) and _field_form(key) in COOKIE_FIELDS:
-                clean = self._cookie_field(_field_form(key), item)
+            if isinstance(key, str) and field_form(key) in COOKIE_FIELDS:
+                clean = self._cookie_field(field_form(key), item)
                 changed |= clean != item
                 value[key] = clean
-            elif isinstance(key, str) and _is_blocked(self._fields, key):
-                if item is not None and item != "" and not _is_count(self._fields, key, item):
+            elif isinstance(key, str) and is_blocked(self._fields, key):
+                if item is not None and item != "" and not is_count(self._fields, key, item):
+                    self._list_secrets(item)
                     value[key] = self._token(item if isinstance(item, str) else dumps(item))
                     changed = True
             elif isinstance(item, (dict, list)):
-                changed |= self._blocked(item, nested)
-            elif nested and isinstance(item, str) and item.lstrip()[:1] in ("{", "["):
+                changed |= self._blocked(item)
+            elif isinstance(item, str) and item.lstrip()[:1] in ("{", "["):
                 try:
                     inner = json.loads(item)
-                    if isinstance(inner, (dict, list)) and self._blocked(inner, nested):
+                    if isinstance(inner, (dict, list)) and self._blocked(inner):
                         value[key] = dumps(inner)
                         changed = True
                 except (ValueError, RecursionError):
                     pass
         return changed
 
-    def _body(self, body: Body, nested: bool = False, headers: Headers | None = None) -> None:
+    def _list_secrets(self, value: Any) -> None:
+        """Find each secret inside the list or object of a blocked field. The field goes whole, but
+        the app uses the values one by one."""
+        if isinstance(value, dict):
+            self._blocked(copy.deepcopy(value))
+        for item in value if isinstance(value, list) else ():
+            if isinstance(item, str) and item:
+                self._token(item)
+            elif isinstance(item, (int, float)) and not isinstance(item, bool):
+                self._token(dumps(item))
+            else:
+                self._list_secrets(item)
+
+    def _body(self, body: Body, headers: Headers | None = None) -> None:
         kind = _body_kind(headers or [])
         if "text" not in body or kind == "opaque":
             return
         try:
             parsed = json.loads(body["text"])
-            if isinstance(parsed, (dict, list)) and self._blocked(parsed, nested):
+            if isinstance(parsed, (dict, list)) and self._blocked(parsed):
                 body["text"] = dumps(parsed)
         except (ValueError, RecursionError):
             # A JSON body under a form content type, as `curl -d` sends it, is JSON above.
@@ -368,6 +284,11 @@ class Redactor:
     def _collect(self) -> None:
         """Set the secrets to spread, longest first, so that a secret that holds another goes
         whole."""
+        # The forms of an encoded secret come from its decoded form.
+        for secret in [s for s in self._found if s not in self._alias]:
+            for form in _encodings(secret) - self._found.keys():
+                self._alias[form] = secret
+                self._found[form] = self._found[secret]
         # The minimum counts UTF-8 bytes, as in Rust, so a head can be shorter than the minimum.
         long = (s for s in self._found if _utf8_len(s) >= MIN_SPREAD)
         self._spread_list = sorted(long, key=len, reverse=True)
@@ -379,7 +300,8 @@ class Redactor:
     def _outcome_text(self, text: str) -> str:
         """The outcome text, which leaves the sealed bytes. Secrets that are too short to spread
         get one fixed mask, because the hash of an assert reason must not change with the key."""
-        text = self._free(self._spread(text))
+        # Hex goes first, because a short secret can match a part of it by chance.
+        text = mask_hex(self._free(self._spread(text)), self._fields)
         short = {s for s in self._found if s and _utf8_len(s) < MIN_SPREAD}
         if not short:
             return text
@@ -399,6 +321,11 @@ class Redactor:
         while at < len(text):
             if at % 65_536 == 0:
                 self._check_time()
+            # The digits of a placeholder can hold a short number by chance.
+            if text[at] == "t" and (token := PLACEHOLDER.match(text, at)):
+                out.append(token[0])
+                at = token.end()
+                continue
             size = hit(at)
             out.append(MASK if size else text[at])
             at += size or 1
@@ -431,7 +358,7 @@ class Redactor:
         self._header_list(request["headers"])
         self._body(request["body"], headers=request["headers"])
         if job:
-            self._body(job["payload"], nested=True)
+            self._body(job["payload"])
         request["target"] = self._free(self._query(request["target"]))
         effects = [*capture["effects"], *capture["boot"], *capture["support"]]
         for effect in effects:
