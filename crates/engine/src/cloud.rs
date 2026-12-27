@@ -108,7 +108,12 @@ impl Cloud {
         }
         let response = request.send().await.map_err(|err| self.unreachable(&err))?;
         let status = response.status().as_u16();
-        let bytes = read_bounded(response, MAX_API_BYTES).await?;
+        let bytes = match read_bounded(response, MAX_API_BYTES).await {
+            // The status is the refusal. A body that is cut or too large must not turn it into
+            // an outage, which `reproit check` only warns about.
+            Err(_) if matches!(status, 401..=403) => Vec::new(),
+            read => read?,
+        };
         let message = || String::from_utf8_lossy(&bytes).chars().take(300).collect::<String>();
         match status {
             200..=299 => Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null)),
