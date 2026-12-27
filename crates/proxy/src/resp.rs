@@ -4,7 +4,7 @@
 
 use reproit_record::RedisValue;
 
-use crate::{MAX_FRAME_BYTES, Parsed, ProxyError, check_size};
+use crate::{MAX_FRAME_BYTES, Parsed, ProxyError, check_size, decimal};
 
 /// The kind of a complete server frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,14 +147,11 @@ fn header(buf: &[u8], pos: usize) -> Parsed<(u8, &[u8])> {
 
 /// A length that may be -1 (null): `None` for null.
 fn blob_len(line: &[u8]) -> Result<Option<usize>, ProxyError> {
-    let value: i64 = std::str::from_utf8(line)
-        .ok()
-        .and_then(|text| text.parse().ok())
-        .ok_or(ProxyError::Malformed("resp length"))?;
-    if value == -1 {
+    if line == b"-1" {
         return Ok(None);
     }
-    let len = usize::try_from(value).map_err(|_| ProxyError::Malformed("resp length"))?;
+    let len = std::str::from_utf8(line).ok().and_then(decimal);
+    let len = len.ok_or(ProxyError::Malformed("resp length"))?;
     check_size(len)?;
     Ok(Some(len))
 }

@@ -297,7 +297,8 @@ impl<'a> Cur<'a> {
             let len =
                 usize::try_from(self.u32()?).map_err(|_| ProxyError::Malformed("mssql PLP"))?;
             if len == 0 {
-                return Ok(Some(out));
+                let whole = total == PLP_UNKNOWN || total == out.len() as u64;
+                return whole.then_some(Some(out)).ok_or(ProxyError::Malformed("mssql PLP length"));
             }
             out.extend_from_slice(self.take(len)?);
         }

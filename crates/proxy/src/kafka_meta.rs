@@ -164,7 +164,7 @@ pub fn parse_metadata_topics(body: &[u8], version: i16) -> Result<Option<Vec<Str
     }
     let mut topics = Vec::with_capacity(count);
     for _ in 0..count {
-        topics.push(String::from_utf8_lossy(r.string()?).into_owned());
+        topics.push(r.name()?);
     }
     Ok(Some(topics))
 }

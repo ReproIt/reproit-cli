@@ -32,10 +32,10 @@ pub(crate) fn scan(sql: &str) -> Option<Vec<Token>> {
             let end = rest.find('\n').unwrap_or(rest.len());
             constant_line(&rest[..end]).then_some(end)?
         } else if rest.starts_with("/*") {
-            let end = rest.find("*/")? + 2;
             // SQL commenters add `key='value'` pairs. MySQL runs the text of `/*! ... */`.
-            let text = &rest[2..end];
-            (!text.contains(['@', '\'', '=', '!']) && !text.contains("/*")).then_some(end)?
+            let text = comment_text(rest)?;
+            let constant = !text.contains(['@', '\'', '=', '!']) && !text.contains("/*");
+            constant.then_some(text.len() + 4)?
         } else {
             let (token, used) = token(rest, first)?;
             out.push(token);
@@ -55,27 +55,57 @@ pub(crate) fn comments(sql: &str, brackets: bool) -> impl Iterator<Item = (usize
         loop {
             let (start, rest) = (at, &sql[at..]);
             let first = rest.chars().next()?;
-            if let Some(inner) = rest.strip_prefix("/*") {
-                let inner = &inner[..inner.find("*/")?];
+            if rest.starts_with("/*") {
+                let inner = comment_text(rest)?;
                 at += inner.len() + 4;
-                // Only some servers nest comments.
-                return (!inner.contains("/*")).then_some((start, inner));
+                // Only some servers nest comments. A literal in text that a server runs can hold
+                // the `*/` that ends the comment for the others.
+                let sure = !inner.contains("/*") && !runs_text(inner);
+                return sure.then_some((start, inner));
             }
             at += if first.is_whitespace() {
                 first.len_utf8()
             } else if rest.starts_with("--") {
                 let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
-                // MySQL needs a space here. Without one it reads two minus signs.
-                let sure = line[2..].starts_with(char::is_whitespace) || !line.contains(QUOTES);
+                let text = line[2..].strip_suffix('\r').unwrap_or(&line[2..]);
+                // MySQL needs an ASCII space here. Without one it reads two minus signs.
+                let spaced = text.starts_with(|c: char| c.is_ascii_whitespace());
+                // Only Postgres ends the comment at a lone CR.
+                let sure = !text.contains('\r')
+                    && (spaced || !text.contains(QUOTES) && !text.contains("/*"));
                 sure.then_some(line.len())?
             } else if brackets && first == '[' {
-                rest.find(']')? + 1
+                bracketed_len(rest)?
             } else {
                 // `#` starts a comment in MySQL only.
                 (first != '#').then(|| token(rest, first))??.1
             };
         }
     })
+}
+
+/// The text of the `/* */` comment at the start of `rest`. The `*` that opens it does not close
+/// it, so `/*/` has no end.
+fn comment_text(rest: &str) -> Option<&str> {
+    let text = &rest[2..];
+    Some(&text[..text.find("*/")?])
+}
+
+/// True for the text of a comment that MySQL (`/*! */`) or `MariaDB` (`/*M! */`) runs.
+pub(crate) fn runs_text(comment: &str) -> bool {
+    comment.starts_with('!') || comment.starts_with("M!")
+}
+
+/// The length of the `[name]` at the start of `rest`. `]]` in it is one `]` of the name.
+fn bracketed_len(rest: &str) -> Option<usize> {
+    let mut at = 1;
+    loop {
+        at += rest[at..].find(']')? + 1;
+        if !rest[at..].starts_with(']') {
+            return Some(at);
+        }
+        at += 1;
+    }
 }
 
 const QUOTES: [char; 4] = ['\'', '"', '`', '$'];

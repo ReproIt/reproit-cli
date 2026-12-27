@@ -147,17 +147,28 @@ pub fn parse_frontend(frame: &PgFrame) -> Result<FrontendMsg, ProxyError> {
     let mut cur = Cursor(&frame.body);
     let msg = match frame.tag {
         b'Q' => FrontendMsg::Query { sql: cur.cstr()? },
-        b'P' => FrontendMsg::Parse { name: cur.cstr()?, sql: cur.cstr()?, rest: cur.0.to_vec() },
+        b'P' => {
+            let (name, sql, rest) = (cur.cstr()?, cur.cstr()?, cur.0.to_vec());
+            let types = cur.count()?;
+            cur.take(types * 4)?;
+            FrontendMsg::Parse { name, sql, rest }
+        }
         b'B' => parse_bind(&mut cur)?,
         b'D' => FrontendMsg::Describe { kind: cur.byte()?, name: cur.cstr()? },
-        b'E' => FrontendMsg::Execute { portal: cur.cstr()? },
+        b'E' => {
+            let portal = cur.cstr()?;
+            cur.i32()?; // The row limit.
+            FrontendMsg::Execute { portal }
+        }
         b'C' => FrontendMsg::Close { kind: cur.byte()?, name: cur.cstr()? },
         b'S' => FrontendMsg::Sync,
         b'H' => FrontendMsg::Flush,
         b'X' => FrontendMsg::Terminate,
         _ => return Err(ProxyError::Unsupported("postgres client message")),
     };
-    Ok(msg)
+    // The server refuses the message then. Without its tag the proxy would send a valid one, and
+    // the server would run SQL that it must refuse.
+    if cur.0.is_empty() { Ok(msg) } else { Err(ProxyError::Malformed("bytes after the message")) }
 }
 
 fn parse_bind(cur: &mut Cursor<'_>) -> Result<FrontendMsg, ProxyError> {

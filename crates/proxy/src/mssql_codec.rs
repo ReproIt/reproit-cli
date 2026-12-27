@@ -117,7 +117,7 @@ pub fn encode_message(kind: u8, payload: &[u8], packet_len: usize, reset_bits: u
     loop {
         let chunk = chunks.next().unwrap_or(empty);
         let last = chunks.peek().is_none();
-        let status = if last { EOM } else { 0 } | if id == 1 { reset_bits } else { 0 };
+        let status = if last { EOM } else { 0 } | if out.is_empty() { reset_bits } else { 0 };
         let len = u16::try_from(HEADER_LEN + chunk.len()).unwrap_or(u16::MAX);
         out.extend([kind, status]);
         out.extend(len.to_be_bytes());
