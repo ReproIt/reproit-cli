@@ -100,7 +100,7 @@ function encodings(secret: string): string[] {
   const json = (text: string): string => JSON.stringify(text).slice(1, -1);
   const script = encodeURIComponent(secret);
   const strict = script.replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-  const percent = [strict, script, strict.replaceAll('%2F', '/')]
+  const percent = [...new Set([strict, script, strict.replaceAll('%2F', '/')])]
     .flatMap((t) => [t, t.replace(/%../g, (pair) => pair.toLowerCase())])
     .flatMap((t) => [t, t.replaceAll('%20', '+')]);
   return [...new Set([json(secret), json(json(secret)), ...percent])].filter((t) => t !== secret);
@@ -108,6 +108,8 @@ function encodings(secret: string): string[] {
 
 const utf8 = new TextEncoder();
 const utf8Length = (text: string): number => utf8.encode(text).length;
+/** Text has at least as many UTF-8 bytes as code units, so a long secret needs no copy. */
+const canSpread = (text: string): boolean => text.length >= MIN_SPREAD || utf8Length(text) >= MIN_SPREAD;
 const isWord = (c: string | undefined): boolean => /[\p{L}\p{N}]/u.test(c ?? '');
 
 const byLength = (secrets: Iterable<string>): string[] => [...secrets].sort((a, b) => b.length - a.length);
@@ -122,6 +124,8 @@ export class Redactor {
   private readonly issued = new Set<string>();
   /** An encoded secret and its decoded form, which share one placeholder. */
   private readonly alias = new Map<string, string>();
+  /** The secrets whose other forms are in `found`. A secret can be as long as a body. */
+  private readonly encoded = new Set<string>();
   /** Secrets inside a text that holds JSON, which stay there. The app can use that text as it is,
    *  so a rewrite would break replay. Only the outcome text loses them. */
   private readonly inner = new Set<string>();
@@ -327,7 +331,8 @@ export class Redactor {
   private collect(outcome = false): void {
     for (const s of [...this.found.keys()]) {
       // The forms of an encoded secret come from its decoded form.
-      if (this.alias.has(s)) continue;
+      if (this.alias.has(s) || this.encoded.has(s)) continue;
+      this.encoded.add(s);
       for (const form of encodings(s)) {
         if (this.found.has(form)) continue;
         this.alias.set(form, s);
@@ -337,8 +342,8 @@ export class Redactor {
     // The minimum counts UTF-8 bytes, as in Rust, so a head can be shorter than the minimum.
     // An app gets a short secret decoded, where it stays, so its longer encoded form stays too,
     // except in the outcome text.
-    const long = [...this.found.keys()].filter((s) => utf8Length(s) >= MIN_SPREAD
-      && (outcome || utf8Length(this.alias.get(s) ?? s) >= MIN_SPREAD));
+    const long = [...this.found.keys()].filter((s) => canSpread(s)
+      && (outcome || canSpread(this.alias.get(s) ?? s)));
     this.spreadList = byLength(long);
     this.whole = new Set(long);
     this.spreadHeads = new Map();
@@ -357,7 +362,7 @@ export class Redactor {
   private outcomeText(input: string): string {
     // Hex goes first, because a short secret can match a part of it by chance.
     const clean = maskHex(this.free(this.spread(input)), this.fields);
-    const short = new Set([...this.found.keys()].filter((s) => s && utf8Length(s) < MIN_SPREAD));
+    const short = new Set([...this.found.keys()].filter((s) => s && !canSpread(s)));
     if (!short.size) return clean;
     const text = [...clean];
     const lengths = [...new Set([...short].map((s) => [...s].length))].sort((a, b) => b - a);

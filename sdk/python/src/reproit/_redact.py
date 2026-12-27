@@ -56,6 +56,11 @@ def _utf8_len(text: str) -> int:
     return len(text.encode("utf-8", "replace"))
 
 
+def _can_spread(text: str) -> bool:
+    """True for a text of the minimum size. A long one needs no copy to count its bytes."""
+    return len(text) >= MIN_SPREAD or _utf8_len(text) >= MIN_SPREAD
+
+
 def _mask_pairs(text: str, fields: list[str], swap: Callable[[str], str]) -> str:
     """`name=value` pairs joined by `&` (a query or a form body) with the values of blocked names
     rewritten. Names match percent decoded. Every other byte stays."""
@@ -92,8 +97,7 @@ def _encodings(secret: str) -> set[str]:
         return json.dumps(text, ensure_ascii=False)[1:-1]
 
     forms = {in_json(secret), in_json(in_json(secret))}
-    for kept in ("", "!'()*", "/"):
-        upper = quote(secret, safe=kept, errors="replace")
+    for upper in {quote(secret, safe=kept, errors="replace") for kept in ("", "!'()*", "/")}:
         for form in (upper, re.sub("%..", lambda pair: pair[0].lower(), upper)):
             forms |= {form, form.replace("%20", "+")}
     return forms - {secret}
@@ -128,6 +132,8 @@ class Redactor:
         self._issued: set[str] = set()
         # An encoded secret and its decoded form, which share one placeholder.
         self._alias: dict[str, str] = {}
+        # The secrets whose other forms are in `_found`. A secret can be as long as a body.
+        self._encoded: set[str] = set()
         self._whole: set[str] = set()
         # Secrets inside a text that holds JSON, which stay there. The app can use that text as it
         # is, so a rewrite would break replay. Only the outcome text loses them.
@@ -357,7 +363,8 @@ class Redactor:
         """Set the secrets to spread, longest first, so that a secret that holds another goes
         whole."""
         # The forms of an encoded secret come from its decoded form.
-        for secret in [s for s in self._found if s not in self._alias]:
+        for secret in [s for s in self._found if s not in self._alias and s not in self._encoded]:
+            self._encoded.add(secret)
             for form in _encodings(secret):
                 if form not in self._found:
                     self._alias[form] = secret
@@ -368,8 +375,7 @@ class Redactor:
         long = (
             s
             for s in self._found
-            if _utf8_len(s) >= MIN_SPREAD
-            and (outcome or _utf8_len(self._alias.get(s, s)) >= MIN_SPREAD)
+            if _can_spread(s) and (outcome or _can_spread(self._alias.get(s, s)))
         )
         self._spread_list = sorted(long, key=len, reverse=True)
         self._spread_heads = {}
@@ -385,7 +391,7 @@ class Redactor:
         get one fixed mask, because the hash of an assert reason must not change with the key."""
         # Hex goes first, because a short secret can match a part of it by chance.
         text = mask_hex(self._free(self._spread(text)), self._fields)
-        short = {s for s in self._found if s and _utf8_len(s) < MIN_SPREAD}
+        short = {s for s in self._found if s and not _can_spread(s)}
         if not short:
             return text
         lengths = sorted({len(s) for s in short}, reverse=True)

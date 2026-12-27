@@ -31,36 +31,53 @@ START = (
     rf"|(?<=%[0-9A-Fa-f]{{2}})|{_COLORS})"
 )
 _SECRET_EQUALS = r"(?:password|passwd|pwd|secret|api_key|apikey|token|reproit_key)\s*=\s*"
+_SECRET_VALUE = r"\\*[^\s&;\"'\\]"
 # Group 1, when present, is the secret part of the match. This engine backtracks, so a pattern with
 # an `end` group always matches, up to where no later start can succeed, and counts only when `end`
-# is set. That keeps it linear.
+# is set. That keeps it linear. Each match holds a match of the short pattern before it, and
+# the search for that one is much faster.
 PATTERNS = [
     # The lookahead for the head keeps the search for a start fast.
-    re.compile(re.sub(r"\{start (.+?)\}", lambda m: f"(?={m[1]}){START}{m[1]}", p))
-    for p in (
-        r"(?i)[?&](?:x-amz-[a-z0-9-]+|signature|expires|awsaccesskeyid|sig|token|access_token)="
-        r"([^&\s\"']+)",
-        r"://([^/\s@\"']+)@",
-        r"{start reproit_live_}[A-Za-z0-9_-]+",
-        r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----"
-        r"(?:.*?(?P<end>-----END [A-Z ]*PRIVATE KEY-----)|.*)",
-        r"(?i){start bearer}\s+([A-Za-z0-9._~+/=-]+)",
-        r"{start eyJ}[A-Za-z0-9_-]+(?P<end>\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)?",
+    (
+        re.compile(needs),
+        re.compile(re.sub(r"\{start (.+?)\}", lambda m: f"(?={m[1]}){START}{m[1]}", p)),
+    )
+    for needs, p in (
+        (
+            "=",
+            r"(?i)[?&](?:x-amz-[a-z0-9-]+|signature|expires|awsaccesskeyid|sig|token|access_token)="
+            r"([^&\s\"']+)",
+        ),
+        ("://", r"://([^/\s@\"']+)@"),
+        ("reproit_live_", r"{start reproit_live_}[A-Za-z0-9_-]+"),
+        (
+            "-----BEGIN",
+            r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----"
+            r"(?:.*?(?P<end>-----END [A-Z ]*PRIVATE KEY-----)|.*)",
+        ),
+        ("", r"(?i){start bearer}\s+([A-Za-z0-9._~+/=-]+)"),
+        ("eyJ", r"{start eyJ}[A-Za-z0-9_-]+(?P<end>\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)?"),
         # Vendor prefixes: text that sticks to the front must not hide the token.
-        r"{start (?:AKIA|ASIA)}[0-9A-Z]{16}",
-        r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}(?:\.[A-Za-z0-9_-]+)*",
-        r"(?:xox[abp]|xapp)-[A-Za-z0-9-]{10,}",
-        r"AIza[A-Za-z0-9_-]{30,}",
-        r"glpat-[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]+)*",
-        r"npm_[A-Za-z0-9]{30,}",
-        r"whsec_(?:[A-Za-z0-9+/=]|%2[BbFf]|%3[Dd]){16,}",
-        r"{start (?:sk|rk)_(?:live|test)_}[A-Za-z0-9_-]+",
-        r"{start sk-}[A-Za-z0-9_-]{8,}",
-        r"(?i){start cookie:}\s*([^\r\n]+)",
+        ("AKIA|ASIA", r"{start (?:AKIA|ASIA)}[0-9A-Z]{16}"),
+        (
+            "gh[pousr]_|github_pat_",
+            r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}(?:\.[A-Za-z0-9_-]+)*",
+        ),
+        ("xox[abp]-|xapp-", r"(?:xox[abp]|xapp)-[A-Za-z0-9-]{10,}"),
+        ("AIza", r"AIza[A-Za-z0-9_-]{30,}"),
+        ("glpat-", r"glpat-[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]+)*"),
+        ("npm_", r"npm_[A-Za-z0-9]{30,}"),
+        ("whsec_", r"whsec_(?:[A-Za-z0-9+/=]|%2[BbFf]|%3[Dd]){16,}"),
+        ("[sr]k_(?:live|test)_", r"{start (?:sk|rk)_(?:live|test)_}[A-Za-z0-9_-]+"),
+        ("sk-", r"{start sk-}[A-Za-z0-9_-]{8,}"),
+        ("", r"(?i){start cookie:}\s*([^\r\n]+)"),
         # `_` also starts a name, as in `client_secret=`. A leading backslash is an escaped quote.
         # The lookahead holds the whole match, so that a miss does not try each form of a start.
-        rf"(?i)(?=_?{_SECRET_EQUALS}\\*[^\s&;\"'\\])(?:{START}|_){_SECRET_EQUALS}"
-        r"(\\*[^\s&;\"'\\][^\s&;\"']*)",
+        (
+            rf"=\s*{_SECRET_VALUE}",
+            rf"(?i)(?=_?{_SECRET_EQUALS}{_SECRET_VALUE})(?:{START}|_){_SECRET_EQUALS}"
+            r"(\\*[^\s&;\"'\\][^\s&;\"']*)",
+        ),
     )
 ]
 # A name, then `:` or `=`, up to the opening quote: `name='`, `"name": "`, and escaped forms.
@@ -139,6 +156,7 @@ def _replace_quoted(text: str, is_secret: Callable[[str], bool], swap: Callable[
     """Quoted values of the names that `is_secret` takes, such as `password='a b'`."""
     out: list[str] = []
     copied = at = 0
+    is_secret = lru_cache(maxsize=1024)(is_secret)
     while head := QUOTED.search(text, at):
         at = head.end()
         if not is_secret(head[1]):
@@ -153,7 +171,9 @@ def _replace_quoted(text: str, is_secret: Callable[[str], bool], swap: Callable[
 
 def replace(text: str, fields: list[str], swap: Callable[[str], str]) -> str:
     text = _replace_quoted(text, lambda name: is_secret_name(fields, name), swap)
-    for pattern in PATTERNS:
+    for needs, pattern in PATTERNS:
+        if not needs.search(text):
+            continue
 
         def one(match: re.Match[str], pattern: re.Pattern[str] = pattern) -> str:
             whole = match.group()
