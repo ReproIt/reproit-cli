@@ -8,109 +8,13 @@ use reproit_engine::{Redactor, is_redacted};
 use serde_json::Value;
 
 use super::bytes::{Column, Decoded, ResultSet};
+use super::tokens::{Token, tokens};
 
 pub const MASK: &str = "[REDACTED]";
 /// The shortest text that can be a session ID or an API key.
 const MIN_TOKEN_CHARS: usize = 16;
 /// How often an alias of an alias is followed.
 const MAX_ALIAS_DEPTH: usize = 8;
-
-#[derive(Clone, Debug, PartialEq)]
-enum Token {
-    /// A name in lower case, without quotes.
-    Name(String),
-    /// A string literal, as its byte range with the quotes.
-    Literal(usize, usize),
-    Number(usize, usize),
-    Param,
-    Symbol(char),
-}
-
-/// The tokens of `sql`. A backslash in a literal means different ends in different servers, so
-/// the literal then goes to the end of the text. `MySQL` also writes a literal as `"x"`.
-fn tokens(sql: &str, mysql: bool) -> Vec<Token> {
-    let (mut out, mut at) = (Vec::new(), 0);
-    while let Some(first) = sql[at..].chars().next() {
-        let rest = &sql[at..];
-        let after = at + first.len_utf8();
-        let run = |from: usize| {
-            let end = sql[from..].find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')));
-            end.map_or(sql.len(), |len| from + len)
-        };
-        let next = if rest.starts_with("--") {
-            rest.find('\n').map_or(sql.len(), |len| at + len)
-        } else if rest.starts_with("/*") {
-            rest.find("*/").map_or(sql.len(), |len| at + len + 2)
-        } else {
-            match first {
-                '\'' | '"' if first == '\'' || mysql => {
-                    let end = literal_end(sql, after, first);
-                    out.push(Token::Literal(at, end));
-                    end
-                }
-                '"' | '`' | '[' => {
-                    let close = if first == '[' { ']' } else { first };
-                    let end = sql[after..].find(close).map_or(sql.len(), |len| after + len);
-                    out.push(Token::Name(sql[after..end].to_lowercase()));
-                    (end + 1).min(sql.len())
-                }
-                '$' if sql[after..].starts_with(|c: char| c.is_ascii_digit()) => {
-                    out.push(Token::Param);
-                    run(after)
-                }
-                // A dollar-quoted text.
-                '$' => {
-                    let mark = sql[after..].find('$').map(|len| &sql[at..=after + len]);
-                    let body = mark.map(|mark| (at + mark.len(), mark));
-                    let end = body.and_then(|(from, mark)| {
-                        sql[from..].find(mark).map(|len| from + len + mark.len())
-                    });
-                    let end = end.unwrap_or(sql.len());
-                    out.push(Token::Literal(at, end));
-                    end
-                }
-                '?' => {
-                    out.push(Token::Param);
-                    after
-                }
-                '@' => {
-                    out.push(Token::Param);
-                    run(after)
-                }
-                _ if first.is_alphabetic() || first == '_' => {
-                    let end = run(at);
-                    out.push(Token::Name(sql[at..end].to_lowercase()));
-                    end
-                }
-                '0'..='9' => {
-                    out.push(Token::Number(at, run(at)));
-                    run(at)
-                }
-                _ if first.is_whitespace() => after,
-                _ => {
-                    out.push(Token::Symbol(first));
-                    after
-                }
-            }
-        };
-        at = next;
-    }
-    out
-}
-
-fn literal_end(sql: &str, from: usize, quote: char) -> usize {
-    let mut chars = sql[from..].char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        match c {
-            '\\' => return sql.len(),
-            _ if c == quote && chars.next_if(|(_, next)| *next == quote).is_none() => {
-                return from + at + 1;
-            }
-            _ => {}
-        }
-    }
-    sql.len()
-}
 
 /// How much of a statement can name a secret that no result column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -168,13 +72,31 @@ impl Item<'_> {
     }
 }
 
+/// True when the `from` at `at` is part of a function call, as in `trim(BOTH FROM password)`.
+fn is_argument_from(tokens: &[Token], at: usize) -> bool {
+    let mut depth = 0usize;
+    for token in tokens[..at].iter().rev() {
+        match token {
+            Token::Symbol(')') => depth += 1,
+            Token::Symbol('(') if depth == 0 => return true,
+            Token::Symbol('(') => depth -= 1,
+            Token::Name(word) if depth == 0 && matches!(word.as_str(), "select" | "delete") => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The names in `tokens` that can be columns, with their index. A table name says nothing about
 /// a value: `api_tokens.id` is no secret.
 fn columns(tokens: &[Token]) -> impl Iterator<Item = (usize, &str)> {
     let table = |at: usize| {
         let before = at.checked_sub(1).and_then(|at| tokens.get(at));
         let keyword = matches!(before, Some(Token::Name(word)) if
-            matches!(word.as_str(), "from" | "join" | "into" | "update" | "table"));
+            matches!(word.as_str(), "join" | "into" | "update" | "table")
+                || (word == "from" && !is_argument_from(tokens, at - 1)));
         keyword || tokens.get(at + 1) == Some(&Token::Symbol('.'))
     };
     tokens.iter().enumerate().filter_map(move |(at, token)| match token {
@@ -359,7 +281,7 @@ impl Statement {
             let secret = self.secret_columns(columns, unnamed, redactor);
             for row in rows {
                 for ((value, column), secret) in row.iter_mut().zip(columns).zip(&secret) {
-                    if *secret && !value.is_null() && !counts_secrets(redactor, column, value) {
+                    if *secret && !value.is_null() && !redactor.counts(&column.name, value) {
                         *value = MASK.into();
                     }
                     if by_token && column.text {
@@ -377,14 +299,6 @@ impl Statement {
             }
         }
     }
-}
-
-/// The rules for fields keep a number whose name only describes a secret, such as `token_count`.
-fn counts_secrets(redactor: &Redactor, column: &Column, value: &Value) -> bool {
-    let name = column.name.as_str();
-    let mut object = serde_json::json!({ (name): value });
-    redactor.mask_value(&mut object, &HashSet::new());
-    value.is_number() && redactor.blocks(name) && object[name] == *value
 }
 
 fn has_secret_word(text: &str, redactor: &Redactor) -> bool {
@@ -464,11 +378,26 @@ fn mask_message(message: &mut String, doubt: bool, redactor: &Redactor) {
     redactor.text(message);
 }
 
+/// The words before a name that Postgres quotes with `"`, as it does a value.
+const NAMED: [&str; 8] =
+    ["column ", "relation ", "constraint ", "table ", "index ", "type ", "function ", "schema "];
+
 fn quoted_masked(message: &str) -> String {
     let mut out = String::new();
     let mut rest = message;
-    while let Some(at) = rest.find(['\'', '(']) {
+    while let Some(at) = rest.find(['\'', '(', '"']) {
         let inner = &rest[at + 1..];
+        if rest[at..].starts_with('"') {
+            let named = NAMED.iter().any(|word| rest[..at].ends_with(word));
+            // Postgres does not escape a quote in a value, so a value goes up to the last one.
+            let end = if named { inner.find('"') } else { inner.rfind('"') };
+            let Some(end) = end else { return out + &rest[..=at] + MASK };
+            out += &rest[..=at];
+            out += if named { &inner[..end] } else { MASK };
+            out.push('"');
+            rest = &inner[end + 1..];
+            continue;
+        }
         // The name part of `Key (email)=(a@b.c)`.
         if let Some(key) = inner.find(")=(").filter(|_| rest[..at].ends_with("Key ")) {
             out += &rest[..=at + key + 1];

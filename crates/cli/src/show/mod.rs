@@ -24,6 +24,7 @@ mod mysql;
 mod pg;
 mod redis;
 mod text;
+mod tokens;
 
 use bytes::{Decoded, json_or_text, readable};
 use mask::{MASK, Statement, mask_claims, mask_text, mask_tokens};

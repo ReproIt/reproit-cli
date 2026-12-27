@@ -1,7 +1,7 @@
 //! The secrets that must not be in the view of a capture.
 
-use reproit_proxy::{Backend, encode_msg};
-use reproit_record::{Body, Effect, RedisValue, Reply};
+use reproit_proxy::{Backend, encode_msg, error_response};
+use reproit_record::{Body, Effect, PgType, RedisValue, Reply};
 use serde_json::json;
 
 use crate::build::*;
@@ -172,6 +172,75 @@ fn assert_masked(cases: Vec<(&str, Effect)>) {
         );
         assert!(!view.contains("undecoded"), "{name}: {view}");
     }
+}
+
+/// The name of the secret is in a JSON key, or after the `FROM` of a function call.
+#[test]
+fn a_secret_that_only_an_expression_names_does_not_reach_the_view() {
+    let two = |a: &str, b: &str| pg_rows(&[a, b], &[&[Some("keep"), Some("CANARY")]]);
+    assert_masked(vec![
+        ("json key", pg("SELECT name, d->>'password' AS x FROM u", &[], &two("name", "x"))),
+        ("json path", pg("SELECT name, d #>> '{a,password}' x FROM u", &[], &two("name", "x"))),
+        (
+            "json function",
+            pg("SELECT name, json_extract(d, '$.a.password') x FROM u", &[], &two("name", "x")),
+        ),
+        (
+            "json key with no alias",
+            pg("SELECT name, d->'cvv' FROM u", &[], &two("name", "?column?")),
+        ),
+        ("json filter", pg("SELECT 1 FROM keep WHERE d->>'password' = 'CANARY'", &[], b"")),
+        ("trim", pg("SELECT name, trim(BOTH FROM password) AS x FROM u", &[], &two("name", "x"))),
+        (
+            "substring",
+            pg("SELECT name, substring(password FROM 1) AS x FROM u", &[], &two("name", "x")),
+        ),
+    ]);
+    let sql = "SELECT d->>'name' AS x FROM u WHERE id = $1";
+    let rows = first_rows(pg(sql, &["7"], &pg_rows(&["x"], &[&[Some("ada")]])));
+    assert_eq!(rows, json!([["ada"]]));
+}
+
+/// A number is a secret under each name that hides a text, unless the name counts tokens.
+#[test]
+fn numbers_under_a_secret_name_are_masked() {
+    let names = ["user_pwd", "secret_code", "token_count"].map(str::to_owned);
+    let row = [4321, 8765, 12_i32].map(i32::to_be_bytes);
+    let row: Vec<Option<&[u8]>> = row.iter().map(|cell| Some(&cell[..])).collect();
+    let wire = [
+        Backend::typed_row_description(&names, &[PgType::Int4; 3], &[true]),
+        Backend::data_row(&row),
+        Backend::command_complete("SELECT 1"),
+    ];
+    let rows = first_rows(pg("SELECT * FROM accounts", &[], &wire.concat()));
+    assert_eq!(rows, json!([["[REDACTED]", "[REDACTED]", 12]]));
+    let json = pg_rows(&["d"], &[&[Some(r#"{"user_pwd":4321,"token_count":12}"#)]]);
+    let rows = first_rows(pg("SELECT d FROM accounts", &[], &json));
+    assert_eq!(rows, json!([[r#"{"token_count":12,"user_pwd":"[REDACTED]"}"#]]));
+}
+
+/// Postgres quotes a value and a name in the same way. Only the name stays.
+#[test]
+fn values_in_double_quotes_leave_the_error_of_a_secret_statement() {
+    let message = |sql: &str, text: &str| {
+        reply(pg(sql, &["x"], &error_response("22P02", text)))["error"]["message"].clone()
+    };
+    let secret = "SELECT id FROM u WHERE api_key = $1";
+    for (text, want) in [
+        (r#"invalid input syntax for type uuid: "CANARY""#, r#"type uuid: "[REDACTED]""#),
+        (r#"invalid input for type uuid: "CAN"A'R(Y""#, r#"type uuid: "[REDACTED]""#),
+        (r#"value "90210" is out of range for type integer"#, r#"value "[REDACTED]" is out"#),
+        (r#"violates unique constraint "u_api_key_key""#, r#"constraint "u_api_key_key""#),
+        (r#"null value in column "a" of relation "u": "CANARY""#, r#"relation "u": "[REDACTED]""#),
+        (r#"unterminated "CANARY"#, r#"unterminated "[REDACTED]"#),
+    ] {
+        let got = message(secret, text);
+        let got = got.as_str().unwrap();
+        assert!(got.contains(want), "{got}");
+        assert!(!got.contains("CAN") && !got.contains('Y') && !got.contains("90210"), "{got}");
+    }
+    let plain = r#"invalid input syntax for type uuid: "x""#;
+    assert_eq!(message("SELECT id FROM u WHERE id = $1", plain), plain);
 }
 
 /// `[redact] inbound = false` stores the request exact. The view still masks it, also where the
