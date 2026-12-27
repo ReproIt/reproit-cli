@@ -66,6 +66,32 @@ powershell -ExecutionPolicy Bypass -File scripts\ci.ps1
 - `sdk/node/test/brokers.test.ts` runs the same flow against NATS 2 (JetStream), RabbitMQ 4, and Redpanda in Docker, with `@nats-io/transport-node`, `amqplib`, and `kafkajs`.
 - The broker test ends with a kept success check that reports the removed publish as a missing write (`REGRESSION`).
 
+### Seeded invariant suites
+
+These suites make random cases from a seed and check rules that must always hold. `cargo test` runs 500 seeds of each.
+
+| Suite | Rule |
+|---|---|
+| `reproit-proxy`, `fuzz_invariants` | No parser panics. Only a real op tag leaves the SQL. A cut reply is never a complete capture |
+| `reproit-capsule`, `fuzz_redact` | No planted secret reaches the Cloud metadata. A secret has one placeholder per capture |
+| `reproit-cli`, `fuzz_show_bugreport` | No planted secret reaches the output of `show` or `bugreport` |
+| `reproit-engine`, `dst_invariants` | No call lands in the wrong op. A late reply is kept |
+| `reproit-cli`, `dst_replay` | A replay with no whole answer is never `fixed`. A refused key never exits 0 |
+
+Run a deep soak of one suite:
+
+```sh
+REPROIT_DST_SEEDS=10000 cargo test -p reproit-proxy --test fuzz_invariants
+```
+
+A failure prints its seed. Repeat that case only:
+
+```sh
+REPROIT_DST_SEED=<seed> cargo test -p reproit-proxy --test fuzz_invariants
+```
+
+When a seed finds a bug, add the seed to the `regressions` list of the suite, and add a test with the fixed input. A seed makes another case after its generator changes.
+
 ## SQL Server live test
 
 ```sh
