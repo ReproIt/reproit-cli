@@ -229,6 +229,8 @@ pub struct UpstreamTls {
     name: ServerName<'static>,
     /// False for Postgres `sslmode=prefer`: a server without TLS gets plaintext.
     pub(crate) required: bool,
+    /// The setting that asks for TLS and its remedy, when it is not the URL of the server.
+    pub(crate) required_by: Option<&'static str>,
     /// The certificate of the server is checked.
     pub(crate) verifies: bool,
 }
@@ -259,13 +261,20 @@ impl UpstreamTls {
     fn with_config(host: &str, config: ClientConfig, verifies: bool) -> Result<Self, ProxyError> {
         let host = host.trim_start_matches('[').trim_end_matches(']');
         let name = ServerName::try_from(host.to_owned()).map_err(tls_err)?;
-        Ok(Self { config: Arc::new(config), name, required: true, verifies })
+        Ok(Self { config: Arc::new(config), name, required: true, required_by: None, verifies })
     }
 
     /// The same TLS, but a server that offers none gets plaintext, as with `sslmode=prefer`.
     #[must_use]
     pub fn optional(mut self) -> Self {
         self.required = false;
+        self
+    }
+
+    /// The same TLS. When the server offers none, the error says `why` instead of only "required".
+    #[must_use]
+    pub fn required_by(mut self, why: &'static str) -> Self {
+        self.required_by = Some(why);
         self
     }
 

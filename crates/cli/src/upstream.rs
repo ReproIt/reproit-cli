@@ -14,6 +14,10 @@ use crate::mongo_srv;
 use crate::project::Project;
 use crate::urls::{DepUrl, parse_dep};
 
+/// Why Postgres needs TLS when only `upstream_ca` asks for it, often for an HTTPS server.
+const CA_NEEDS_TLS: &str = "[proxy] upstream_ca requires it. For a server without SSL, set [proxy] \
+     postgres_tls = \"prefer\", or add sslmode=disable to the database URL";
+
 /// Reads a variable of the environment of `reproit`.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
@@ -80,10 +84,16 @@ pub fn record_mode(
             };
             let ca_pem = ca_pem.or(own_ca.as_deref());
             let pgsslmode = inherited("PGSSLMODE");
-            match postgres_tls_of(&url, postgres_tls, pgsslmode.as_deref(), roots)? {
+            let tls_of = |set, roots| postgres_tls_of(&url, set, pgsslmode.as_deref(), roots);
+            // Without the CA file, TLS would be optional here.
+            let by_ca = postgres_tls.is_none()
+                && roots == PgRoots::ProxyCa
+                && tls_of(None, PgRoots::Public)? == PgTls::Prefer;
+            match tls_of(postgres_tls, roots)? {
                 PgTls::Off => Ok(None),
                 PgTls::Encrypt => UpstreamTls::encrypt_only(url.host()).map(Some),
-                PgTls::Verify => UpstreamTls::new(url.host(), ca_pem).map(Some),
+                PgTls::Verify => UpstreamTls::new(url.host(), ca_pem)
+                    .map(|tls| Some(if by_ca { tls.required_by(CA_NEEDS_TLS) } else { tls })),
                 // A host that TLS cannot name still works in plaintext.
                 PgTls::Prefer => {
                     Ok(UpstreamTls::encrypt_only(url.host()).ok().map(UpstreamTls::optional))

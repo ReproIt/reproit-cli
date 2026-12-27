@@ -329,3 +329,55 @@ fn unverified_postgres_tls_is_said_once() {
         assert_eq!(said.matches("does not check the certificate").count(), warnings, "{said}");
     }
 }
+
+/// `upstream_ca` is often set for an HTTPS server, and it also makes Postgres need TLS. The error
+/// for a server without TLS must name it, but not when the URL asks for TLS itself.
+#[test]
+fn a_server_without_tls_names_upstream_ca_when_only_that_requires_it() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::process::{Command, Stdio};
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for conn in server.incoming() {
+            let mut conn = conn.unwrap();
+            let _ = conn.read_exact(&mut [0u8; 8]);
+            let _ = conn.write_all(b"N");
+        }
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(common::reproit(dir, &[], &["init"]).status.success());
+    common::edit_config(dir, "[proxy]\n", "[proxy]\nupstream_ca = \".reproit/ca.pem\"\n");
+    let by_ca = "does not support SSL, but [proxy] upstream_ca requires it. For a server without \
+        SSL, set [proxy] postgres_tls = \"prefer\", or add sslmode=disable";
+    for (query, want) in [("", by_ca), ("?sslmode=require", "SSL, but SSL is required")] {
+        let mut proxy = Command::new(env!("CARGO_BIN_EXE_reproit"))
+            .arg("proxy")
+            .current_dir(dir)
+            .env("DATABASE_URL", format!("postgres://u:p@{addr}/d{query}"))
+            .env_remove("REPROIT_KEY")
+            .env_remove("PGSSLMODE")
+            .env_remove("PGSSLROOTCERT")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(proxy.stdout.take().unwrap()).lines();
+        let url = lines.find_map(|l| l.unwrap().strip_prefix("DATABASE_URL=").map(str::to_owned));
+        let mut app = TcpStream::connect(DepUrl::parse(&url.unwrap()).unwrap().upstream()).unwrap();
+        // A startup packet: its length, protocol 3.0, and `user` = `u`.
+        app.write_all(b"\0\0\0\x10\0\x03\0\0user\0u\0\0").unwrap();
+        let mut answer = Vec::new();
+        app.read_to_end(&mut answer).unwrap();
+        let answer = String::from_utf8_lossy(&answer);
+        proxy.kill().unwrap();
+        let mut said = String::new();
+        proxy.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+        proxy.wait().unwrap();
+        assert!(said.contains(want), "{query}: {said}");
+        assert!(answer.contains(want), "{query}: {answer:?}");
+    }
+}
