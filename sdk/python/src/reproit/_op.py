@@ -6,6 +6,7 @@ The real functions are captured at import time, so the shim itself never reads a
 from __future__ import annotations
 
 import base64
+import contextlib
 import contextvars
 import itertools
 import json
@@ -20,6 +21,7 @@ from typing import Any
 
 real_time = time.time
 real_uuid4 = uuid.uuid4
+real_uuid7 = getattr(uuid, "uuid7", None)  # Python 3.14 and later.
 
 TRACE_HEADER = "x-reproit-trace"
 PARENT_HEADER = "x-reproit-parent"
@@ -27,6 +29,10 @@ _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_BODY_BYTES = 4 * 1024 * 1024
 TOO_LARGE, UNREADABLE = "too_large", "unreadable"  # The reasons of a `skip` frame.
 MAX_VALUE_NAME_BYTES = 256  # The engine refuses a capture with a longer name.
+MAX_RANDOM_BYTES = 4096  # A longer request for random bytes is not recorded.
+RESERVED_PREFIX = "reproit:"  # Names in `values` that only the SDK writes.
+# Tells replay that the clock list holds no reads of loggers, DB drivers, or pools.
+CLOCK_MARKER = "reproit:clock"
 
 
 MAX_VALUE_DEPTH = 100  # The engine refuses JSON that is nested deeper than 127, frame included.
@@ -108,6 +114,10 @@ class Op:
             name: list(vals) for name, vals in recorded.items() if isinstance(vals, list)
         }
         self._value_pos: dict[str, itertools.count[int]] = {}
+        # An older SDK recorded the clock reads of drivers and of `uuid7`, so its captures have
+        # no marker and replay must serve those reads again.
+        self.old_clock = self.replay and bool(self.ticks["clock"]) and CLOCK_MARKER not in recorded
+        self._byte_prngs: dict[int, random.Random] = {}
         # The response body, only when the engine wants it. None again once it passes the cap.
         self.resp: bytearray | None = None
         self.resp_headers: list[list[str]] = []
@@ -148,6 +158,43 @@ class Op:
 
         return uuid.UUID(self._next("uuid", lambda: str(real_uuid4()), seeded))
 
+    def next_uuid7(self, real: Callable[[], uuid.UUID]) -> uuid.UUID:
+        if self.old_clock:
+            return real()
+
+        def read() -> str:
+            # `uuid7` reads `time.time_ns`, which must not add a tick to this op.
+            token = context.set(None)
+            try:
+                return str(real())
+            finally:
+                context.reset(token)
+
+        def seeded() -> str:
+            return str(uuid.UUID(int=self._prng.getrandbits(128), version=7))
+
+        return uuid.UUID(self._next("uuid", read, seeded))
+
+    def random_bytes(self, n: int, real: Callable[[int], bytes]) -> bytes:
+        """`n` random bytes. Record gives the bytes of `real` and keeps a copy. Each size has its
+        own queue, so a request of another size never shifts it."""
+        name = f"{RESERVED_PREFIX}random/{n}"
+        if not self.replay:
+            value = real(n)
+            self.values.setdefault(name, []).append(value.hex())
+            return value
+        recorded = self._replay_values.get(name, [])
+        at = next(self._value_pos.setdefault(name, itertools.count()))
+        entry = recorded[at] if at < len(recorded) else None
+        # Redaction can replace an entry with a placeholder.
+        if isinstance(entry, str) and len(entry) == 2 * n:
+            with contextlib.suppress(ValueError):
+                if len(raw := bytes.fromhex(entry)) == n:
+                    return raw
+        if (prng := self._byte_prngs.get(n)) is None:
+            prng = self._byte_prngs.setdefault(n, random.Random(f"{self.id}/{n}"))
+        return prng.randbytes(n)
+
     def read_env(self, name: str) -> str | None:
         env: dict[str, str | None] = self.ticks["env"]
         if self.replay and name in env:
@@ -173,8 +220,9 @@ class Op:
         return recorded  # type: ignore[no-any-return]
 
     def record_value[T](self, name: str, fn: Callable[[], T]) -> T:
-        if not valid_value_name(name):
-            return fn()  # A bad name would make the engine drop the whole capture.
+        # A bad name would make the engine drop the whole capture. A reserved one is the SDK's.
+        if not valid_value_name(name) or name.startswith(RESERVED_PREFIX):
+            return fn()
         if not self.replay:
             result = fn()
             stored = snapshot(result)  # A null keeps the later reads of this name in order.
@@ -206,6 +254,17 @@ class Op:
         if len(body) <= MAX_BODY_BYTES:
             self.resp = bytearray(body)
 
+    def sent_ticks(self) -> dict[str, Any]:
+        """The ticks of a record op, as they are sent."""
+        # Copies, because a thread that outlives the op can still read the clock.
+        ticks: dict[str, Any] = {k: v.copy() for k, v in self.ticks.items()}
+        values = {k: v.copy() for k, v in self.values.copy().items() if v}
+        if ticks["clock"]:
+            values[CLOCK_MARKER] = ["app"]
+        if values:
+            ticks["values"] = values
+        return ticks
+
     def end_frame(self, status: int, error: dict[str, Any] | None) -> dict[str, Any]:
         reason = {} if self.reason is None else {"capture_reason": self.reason}
         if not isinstance(status, int) or not 0 <= status <= 0xFFFF:
@@ -217,12 +276,7 @@ class Op:
             except UnicodeDecodeError:
                 body = {"b64": base64.b64encode(self.resp).decode("ascii")}
             outcome["response"] = {"status": status, "headers": self.resp_headers, "body": body}
-        ticks: dict[str, Any] = {}
-        if not self.replay:
-            # Copies, because a thread that outlives the op can still read the clock.
-            ticks = {k: v.copy() for k, v in self.ticks.items()}
-            if values := {k: v.copy() for k, v in self.values.copy().items() if v}:
-                ticks["values"] = values
+        ticks = {} if self.replay else self.sent_ticks()
         return {"t": "end", "op": self.id, "outcome": outcome, "ticks": ticks}
 
 
