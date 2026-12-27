@@ -94,8 +94,13 @@ pub fn hop(plan: &Plan, engine: &mut dyn Engine) {
 }
 
 /// Handles the request on `stream`, whose head is read, and returns the stream if it must stay
-/// open. Writes fail when the client went away, as after a timeout, and the app then goes on.
-fn answer(plan: &Plan, engine: &mut dyn Engine, mut stream: TcpStream) -> Option<TcpStream> {
+/// open. The client can be gone, as after a timeout, and the app then goes on. A short timeout can
+/// even pass before the app sees a `stream`.
+fn answer(
+    plan: &Plan,
+    engine: &mut dyn Engine,
+    mut stream: Option<TcpStream>,
+) -> Option<TcpStream> {
     request(plan, engine);
     let end = |engine: &mut dyn Engine| {
         plan.end.clone().into_iter().for_each(|end| engine.end(end));
@@ -103,13 +108,17 @@ fn answer(plan: &Plan, engine: &mut dyn Engine, mut stream: TcpStream) -> Option
     if plan.end_first {
         end(engine);
     }
-    let _ = stream.write_all(plan.answer.sent());
+    if let Some(stream) = &mut stream {
+        let _ = stream.write_all(plan.answer.sent());
+    }
     let open = match plan.answer.fate {
         Fate::Whole | Fate::Cut(_) => None,
-        Fate::Hang(_) => Some(stream),
+        Fate::Hang(_) => stream,
         Fate::Reset(_) => {
-            stream.set_nonblocking(true).unwrap();
-            tokio::net::TcpStream::from_std(stream).unwrap().set_zero_linger().unwrap();
+            if let Some(stream) = stream {
+                stream.set_nonblocking(true).unwrap();
+                tokio::net::TcpStream::from_std(stream).unwrap().set_zero_linger().unwrap();
+            }
             None
         }
     };
@@ -127,9 +136,11 @@ pub fn serve(
     finished: &Receiver<()>,
 ) {
     plan.boot.iter().for_each(|call| engine.call(call));
-    let Some(mut stream) = crate::accept(listener, finished) else { return };
-    // Empty when the replay timed out before it sent the request.
-    read_head(&mut stream);
+    let mut stream = crate::accept(listener, finished);
+    // The head is empty when the replay timed out before it sent the request.
+    if let Some(stream) = &mut stream {
+        read_head(stream);
+    }
     let open = answer(plan, engine, stream);
     let _ = finished.recv();
     drop(open);
@@ -145,7 +156,7 @@ pub fn run_process(plan: &Plan) {
         let mut stream = stream.unwrap();
         // The readiness probe sends nothing.
         if !read_head(&mut stream).is_empty() {
-            open.push(answer(plan, &mut engine, stream));
+            open.push(answer(plan, &mut engine, Some(stream)));
         }
     }
 }
