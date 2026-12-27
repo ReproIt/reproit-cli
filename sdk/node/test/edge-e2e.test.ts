@@ -49,6 +49,17 @@ test('edge golden flow: record in process, replay offline, fix, keep, check', as
     fs.writeFileSync(file, fixed);
     const after = replay();
     assert.equal(after.result, 'fixed', JSON.stringify(after));
+    // A fix with another query has no recorded row. It must not pass, also when it hides the error.
+    fs.writeFileSync(file, fixed.replace('price_cents FROM', 'price_cents, currency FROM')
+      .replace('.first()', '.first().catch(() => ({ price_cents: 0 }))'));
+    const miss = replay();
+    assert.equal(miss.result, 'diverged', JSON.stringify(miss));
+    assert.match(JSON.stringify(miss.diverged.actual), /price_cents, currency FROM/);
+    assert.equal(run(['keep', id], replayEnv).status, 3);
+    const answer = `${miss.diverged.actual.key}={"status": 200, "body": {"price_cents": 5}}`;
+    const answered = JSON.parse(run([id, '--json', '--answer', answer], replayEnv).stdout);
+    assert.deepEqual([answered.result, answered.unmatched_answers], ['fixed', undefined], JSON.stringify(answered));
+    fs.writeFileSync(file, fixed);
     assert.equal(run(['keep', id], replayEnv).status, 0);
     const pass = run(['check'], replayEnv);
     assert.equal(pass.status, 0, pass.stdout + pass.stderr);

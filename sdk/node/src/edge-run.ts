@@ -15,10 +15,30 @@ import { withReproit } from './web.ts';
 type Env = Record<string, unknown>;
 interface Worker { fetch(req: Request, env: Env, ctx: { waitUntil(p: unknown): void }): Response | Promise<Response> }
 
-function d1Stub(): unknown {
-  const miss = (): Promise<never> => Promise.reject(new Error('reproit replay: this D1 query was not recorded'));
-  const stmt = { bind: () => stmt, first: miss, run: miss, all: miss, raw: miss };
-  return { prepare: () => stmt, batch: miss, exec: miss, dump: miss };
+/** Gets only the queries that the capture does not hold. Each one goes to the replay HTTP proxy as a
+ *  call to a host that cannot exist. So it is a divergence, also when the app catches the error, and
+ *  `--answer` can supply its result. */
+function d1Stub(binding: string, replaying: boolean): unknown {
+  const ask = async (kind: string, query: unknown): Promise<unknown> => {
+    if (replaying) {
+      const body = JSON.stringify(query, (_k, v: unknown) => (typeof v === 'bigint' ? String(v) : v));
+      const res = await fetch(`http://d1.reproit.invalid/${encodeURIComponent(binding)}/${kind}`,
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body }).catch(() => undefined);
+      if (res?.ok) return JSON.parse((await res.text()) || 'null');
+    }
+    throw new Error('reproit replay: this D1 query was not recorded');
+  };
+  const stmt = (sql: string, params: unknown[]): object => {
+    const run = (kind: string) => (...a: unknown[]) => ask(kind, { sql, params: [...params, ...a] });
+    // `batch` sends `sql` and `params`, because JSON leaves functions out.
+    return { sql, params, bind: (...p: unknown[]) => stmt(sql, p), first: run('first'), run: run('run'), all: run('all'), raw: run('raw') };
+  };
+  return {
+    prepare: (sql: string) => stmt(sql, []),
+    batch: (list: unknown[]) => ask('batch', list),
+    exec: (sql: string) => ask('exec', { sql }),
+    dump: () => ask('dump', {}),
+  };
 }
 
 /** The Web `Request` of a Node request. */
@@ -49,8 +69,8 @@ export async function main(argv: string[]): Promise<void> {
   const mod = (await import(pathToFileURL(path.resolve(file)).href)) as { default?: Worker } & Partial<Worker>;
   const worker = mod.default ?? (mod as Worker);
   const env: Env = { ...process.env };
-  for (const name of d1) env[name] = d1Stub();
   const replaying = process.env['REPROIT_MODE'] === 'replay';
+  for (const name of d1) env[name] = d1Stub(name, replaying);
   setHost({ replaying, recordValue, verifyAuth, captureNow });
   const pending = new Set<Promise<unknown>>();
   const ctx = { waitUntil: (p: unknown): void => { const q = Promise.resolve(p).catch(() => {}); pending.add(q); void q.finally(() => pending.delete(q)); } };
