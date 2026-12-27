@@ -43,6 +43,14 @@
       "{\"access_token\":\"tok_*\",\"max_tokens\":100,\"password\":\"tok_*\",\"token\":\"tok_*\",\"token_count\":3,\"token_version\":1.5}"
     ]
   ],
+  "short": [
+    ["{\"password\":\"hunter2\"}", "no user for password hunter2", "no user for password [REDACTED]"],
+    ["{\"password\":\"hunter2\"}", "a:hunter2b, 'hunter2'", "a:[REDACTED]b, '[REDACTED]'"],
+    ["{\"password\":\"пар\"}", "wrong: пар!", "wrong: [REDACTED]!"],
+    ["{\"cvv\":123}", "cvv 123 of card 91234 (123)", "cvv [REDACTED] of card 91234 ([REDACTED])"],
+    ["{\"password\":\"abc\",\"token\":\"abc-d\"}", "abc-d abc abcd", "[REDACTED] [REDACTED] abcd"],
+    ["{\"password\":\"\",\"user\":\"ada\"}", "no user ada", "no user ada"]
+  ],
   "opaque_types": [
     "application/grpc",
     "application/grpc+proto",

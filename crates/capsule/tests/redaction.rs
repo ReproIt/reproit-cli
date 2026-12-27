@@ -93,6 +93,23 @@ fn a_quoted_secret_leaves_the_error_message_of_the_metadata() {
     assert!(!meta.contains("s3cret"), "{meta}");
 }
 
+/// A short secret stays exact inside the sealed bytes, but the outcome text leaves them.
+#[test]
+fn a_short_secret_leaves_the_error_message_and_the_reason() {
+    let all: Value = serde_json::from_str(CASES).unwrap();
+    let cases: Vec<[String; 3]> = serde_json::from_value(all["short"].clone()).unwrap();
+    for ([body, message, want], inbound) in cases.iter().flat_map(|c| [(c, true), (c, false)]) {
+        let mut cap = capture("/", Vec::new(), body);
+        let error = ErrorIdentity { kind: "E".into(), message: message.clone(), frame: None };
+        (cap.outcome.error, cap.outcome.capture_reason) = (Some(error), Some(message.clone()));
+        let redactor = Redactor::new(&[], &[]);
+        let redactor = if inbound { redactor } else { redactor.keep_inbound() };
+        redactor.redact(&mut cap);
+        assert_eq!(cap.outcome.capture_reason.as_ref(), Some(want), "{body}");
+        assert_eq!(metadata(&redactor, &cap)["error_message"], **want, "{body}");
+    }
+}
+
 #[test]
 fn form_bodies_and_queries_are_masked_by_field_name() {
     for (input, want) in cases("form") {

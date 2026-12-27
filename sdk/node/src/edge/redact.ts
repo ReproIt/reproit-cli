@@ -9,6 +9,8 @@ import { type Body, type Capture, type Effect, type Headers, hex } from './capsu
 
 const MASK = '[REDACTED]';
 const MIN_SPREAD = 8;
+/** A shorter secret is masked only as a whole word. Inside other words it is most often chance. */
+const MIN_INSIDE = 4;
 /** With more secrets than this, one pass over a text finds those that occur in it. */
 const MAX_SEARCHES = 32;
 export const NO_LIMIT = Infinity;
@@ -177,6 +179,10 @@ function stringsIn(value: Json, f: (text: string) => string): Json {
   }
   return value;
 }
+
+const utf8 = new TextEncoder();
+const utf8Length = (text: string): number => utf8.encode(text).length;
+const isWord = (c: string | undefined): boolean => /[\p{L}\p{N}]/u.test(c ?? '');
 
 const byLength = (secrets: Iterable<string>): string[] => [...secrets].sort((a, b) => b.length - a.length);
 
@@ -348,8 +354,7 @@ export class Redactor {
   /** Sets the secrets to spread, longest first, so that a secret that holds another goes whole. */
   private collect(): void {
     // The minimum counts UTF-8 bytes, as in Rust, so a head can be shorter than the minimum.
-    const utf8 = new TextEncoder();
-    const long = [...this.found.keys()].filter((s) => utf8.encode(s).length >= MIN_SPREAD);
+    const long = [...this.found.keys()].filter((s) => utf8Length(s) >= MIN_SPREAD);
     this.spreadList = byLength(long);
     this.spreadHeads = new Map();
     this.headLengths = new Set();
@@ -360,6 +365,30 @@ export class Redactor {
       if (same) same.push(s);
       else this.spreadHeads.set(head, [s]);
     }
+  }
+
+  /** The outcome text, which leaves the sealed bytes. Secrets that are too short to spread get one
+   *  fixed mask, because the hash of an assert reason must not change with the key of a capture. */
+  private outcomeText(input: string): string {
+    const clean = this.free(this.spread(input));
+    const short = new Set([...this.found.keys()].filter((s) => s && utf8Length(s) < MIN_SPREAD));
+    if (!short.size) return clean;
+    const text = [...clean];
+    const lengths = [...new Set([...short].map((s) => [...s].length))].sort((a, b) => b - a);
+    let out = '';
+    for (let at = 0; at < text.length;) {
+      if (at % 65_536 === 0) this.checkTime();
+      const hit = lengths.find((length) => {
+        const word = text.slice(at, at + length).join('');
+        if (!short.has(word)) return false;
+        const end = at + length;
+        return utf8Length(word) >= MIN_INSIDE
+          || (!(isWord(text[at]) && isWord(text[at - 1])) && !(isWord(text[end - 1]) && isWord(text[end])));
+      });
+      out += hit ? MASK : text[at];
+      at += hit ?? 1;
+    }
+    return out;
   }
 
   private effect(e: Effect): void {
@@ -415,11 +444,12 @@ export class Redactor {
     this.collect();
     const { error } = c.outcome;
     if (error) {
-      error.message = this.free(this.spread(error.message));
+      error.message = this.outcomeText(error.message);
+      // A frame is a place in the code and part of the fingerprint, so a short match is chance.
       if (error.frame !== null) error.frame = this.free(this.spread(error.frame));
     }
     if (c.outcome.capture_reason !== undefined) {
-      c.outcome.capture_reason = this.free(this.spread(c.outcome.capture_reason));
+      c.outcome.capture_reason = this.outcomeText(c.outcome.capture_reason);
     }
   }
 }

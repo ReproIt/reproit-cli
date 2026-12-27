@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use super::MASK;
+
 /// A shorter secret is replaced only where it was found, never inside other text, where a short
 /// value such as the cookie `lang=en` would hit unrelated bytes.
 const MIN_SPREAD: usize = 8;
@@ -17,6 +19,31 @@ pub(super) struct Spread {
     secrets: Vec<String>,
     /// The secrets that start with the same bytes, by their place in `secrets`.
     heads: HashMap<Head, Vec<usize>>,
+}
+
+/// A shorter secret is masked only as a whole word. Inside other words it is most often chance.
+const MIN_INSIDE: usize = 4;
+
+/// Masks the secrets that are too short to spread in a text that leaves the sealed bytes. They get
+/// one fixed mask, because the hash of an assert reason must not change with the key of a capture.
+pub(super) fn mask_short(found: &BTreeSet<String>, text: &mut String) {
+    let lengths: BTreeSet<usize> =
+        found.iter().map(String::len).filter(|len| (1..MIN_SPREAD).contains(len)).collect();
+    let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let (mut out, mut at) = (String::new(), 0);
+    while let Some(first) = text[at..].chars().next() {
+        let hit = lengths.iter().rev().map(|len| at + len).find(|end| {
+            text.get(at..*end).is_some_and(|word| {
+                let joined = |inner: Option<char>, outer| is_word(inner) && is_word(outer);
+                let whole = !joined(Some(first), text[..at].chars().next_back())
+                    && !joined(word.chars().next_back(), text[*end..].chars().next());
+                (whole || word.len() >= MIN_INSIDE) && found.contains(word)
+            })
+        });
+        out.push_str(if hit.is_some() { MASK } else { &text[at..at + first.len_utf8()] });
+        at = hit.unwrap_or(at + first.len_utf8());
+    }
+    *text = out;
 }
 
 impl Spread {

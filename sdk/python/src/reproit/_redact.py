@@ -17,6 +17,8 @@ from ._capture import call_key, dumps
 
 MASK = "[REDACTED]"
 MIN_SPREAD = 8
+# A shorter secret is masked only as a whole word. Inside other words it is most often chance.
+MIN_INSIDE = 4
 # With more secrets than this, one pass over a text finds those that occur in it.
 MAX_SEARCHES = 32
 HEADERS = [
@@ -77,6 +79,10 @@ VALUE_STOP = re.compile(r"\\+[\"']?|[\"'\r\n]")
 
 Headers = list[list[str]]
 Body = dict[str, str]
+
+
+def _utf8_len(text: str) -> int:
+    return len(text.encode("utf-8", "replace"))
 
 
 def _field_form(name: str) -> str:
@@ -356,12 +362,40 @@ class Redactor:
         """Set the secrets to spread, longest first, so that a secret that holds another goes
         whole."""
         # The minimum counts UTF-8 bytes, as in Rust, so a head can be shorter than the minimum.
-        long = (s for s in self._found if len(s.encode("utf-8", "replace")) >= MIN_SPREAD)
+        long = (s for s in self._found if _utf8_len(s) >= MIN_SPREAD)
         self._spread_list = sorted(long, key=len, reverse=True)
         self._spread_heads = {}
         for secret in self._spread_list:
             self._spread_heads.setdefault(secret[:MIN_SPREAD], []).append(secret)
         self._head_lengths = {len(head) for head in self._spread_heads}
+
+    def _outcome_text(self, text: str) -> str:
+        """The outcome text, which leaves the sealed bytes. Secrets that are too short to spread
+        get one fixed mask, because the hash of an assert reason must not change with the key."""
+        text = self._free(self._spread(text))
+        short = {s for s in self._found if s and _utf8_len(s) < MIN_SPREAD}
+        if not short:
+            return text
+        lengths = sorted({len(s) for s in short}, reverse=True)
+
+        def hit(at: int) -> int:
+            for end in (at + length for length in lengths):
+                if (word := text[at:end]) in short:
+                    before = text[at - 1 : at].isalnum() and word[0].isalnum()
+                    after = text[end : end + 1].isalnum() and word[-1].isalnum()
+                    if _utf8_len(word) >= MIN_INSIDE or not (before or after):
+                        return len(word)
+            return 0
+
+        out: list[str] = []
+        at = 0
+        while at < len(text):
+            if at % 65_536 == 0:
+                self._check_time()
+            size = hit(at)
+            out.append(MASK if size else text[at])
+            at += size or 1
+        return "".join(out)
 
     def _effect(self, effect: dict[str, Any]) -> None:
         [(protocol, call)] = effect["call"].items()
@@ -418,8 +452,9 @@ class Redactor:
         self._collect()
         outcome = capture["outcome"]
         if error := outcome["error"]:
-            error["message"] = self._free(self._spread(error["message"]))
+            error["message"] = self._outcome_text(error["message"])
+            # A frame is a place in the code and part of the fingerprint: a short match is chance.
             if error["frame"] is not None:
                 error["frame"] = self._free(self._spread(error["frame"]))
         if "capture_reason" in outcome:
-            outcome["capture_reason"] = self._free(self._spread(outcome["capture_reason"]))
+            outcome["capture_reason"] = self._outcome_text(outcome["capture_reason"])

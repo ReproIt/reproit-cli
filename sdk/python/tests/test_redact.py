@@ -51,6 +51,16 @@ def test_a_quoted_secret_leaves_the_error_message() -> None:
     assert "s3cret" not in failed["outcome"]["error"]["message"]
 
 
+def test_a_short_secret_leaves_the_error_message_and_the_reason() -> None:
+    for body, message, want in CASES["short"]:
+        failed = capture("/", [], body)
+        failed["outcome"]["error"] = {"kind": "E", "message": message, "frame": None}
+        failed["outcome"]["capture_reason"] = message
+        Redactor().redact(failed)
+        outcome = failed["outcome"]
+        assert (outcome["error"]["message"], outcome["capture_reason"]) == (want, want), body
+
+
 def test_form_bodies_and_queries_are_masked_by_field_name() -> None:
     for text, want in CASES["form"]:
         form = typed("application/x-www-form-urlencoded; charset=utf-8")

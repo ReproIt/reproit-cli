@@ -7,7 +7,7 @@ import { Redactor, maskText } from '../src/edge/redact.ts';
 // The same table as crates/capsule/tests/redaction.rs.
 const CASES = JSON.parse(fs.readFileSync(
   new URL('../../../crates/capsule/tests/redaction_cases.json', import.meta.url), 'utf8')) as
-  { text: [string, string][]; form: [string, string][]; opaque_types: string[]; rewritten_types: string[] };
+  { text: [string, string][]; form: [string, string][]; short: [string, string, string][]; opaque_types: string[]; rewritten_types: string[] };
 
 const norm = (text: string): string => text.replace(/tok_[0-9a-f]{16}/g, 'tok_*');
 const typed = (type: string): Headers => [['Content-Type', type]];
@@ -91,6 +91,15 @@ test('a secret counts its UTF-8 bytes, not its characters', () => {
     c.outcome.error = { kind: 'E', message: 'wrong: пароль!', frame: null };
     new Redactor().redact(c);
     assert.match(c.outcome.error.message, /^wrong: tok_[0-9a-f]{16}!$/);
+  }
+});
+
+test('a short secret leaves the error message and the reason', () => {
+  for (const [body, message, want] of CASES.short) {
+    const c = capture('/', [], body);
+    Object.assign(c.outcome, { error: { kind: 'E', message, frame: null }, capture_reason: message });
+    new Redactor().redact(c);
+    assert.deepEqual([c.outcome.error?.message, c.outcome.capture_reason], [want, want], body);
   }
 });
 

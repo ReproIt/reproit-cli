@@ -39,7 +39,7 @@ use pairs::{BodyKind, body_kind, mask_pairs, percent_decode};
 use placeholder::placeholder;
 pub(crate) use placeholder::stable_hash;
 pub use placeholder::{is_redacted, masked_inbound};
-use spread::Spread;
+use spread::{Spread, mask_short};
 use text::Patterns;
 
 const MASK: &str = "[REDACTED]";
@@ -178,6 +178,10 @@ impl Redactor {
             pass.spread(text);
             pass.free(text);
         }
+        // A frame is a place in the code and part of the fingerprint, so a short match is chance.
+        let message = capture.outcome.error.as_mut().map(|e| &mut e.message);
+        let texts = message.into_iter().chain(&mut capture.outcome.capture_reason);
+        texts.for_each(|text| mask_short(&pass.found, text));
         capture.split_job();
     }
 
