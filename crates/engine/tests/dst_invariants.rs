@@ -36,8 +36,8 @@ mod replay;
 use model::{Fate, Model};
 use plan::{Call, Done, Event, Plan, Role};
 
-/// Seeds that once found a bug.
-const REGRESSIONS: &[u64] = &[];
+/// Seeds that once found a bug: a sampled success over the limits counted as a drop.
+const REGRESSIONS: &[u64] = &[75, 417];
 
 const PROBE: &str = "/health";
 
