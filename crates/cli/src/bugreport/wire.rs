@@ -26,7 +26,7 @@ pub fn capture(capture: &Capture, source: &str, redactor: &Redactor) -> Value {
     });
     let calls: Vec<Value> = calls.collect();
     let (headers, _) = capture.inbound();
-    let outcome = &capture.outcome;
+    let (outcome, ticks) = (&capture.outcome, &capture.ticks);
     let response = outcome.response.as_ref();
     json!({
         "id": capture.id, "source": source, "format": capture.format,
@@ -34,9 +34,10 @@ pub fn capture(capture: &Capture, source: &str, redactor: &Redactor) -> Value {
         "request": {"method": method(&capture.request.method), "header_names": names(headers)},
         "outcome": {"status": outcome.status, "has_error": outcome.shown_error().is_some(),
             "header_names": response.map(|r| names(&r.headers))},
+        "ticks_summary": {"clock": ticks.clock.len(), "rand": ticks.rand.len(),
+            "uuid": ticks.uuid.len(), "auth": ticks.auth.len(), "env_count": ticks.env.len(),
+            "value_keys_count": ticks.app_values().count()},
         "protocols": protocols, "call_count": calls.len(), "calls": calls,
-        // No command saves the verdict of a replay, so the reporter adds it.
-        "replay_verdict": Value::Null,
     })
 }
 

@@ -197,6 +197,46 @@ fn an_inbound_secret_is_masked_wherever_the_app_used_it() {
     assert_eq!(view["calls"][0]["key"], keys[0]);
 }
 
+/// `verify_auth` claims have the rules of rows and bodies, and the IDs of a session or a token are
+/// secrets too. The subject and the roles stay, because they say whose request it was.
+#[test]
+fn a_secret_in_the_auth_claims_does_not_reach_the_view() {
+    let mut capture = capture(vec![]);
+    capture.recorded_at_ms = 1_797_166_490_009;
+    capture.request.headers = vec![("authorization".into(), "Bearer CANARYs3ss10nId0000".into())];
+    capture.ticks = serde_json::from_value(json!({
+        "clock": [1_797_166_489_250.5, 1.0],
+        "auth": [
+            {"sub": "keep-user", "roles": ["keep-admin"], "exp": 1_797_170_000, "jti": "CANARY-jti",
+             "sid": "CANARY-sid", "nonce": "CANARY-nonce", "access_token": "CANARY-token",
+             "act": {"password": "CANARY-act", "api_key": "CANARY-key"},
+             "session": "CANARYs3ss10nId0000", "note": "Bearer CANARYabcdefgh",
+             "meta": r#"{"client_secret":"CANARY-json","plan":"keep-plan"}"#},
+            null,
+        ],
+        "values": {"flag": ["keep-flag"], "reproit:random/8": ["CANARY0011223344"]},
+    }))
+    .unwrap();
+    let view = shown(capture);
+    let text = reproit_cli::show::render(&view);
+    for shown in [view.to_string(), text.clone()] {
+        assert!(!shown.contains("CANARY") && !shown.contains("reproit:random"), "{shown}");
+        for keep in ["keep-user", "keep-admin", "keep-plan", "keep-flag", "1797170000"] {
+            assert!(shown.contains(keep), "{keep}: {shown}");
+        }
+    }
+    assert_eq!(view["verify_auth"][0]["jti"], "[REDACTED]");
+    assert_eq!(view["verify_auth"][1], json!(null));
+    assert!(text.contains("\nverify_auth: [{"), "{text}");
+    assert!(text.contains("\nrecorded at: 2026-12-13T12:54:50.009Z\n"), "{text}");
+    assert!(text.contains("\nclock: 2026-12-13T12:54:49.250Z\n"), "{text}");
+    // A clock that no date can hold gives no line, and no panic.
+    let mut capture = crate::common::failed_capture(1, None);
+    capture.ticks.clock = vec![1e300];
+    let text = reproit_cli::show::render(&shown(capture));
+    assert!(text.contains("recorded at: 1970-01-01T00:00:00.001Z") && !text.contains("clock:"));
+}
+
 /// `SELECT u FROM users u` gives the whole row as one value, with no field names.
 #[test]
 fn a_whole_row_value_gives_only_its_size() {

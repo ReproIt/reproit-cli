@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::commands::Done;
 use crate::config::{self, Config, DIR, FILE, SinkKind};
 use crate::key;
+use crate::last_replay::LastReplay;
 use crate::project::{Project, parse_id};
 
 mod settings;
@@ -59,6 +60,7 @@ async fn report(cwd: &Path, id: Option<&CaptureId>) -> Value {
     if let Some(id) = id {
         report["capture"] = capture(project.as_ref(), id, &mut errors).await;
     }
+    report["replay_verdict"] = json!(replay_verdict(project.as_ref(), id, &mut errors));
     report["errors"] = errors.into();
     report
 }
@@ -94,6 +96,20 @@ async fn health(project: Option<&Project>, errors: &mut Vec<String>) -> Value {
             Value::Null
         }
     }
+}
+
+/// The latest replay on this machine, when it is one of the capture `id` or no ID is given.
+fn replay_verdict(
+    project: Option<&Project>,
+    id: Option<&CaptureId>,
+    errors: &mut Vec<String>,
+) -> Option<LastReplay> {
+    // The error can quote the file, so only a fixed text is reported.
+    let last = LastReplay::load(&project?.last_replay_path()).unwrap_or_else(|_| {
+        errors.push("replay: the saved result of the latest replay is not valid".to_owned());
+        None
+    });
+    last.filter(|last| id.is_none_or(|id| *id == last.capture_id))
 }
 
 async fn capture(project: Option<&Project>, id: &CaptureId, errors: &mut Vec<String>) -> Value {

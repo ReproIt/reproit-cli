@@ -324,6 +324,11 @@ async fn divergence_that_kills_the_app_keeps_its_call_key() {
         let template = format!("reproit {id} --answer '{key}={HTTP_TEMPLATE}'");
         assert_eq!(json["diverged"]["answer_template"], template, "{json}");
         assert!(shown.contains(&format!("\n  answer: {template}")), "{shown}");
+        let report = reproit(dir, calls, &["bugreport"]);
+        let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+        let want = json!({"capture_id": id, "verdict": "diverged", "diverged_at_call": null,
+            "startup": json["diverged"]["startup"], "same_sql_different_params": false});
+        assert_eq!(report["replay_verdict"], want, "{calls}");
     }
 }
 

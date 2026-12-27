@@ -72,7 +72,7 @@ Redaction is on by default and runs before encryption. It covers captures, notic
 | Field name | `password`, `passwd`, `secret`, `token`, `apikey`, `accesskey`, `privatekey`, `credential`, `authorization`, `cardnumber`, `cvv`, `ssn` |
 | Pattern in text | Bearer tokens, JWTs, `AKIA...`, `sk_live_...`, `sk-...`, `reproit_live_...`, private keys, presigned URL signatures, URL passwords |
 
-Replies of databases, caches, and brokers are the exception: they stay exact in the encrypted capture, because replay needs the exact bytes. `reproit show` and the MCP tool `show` decode these replies and redact them again before they print. They mask a column by its name, also behind an alias, and mask the whole reply when they cannot follow a secret to its column. A secret with no known name or pattern, such as a code in a `notes` column, is still shown. Read the output before you share it.
+Replies of databases, caches, and brokers are the exception: they stay exact in the encrypted capture, because replay needs the exact bytes. `reproit show` and the MCP tool `show` decode these replies and redact them again before they print. They mask a column by its name, also behind an alias, and mask the whole reply when they cannot follow a secret to its column. `show` also prints the `verify_auth` claims with these rules, and masks `jti`, `sid`, `nonce`, and session IDs in them. The subject, email, and roles stay. A secret with no known name or pattern, such as a code in a `notes` column, is still shown. Read the output before you share it.
 
 A field matches when its name contains one of these words, without regard to case, `-`, `_`, or `.`. Fields are found in JSON, form bodies, the query, and quoted text.
 
@@ -100,6 +100,7 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 | Reply bytes of databases, caches, and brokers | Wire data is never changed |
 | MongoDB commands, gRPC and protobuf bodies, and binary bodies | They are not searched. gRPC headers are redacted |
 | Environment values read with the `env(name)` hook | They are not searched. Do not read a secret through this hook. Read it from the environment directly |
+| Random bytes that the SDK records, such as those of `secrets.token_hex` or `crypto.getRandomValues` | Replay must give the same ID again. A token that your app makes from them can be rebuilt from the capture. `reproit show` leaves them out |
 | A secret under 8 bytes, outside the field that held it | A short value matches unrelated text |
 | A secret with no known name or pattern | Redaction cannot find it |
 
@@ -118,12 +119,14 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 | `config` | The settings in `.reproit/config.toml`. Switches, numbers, `[sink] kind`, and `postgres_tls` stay. Each other value is `<redacted>` |
 | `health` | The counters that `reproit proxy` saved in a local sink, or `null` with another sink |
 | `errors` | Problems that the command found, such as a missing key, in fixed words. The proxy keeps no log file, so its earlier warnings are not here |
-| `capture`, with an ID | Kind, status, protocols, and for each call the command, the message types, the Postgres column type OIDs, the HTTP status, the header names, and the SQL without values |
+| `capture`, with an ID | Kind, status, protocols, and for each call the command, the message types, the Postgres column type OIDs, the HTTP status, the header names, and the SQL without values. `ticks_summary` counts the recorded clock, random, UUID, auth, environment, and value reads. It has no value and no name |
+| `replay_verdict` | The latest local replay: capture ID, verdict, `startup`, `diverged_at_call`, and `same_sql_different_params`. With an ID, it is `null` unless that replay was of this capture |
 
 - **Names stay.** The SQL keeps table and column names, and HTTP and broker calls keep header names. Check that these names are not private.
 - **SQL that is not clear is cut.** Where servers read a text in different ways, such as a backslash in a literal, the rest of the statement becomes `<cut>`.
 - **Call keys are left out**, because a key holds a digest of the values, and a short value can be guessed from it.
-- `replay_verdict` is always `null`, because no command saves the result of a replay. Say in the issue whether `reproit <id>` reproduced the failure.
+- **Replay first.** `reproit <id>`, `keep`, `check`, and `create` save the structure of their last replay in `.reproit/cache/last-replay.json`, which git ignores. `[store] cache_dir` moves it. The file holds only the fields in the table: no SQL, value, body, header, or error text. A replay that ends in an error removes the file. `reproit trace` does not write it.
+- `diverged_at_call` is the `n` of the recorded call that replay expected. It is `null` when nothing diverged, or when replay had used every recorded call of that protocol.
 - Without an ID, the command opens no network connection. With an ID, it reads the capture from your sink.
 - It never reads `.env` files.
 

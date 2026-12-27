@@ -16,6 +16,7 @@ use crate::appenv::{EnvMode, app_env, mongo_db, replay_argv, trace_env, used_pro
 use crate::behavior;
 use crate::caveat;
 use crate::hash_seed;
+use crate::last_replay::{self, LastReplay};
 use crate::portclash::{is_addr_in_use, output_is_addr_in_use};
 use crate::project::Project;
 use crate::request;
@@ -42,6 +43,7 @@ pub async fn replay(
     diff: bool,
 ) -> Result<Report> {
     const PORT_ATTEMPTS: usize = 3;
+    warn_unsaved(last_replay::forget(project));
     for attempt in 1..=PORT_ATTEMPTS {
         let port = servers::free_ports(1)?[0];
         let mut service =
@@ -60,9 +62,18 @@ pub async fn replay(
             let _ = service.finish(outcome).await;
             continue;
         }
-        return service.finish(outcome).await;
+        let report = service.finish(outcome).await?;
+        warn_unsaved(report.structure.save(project));
+        return Ok(report);
     }
     unreachable!()
+}
+
+/// The saved structure only helps a bug report, so a read-only folder must not fail the replay.
+fn warn_unsaved(saved: Result<()>) {
+    if let Err(err) = saved {
+        eprintln!("reproit: warning: `reproit bugreport` cannot show this replay: {err:#}");
+    }
 }
 
 /// One app under replay: its proxies with no upstream, its replayer, and the app process.
@@ -301,9 +312,9 @@ impl Service {
             other => other?,
         };
         // Masked here, before the report exists, so text, JSON, and MCP output all get it.
-        let diverged = self
-            .replayer
-            .divergence()
+        let divergence = self.replayer.divergence();
+        let diverged = divergence
+            .clone()
             .map(|d| d.masked(&self.redactor))
             .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
             .transpose()?
@@ -348,7 +359,7 @@ impl Service {
         let unmatched_answers = self.replayer.unmatched_answers();
         Ok(Report {
             result,
-            id: self.capture.id,
+            id: self.capture.id.clone(),
             name: self.capture.name,
             capture_status: self.capture.status,
             kind: self.capture.kind,
@@ -362,6 +373,7 @@ impl Service {
             behavior,
             guessed_unbound,
             unmatched_answers,
+            structure: LastReplay::new(self.capture.id, result, divergence.as_ref()),
         })
     }
 }

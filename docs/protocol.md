@@ -194,6 +194,13 @@ Every field is optional.
 - Each value is at most 4 MiB as compact JSON.
 - Captures over a limit are dropped (`dropped_too_large`).
 - Values are redacted like HTTP bodies.
+- Names that start with `reproit:` belong to the shim. `recordValue` calls `f` for such a name and records nothing.
+
+| Reserved name | Content |
+|---|---|
+| `reproit:random/<n>` | Requests of `n` random bytes, as lowercase hex. Each size has its own list, so a request of another size shifts nothing |
+| `reproit:random-int/<min>/<max>` | Results of `crypto.randomInt` in Node.js |
+| `reproit:clock` | `["app"]` when `clock` leaves out the reads of loggers and database drivers. Replay leaves them out only for such a capture, or for one with an empty `clock` |
 
 ### Record filters
 
@@ -440,7 +447,7 @@ A success check with a recorded response is diffed. `--diff` reports the diff fo
 | `keep <id>` | Writes `.reproit/checks/<id>.cap` only on `fixed` or `pass` |
 | `remove <id>` | Deletes from sink and checks. `--kept-only` deletes only the check (`"removed_from_sink": false`) |
 | `rename <id> <name>` | Sets the display name of a kept check or trace. `""` clears it |
-| `show <id>` | Prints the request and each recorded call with its decoded reply. Alias: `inspect`. Flags: `--full`, `--json` |
+| `show <id>` | Prints the request, the recorded clock, the `verify_auth` claims, and each recorded call with its decoded reply. Alias: `inspect`. Flags: `--full`, `--json` |
 | `list` | Newest first. Flags: `--kept`, `--all`, `--success` |
 
 - `check` prints `PASS [bug|success] <id>: <note>` (exit 0) or `REGRESSION ...` (exit 1). Divergence is exit 3. With no checks it prints `no checks found` (exit 0).

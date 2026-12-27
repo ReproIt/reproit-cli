@@ -16,6 +16,7 @@ pub mod create;
 pub mod hash_seed;
 pub mod init;
 pub mod key;
+pub mod last_replay;
 pub mod markdown;
 pub mod mcp;
 pub mod mongo_srv;

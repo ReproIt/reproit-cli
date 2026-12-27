@@ -27,6 +27,10 @@ pub struct Ticks {
 /// The longest name of a recorded value, in bytes.
 pub const MAX_VALUE_NAME_BYTES: usize = 256;
 
+/// Value names that the shims use for their own reads, such as random bytes. They are not values of
+/// the app, and they can hold the bytes of a token.
+pub const RESERVED_VALUE_PREFIX: &str = "reproit:";
+
 /// A name that a recorded value may have: 1 to 256 bytes, no control characters.
 #[must_use]
 pub fn is_value_name(name: &str) -> bool {
@@ -39,6 +43,11 @@ impl Ticks {
         let values: usize = self.values.values().map(Vec::len).sum();
         let lists = [self.clock.len(), self.rand.len(), self.uuid.len(), self.env.len()];
         lists.iter().sum::<usize>() + self.auth.len() + values
+    }
+
+    /// The values that the app read through `record_value`.
+    pub fn app_values(&self) -> impl Iterator<Item = (&String, &Vec<serde_json::Value>)> {
+        self.values.iter().filter(|(name, _)| !name.starts_with(RESERVED_VALUE_PREFIX))
     }
 
     #[must_use]

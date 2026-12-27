@@ -35,7 +35,7 @@
 use serde_json::Value;
 
 use crate::pg_answer::{PgType, pg_table};
-use crate::{Body, MssqlCell, MssqlType, Protocol, RecordError};
+use crate::{Body, Call, MssqlCell, MssqlType, Protocol, RecordError};
 
 /// The keys of a Postgres answer object.
 const PG_KEYS: [&str; 5] = ["columns", "rows", "command", "types", "error"];
@@ -162,6 +162,60 @@ pub fn answer_template(protocol: Protocol, write: bool) -> &'static str {
         (Protocol::Mongo, true) => r#"{"n":1}"#,
         (Protocol::Nats | Protocol::Amqp | Protocol::Kafka, _) => r#"{"ack":true}"#,
     }
+}
+
+/// The template for `call`. A Postgres write that returns rows needs rows in its reply, because the
+/// app reads the first one.
+#[must_use]
+pub fn call_template(call: &Call) -> &'static str {
+    let rows = match call {
+        Call::Postgres { steps } => {
+            steps.iter().filter(|step| step.execute).find_map(|step| rows_template(&step.sql))
+        }
+        _ => None,
+    };
+    rows.unwrap_or_else(|| answer_template(call.protocol(), call.is_write()))
+}
+
+/// The template for a Postgres statement that returns rows: a write with a `RETURNING` clause, or
+/// a `SELECT`, also one that reads such a write in its `WITH` list. Only words outside literals,
+/// quoted names, comments, and parentheses count, so the first verb found is the main one.
+fn rows_template(sql: &str) -> Option<&'static str> {
+    let (mut verb, mut depth, mut rest) = (None, 0usize, sql);
+    while let Some(first) = rest.chars().next() {
+        let skip = |from: usize, end: &str| {
+            rest[from..].find(end).map_or(rest.len(), |at| from + at + end.len())
+        };
+        let word = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        let used = match first {
+            '\'' => skip(1, "'"),
+            '"' => skip(1, "\""),
+            '-' if rest.starts_with("--") => skip(2, "\n"),
+            '/' if rest.starts_with("/*") => skip(2, "*/"),
+            _ => word.max(first.len_utf8()),
+        };
+        let found = match rest[..used].to_ascii_lowercase().as_str() {
+            "(" => {
+                depth += 1;
+                None
+            }
+            ")" => {
+                depth = depth.saturating_sub(1);
+                None
+            }
+            _ if depth > 0 => None,
+            "returning" => return verb,
+            "select" if verb.is_none() => return Some(answer_template(Protocol::Postgres, false)),
+            "insert" => Some(r#"{"columns":["id"],"rows":[[1]],"command":"INSERT 0 1"}"#),
+            "update" => Some(r#"{"columns":["id"],"rows":[[1]],"command":"UPDATE 1"}"#),
+            "delete" => Some(r#"{"columns":["id"],"rows":[[1]],"command":"DELETE 1"}"#),
+            "merge" => Some(r#"{"columns":["id"],"rows":[[1]],"command":"MERGE 1"}"#),
+            _ => None,
+        };
+        verb = verb.or(found);
+        rest = &rest[used..];
+    }
+    None
 }
 
 impl Answer {

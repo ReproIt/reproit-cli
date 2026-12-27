@@ -2,6 +2,7 @@
 //! recorded value cannot forge a row.
 
 use serde_json::Value;
+use time::OffsetDateTime;
 
 /// The text for `reproit show <id>`.
 pub fn render(view: &Value) -> String {
@@ -15,6 +16,9 @@ pub fn render(view: &Value) -> String {
         plain(&request["method"]),
         line(&request["target"]),
     )];
+    for (name, field) in [("recorded at", "recorded_at_ms"), ("clock", "first_clock_ms")] {
+        out.extend(view[field].as_f64().and_then(iso).map(|time| format!("{name}: {time}")));
+    }
     out.extend(headers(&request["headers"]));
     field(&mut out, "  ", "body", &request["body"]);
     let error = &outcome["error"];
@@ -26,7 +30,7 @@ pub fn render(view: &Value) -> String {
     out.push(format!("outcome: status {}{error}", outcome["status"]));
     field(&mut out, "  ", "at", &error_frame(outcome));
     field(&mut out, "  ", "response", &outcome["response"]["body"]);
-    for name in ["recorded_values", "answers"] {
+    for name in ["verify_auth", "recorded_values", "answers"] {
         field(&mut out, "", name, &view[name]);
     }
     let calls = view["calls"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -41,6 +45,21 @@ pub fn render(view: &Value) -> String {
         out.push(format!("only the first {} calls are shown, use --full", calls.len()));
     }
     out.join("\n")
+}
+
+/// Unix milliseconds as UTC in ISO 8601, or `None` outside the years 1970 to 9999.
+#[allow(clippy::cast_possible_truncation)] // A cast past the range saturates.
+fn iso(ms: f64) -> Option<String> {
+    let nanos = (ms as i128).checked_mul(1_000_000)?;
+    let at = OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()?;
+    let (date, time) = (at.date(), at.time());
+    Some(format!(
+        "{date}T{:02}:{:02}:{:02}.{:03}Z",
+        time.hour(),
+        time.minute(),
+        time.second(),
+        time.millisecond()
+    ))
 }
 
 fn error_frame(outcome: &Value) -> Value {

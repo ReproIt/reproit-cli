@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reproit_proxy::{Replayed, TxStatement, schema_answer, session_set};
-use reproit_record::{Answer, Body, Call, CallKey, Capture, Effect, Reply, answer_template};
+use reproit_record::{Answer, Body, Call, CallKey, Capture, Effect, Reply, call_template};
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 
@@ -39,6 +39,8 @@ pub(crate) enum Lookup {
     /// No reply. `expected` is the first unused effect of the same protocol in the phase list.
     Miss {
         expected: Option<Box<KeyedCall>>,
+        /// The number of `expected` in the capture, from 1, with the startup calls first.
+        at_call: Option<usize>,
     },
 }
 
@@ -161,12 +163,10 @@ impl Matcher {
             return Lookup::Hit(Replayed::Answer(answer));
         }
         let protocol = call.protocol();
-        let expected = list
-            .iter()
-            .zip(used.iter())
-            .find(|(effect, used)| !**used && effect.call.protocol() == protocol)
-            .map(|(effect, _)| Box::new(KeyedCall::from(effect)));
-        Lookup::Miss { expected }
+        let index = (0..list.len()).find(|&i| !used[i] && list[i].call.protocol() == protocol);
+        let expected = index.map(|i| Box::new(KeyedCall::from(&list[i])));
+        let before = if phase == Phase::Boot { 0 } else { self.capture.boot.len() };
+        Lookup::Miss { expected, at_call: index.map(|i| before + i + 1) }
     }
 
     /// The recorded op-phase effects that replay never used, in recorded order.
@@ -197,7 +197,7 @@ impl Matcher {
     /// The one-step `reproit` command with a minimal reply for `call` in its protocol.
     #[must_use]
     pub fn answer_template_command(&self, call: &Call) -> String {
-        let (key, template) = (call.key(), answer_template(call.protocol(), call.is_write()));
+        let (key, template) = (call.key(), call_template(call));
         format!("reproit {} --answer '{key}={template}'", self.capture.id)
     }
 }

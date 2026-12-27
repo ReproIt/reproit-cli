@@ -63,7 +63,7 @@ An answer replaces every call with its key, recorded ones included.
 
 ## Templates
 
-There is one read template and one write template per protocol. A write is, for example, an SQL `INSERT`, `UPDATE`, or `DELETE`, a Redis `SET`, or a MongoDB `insert`, `update`, or `delete`.
+There is one read template and one write template per protocol. A write is, for example, an SQL `INSERT`, `UPDATE`, or `DELETE`, a Redis `SET`, or a MongoDB `insert`, `update`, or `delete`. A Postgres write with a `RETURNING` clause gets a template with rows, such as `{"columns":["id"],"rows":[[1]],"command":"INSERT 0 1"}`. Change the columns to those of the clause.
 
 | Protocol | Read template | Write template |
 |---|---|---|

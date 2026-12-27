@@ -21,6 +21,9 @@ use crate::{Control, Redactor};
 pub struct Divergence {
     pub actual: KeyedCall,
     pub expected: Option<KeyedCall>,
+    /// The number of `expected` in the capture, from 1, with the startup calls first.
+    #[serde(skip)]
+    pub at_call: Option<usize>,
     /// The app made the call before the replayed request or job began.
     pub startup: bool,
     /// The command that supplies the missing reply: `reproit <id> --answer <key> answer.json`.
@@ -131,7 +134,7 @@ impl Hub for Replayer {
         let phase = state.phase;
         match state.matcher.lookup(phase, call) {
             Lookup::Hit(replayed) => Some(replayed),
-            Lookup::Miss { expected } => {
+            Lookup::Miss { expected, at_call } => {
                 if phase != Phase::Ended && state.divergence.is_none() {
                     let key = call.key();
                     state.divergence = Some(Divergence {
@@ -140,6 +143,7 @@ impl Hub for Replayer {
                         startup: phase == Phase::Boot,
                         actual: KeyedCall { key, call: call.clone() },
                         expected: expected.map(|boxed| *boxed),
+                        at_call,
                     });
                 }
                 None

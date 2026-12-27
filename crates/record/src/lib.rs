@@ -17,7 +17,7 @@ mod pg_answer;
 mod ticks;
 mod timezone;
 
-pub use answer::{Answer, Fault, RedisValue, answer_template};
+pub use answer::{Answer, Fault, RedisValue, answer_template, call_template};
 pub use body::Body;
 pub use capture::{
     Capture, CaptureId, CaptureStatus, ErrorIdentity, FORMAT, HttpRequest, HttpResponse, Kind,
@@ -30,5 +30,5 @@ pub use job::{JOB_METHOD, JobTrigger};
 pub use mssql::{MssqlKind, MssqlParam};
 pub use mssql_answer::{MssqlCell, MssqlType};
 pub use pg_answer::{PgType, timestamp_micros, timestamptz_micros};
-pub use ticks::{MAX_VALUE_NAME_BYTES, Ticks, is_value_name};
+pub use ticks::{MAX_VALUE_NAME_BYTES, RESERVED_VALUE_PREFIX, Ticks, is_value_name};
 pub use timezone::{is_timezone, offset_only_change};

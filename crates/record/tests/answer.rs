@@ -1,4 +1,6 @@
-use reproit_record::{Answer, Body, Fault, PgType, Protocol, RedisValue};
+use reproit_record::{
+    Answer, Body, Call, Fault, PgStep, PgType, Protocol, RedisValue, answer_template, call_template,
+};
 use serde_json::json;
 
 #[test]
@@ -231,6 +233,45 @@ fn answer_templates_parse_for_their_protocol() {
         let value: serde_json::Value = serde_json::from_str(template).unwrap();
         Answer::parse(protocol, &value).unwrap_or_else(|e| panic!("{protocol:?}: {e}"));
         assert!(!template.contains('\''), "{protocol:?} template must be shell-safe");
+    }
+}
+
+/// An app reads the first row of a `RETURNING` clause, so a reply without rows would fail it.
+#[test]
+fn postgres_writes_with_returning_get_a_template_with_rows() {
+    let rowless = answer_template(Protocol::Postgres, true);
+    let select = answer_template(Protocol::Postgres, false);
+    let rows =
+        |command: &str| format!(r#"{{"columns":["id"],"rows":[[1]],"command":"{command}"}}"#);
+    let cases = [
+        ("INSERT INTO t (a) VALUES ($1)", rowless.to_owned()),
+        ("INSERT INTO t (a) VALUES ($1) RETURNING id", rows("INSERT 0 1")),
+        (
+            "insert into t (a) values ($1)\n on conflict do update set a = 1 returning(id)",
+            rows("INSERT 0 1"),
+        ),
+        ("UPDATE t SET a = $1 WHERE id = $2 RETURNING *", rows("UPDATE 1")),
+        ("DELETE FROM t WHERE id = $1 Returning id", rows("DELETE 1")),
+        ("UPDATE t SET a = $1", rowless.to_owned()),
+        // The word in a literal, a quoted name, a comment, or a longer name is no clause.
+        ("INSERT INTO t (a) VALUES ('it''s returning') -- returning", rowless.to_owned()),
+        ("UPDATE \"returning\" SET not_returning = 1 /* returning */", rowless.to_owned()),
+        // The rows come from the main statement, not from the write in its `WITH` list.
+        ("WITH x AS (DELETE FROM t RETURNING id) SELECT id FROM x", select.to_owned()),
+        (
+            "WITH x AS (DELETE FROM t RETURNING id) INSERT INTO u SELECT id FROM x",
+            rowless.to_owned(),
+        ),
+        ("WITH x AS (SELECT 1) INSERT INTO u SELECT * FROM x RETURNING id", rows("INSERT 0 1")),
+        ("SELECT id FROM t FOR UPDATE", select.to_owned()),
+        ("INSERT INTO t VALUES ('\u{e9} open", rowless.to_owned()),
+    ];
+    for (sql, want) in cases {
+        // Parse is a step of its own, and it runs nothing.
+        let step = |execute| PgStep { sql: sql.to_owned(), execute, ..PgStep::default() };
+        let got = call_template(&Call::Postgres { steps: vec![step(false), step(true)] });
+        assert_eq!(got, want, "{sql}");
+        Answer::parse(Protocol::Postgres, &serde_json::from_str(got).unwrap()).unwrap();
     }
 }
 

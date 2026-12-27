@@ -90,6 +90,12 @@ impl Project {
         self.root.join(DIR)
     }
 
+    /// Where the structure of the latest replay is. Git ignores the cache folder.
+    #[must_use]
+    pub fn last_replay_path(&self) -> PathBuf {
+        cache_dir(&self.root, &self.config).join("last-replay.json")
+    }
+
     /// The interception CA, when `reproit init` made one.
     ///
     /// # Errors

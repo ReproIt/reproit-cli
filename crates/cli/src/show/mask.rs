@@ -403,6 +403,26 @@ pub fn mask_text(value: &mut Value, redactor: &Redactor) {
     redactor.mask_value(value, &HashSet::new());
 }
 
+/// The claims that identify a session or a token. Their names hold no word of a secret.
+const SESSION_CLAIMS: [&str; 6] =
+    ["jti", "sid", "nonce", "session_id", "sessionId", "session_state"];
+
+/// Masks the claims that `verify_auth` returned. A subject stays, because it is not a secret and it
+/// says whose request it was.
+pub fn mask_claims(claims: &mut Value, redactor: &Redactor) {
+    redactor.mask_value(claims, &SESSION_CLAIMS.map(str::to_owned).into());
+    each_text(claims, &mut |text| mask_text(text, redactor));
+}
+
+fn each_text(value: &mut Value, with: &mut impl FnMut(&mut Value)) {
+    match value {
+        Value::String(_) => with(value),
+        Value::Array(items) => items.iter_mut().for_each(|item| each_text(item, with)),
+        Value::Object(map) => map.values_mut().for_each(|item| each_text(item, with)),
+        _ => {}
+    }
+}
+
 /// A long word with a digit or an upper case letter, which an email address or a slug is not.
 fn is_token(text: &str) -> bool {
     text.len() >= MIN_TOKEN_CHARS

@@ -26,7 +26,8 @@ mod redis;
 mod text;
 
 use bytes::{Decoded, json_or_text, readable};
-use mask::{MASK, Statement, mask_text, mask_tokens};
+use mask::{MASK, Statement, mask_claims, mask_text, mask_tokens};
+pub use text::render;
 
 const MAX_ROWS: usize = 50;
 const MAX_CALLS: usize = 200;
@@ -87,8 +88,19 @@ pub fn view(mut capture: Capture, redactor: &Redactor, full: bool) -> Value {
         out["outcome"]["response"] = json!({"status": response.status,
             "headers": response.headers, "body": shown.body(&response.headers, &response.body)});
     }
-    if !capture.ticks.values.is_empty() {
-        let mut values = json!(capture.ticks.values);
+    if let Some(first) = capture.ticks.clock.first() {
+        out["first_clock_ms"] = json!(first);
+    }
+    if !capture.ticks.auth.is_empty() {
+        let mut claims = json!(capture.ticks.auth);
+        mask_claims(&mut claims, redactor);
+        out["verify_auth"] = claims;
+    }
+    // Random bytes of the shim are left out: they can be the bytes of a token.
+    let values: Map<_, _> =
+        capture.ticks.app_values().map(|(name, list)| (name.clone(), json!(list))).collect();
+    if !values.is_empty() {
+        let mut values = Value::Object(values);
         redactor.mask_value(&mut values, &HashSet::new());
         out["recorded_values"] = values;
     }

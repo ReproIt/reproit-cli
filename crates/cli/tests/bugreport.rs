@@ -3,10 +3,14 @@
 use std::path::Path;
 
 use reproit_cli::bugreport::skeleton;
+use reproit_cli::last_replay::LastReplay;
 use reproit_cli::project::Project;
-use reproit_engine::RecordStats;
-use reproit_proxy::{Backend, encode_msg};
-use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, HttpResponse, Protocol, Reply};
+use reproit_cli::replay::Verdict;
+use reproit_engine::{Control, RecordStats, Replayer};
+use reproit_proxy::{Backend, Hub, encode_msg};
+use reproit_record::{
+    Body, Call, Capture, Effect, ErrorIdentity, HttpResponse, Protocol, Reply, TraceLink,
+};
 use serde_json::{Value, json};
 
 mod common;
@@ -95,12 +99,30 @@ fn planted_capture() -> Capture {
     capture.request.target = "/users/alice?card=4111111111111111".into();
     capture.request.headers = headers(&["Cookie", "X-Request-Id"]);
     capture.request.body = body("password");
+    capture.ticks = serde_json::from_value(json!({
+        "clock": [1_797_166_490_123.0, 4_111_111_111_111_111.0], "rand": [0.25, 0.5, 0.75],
+        "uuid": ["ca9a4100-0000-4000-8000-000000000001"],
+        "env": {"CANARY_ENV": "sk_live_abcdefgh", "ALICE_HOME": MAC_HOME, "UNSET": null},
+        "auth": [{"sub": "alice", "email": "alice@corp.example", "jti": "CANARY"}, null],
+        "values": {"canary_flag": ["CANARY"], "alice_limit": [1, 2],
+            "reproit:random/16": ["ca9a4100000000000000000000000000"]},
+    }))
+    .unwrap();
     let (kind, message) = ("CanaryError".to_owned(), "no alice@corp.example".to_owned());
     let frame = Some(format!("{MAC_HOME}/app/server.js:10"));
     capture.outcome.error = Some(ErrorIdentity { kind, message, frame });
     capture.outcome.response =
         Some(HttpResponse { status: 500, headers: headers(&["X-Trace"]), body: body("trace") });
     capture
+}
+
+/// The divergence of a real replay in which only a parameter of the first request call changed.
+fn planted_replay(capture: &Capture) -> LastReplay {
+    let replayer = Replayer::new(capture.clone(), std::collections::BTreeMap::new());
+    replayer.start(capture.op_id.clone(), capture.request.clone(), TraceLink::default());
+    let Call::Postgres { steps } = &capture.effects[0].call else { unreachable!() };
+    assert!(replayer.replay(&pg_call(&steps[0].sql, &["CANARY hunter2"])).is_none());
+    LastReplay::new(capture.id.clone(), Verdict::Diverged, replayer.divergence().as_ref())
 }
 
 fn write_manifests(dir: &Path) {
@@ -154,8 +176,20 @@ async fn planted_values_never_reach_the_report() {
     let stats = RecordStats { dropped_incomplete: 2, sink_errors: 1, ..RecordStats::default() };
     project.store.save_stats("host", &stats).await.unwrap();
 
+    planted_replay(&capture).save(&project).unwrap();
+
     let id = capture.id.as_str();
     let json = report(dir, &[id]);
+    let verdict = json!({"capture_id": id, "verdict": "diverged", "startup": false,
+        "diverged_at_call": 2, "same_sql_different_params": true});
+    assert_eq!(json["replay_verdict"], verdict);
+    let saved = std::fs::read_to_string(project.last_replay_path()).unwrap();
+    assert_clean(&saved);
+    assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), verdict);
+    assert_eq!(
+        json["capture"]["ticks_summary"],
+        json!({"clock": 2, "rand": 3, "uuid": 1, "auth": 2, "env_count": 3, "value_keys_count": 2})
+    );
     // A key holds a digest of the values, which can be guessed.
     let printed = json.to_string();
     for effect in capture.boot.iter().chain(&capture.effects) {
@@ -196,6 +230,26 @@ async fn planted_values_never_reach_the_report() {
     let file: Value = serde_json::from_str(&file).unwrap();
     assert_eq!(file["capture"]["source"], "kept check");
     assert_eq!(file["capture"]["calls"], json["capture"]["calls"]);
+
+    // Without an ID the latest replay is shown, and one of another capture is not.
+    assert_eq!(report(dir, &[])["replay_verdict"], verdict);
+    let other = project_capture_with_other_id(&project).await;
+    assert_eq!(report(dir, &[&other])["replay_verdict"], Value::Null);
+    // The app cannot start, so the old verdict must not stay. The error text quotes the command.
+    assert_eq!(reproit(dir, &[], &[&other]).status.code(), Some(2));
+    assert_eq!(report(dir, &[])["replay_verdict"], Value::Null);
+    // A changed file gives no text of its own.
+    std::fs::write(project.last_replay_path(), r#"{"verdict": "CANARY of alice"}"#).unwrap();
+    let changed = report(dir, &[]);
+    assert_eq!(changed["replay_verdict"], Value::Null);
+    let why = "replay: the saved result of the latest replay is not valid";
+    assert_eq!(changed["errors"], json!([why]));
+}
+
+async fn project_capture_with_other_id(project: &Project) -> String {
+    let other = common::failed_capture(1_797_166_490_777, None);
+    project.store.save(&other).await.unwrap();
+    other.id.to_string()
 }
 
 fn check_calls(capture: &Value) {

@@ -1,13 +1,14 @@
 //! The verdict of a replay, and the report that text, JSON, and MCP output show.
 
 use reproit_record::{CallKey, CaptureId, CaptureStatus, ErrorIdentity, Kind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::behavior::Behavior;
 use crate::caveat::DifferentFailure;
+use crate::last_replay::LastReplay;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     Fixed,
@@ -76,6 +77,9 @@ pub struct Report {
     /// Answers that no call of the replay matched. `keep` warns about the ones it was given.
     #[serde(skip)]
     pub unmatched_answers: Vec<CallKey>,
+    /// What `reproit bugreport` may show of this replay.
+    #[serde(skip)]
+    pub structure: LastReplay,
 }
 
 impl Report {
