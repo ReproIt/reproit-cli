@@ -23,9 +23,11 @@ const PLAIN: [u32; 11] = [BOOL, 1082, 1083, 1114, 1184, 1186, 1266, 790, 27, 28,
 const DATES: [u32; 3] = [1082, 1114, 1184];
 const NETWORK: [u32; 2] = [869, 650];
 /// Array types with the type of their items.
-const ARRAYS: [(u32, u32); 18] = [
+const ARRAYS: [(u32, u32); 19] = [
     (1000, BOOL),
     (1001, BYTEA),
+    // `name[]`, as the names of the fields of a composite type.
+    (1003, 19),
     (1005, 21),
     (1007, 23),
     (1016, 20),
@@ -82,11 +84,16 @@ impl Source<'_> {
         let quoted = |part: &Part, text: &str| {
             *part == Part::Quoted && text.get(1..text.len() - 1) == Some(name)
         };
+        // A quoted alias can be any text. It stays as the SQL keeps it, or becomes what the SQL
+        // gets, so that a driver finds the column by its name.
+        if !value && all.iter().any(|(part, from, to)| quoted(part, &self.sql[*from..*to])) {
+            let plain = s.is_name(&name.replace(' ', "_"));
+            return if plain { name.to_owned() } else { s.opaque(name) };
+        }
         let code = !value
-            && all.iter().any(|(part, from, to)| {
-                let text = &self.sql[*from..];
-                quoted(part, &self.sql[*from..*to]) || !literal(part) && text.starts_with(name)
-            });
+            && all
+                .iter()
+                .any(|(part, from, _)| !literal(part) && self.sql[*from..].starts_with(name));
         if code { s.sql(name, self.mysql).0 } else { s.opaque(name) }
     }
 
@@ -252,7 +259,7 @@ fn text(s: &mut Scrubber, cx: &Cell, oid: u32, cell: &[u8]) -> Option<Vec<u8>> {
     } else if let Some((_, item)) = ARRAYS.iter().find(|(array, _)| *array == oid) {
         array_text(s, cx, *item, text)?
     } else if cx.catalog {
-        s.catalog_cell(text)
+        s.pg_catalog_cell(cx.name, text, cx.private)
     } else {
         s.value(cx.name, text, cx.private)
     };

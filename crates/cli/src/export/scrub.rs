@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail, ensure};
 use reproit_engine::Redactor;
+use reproit_proxy::is_session_sql;
 use reproit_record::{
     Body, Call, Capture, Effect, ErrorIdentity, HttpRequest, OpId, PgStep, Reply,
 };
@@ -262,7 +263,8 @@ impl Scrubber {
                 let any = steps.iter().any(|step| step.execute);
                 let ran = steps.iter().filter(|step| step.execute || !any);
                 let sql = ran.map(|step| step.sql.as_str()).collect::<Vec<_>>().join(";\n");
-                let catalog = !steps.is_empty() && steps.iter().all(|s| is_catalog(&s.sql, false));
+                let catalog =
+                    !steps.is_empty() && steps.iter().all(|s| is_session_sql(&s.sql, false));
                 let source = Source { sql: &sql, mysql: false, catalog };
                 *wire = Body::from_bytes(&pg::reply(self, &wire.to_bytes()?, &source, known)?);
                 for PgStep { sql, params, .. } in steps {
@@ -272,7 +274,7 @@ impl Scrubber {
                 }
             }
             (Call::Mysql { sql, params, execute }, Reply::Mysql { wire }) => {
-                let source = Source { sql, mysql: true, catalog: is_catalog(sql, true) };
+                let source = Source { sql, mysql: true, catalog: is_catalog(sql) };
                 let new = mysql::reply(self, &wire.to_bytes()?, &source, *execute)?;
                 *wire = Body::from_bytes(&new);
                 let (new, private) = self.sql(sql, true);
