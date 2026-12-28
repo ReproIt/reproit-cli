@@ -1,5 +1,7 @@
 package reproit
 
+//lint:file-ignore SA1019 The wrapper calls the deprecated interfaces of drivers that have no other.
+
 import (
 	"context"
 	"database/sql/driver"
@@ -18,7 +20,7 @@ type sqlStmt struct {
 
 // wrapStmt keeps the ColumnConverter of a driver that has one.
 func wrapStmt(s *sqlStmt) driver.Stmt {
-	if _, ok := s.inner.(driver.ColumnConverter); ok { //nolint:staticcheck
+	if _, ok := s.inner.(driver.ColumnConverter); ok {
 		return &convertingStmt{s}
 	}
 	return s
@@ -27,7 +29,7 @@ func wrapStmt(s *sqlStmt) driver.Stmt {
 type convertingStmt struct{ *sqlStmt }
 
 func (s *convertingStmt) ColumnConverter(i int) driver.ValueConverter {
-	return s.inner.(driver.ColumnConverter).ColumnConverter(i) //nolint:staticcheck
+	return s.inner.(driver.ColumnConverter).ColumnConverter(i)
 }
 
 func (s *sqlStmt) Close() error  { return s.inner.Close() }
@@ -41,11 +43,11 @@ func (s *sqlStmt) CheckNamedValue(v *driver.NamedValue) error {
 }
 
 func (s *sqlStmt) Exec(args []driver.Value) (driver.Result, error) {
-	return s.inner.Exec(args) //nolint:staticcheck
+	return s.inner.Exec(args)
 }
 
 func (s *sqlStmt) Query(args []driver.Value) (driver.Rows, error) {
-	return s.inner.Query(args) //nolint:staticcheck
+	return s.inner.Query(args)
 }
 
 // reprepare replaces inner with a statement of text.
@@ -82,7 +84,7 @@ func (s *sqlStmt) ExecContext(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return s.inner.Exec(v) //nolint:staticcheck
+	return s.inner.Exec(v)
 }
 
 func (s *sqlStmt) QueryContext(
@@ -108,5 +110,5 @@ func (s *sqlStmt) QueryContext(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return s.inner.Query(v) //nolint:staticcheck
+	return s.inner.Query(v)
 }

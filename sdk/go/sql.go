@@ -1,5 +1,7 @@
 package reproit
 
+//lint:file-ignore SA1019 The wrapper calls the deprecated interfaces of drivers that have no other.
+
 import (
 	"context"
 	"database/sql"
@@ -116,7 +118,7 @@ var _ interface {
 
 func (c *sqlConn) Unwrap() driver.Conn       { return c.inner }
 func (c *sqlConn) Close() error              { return c.inner.Close() }
-func (c *sqlConn) Begin() (driver.Tx, error) { return c.inner.Begin() } //nolint:staticcheck
+func (c *sqlConn) Begin() (driver.Tx, error) { return c.inner.Begin() }
 
 func (c *sqlConn) Prepare(query string) (driver.Stmt, error) {
 	return c.PrepareContext(context.Background(), query)
@@ -154,7 +156,7 @@ func (c *sqlConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx
 	if opts.ReadOnly {
 		return nil, errors.New("sql: driver does not support read-only transactions")
 	}
-	tx, err := c.inner.Begin() //nolint:staticcheck
+	tx, err := c.inner.Begin()
 	if err == nil && ctx.Err() != nil {
 		_ = tx.Rollback()
 		return nil, ctx.Err()
@@ -179,7 +181,7 @@ func (c *sqlConn) ExecContext(
 	switch e := c.inner.(type) {
 	case driver.ExecerContext:
 		return e.ExecContext(ctx, TagStatement(ctx, query), args)
-	case driver.Execer: //nolint:staticcheck
+	case driver.Execer:
 		v, err := values(args)
 		if err != nil {
 			return nil, err
@@ -198,7 +200,7 @@ func (c *sqlConn) QueryContext(
 	switch q := c.inner.(type) {
 	case driver.QueryerContext:
 		return q.QueryContext(ctx, TagStatement(ctx, query), args)
-	case driver.Queryer: //nolint:staticcheck
+	case driver.Queryer:
 		v, err := values(args)
 		if err != nil {
 			return nil, err
