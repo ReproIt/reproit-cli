@@ -112,3 +112,23 @@ async fn a_transaction_of_the_driver_stays_with_its_op() {
     let savepoints = ["op1", "op2"].map(|id| (Attribution::Op(op(id)), false));
     assert_eq!(of("SAVEPOINT s"), savepoints);
 }
+
+/// A server can send an `ERR` that answers no command before it closes: at `wait_timeout`, or
+/// when a client drops its socket without `COM_QUIT`. The connection carried no unrecorded
+/// call, so recording must not count a failure.
+#[tokio::test]
+async fn an_unasked_error_of_the_server_is_no_lost_call() {
+    if !docker_available("mysql_statements") {
+        return;
+    }
+    let server = start_mysql().await;
+    let hub = Arc::new(FakeHub::default());
+    let mode = Mode::Record { upstream: server.addr.clone(), tls: None };
+    let (addr, stats) = start(MysqlProxy { mode }, &hub).await;
+    let mut conn = connect(&addr.to_string()).await.unwrap();
+    conn.query_drop("SET SESSION wait_timeout = 1").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(conn.query_drop("SELECT 1").await.is_err(), "the server closed the connection");
+    assert_eq!(stats.snapshot().fail_open, 0);
+    assert_eq!(hub.lost.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
