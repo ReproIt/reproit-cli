@@ -212,4 +212,6 @@ The app talks to the proxy on loopback. The proxy opens its own TLS connection t
 - SCRAM channel binding cannot pass through a proxy. The proxy removes `SCRAM-SHA-256-PLUS` from the offer of the server, and the client uses `SCRAM-SHA-256`.
 - The proxy sets `channel_binding=disable` in the URL of the app. A client that requires channel binding in code cannot connect.
 
+For [host and port variables](config.md#host-and-port-variables), the certificate check uses the host name of your variable. The app gets the TLS settings beside the pair turned off, because its connection ends at the proxy on loopback. A capture holds the names of these variables and no host, port, or password, and no warning prints a value. Replay takes these names from the capture, so a later change of `[env]` cannot leave one of them on the real server ([protocol.md](protocol.md#backends-in-replay)).
+
 The exact mode rules are in [Postgres TLS](config.md#postgres-tls). SQL Server rules are in [SQL Server values](config.md#sql-server-values).

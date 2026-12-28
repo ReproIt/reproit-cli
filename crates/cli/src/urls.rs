@@ -99,6 +99,11 @@ impl DepUrl {
         &self.host
     }
 
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// The real server needs TLS: `rediss://`, `amqps://`, MongoDB `tls=true` or `ssl=true`, a Postgres
     /// `sslmode` of `require`, `verify-ca`, or `verify-full`, or a MySQL `ssl-mode` of
     /// `REQUIRED`, `VERIFY_CA`, or `VERIFY_IDENTITY` (also `sslmode=require`, `ssl=true`, a JSON

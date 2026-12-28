@@ -26,6 +26,7 @@ pub mod markdown;
 pub mod mcp;
 pub mod mongo_srv;
 pub mod output;
+pub mod pairs;
 mod portclash;
 pub mod project;
 pub mod queues;
