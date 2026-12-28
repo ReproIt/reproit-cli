@@ -3,8 +3,8 @@ module example.com/orders
 go 1.27
 
 require (
-	github.com/ReproIt/reproit-cli/sdk/go v0.4.8
-	github.com/ReproIt/reproit-cli/sdk/go/reproitpgx v0.4.8
+	github.com/ReproIt/reproit-cli/sdk/go v0.5.0
+	github.com/ReproIt/reproit-cli/sdk/go/reproitpgx v0.5.0
 	github.com/jackc/pgx/v5 v5.14.1
 )
 

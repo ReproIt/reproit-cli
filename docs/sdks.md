@@ -636,7 +636,7 @@ A background job is `reproit.NewJob(name, handler)`. Call `job.Replay(ctx)` once
 <dependency>
   <groupId>com.reproit</groupId>
   <artifactId>reproit</artifactId>
-  <version>0.4.8</version>
+  <version>0.5.0</version>
 </dependency>
 ```
 

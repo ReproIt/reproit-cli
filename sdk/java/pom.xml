@@ -6,7 +6,7 @@
 
   <groupId>com.reproit</groupId>
   <artifactId>reproit</artifactId>
-  <version>0.4.8</version>
+  <version>0.5.0</version>
   <name>Reproit</name>
   <description>Repro It SDK for Java: record a failed request and replay it offline.</description>
   <url>https://reproit.com</url>
