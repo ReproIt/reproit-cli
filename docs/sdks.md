@@ -723,7 +723,7 @@ Only these are recorded and replayed: `Reproit.now()`, `Reproit.currentTimeMilli
 
 #### Java limits
 
-- **Request bodies.** The filter takes up to 4 MiB before the handler. It takes only the bytes that are there, and it stops after 250 ms with nothing new or 2 s in all. The request then runs, and it has no capture. Multipart bodies and larger bodies have no capture either. A request with `Expect: 100-continue` has no capture, so the handler can still refuse it.
+- **Request bodies.** The filter takes up to 4 MiB before the handler. It takes only the bytes that are there, and it stops after 250 ms with nothing new or 2 s in all. The request then runs, and it has no capture. At most 8 requests at a time wait for a body that is not all there, because a wait holds a request thread of the server. A request over that limit runs at once and has no capture. Multipart bodies and larger bodies have no capture either. A request with `Expect: 100-continue` has no capture, so the handler can still refuse it.
 - **Chunked bodies on old Tomcat.** Tomcat before 10.1.35 and 11.0.3 can fail a good chunked upload after a read with no wait. On these versions a request with no `Content-Length` has no capture.
 - **SQL Server URLs.** A missing `encrypt` counts as off, as in an ADO.NET string, although the JDBC driver turns it on by default. Write `encrypt=true` for a server that needs TLS.
 - **SQL Server.** `sp_prepare`, cursor calls, and several calls in one message are not recorded, and `reproit proxy` prints a warning. The exact batch `SELECT 1` counts as the check of a connection pool: a fix that only adds or removes it does not diverge.
