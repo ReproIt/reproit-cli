@@ -231,7 +231,8 @@ impl Redactor {
     }
 
     /// Masks, in the error and the assert reason, the secrets of the compressed and protobuf
-    /// bodies of a capture that an earlier version recorded without reading them. It changes nothing else.
+    /// bodies of a capture that an earlier version recorded without reading them. It changes nothing
+    /// else.
     pub fn mask_unsearched(&self, capture: &mut Capture) {
         if !has_compressed(capture) && !protobuf::has_messages(capture) {
             return;

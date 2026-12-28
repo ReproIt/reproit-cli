@@ -137,8 +137,8 @@ pub enum KeepMode {
 }
 
 /// Replays the capture with `answers` and keeps it as a check only when the replay is `fixed`
-/// (or `pass`). The kept check stores the answers and the `--value` overrides, so `reproit check` needs no
-/// flags. A `name`
+/// (or `pass`). The kept check stores the answers and the `--value` overrides, so `reproit check`
+/// needs no flags. A `name`
 /// (empty clears it) is set on the kept check and, with the cloud sink, in Cloud.
 ///
 /// # Errors
