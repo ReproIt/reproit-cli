@@ -100,6 +100,10 @@ Each service of a trace makes its own placeholders. `reproit trace` finds the pa
 
 An app that verifies a token in process rejects the placeholder. Use the [`verifyAuth` hook](sdks.md#hooks), which records only the claims.
 
+### Masked values and the verdict
+
+A placeholder is not the value that production had. A replay of the capture that reproduces the failure shows that the placeholders do not stop it. Without that replay, `reproit` does not call a changed result a sure fix: it gives a warning, or no verdict. The proof that a kept check carries is a hash of the capture and holds no value. See [the rules](protocol.md#proof-of-a-masked-capture).
+
 ### What stays exact inside the encrypted capture
 
 | Data | Reason |
@@ -150,7 +154,7 @@ The recorders for serverless and edge apps use the same rules, and stop after 2 
 
 In a URL and a form, each part that stays keeps its percent encoding byte for byte. A placeholder gets the encoding that the signs of the old value had, so that your app sends the same bytes for it.
 
-If the file does not reproduce the result, `export` names the columns and fields with replaced values, so that you can choose what to keep with `--keep-column` or `--keep-value`. A constant of your app in a response is such a value. `export` also warns, by column or field name, when a kept value can be a password hash, a key, or other private data.
+If the file does not reproduce the result, `export` first names what the replay points to: a field of the response that differs, or a value that the SQL holds too. Then it lists all columns and fields with replaced values (at most 200 in the text), so that you can choose what to keep with `--keep-column` or `--keep-value`. It does not suggest a name when keeping it would put a private value into the file. `export` also warns, by column or field name, when a kept value can be a password hash, a key, or other private data.
 
 **These stay, so look for them:**
 
@@ -163,7 +167,7 @@ If the file does not reproduce the result, `export` names the columns and fields
 
 The export writes a compressed body of the request, of an HTTP reply, or of the response decoded and without `content-encoding`, so that its values can be replaced.
 
-**The export fails closed.** It writes no file for a protocol other than HTTP, Postgres, MySQL, and Redis, or for a body or reply that it cannot decode, such as an image or protobuf, also compressed. A compressed body with an unknown encoding, broken bytes, or more than 4 MiB of text stops it. A database value of an unknown binary type also stops it. `--no-verify` skips only the replay.
+**The export fails closed.** It writes no file for a protocol other than HTTP, Postgres, MySQL, and Redis, or for a body or reply that it cannot decode, such as an image or protobuf, also compressed. A compressed body with an unknown encoding, broken bytes, or more than 4 MiB of decoded text stops it. The message names the call: its phase, its number, its method, and its URL without the query. No option raises this limit. A database value of an unknown binary type also stops it. A private value that is still in the file also stops it, and the message names its column or field, never the value. `--no-verify` skips only the replay.
 
 **A file from a stranger is data only.** Replay never takes a command or an environment variable from it, also after someone edits it. The command comes from your `.reproit/config.toml`, or from `-- <cmd>`. The file does not say which backend variables your app needs, so set them in your shell or in `.env`, as to run the app. Replay points each one at a local proxy and never at your server ([protocol.md](protocol.md#backends-in-replay)). The recorded timezone is not in the file, so set `TZ` yourself for a timezone bug. `reproit` refuses a file with no `portable` and `scrubbed` marks. These marks are not a signature: they do not show who made the file, or that it is clean.
 
