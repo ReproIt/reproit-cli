@@ -33,7 +33,9 @@ func (r rawJSON) MarshalJSON() ([]byte, error) { return []byte(r), nil }
 
 // Each builder gives a fresh value of one case of sdk/hostile_values.json.
 var shared = map[string]func() any{
-	"big_integer":         func() any { return new(big.Int).Exp(big.NewInt(10), big.NewInt(40), nil) },
+	"big_integer": func() any {
+		return new(big.Int).Exp(big.NewInt(10), big.NewInt(40), nil)
+	},
 	"cycle":               func() any { c := &cycle{}; c.Self = c; return c },
 	"custom_object":       func() any { return user{"u1"} },
 	"throwing_serializer": func() any { return throwingSerializer{} },

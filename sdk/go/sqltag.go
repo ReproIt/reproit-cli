@@ -26,8 +26,8 @@ func TagSQL(ctx context.Context, sql string) string {
 	return tagOpen + id + "*/ " + sql
 }
 
-// TagStatement is TagSQL for code that passes SQL to a driver. It leaves a statement alone when a driver reads its
-// first bytes: COPY of lib/pq, INSERTBULK of go-mssqldb, and a text that is only a name, such as a
+// TagStatement is TagSQL for code that passes SQL to a driver. It leaves a statement alone when a
+// driver reads its first bytes: COPY of lib/pq, INSERTBULK of go-mssqldb, and a text that is only a name, such as a
 // stored procedure or a prepared statement of pgx.
 func TagStatement(ctx context.Context, sql string) string {
 	if CurrentOp(ctx) == "" {

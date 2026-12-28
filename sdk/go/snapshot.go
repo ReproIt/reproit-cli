@@ -37,7 +37,9 @@ var (
 
 type errTooDeep int
 
-func (e errTooDeep) Error() string { return fmt.Sprintf("it is nested deeper than %d levels", int(e)) }
+func (e errTooDeep) Error() string {
+	return fmt.Sprintf("it is nested deeper than %d levels", int(e))
+}
 
 var (
 	jsonMarshaler = reflect.TypeFor[json.Marshaler]()
@@ -258,7 +260,8 @@ func warn(what string, why error) {
 	defer warnState.Unlock()
 	if warnState.last.IsZero() || time.Since(warnState.last) >= 10*time.Second {
 		warnState.last = time.Now()
-		fmt.Fprintf(os.Stderr, "reproit: %s is not recorded, because %s. The app keeps its value.\n",
+		fmt.Fprintf(os.Stderr,
+			"reproit: %s is not recorded, because %s. The app keeps its value.\n",
 			what, why)
 	}
 }

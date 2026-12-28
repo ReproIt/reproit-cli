@@ -86,7 +86,8 @@ func TestStalledSocketNeverBlocksARequest(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if status, body := send(t, s, "POST", "/", big); status != 200 || len(body) != len(big) {
+			status, body := send(t, s, "POST", "/", big)
+			if status != 200 || len(body) != len(big) {
 				t.Error(status, len(body))
 			}
 		}()

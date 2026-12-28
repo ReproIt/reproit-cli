@@ -353,7 +353,8 @@ func TestMessageHeaders(t *testing.T) {
 	if s := SaramaHeaders(ctx, []sarama(nil)); string(s[0].Key) != "reproit-op" {
 		t.Fatal(s)
 	}
-	if TagHeader(t.Context(), nats)["Reproit-Op"] == nil || KafkaHeaders(t.Context(), kafka)[0].Key != "k" {
+	if TagHeader(t.Context(), nats)["Reproit-Op"] == nil ||
+		KafkaHeaders(t.Context(), kafka)[0].Key != "k" {
 		t.Fatal("outside an op nothing changes")
 	}
 }

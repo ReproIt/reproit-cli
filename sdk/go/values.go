@@ -78,7 +78,9 @@ var ErrAuthReplay = errors.New("reproit: the recorded auth verification failed")
 // VerifyAuth runs verify and records the claims, never the token. Replay never calls verify, so an
 // expired token replays. Replay returns ErrAuthReplay when the recorded check failed, when no
 // recorded claims are left, or when the claims do not fit T.
-func VerifyAuth[T any](ctx context.Context, token string, verify func(string) (T, error)) (T, error) {
+func VerifyAuth[T any](
+	ctx context.Context, token string, verify func(string) (T, error),
+) (T, error) {
 	o := opFrom(ctx)
 	if o == nil {
 		return verify(token)

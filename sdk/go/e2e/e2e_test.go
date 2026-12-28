@@ -89,7 +89,8 @@ func newProject(t *testing.T, source string) *project {
 		bin = filepath.Join(root, "target/debug/reproit")
 	}
 	if _, err := os.Stat(bin); err != nil {
-		t.Fatalf("no reproit binary at %s: run `cargo build -p reproit-cli` or set REPROIT_BIN", bin)
+		t.Fatalf("no reproit binary at %s: run `cargo build -p reproit-cli` or set REPROIT_BIN",
+			bin)
 	}
 	for _, tool := range []string{"initdb", "pg_ctl", "psql", "redis-server", "redis-cli"} {
 		if _, err := exec.LookPath(tool); err != nil {

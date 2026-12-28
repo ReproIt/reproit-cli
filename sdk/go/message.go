@@ -68,7 +68,9 @@ func KafkaHeaders[H ~struct {
 		Key   string
 		Value []byte
 	}
-	out := slices.DeleteFunc(slices.Clone(headers), func(h H) bool { return isOpHeader(plain(h).Key) })
+	out := slices.DeleteFunc(slices.Clone(headers), func(h H) bool {
+		return isOpHeader(plain(h).Key)
+	})
 	return append(out, H(plain{Key: MessageHeaderName, Value: []byte(id)}))
 }
 
