@@ -49,7 +49,7 @@ impl App {
 }
 
 fn exported(capture: &Capture) -> Value {
-    let (clean, _) = scrub(capture, &[], &[], &Keep::default()).unwrap();
+    let clean = scrub(capture, &[], &[], &Keep::default()).unwrap();
     serde_json::from_slice(&file::encode(clean).unwrap()).unwrap()
 }
 
@@ -116,6 +116,29 @@ fn a_file_needs_no_project_to_show_and_a_command_to_replay() {
     let report: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
     assert_eq!(report["result"], "still_fails");
     assert!(!other.path().join(".reproit").exists());
+}
+
+/// A recorded text can hold a sequence that a terminal obeys.
+#[test]
+fn the_output_for_a_file_holds_no_control_character() {
+    let app = App::cloned();
+    let evil = "\u{1b}]0;x\u{7}\u{9b}31m\u{202e}";
+    let mut file = exported(&failed_capture(1_797_166_490_000, None));
+    let call = Call::Redis { args: vec![Body::Text("SET".into()), Body::Text(evil.into())] };
+    let reply = Reply::Redis { wire: Body::from_bytes(b"+OK\r\n") };
+    file["capture"]["effects"] = json!([Effect::new(call, reply)]);
+    let error = json!({"kind": evil, "message": evil, "frame": evil});
+    file["capture"]["outcome"]["error"] = error;
+    file["capture"]["outcome"]["capture_reason"] = evil.into();
+    file["capture"]["job"] = Value::Null;
+    write(&app.dir, &file);
+    for args in [&["bug.cap"][..], &["bug.cap", "--diff"], &["show", "bug.cap"]] {
+        let out = reproit(&app.dir, &[], args);
+        let said = text(&out);
+        assert!(out.status.code() != Some(2), "{said}");
+        let bad = said.chars().find(|c| c.is_control() && *c != '\n' || *c == '\u{202e}');
+        assert_eq!(bad, None, "{args:?}: {said:?}");
+    }
 }
 
 #[test]

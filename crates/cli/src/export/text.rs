@@ -167,11 +167,15 @@ impl Scrubber {
     /// `name=value` pairs joined by `&`, as in a query or a form.
     pub fn pairs(&mut self, pairs: &str) -> String {
         let pair = |pair: &str| {
-            let (raw_name, raw) = pair.split_once('=').map_or((pair, None), |(n, v)| (n, Some(v)));
+            // With no `=` it can be a name or a value, such as a token.
+            let Some((raw_name, raw)) = pair.split_once('=') else {
+                let text = decode(pair);
+                let new = self.text("", &text);
+                return if new == text { pair.to_owned() } else { encode(&new) };
+            };
             let name = decode(raw_name);
             let shown = self.name(&name);
             let shown = if shown == name { raw_name.to_owned() } else { encode(&shown) };
-            let Some(raw) = raw else { return shown };
             let text = decode(raw);
             let new = self.text(&name, &text);
             let value = if new == text { raw.to_owned() } else { encode(&new) };
@@ -203,12 +207,12 @@ impl Scrubber {
                     out += &new;
                 }
                 Part::Comment => {
-                    let line = raw.starts_with("--");
-                    if !line && !raw.ends_with("*/") {
+                    let mark = ["--", "#"].into_iter().find(|mark| raw.starts_with(mark));
+                    if mark.is_none() && !raw.ends_with("*/") {
                         return (out + "/*" + &self.opaque(raw) + CUT, private);
                     }
                     let text = self.opaque(raw);
-                    out.extend(if line { ["--", &text, ""] } else { ["/*", &text, "*/"] });
+                    out.extend(mark.map_or(["/*", &text, "*/"], |mark| [mark, &text, ""]));
                 }
                 Part::Quoted => {
                     let (open, close) =

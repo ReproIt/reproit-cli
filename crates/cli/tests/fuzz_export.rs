@@ -34,9 +34,9 @@ fn no_planted_value_reaches_an_exported_file() {
         let mut person = Person::new(rng);
         let capture = capture(&mut person);
         let mut gone = person.gone;
-        // A PIN can equal the fixed part of a placeholder UUID.
-        gone.retain(|secret| secret.text != "8000");
-        let (clean, _) = scrub(&capture, &[], &[], &Keep::default()).unwrap();
+        // A PIN such as 7000 can equal a fixed part of a placeholder UUID.
+        gone.retain(|secret| secret.text.len() != 4 || !secret.text.ends_with("000"));
+        let clean = scrub(&capture, &[], &[], &Keep::default()).unwrap();
         for (old, new) in calls(&capture).zip(calls(&clean)) {
             assert!(likeness(&new.call, &old.call).is_some(), "{:?}\n{:?}", new.call, old.call);
             wire::same_shape(&old.reply, &new.reply);
@@ -85,16 +85,18 @@ fn capture(p: &mut Person) -> Capture {
     let request = &mut capture.request;
     "POST".clone_into(&mut request.method);
     request.target = format!(
-        "/users/{id}/orders?email={}&name={}&page=2",
+        "/users/{id}/orders?email={}&name={}&page=2&{}",
         secret::percent(&email),
-        secret::percent(&name)
+        secret::percent(&name),
+        p.token()
     );
     request.headers = [
         ("Authorization", format!("Bearer {token}")),
-        ("Cookie", format!("sid={}; theme=1", p.secret())),
+        ("Cookie", format!("sid={}; {}; theme=1", p.secret(), p.token())),
         ("X-Forwarded-For", ip.clone()),
         ("Host", p.host()),
         ("X-Tenant", p.name()),
+        ("X-Auth-User", p.name()),
         ("content-type", "application/json".to_owned()),
     ]
     .map(|(name, value)| (name.to_owned(), value))

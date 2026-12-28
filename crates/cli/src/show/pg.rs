@@ -208,10 +208,17 @@ pub fn from_binary(oid: u32, cell: &[u8]) -> Option<Value> {
     })
 }
 
+const MAX_NUMERIC_WEIGHT: i16 = 64;
+const MAX_NUMERIC_SCALE: usize = 256;
+
 /// Base 10,000 digits: `weight` is the power of the first one, `scale` the shown fraction.
 fn numeric(b: &mut Bytes) -> Option<String> {
     let (count, weight) = (b.be_u16()?, i16::from_be_bytes(b.array()?));
     let (sign, scale) = (b.be_u16()?, usize::from(b.be_u16()?));
+    // A file can claim a number that is far longer than its bytes.
+    if weight > MAX_NUMERIC_WEIGHT || scale > MAX_NUMERIC_SCALE {
+        return None;
+    }
     match sign {
         0 | 0x4000 => {}
         0xC000 => return Some("NaN".to_owned()),

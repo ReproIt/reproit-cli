@@ -45,18 +45,6 @@ impl Redactor {
         is_secret_name(&self.fields, name) || is_cookie_field(name) || is_pin(name)
     }
 
-    /// The value of the credential header `name` with each secret part rewritten by `with`. The
-    /// auth scheme and the cookie names stay.
-    #[must_use]
-    pub fn credential_header(
-        &self,
-        name: &str,
-        value: &str,
-        mut with: impl FnMut(&str) -> String,
-    ) -> String {
-        blocked_header(&name.to_ascii_lowercase(), value, &mut with)
-    }
-
     /// True for a number that stays under a name that `blocks` accepts, such as `token_count`.
     #[must_use]
     pub fn counts(&self, name: &str, value: &Value) -> bool {

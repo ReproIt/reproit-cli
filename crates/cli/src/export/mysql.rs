@@ -4,7 +4,7 @@
 use anyhow::{Context, Result};
 use reproit_proxy::{Packet, encode_packet, mysql_packet};
 
-use super::pg::{Source, column_name, plain_text};
+use super::pg::{Source, plain_text};
 use super::scrubber::Scrubber;
 use crate::show::bytes::{Bytes, Column};
 use crate::show::mysql::{
@@ -55,7 +55,7 @@ pub fn reply(s: &mut Scrubber, mut wire: &[u8], source: &Source, execute: bool) 
                 Some(0xFF) => error(s, payload),
                 Some(0) if at == 0 => Some(payload.clone()),
                 _ if is_eof(payload) => Some(payload.clone()),
-                _ => definition(s, payload),
+                _ => definition(s, source, payload),
             };
             out.extend(encode_packet(*seq, &new.context(bad)?));
         }
@@ -93,7 +93,7 @@ fn rows<'a>(
     let mut fields = Vec::new();
     for Packet { seq, payload } in columns {
         fields.push(field(payload).context(bad)?);
-        out.extend(encode_packet(*seq, &definition(s, payload).context(bad)?));
+        out.extend(encode_packet(*seq, &definition(s, source, payload).context(bad)?));
     }
     if let [Packet { seq, payload }, more @ ..] = rest
         && is_eof(payload)
@@ -130,17 +130,16 @@ fn rows<'a>(
 }
 
 /// A column definition: catalog, schema, table, real table, name, real name, then fixed bytes.
-fn definition(s: &mut Scrubber, payload: &[u8]) -> Option<Vec<u8>> {
+fn definition(s: &mut Scrubber, source: &Source, payload: &[u8]) -> Option<Vec<u8>> {
     let (mut b, mut out) = (Bytes(payload), Vec::new());
     for at in 0..6 {
         let text = std::str::from_utf8(lenenc_bytes(&mut b)?).ok()?;
-        s.schema_name(text);
         let new = match at {
             0 => text.to_owned(),
             1 if text.is_empty() => String::new(),
             1 => "db".to_owned(),
             _ if text == "?" || text.is_empty() => text.to_owned(),
-            _ => column_name(s, text),
+            _ => source.column(s, text),
         };
         put(&mut out, new.as_bytes());
     }

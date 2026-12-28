@@ -39,8 +39,10 @@ pub fn parts(sql: &str, mysql: bool) -> Vec<(Part, usize, usize)> {
         };
         let (part, end) = if rest.starts_with("--") {
             (Part::Comment, rest.find('\n').map_or(sql.len(), |len| at + len))
+        } else if mysql && first == '#' {
+            (Part::Comment, rest.find('\n').map_or(sql.len(), |len| at + len))
         } else if rest.starts_with("/*") {
-            (Part::Comment, rest.find("*/").map_or(sql.len(), |len| at + len + 2))
+            (Part::Comment, comment_end(sql, at, !mysql))
         } else {
             match first {
                 '\'' | '"' if first == '\'' || mysql => {
@@ -72,7 +74,12 @@ pub fn parts(sql: &str, mysql: bool) -> Vec<(Part, usize, usize)> {
 /// The tokens of `sql`, without comments.
 pub fn tokens(sql: &str, mysql: bool) -> Vec<Token> {
     let mut out = Vec::new();
+    // Whether the first `seen` tokens name a JSON function, so that each is read once.
+    let (mut seen, mut json) = (0, false);
+    let is_json = |t: &Token| matches!(t, Token::Name(name) if name.starts_with("json"));
     for (part, from, to) in parts(sql, mysql) {
+        json |= out[seen..].iter().any(is_json);
+        seen = out.len();
         let text = &sql[from..to];
         match part {
             Part::Comment | Part::Space => {}
@@ -82,13 +89,31 @@ pub fn tokens(sql: &str, mysql: bool) -> Vec<Token> {
                 let name = &text[1..];
                 out.push(Token::Name(name.strip_suffix(close).unwrap_or(name).to_lowercase()));
             }
-            Part::Literal => push_literal(&mut out, sql, (from, to)),
+            Part::Literal => push_literal(&mut out, sql, (from, to), json),
             Part::Number => out.push(Token::Number(from, to)),
             Part::Param => out.push(Token::Param),
             Part::Symbol => out.extend(text.chars().next().map(Token::Symbol)),
         }
     }
     out
+}
+
+/// The end of the comment at `from`. A comment can hold another one, except in `MySQL`.
+fn comment_end(sql: &str, from: usize, nested: bool) -> usize {
+    let (mut depth, mut at) = (1, from + 2);
+    while let Some(len) = sql[at..].find(['*', '/']) {
+        let rest = &sql[at + len..];
+        at += len + if rest.starts_with("*/") || rest.starts_with("/*") { 2 } else { 1 };
+        if rest.starts_with("*/") {
+            depth -= 1;
+        } else if nested && rest.starts_with("/*") {
+            depth += 1;
+        }
+        if depth == 0 {
+            return at;
+        }
+    }
+    sql.len()
 }
 
 /// The end of the dollar-quoted text at `from`.
@@ -103,11 +128,10 @@ fn dollar_end(sql: &str, from: usize) -> usize {
 
 /// Adds a literal. The key after a JSON operator (`d->>'password'`, `d #>> '{a,password}'`) is a
 /// name and no value. A JSON path in a function call can be both, so its names come after it.
-fn push_literal(out: &mut Vec<Token>, sql: &str, (from, to): (usize, usize)) {
+fn push_literal(out: &mut Vec<Token>, sql: &str, (from, to): (usize, usize), json: bool) {
     let text = &sql[from..to];
     let key = is_json_key(sql, from);
-    let json = |t: &Token| matches!(t, Token::Name(name) if name.starts_with("json"));
-    let argument = matches!(out.last(), Some(Token::Symbol('(' | ','))) && out.iter().any(json);
+    let argument = matches!(out.last(), Some(Token::Symbol('(' | ','))) && json;
     if !key {
         out.push(Token::Literal(from, to));
     }

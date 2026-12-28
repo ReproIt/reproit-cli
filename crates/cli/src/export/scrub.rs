@@ -12,7 +12,7 @@ use super::catalog::is_catalog;
 use super::pg::{Source, plain_text};
 use super::scrubber::{Keep, PRIVATE, Scrubber, is_digits};
 use super::{mysql, pg, redis};
-use crate::show::described;
+use crate::show::Described;
 use crate::show::pg::Field;
 
 const MIN_LEAK: usize = 8;
@@ -67,7 +67,7 @@ const INTERNAL: [&str; 25] = [
     "x-reproit",
 ];
 
-/// The scrubbed capture, and the scrubber for texts that come later.
+/// The capture with synthetic values.
 ///
 /// # Errors
 /// The capture has a protocol or a part that cannot be made safe.
@@ -76,7 +76,7 @@ pub fn scrub(
     fields: &[String],
     headers: &[String],
     keep: &Keep,
-) -> Result<(Capture, Scrubber)> {
+) -> Result<Capture> {
     ensure!(
         capture.answers.is_empty(),
         "this check has stored answers, which an export cannot hold. Export the capture before \
@@ -91,20 +91,20 @@ pub fn scrub(
     s.rewrite();
     let out = s.capture(capture)?;
     s.check(&out)?;
-    Ok((out, s))
+    Ok(out)
 }
 
 impl Scrubber {
     fn capture(&mut self, from: &Capture) -> Result<Capture> {
         let mut out = from.clone();
-        let all = || from.support.iter().chain(&from.boot).chain(&from.effects);
+        let described = Described::read(from.support.iter().chain(&from.boot).chain(&from.effects));
         for (list, phase) in
             [(&mut out.support, "setup"), (&mut out.boot, "startup"), (&mut out.effects, "request")]
         {
             for (at, effect) in list.iter_mut().enumerate() {
-                let known = described(effect, all());
+                let known = described.of(effect);
                 let protocol = effect.call.protocol().key_prefix();
-                self.effect(effect, known.as_deref()).with_context(|| {
+                self.effect(effect, known.map(Vec::as_slice)).with_context(|| {
                     format!("cannot export {phase} call {} ({protocol})", at + 1)
                 })?;
             }
@@ -180,8 +180,7 @@ impl Scrubber {
         for (name, value) in headers {
             let low = name.to_ascii_lowercase();
             if self.is_credential(&low) {
-                let redactor = self.redactor.clone();
-                *value = redactor.credential_header(&low, value, |secret| self.token(secret));
+                *value = self.credential(&low, value);
             } else if !FORMAT.contains(&low.as_str()) {
                 *name = self.name(name);
                 *value = self.text(&low, value);
@@ -191,6 +190,27 @@ impl Scrubber {
                 let utf8 = value.to_ascii_lowercase().contains("charset=utf-8");
                 *value = if utf8 { mime + "; charset=utf-8" } else { mime };
             }
+        }
+    }
+
+    /// A credential for an app that reads its form: the auth scheme and the cookie names stay.
+    fn credential(&mut self, name: &str, value: &str) -> String {
+        const SCHEMES: [&str; 6] = ["bearer", "basic", "digest", "token", "apikey", "negotiate"];
+        if name == "cookie" {
+            let cookies = value.split(';').map(|cookie| match cookie.trim().split_once('=') {
+                Some((name, value)) => self.name(name) + "=" + &self.token(value),
+                None => self.token(cookie.trim()),
+            });
+            return cookies.collect::<Vec<_>>().join("; ");
+        }
+        match value.split_once(' ') {
+            Some((scheme, secret))
+                if name.ends_with("authorization")
+                    && SCHEMES.contains(&scheme.to_ascii_lowercase().as_str()) =>
+            {
+                format!("{scheme} {}", self.token(secret.trim()))
+            }
+            _ => self.token(value),
         }
     }
 
@@ -323,26 +343,6 @@ impl Scrubber {
         ensure!(!left, "a private value is still in the export, so no file was written");
         Ok(())
     }
-
-    /// `message` when it holds only words of the code, for an error that the app raised on
-    /// synthetic data. It can still hold a path or a host of this machine.
-    #[must_use]
-    pub fn clean_message(&self, message: &str) -> Option<String> {
-        let mut masked = message.to_owned();
-        self.redactor.text(&mut masked);
-        let word = |word: &str| {
-            let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-            let known = !reproit_engine::placeholder_ranges(word).is_empty();
-            let digits = word.bytes().filter(u8::is_ascii_digit).count();
-            let place = word.contains(['/', '\\', '@', ':']) || is_domain(word);
-            known || (digits < 7 && !place && !self.is_value(word))
-        };
-        (masked == message && message.split_whitespace().all(word)).then(|| message.to_owned())
-    }
-}
-
-fn is_domain(word: &str) -> bool {
-    word.matches('.').count() > 1
 }
 
 fn integer(bytes: &[u8], little: bool) -> Option<i64> {

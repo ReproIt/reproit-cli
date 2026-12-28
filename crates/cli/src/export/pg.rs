@@ -9,6 +9,7 @@ use crate::show::bytes::{Bytes, Column, uuid};
 use crate::show::mask::{Holds, Statement};
 use crate::show::masker::Masker;
 use crate::show::pg::{Field, cells, fields, fits_text, frames, from_binary};
+use crate::show::tokens::{Part, parts};
 
 const BOOL: u32 = 16;
 const BYTEA: u32 = 17;
@@ -43,13 +44,12 @@ const ARRAYS: [(u32, u32); 18] = [
     (1041, 869),
 ];
 /// What a server says about itself at startup. The other parameters can name a person or a host.
-const PARAMETERS: [&str; 11] = [
+const PARAMETERS: [&str; 10] = [
     "server_version",
     "server_encoding",
     "client_encoding",
     "DateStyle",
     "IntervalStyle",
-    "TimeZone",
     "integer_datetimes",
     "standard_conforming_strings",
     "is_superuser",
@@ -65,6 +65,31 @@ pub struct Source<'a> {
 }
 
 impl Source<'_> {
+    /// The name of a column in the reply. `MySQL` names a column with no alias after its text, so
+    /// the name can be a value: `SELECT 'Ann'` has the column `Ann`.
+    pub fn column(&self, s: &mut Scrubber, name: &str) -> String {
+        let all = parts(self.sql, self.mysql);
+        let literal = |part: &Part| matches!(part, Part::Literal | Part::Comment);
+        let value = all.iter().filter(|(part, ..)| literal(part)).any(|(_, from, to)| {
+            let text = &self.sql[*from..*to];
+            let text = text.trim_matches(|c: char| c.is_whitespace() || "'\"$".contains(c));
+            text.eq_ignore_ascii_case(name.trim())
+        });
+        if name == "?column?" || !value && s.is_name(name) {
+            s.schema_name(name);
+            return name.to_owned();
+        }
+        let quoted = |part: &Part, text: &str| {
+            *part == Part::Quoted && text.get(1..text.len() - 1) == Some(name)
+        };
+        let code = !value
+            && all.iter().any(|(part, from, to)| {
+                let text = &self.sql[*from..];
+                quoted(part, &self.sql[*from..*to]) || !literal(part) && text.starts_with(name)
+            });
+        if code { s.sql(name, self.mysql).0 } else { s.opaque(name) }
+    }
+
     /// Whether each column can hold a private number, also behind an alias.
     pub fn private(&self, columns: &[Column], unnamed: bool, s: &Scrubber) -> Vec<bool> {
         let masker = Masker::new(&s.redactor, std::collections::BTreeSet::new());
@@ -103,7 +128,7 @@ pub fn reply(
             b'T' => {
                 described = fields(body, std::mem::take(&mut statement));
                 rows = None;
-                description(s, body).context("a row description cannot be read")?
+                description(s, source, body).context("a row description cannot be read")?
             }
             b'D' => {
                 if rows.is_none() {
@@ -134,23 +159,17 @@ pub fn reply(
     Ok(out)
 }
 
-fn description(s: &mut Scrubber, body: &[u8]) -> Option<Vec<u8>> {
+fn description(s: &mut Scrubber, source: &Source, body: &[u8]) -> Option<Vec<u8>> {
     let mut b = Bytes(body);
     let count = b.be_u16()?;
     let mut out = count.to_be_bytes().to_vec();
     for _ in 0..count {
         let name = b.cstr()?;
-        s.schema_name(&name);
-        out.extend(column_name(s, &name).as_bytes());
+        out.extend(source.column(s, &name).as_bytes());
         out.push(0);
         out.extend(b.take(18)?);
     }
     Some(out)
-}
-
-pub fn column_name(s: &mut Scrubber, name: &str) -> String {
-    let plain = name == "?column?" || s.is_name(&name.replace(' ', "_"));
-    if plain { name.to_owned() } else { s.sql(name, true).0 }
 }
 
 /// The columns of the rows at the start of `frames`. Without a description the format of the
@@ -404,6 +423,7 @@ fn parameter(body: &[u8]) -> Option<Vec<u8>> {
     let (name, value) = (b.cstr()?, b.cstr()?);
     let value = match name.as_str() {
         "server_version" => value.split(' ').next().unwrap_or_default(),
+        "TimeZone" => "UTC",
         known if PARAMETERS.contains(&known) => &value,
         _ => "app",
     };
@@ -423,7 +443,8 @@ impl Scrubber {
         let mut out = first.to_owned();
         for (at, part) in parts.enumerate() {
             let plain = if at % 2 == 0 {
-                self.is_name(part)
+                // `Customer "Ann" already exists` is a message of the app, and names no table.
+                self.is_name(part) && self.is_schema(part)
             } else {
                 part.chars().all(|c| c.is_ascii_alphabetic() || c == ' ')
             };

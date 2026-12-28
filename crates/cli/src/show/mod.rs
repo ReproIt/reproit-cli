@@ -58,9 +58,10 @@ pub fn view(mut capture: Capture, redactor: &Redactor, full: bool) -> Value {
     // Redaction can change a statement and its key, so what depends on them is read first.
     let all = || capture.support.iter().chain(&capture.boot).chain(&capture.effects);
     let encrypted = all().any(is_encrypted_login);
+    let described = Described::read(all());
     let known: Vec<(CallKey, Option<Vec<pg::Field>>)> = (capture.boot.iter())
         .chain(&capture.effects)
-        .map(|e| (e.key.clone(), described(e, all())))
+        .map(|e| (e.key.clone(), described.of(e).cloned()))
         .collect();
     let masker = Masker::new(redactor, redactor.redact_shown(&mut capture));
     let by_token = serde_json::to_string(&capture).is_ok_and(|text| is_redacted(&text));
@@ -135,16 +136,26 @@ fn is_encrypted_login(effect: &Effect) -> bool {
     wire.to_bytes().is_ok_and(|wire| recorded_login(&wire).column_encryption)
 }
 
-/// The columns of a Postgres statement that another call described, for a reply without them.
-pub(crate) fn described<'a>(
-    effect: &Effect,
-    mut all: impl Iterator<Item = &'a Effect>,
-) -> Option<Vec<pg::Field>> {
-    let sql = only_sql(&effect.call)?;
-    all.find_map(|other| {
-        let Reply::Postgres { wire } = &other.reply else { return None };
-        (only_sql(&other.call)? == sql).then(|| pg::description(&wire.to_bytes().ok()?))?
-    })
+/// The columns of each Postgres statement that a call described, for a reply without them.
+pub(crate) struct Described(HashMap<String, Vec<pg::Field>>);
+
+impl Described {
+    pub(crate) fn read<'a>(all: impl Iterator<Item = &'a Effect>) -> Self {
+        let mut known = HashMap::new();
+        for effect in all {
+            let Reply::Postgres { wire } = &effect.reply else { continue };
+            let Some(sql) = only_sql(&effect.call).filter(|sql| !known.contains_key(sql)) else {
+                continue;
+            };
+            let fields = wire.to_bytes().ok().and_then(|wire| pg::description(&wire));
+            known.extend(fields.map(|fields| (sql, fields)));
+        }
+        Self(known)
+    }
+
+    pub(crate) fn of(&self, effect: &Effect) -> Option<&Vec<pg::Field>> {
+        self.0.get(&only_sql(&effect.call)?)
+    }
 }
 
 /// The SQL of a Postgres call when each of its steps has the same.

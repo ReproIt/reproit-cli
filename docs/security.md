@@ -123,12 +123,12 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 | Hosts, IP addresses, and paths | Placeholders. An error keeps only the base name of its file and the line |
 | Numbers and dates under a name such as `phone`, `pin`, `birth`, `zip`, or `passport`, and texts of 7 or more digits | Placeholders. A long number keeps its side of the 32, 53, and 64-bit limits |
 | Service name, trace ID, and display name | Removed |
-| Error message | A placeholder. If the replay raises the message on the synthetic values, the file gets that message |
+| Error message | A placeholder. The error type stays, and a replay prints the message of your app |
 
 **These stay, so look for them:**
 
 - Numbers, dates, and booleans under other names. An amount, an age, or an integer ID is exact.
-- Table and column names, JSON names, and lowercase words in a URL path.
+- Table and column names, names of JSON, form, and Redis hash fields, and lowercase words in a URL path. A name that looks like an ID, or that has a dot, becomes a placeholder. A key such as `{"alice": 3}` does not.
 - The capture ID, which holds the time of the failure, and the recorded clock and `Math.random` values.
 - Each value that you keep. `--keep-column <name>` keeps the values of a column or a field, and `--keep-value <literal>` keeps one value. You can repeat both.
 

@@ -115,13 +115,6 @@ impl Scrubber {
         self.columns.contains(&name.to_lowercase())
     }
 
-    /// True when a value of the capture is `word`.
-    #[must_use]
-    pub fn is_value(&self, word: &str) -> bool {
-        let word = word.to_lowercase();
-        self.texts.contains(&word) && !self.schema.contains(&word)
-    }
-
     /// Notes the value of a kept column, which then stays wherever the capture holds it.
     pub fn keep_value(&mut self, value: &str) {
         if self.collecting && !value.is_empty() {
@@ -150,11 +143,17 @@ impl Scrubber {
         }
     }
 
+    #[must_use]
+    pub fn is_schema(&self, name: &str) -> bool {
+        self.schema.contains(&name.to_lowercase())
+    }
+
     /// `name` when it reads as a name in code, else its placeholder. A name that is also a value,
     /// such as the user name in `{"alice": 3}`, is data.
     pub fn name(&mut self, name: &str) -> String {
         let low = name.to_lowercase();
-        let data = self.texts.contains(&low) && !self.schema.contains(&low);
+        // `john.smith` can be a key, and no field name in code has a dot.
+        let data = name.contains('.') || self.texts.contains(&low) && !self.schema.contains(&low);
         if name.is_empty() || self.kept.contains(name) || (!data && self.is_name(name)) {
             return name.to_owned();
         }
@@ -165,7 +164,11 @@ impl Scrubber {
     pub fn is_name(&self, name: &str) -> bool {
         let mut clean = name.to_owned();
         self.redactor.text(&mut clean);
+        // An ID such as `kJhGfDsAqWeRt` has more capitals than the words of a name.
+        let capitals = name.bytes().filter(u8::is_ascii_uppercase).count();
+        let mixed = capitals > 2 && name.bytes().any(|b| b.is_ascii_lowercase());
         clean == name
+            && !(mixed && capitals * 3 > name.len())
             && name.len() <= MAX_NAME
             && name.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '$'))
             && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_$-.[]".contains(&b))
@@ -285,6 +288,13 @@ impl Scrubber {
         let sign = &text[..text.len() - body.len()];
         if self.kept.contains(text) {
             return Some(text.to_owned());
+        }
+        // `1.5e9`, which JSON and a float column can hold.
+        if body.starts_with(|c: char| c.is_ascii_digit())
+            && body.contains(['e', 'E'])
+            && body.parse::<f64>().is_ok()
+        {
+            return if private { Some("1".to_owned()) } else { typed.then(|| text.to_owned()) };
         }
         if let Some((int, fraction)) = body.split_once('.') {
             if !is_digits(int) || !is_digits(fraction) {

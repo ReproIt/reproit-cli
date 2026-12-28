@@ -40,9 +40,13 @@ impl Scratch {
         reproit_engine::os_random(&mut bytes);
         let name = format!("reproit-{:016x}", u64::from_le_bytes(bytes));
         let path = std::env::temp_dir().join(name);
-        let mut dir = std::fs::DirBuilder::new();
+        let dir = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+        let dir = {
+            let mut private = dir;
+            std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+            private
+        };
         dir.create(&path).with_context(|| format!("cannot make {}", path.display()))?;
         Ok(Self(path))
     }

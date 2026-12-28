@@ -47,10 +47,10 @@ pub async fn export(project: &Project, id: &CaptureId, options: &Options) -> Res
         loaded => loaded?,
     };
     let redact = &project.config.redact;
-    let (mut clean, scrubber) = scrub(&capture, &redact.fields, &redact.headers, &options.keep)?;
+    let clean = scrub(&capture, &redact.fields, &redact.headers, &options.keep)?;
     let path = options.out.clone().unwrap_or_else(|| PathBuf::from(format!("{id}.cap")));
     ensure!(file::is_path(&path.to_string_lossy()), "--out must end with .cap");
-    file::write(&path, &file::encode(clean.clone())?)?;
+    file::write(&path, &file::encode(clean)?)?;
     let shown = path.display();
     let mut lines = vec![format!("wrote {shown}")];
     let mut code = 0;
@@ -65,13 +65,6 @@ pub async fn export(project: &Project, id: &CaptureId, options: &Options) -> Res
         verified = Some(run.is_ok());
         match run {
             Ok(report) => {
-                // The app raised this message on synthetic data, so it can go into the file.
-                let error = report.error.as_ref();
-                let message = error.and_then(|error| scrubber.clean_message(&error.message));
-                if let Some(message) = message {
-                    set_message(&mut clean, message);
-                    file::write(&path, &file::encode(clean)?)?;
-                }
                 let (result, sockets) = (report.result.name(), report.upstream_sockets);
                 lines.push(format!("verified: {result}, upstream_sockets: {sockets}"));
             }
@@ -84,15 +77,6 @@ pub async fn export(project: &Project, id: &CaptureId, options: &Options) -> Res
     lines.push(format!("Run 'reproit show {shown}' and inspect the file before sharing publicly."));
     let json = json!({"path": path, "verified": verified});
     Ok(Done { json, text: lines.join("\n"), code })
-}
-
-fn set_message(capture: &mut Capture, message: String) {
-    let outcome = &mut capture.outcome;
-    match (&mut outcome.error, &mut outcome.capture_reason) {
-        (Some(error), _) => error.message = message,
-        (None, Some(reason)) => *reason = message,
-        (None, None) => {}
-    }
 }
 
 /// Replays the file as another person would, and compares the result with the recorded failure.

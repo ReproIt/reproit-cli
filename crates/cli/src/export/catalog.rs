@@ -37,6 +37,8 @@ const WORDS: &[&str] = &[
     "session",
     "global",
 ];
+/// What ends the tables after `FROM`.
+const CLAUSES: &[&str] = &["where", "on", "using", "group", "order", "limit", "union", "select"];
 const VARIABLES: &[&str] = &[
     "version",
     "version_comment",
@@ -69,7 +71,7 @@ pub fn is_catalog(sql: &str, mysql: bool) -> bool {
             || name.starts_with("collation_")
     };
     let is_table = |word: &str| TABLES.contains(&word) || word == "pg_catalog";
-    let mut tables = 0;
+    let (mut tables, mut from) = (0, false);
     for (at, (part, word)) in words.iter().enumerate() {
         let next = words.get(at + 1).map_or("", |(_, word)| word.as_str());
         if *part == Part::Word && matches!(word.as_str(), "from" | "join") && next != "(" {
@@ -77,6 +79,13 @@ pub fn is_catalog(sql: &str, mysql: bool) -> bool {
                 return false;
             }
             tables += 1;
+        }
+        // `FROM pg_class c, users u`.
+        if *part == Part::Word {
+            from = word == "from" || from && !CLAUSES.contains(&word.as_str());
+        }
+        if from && word == "," && next != "(" && !is_table(next) {
+            return false;
         }
         let known = is_table(word) || word.starts_with("pg_get_") || word == "pg_table_is_visible";
         if word.starts_with("pg_") && !known {

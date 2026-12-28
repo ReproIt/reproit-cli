@@ -105,7 +105,11 @@ fn postgres(p: &mut Person, at: usize, is_binary: bool) -> Effect {
     let mut wire = encode_msg(b'T', &body);
     wire.extend([Backend::data_row(&cells), Backend::command_complete("SELECT 1")].concat());
     if p.rng.chance(20) {
-        let text = format!("duplicate key value violates unique constraint \"users_{at}\"");
+        let text = if p.rng.chance(50) {
+            format!("duplicate key value violates unique constraint \"users_{at}\"")
+        } else {
+            format!("Customer \"{}\" already exists", p.first())
+        };
         let detail = format!("Key (email)=({}) already exists.", p.email());
         let fields = ["SERROR", "C23505", &format!("M{text}"), &format!("D{detail}")];
         let body: Vec<u8> = fields.iter().flat_map(|f| [f.as_bytes(), b"\0"].concat()).collect();
@@ -121,8 +125,9 @@ fn postgres(p: &mut Person, at: usize, is_binary: bool) -> Effect {
         let (column, value) =
             if p.rng.chance(50) { ("password", p.secret()) } else { ("b", p.token()) };
         let name = p.name();
-        let sql =
-            format!("/* {name} */ SELECT {names} FROM t{at} WHERE a=$1 AND c=$2 AND {column}=$3");
+        let sql = format!(
+            "/* {name} /* x */ {name} */ SELECT {names} FROM t{at} WHERE a=$1 AND c=$2 AND {column}=$3"
+        );
         (sql, vec![Some(p.any()), None, Some(value)])
     };
     let params = params.into_iter().map(|param| param.map(Body::Text)).collect();
@@ -133,9 +138,11 @@ fn postgres(p: &mut Person, at: usize, is_binary: bool) -> Effect {
 
 fn mysql(p: &mut Person, at: usize, is_binary: bool) -> Effect {
     let (email, note, phone) = (p.email(), p.any(), p.digits());
-    let columns = [("email", 0xFD), ("n", 0x08), ("note", 0xFC), ("phone", 0x08), ("gone", 0xFD)];
+    let first = p.first();
+    let columns =
+        [(first.as_str(), 0xFD), ("n", 0x08), ("note", 0xFC), ("phone", 0x08), ("gone", 0xFD)];
     let mut packets = vec![vec![5]];
-    packets.extend(columns.map(|(name, kind)| mysql_column(name, name, kind)));
+    packets.extend(columns.map(|(name, kind)| mysql_column(name, "", kind)));
     packets.push(EOF.to_vec());
     let big = 9_007_199_254_740_993u64;
     packets.push(if is_binary {
@@ -150,7 +157,12 @@ fn mysql(p: &mut Person, at: usize, is_binary: bool) -> Effect {
     });
     packets.push(EOF.to_vec());
     let wire: Vec<u8> = (1u8..).zip(packets).flat_map(|(n, p)| encode_packet(n, &p)).collect();
-    let sql = format!("SELECT * FROM `t{at}` WHERE name = \"{}\" AND id = ?", p.name());
+    // MySQL names the first column after its literal.
+    let sql = format!(
+        "SELECT '{first}', t.* FROM `t{at}` t WHERE name = \"{}\" AND id = ? # for {}",
+        p.name(),
+        p.name()
+    );
     let params = vec![Some(Body::from_bytes(&7u64.to_le_bytes())), Some(Body::Text(p.any()))];
     let call = Call::Mysql { sql, params, execute: true };
     Effect::new(call, Reply::Mysql { wire: Body::from_bytes(&wire) })

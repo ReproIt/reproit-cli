@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// The version of the envelope, not of the capture in it.
 const VERSION: u32 = 1;
-const MAX_FILE_BYTES: u64 = 64 << 20;
+const MAX_FILE_BYTES: u64 = 16 << 20;
 /// The start of a capture that is sealed with a key.
 const SEALED: &[u8] = b"RPIT";
 
