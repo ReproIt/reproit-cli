@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use reproit_engine::{QueueHub, Redactor, Replayer, masked_inbound};
+use reproit_engine::{Hider, QueueHub, Replayer, masked_inbound};
 use reproit_record::{Capture, CaptureStatus, ErrorIdentity, Kind, Outcome};
 
 use crate::last_replay::LastReplay;
@@ -25,7 +25,8 @@ pub struct Judge {
     pub queue: Arc<QueueHub>,
     /// The variables that point at a queue stand-in.
     pub queue_vars: Vec<String>,
-    pub redactor: Redactor,
+    /// Hides what `reproit show` hides, in every output of the replay.
+    pub hider: Arc<Hider>,
 }
 
 impl Judge {
@@ -82,7 +83,7 @@ impl Judge {
         let divergence = self.replayer.divergence();
         let diverged = divergence
             .clone()
-            .map(|d| d.masked(&self.redactor))
+            .map(|d| d.masked(&self.hider))
             .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
             .transpose()?
             .map(|d| startup::with_hint(timezone::with_hint(d, &self.capture)));
@@ -101,7 +102,7 @@ impl Judge {
         let behavior = match (&diverged, &outcome) {
             (None, Some(o)) if diffed => {
                 let unused = self.replayer.unused_effects();
-                behavior::diff(&self.capture, o, unused, &self.ignore_fields, &self.redactor)
+                behavior::diff(&self.capture, o, unused, &self.ignore_fields, &self.hider)
             }
             _ => None,
         };
@@ -115,7 +116,7 @@ impl Judge {
             (None, None) => Verdict::NotCalled,
         };
         let status = outcome.as_ref().map(|o| o.status);
-        let mask = |error| caveat::mask_error(&self.redactor, error);
+        let mask = |error| caveat::mask_error(&self.hider, error);
         let different_failure = outcome
             .as_ref()
             .filter(|_| result == Verdict::StillFails)

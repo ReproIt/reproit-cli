@@ -8,6 +8,7 @@ mod dedup;
 mod incomplete;
 mod isolation;
 mod job;
+mod known;
 mod notify;
 mod recorder;
 mod redact;

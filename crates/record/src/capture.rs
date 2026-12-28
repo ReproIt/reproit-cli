@@ -210,7 +210,16 @@ pub struct Capture {
     /// started with a known seed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub python_hash_seed: Option<u32>,
+    /// The placeholder of each redacted secret that a part of this capture still holds. Database
+    /// replies keep their exact bytes, so the app can send a secret on that the redacted request no
+    /// longer has. Replay compares calls with this map. It holds no secret that the capture would
+    /// not hold without it, and no output shows it. Empty for a capture of an older version.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kept_secrets: BTreeMap<String, String>,
 }
+
+/// The most bytes in [`Capture::kept_secrets`].
+pub const MAX_KEPT_SECRET_BYTES: usize = 1024 * 1024;
 
 /// The most variables in [`Capture::backend_env`], and the longest name or value.
 const MAX_BACKEND_VARS: usize = 32;
@@ -341,6 +350,8 @@ impl Capture {
             check_body("outcome.response.body", &response.body, limits)?;
         }
         RecordError::check_size("answers", self.answers.len(), limits.max_effects)?;
+        let kept = self.kept_secrets.iter().map(|(secret, token)| secret.len() + token.len()).sum();
+        RecordError::check_size("kept_secrets", kept, MAX_KEPT_SECRET_BYTES)?;
         for (key, value) in &self.answers {
             Answer::parse(key.protocol(), value)?;
         }

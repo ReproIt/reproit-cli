@@ -8,18 +8,16 @@ use reproit_record::{Body, Call, Capture};
 use serde_json::Value;
 
 use super::cookie::{blocked_header, is_cookie_field};
-use super::encoded::encodings;
 use super::pairs::mask_pairs;
 use super::parts::{call_headers, each_part, in_json_text};
-use super::spread::{MIN_SPREAD, Spread};
 use super::text::{is_pin, is_secret_name};
-use super::{MASK, Redactor, blocked_fields, describes_token, field_form, is_redacted};
+use super::{MASK, Redactor, blocked_fields, describes_token, field_form};
 
 impl Redactor {
     /// Redacts `capture` with the present rules, also the inbound request that
     /// `[redact] inbound = false` keeps exact. Placeholders from record time stay as they are.
     /// The call keys change with their calls, so read them before. Returns the secrets that it
-    /// found, for `mask_found`.
+    /// found, for a [`super::Hider`].
     ///
     /// # Panics
     /// When the OS random source fails.
@@ -32,6 +30,7 @@ impl Redactor {
         let error = capture.outcome.error.as_mut().map(|error| &mut error.kind);
         error.into_iter().chain(&mut capture.name).for_each(|text| self.text(text));
         let found = Self { inbound: true, ..self.clone() }.run(capture, key, issued);
+        capture.kept_secrets.clear();
         let (error, reason) = (&mut capture.outcome.error, &mut capture.outcome.capture_reason);
         let error = error.iter_mut().flat_map(|e| [Some(&mut e.message), e.frame.as_mut()]);
         error.flatten().chain(reason).for_each(|text| self.text(text));
@@ -69,7 +68,7 @@ impl Redactor {
 
     /// Masks the secrets of a call that is shown, not replayed, such as a divergence: blocked
     /// headers, blocked JSON, query, and form fields, and secret patterns. Live calls are not
-    /// redacted at record time, so this is the last step before a person or a log sees one.
+    /// redacted at record time. A [`super::Hider`] also masks the secrets that no name gives away.
     /// The key stays as it is, so the output still names the call.
     pub fn mask_call(&self, call: &mut Call) {
         for headers in call_headers(call) {
@@ -104,28 +103,6 @@ impl Redactor {
             Err(_) => *text = mask_pairs(&self.fields, text, |_| MASK.into()),
         }
         self.text(text);
-    }
-
-    /// Masks each of the secrets `found` wherever `value` holds it, also encoded or in hex. A
-    /// short one stays, because it matches unrelated text.
-    pub fn mask_found(&self, value: &mut Value, found: &BTreeSet<String>) {
-        let mut all = found.clone();
-        for secret in found.iter().filter(|secret| secret.len() >= MIN_SPREAD) {
-            all.extend(encodings(secret));
-            all.insert(hex::encode(secret));
-        }
-        // A mask can stand where a list of secrets was.
-        all.retain(|secret| !is_redacted(secret));
-        let spread = Spread::new(all.iter());
-        mask_scalars(value, &mut |scalar| match scalar {
-            Value::String(text) => spread.apply(text, |_| MASK.to_owned()),
-            Value::Number(n)
-                if n.to_string().len() >= MIN_SPREAD && all.contains(&n.to_string()) =>
-            {
-                *scalar = MASK.into();
-            }
-            _ => {}
-        });
     }
 
     /// Masks the texts and the numbers under each secret name.

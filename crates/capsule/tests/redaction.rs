@@ -66,6 +66,7 @@ fn capture(target: &str, headers: Vec<(String, String)>, body: &str) -> Capture 
         backend_env: None,
         timezone: None,
         python_hash_seed: None,
+        kept_secrets: BTreeMap::new(),
     }
 }
 

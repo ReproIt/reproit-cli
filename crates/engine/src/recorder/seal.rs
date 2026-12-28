@@ -59,6 +59,7 @@ impl Recorder {
             backend_env: self.backend_env.get().cloned(),
             timezone: self.timezone.get().cloned(),
             python_hash_seed: self.python_hash_seed.get().copied(),
+            kept_secrets: BTreeMap::new(),
             origin: Origin::Recorded,
             kind: if failure { Kind::Failure } else { Kind::Success },
             answers: BTreeMap::new(),

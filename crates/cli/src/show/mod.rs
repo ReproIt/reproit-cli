@@ -3,7 +3,7 @@
 //!
 //! The view is redacted again, because database replies are stored exact. See `mask.rs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
 use reproit_engine::{Redactor, is_redacted};
@@ -54,7 +54,17 @@ pub async fn show(project: &Project, id: &CaptureId, full: bool) -> Result<Done>
 
 /// The redacted view of `capture` as JSON.
 #[must_use]
-pub fn view(mut capture: Capture, redactor: &Redactor, full: bool) -> Value {
+pub fn view(capture: Capture, redactor: &Redactor, full: bool) -> Value {
+    masked_view(capture, redactor, full).0
+}
+
+/// The secrets that the view of `capture` hides.
+#[must_use]
+pub fn secrets(capture: Capture, redactor: &Redactor) -> BTreeSet<String> {
+    masked_view(capture, redactor, true).1
+}
+
+fn masked_view(mut capture: Capture, redactor: &Redactor, full: bool) -> (Value, BTreeSet<String>) {
     // Redaction can change a statement and its key, so what depends on them is read first.
     let all = || capture.support.iter().chain(&capture.boot).chain(&capture.effects);
     let encrypted = all().any(is_encrypted_login);
@@ -124,7 +134,7 @@ pub fn view(mut capture: Capture, redactor: &Redactor, full: bool) -> Value {
     if !full {
         cut_texts(&mut out);
     }
-    out
+    (out, masker.into_found())
 }
 
 fn is_encrypted_login(effect: &Effect) -> bool {

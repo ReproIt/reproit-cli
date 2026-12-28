@@ -9,7 +9,7 @@
 //! real `Judge` and `Tally` give the verdict. A few plans also run with the real binary and an
 //! app process. See `crates/record/tests/dst/mod.rs` for how to run more seeds or one seed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -20,7 +20,7 @@ use reproit_cli::judge::Judge;
 use reproit_cli::replay::Report;
 use reproit_cli::request;
 use reproit_cli::tally::{self, Checked, Replayed, Tally};
-use reproit_engine::{QueueHub, Redactor, Replayer};
+use reproit_engine::{Hider, QueueHub, Redactor, Replayer};
 
 mod common;
 #[path = "../../record/tests/dst/mod.rs"]
@@ -120,7 +120,7 @@ fn replay(plan: &Plan) -> anyhow::Result<Report> {
         replayer: replayer.clone(),
         queue: queue.clone(),
         queue_vars: Vec::new(),
-        redactor: Redactor::new(&[], &[]),
+        hider: Arc::new(Hider::new(&Redactor::new(&[], &[]), &BTreeSet::new())),
     };
     let (op, request) = (plan.capture.op_id.clone(), plan.capture.request.clone());
     let mut engine = Direct { replayer, queue, op, request };

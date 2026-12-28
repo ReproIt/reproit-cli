@@ -21,34 +21,39 @@
 //! `masked_inbound`). `[redact] inbound = false` keeps the inbound request exact.
 //! gRPC and protobuf bodies are never searched or rewritten, only their headers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use reproit_record::{Body, Call, Capture, Effect, HttpRequest, JOB_METHOD, Reply};
-use serde_json::Value;
+use reproit_record::{Capture, HttpRequest};
 
+mod bson;
 mod cookie;
 mod encoded;
 mod fields;
+mod hide;
 mod job;
+mod json;
+mod known;
+mod link;
 mod pairs;
 mod parts;
+mod pass;
 mod placeholder;
 mod portable;
 mod shown;
 mod spread;
 mod text;
 
-use cookie::blocked_header;
-use encoded::encodings;
 use fields::{blocked_fields, counts_tokens, describes_token, is_blocked_field};
-use pairs::{BodyKind, body_kind, mask_pairs, percent_decode};
-use parts::{Scalar, call_headers, each_part, edit_json, strings_mut};
-use placeholder::placeholder;
+pub use hide::Hider;
+pub use known::Known;
+pub use link::link;
+use parts::strings_mut;
+use pass::Pass;
 pub(crate) use placeholder::stable_hash;
 pub use placeholder::{is_redacted, masked_inbound};
 pub use portable::placeholder_ranges;
-use spread::{MIN_SPREAD, Spread, mask_short};
-use text::{Patterns, is_secret_name};
+use spread::{MIN_SPREAD, mask_short};
+use text::Patterns;
 
 const MASK: &str = "[REDACTED]";
 const HEADERS: &[&str] = &[
@@ -137,16 +142,10 @@ impl Redactor {
     ) -> BTreeSet<String> {
         // A job goes through the rules of a request.
         capture.merge_job();
-        let mut pass = Pass {
-            redactor: self,
-            key,
-            collecting: true,
-            found: BTreeSet::new(),
-            issued,
-            alias: BTreeMap::new(),
-            inner: BTreeSet::new(),
-            spread: Spread::default(),
-        };
+        // A shown capture was redacted before. The secrets that it kept are secrets here too.
+        let kept_before = std::mem::take(&mut capture.kept_secrets);
+        let mut pass = Pass::new(self, key, issued);
+        pass.found.extend(kept_before.into_keys());
         // First only find the secrets. All texts then lose them in the same order, so a text that
         // the app got and sent on is the same in both places, also when two secrets overlap.
         // A kept inbound request is searched too, so that its secrets leave the outcome.
@@ -165,7 +164,7 @@ impl Redactor {
         if self.inbound {
             let req = &mut capture.request;
             pass.spread_http(&mut req.headers, &mut req.body);
-            pass.spread(&mut req.target);
+            pass.known.text(&mut req.target);
             pass.request(req);
         }
         if let Some(response) = &mut capture.outcome.response {
@@ -174,15 +173,16 @@ impl Redactor {
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
         effects.chain(&mut capture.support).for_each(|effect| pass.effect(effect));
         let values = capture.ticks.values.values_mut().flatten().chain(&mut capture.ticks.auth);
-        values.for_each(|value| pass.spread_value(value));
+        values.for_each(|value| pass.known.value(value));
         pass.received(capture);
+        capture.kept_secrets = pass.kept(capture);
         // The error text and the assert reason reach Cloud and notices in clear.
         pass.found.append(&mut pass.inner);
         pass.spread_all(pass.found.clone());
         let (error, reason) = (capture.outcome.error.as_mut(), &mut capture.outcome.capture_reason);
         let error = error.into_iter().flat_map(|e| [Some(&mut e.message), e.frame.as_mut()]);
         for text in error.flatten().chain(reason.as_mut()) {
-            pass.spread(text);
+            pass.known.text(text);
             pass.free(text);
         }
         // A frame is a place in the code and part of the fingerprint, so a short match is chance.
@@ -209,278 +209,4 @@ fn inbound_text(req: &HttpRequest) -> String {
     let headers = req.headers.iter().map(|(_, v)| v.as_str());
     let body = req.body.as_text().unwrap_or_default();
     headers.chain([req.target.as_str(), body]).collect::<Vec<_>>().join("\n")
-}
-
-/// One redaction of one capture: the key, the secrets found so far, and those to spread.
-struct Pass<'a> {
-    redactor: &'a Redactor,
-    key: [u8; 32],
-    /// The first pass finds the secrets and leaves each text as it is.
-    collecting: bool,
-    found: BTreeSet<String>,
-    /// The placeholders given out, which a later rule must not take for a secret.
-    issued: BTreeSet<String>,
-    /// An encoded secret and its decoded form, which share one placeholder.
-    alias: BTreeMap<String, String>,
-    /// Secrets inside a text that holds JSON, which stay there. The app can use that text as it is,
-    /// so a rewrite would break replay. Only the texts that leave the sealed bytes lose them.
-    inner: BTreeSet<String>,
-    spread: Spread,
-}
-
-impl Pass<'_> {
-    fn request(&mut self, req: &mut HttpRequest) {
-        if req.method == JOB_METHOD {
-            self.metadata(&mut req.headers);
-        }
-        self.http(&mut req.headers, &mut req.body);
-        self.query(&mut req.target);
-        self.free(&mut req.target);
-    }
-
-    /// The response, and what replay gives the app besides the request: HTTP replies, recorded
-    /// values, and auth claims.
-    fn received(&mut self, capture: &mut Capture) {
-        if let Some(response) = &mut capture.outcome.response {
-            self.http(&mut response.headers, &mut response.body);
-        }
-        let effects = capture.effects.iter_mut().chain(&mut capture.boot);
-        for effect in effects.chain(&mut capture.support) {
-            if let Reply::Http { headers, body, trailers, .. } = &mut effect.reply {
-                self.http(headers, body);
-                self.headers(trailers);
-            }
-        }
-        let values = capture.ticks.values.values_mut().flatten();
-        values.chain(&mut capture.ticks.auth).for_each(|value| self.value(value));
-    }
-
-    fn token(&mut self, secret: &str) -> String {
-        if self.issued.contains(secret) {
-            return secret.to_owned();
-        }
-        self.found.insert(secret.to_owned());
-        if self.collecting {
-            return secret.to_owned();
-        }
-        let token = placeholder(&self.key, secret);
-        self.issued.insert(token.clone());
-        token
-    }
-
-    /// The placeholder of a query or form value. The app decodes it, so the decoded value is the
-    /// secret that later calls hold.
-    fn pair_token(&mut self, raw: &str) -> String {
-        self.encoded_token(raw, percent_decode(raw))
-    }
-
-    fn encoded_token(&mut self, raw: &str, secret: String) -> String {
-        if secret == raw || self.issued.contains(raw) {
-            return self.token(raw);
-        }
-        // The rule that found it first knows best what a `+` means.
-        if self.collecting && self.alias.contains_key(raw) {
-            return raw.to_owned();
-        }
-        let token = self.token(&secret);
-        self.found.insert(raw.to_owned());
-        self.alias.insert(raw.to_owned(), secret);
-        if self.collecting { raw.to_owned() } else { token }
-    }
-
-    fn pairs(&mut self, text: &str) -> String {
-        let fields = &self.redactor.fields;
-        mask_pairs(fields, text, |raw| self.pair_token(raw))
-    }
-
-    fn query(&mut self, target: &mut String) {
-        if let Some((path, query)) = target.split_once('?') {
-            *target = format!("{path}?{}", self.pairs(query));
-        }
-    }
-
-    fn headers(&mut self, headers: &mut [(String, String)]) {
-        for (name, value) in headers {
-            let name = name.to_ascii_lowercase();
-            if self.redactor.headers.contains(&name) {
-                *value = blocked_header(&name, value, &mut |secret| self.token(secret));
-            } else {
-                self.free(value);
-            }
-        }
-    }
-
-    fn body(&mut self, body: &mut Body, form: bool) {
-        let Body::Text(text) = body else { return };
-        match serde_json::from_str::<Value>(text) {
-            Ok(mut json) => {
-                if self.json(&mut json)
-                    && let Ok(redacted) = serde_json::to_string(&json)
-                {
-                    *text = redacted;
-                }
-            }
-            // A JSON body under a form content type, as `curl -d` sends it, is JSON above.
-            Err(_) if form => *text = self.pairs(text),
-            Err(_) => {}
-        }
-        self.free(text);
-    }
-
-    fn json(&mut self, value: &mut Value) -> bool {
-        let redactor = self.redactor;
-        blocked_fields(&redactor.fields, value, &mut |secret| self.token(secret))
-    }
-
-    fn value(&mut self, value: &mut Value) {
-        self.json(value);
-        strings_mut(value, &mut |text| self.free(text));
-    }
-
-    fn free(&mut self, text: &mut String) {
-        let redactor = self.redactor;
-        let edited = edit_json(text, |name, scalar| {
-            let Scalar::Text(before) = scalar else { return None };
-            let mut value = before.to_owned();
-            if !value.is_empty() && name.is_some_and(|name| is_secret_name(&redactor.fields, name))
-            {
-                return Some(self.token(&value));
-            }
-            self.free(&mut value);
-            (value != before).then_some(value)
-        });
-        if let Some(edited) = edited {
-            // What the edit leaves: numbers and lists under a blocked name.
-            if let Ok(mut inner) = serde_json::from_str::<Value>(&edited) {
-                blocked_fields(&redactor.fields, &mut inner, &mut |secret| {
-                    if !self.issued.contains(secret) {
-                        self.inner.insert(secret.to_owned());
-                    }
-                    MASK.to_owned()
-                });
-            }
-            *text = edited;
-            return;
-        }
-        redactor.patterns.replace(&redactor.fields, text, |raw| {
-            // In a URL, a `+` of a token stays or is encoded. It is never a space.
-            self.encoded_token(raw, percent_decode(&raw.replace('+', "%2B")))
-        });
-    }
-
-    /// `secrets` with the forms that an app or a driver writes in a URL or in JSON.
-    fn with_encodings(&mut self, mut secrets: BTreeSet<String>) -> BTreeSet<String> {
-        for secret in secrets.clone() {
-            // The forms of an encoded secret come from its decoded form.
-            let known = self.alias.contains_key(&secret);
-            for form in encodings(&secret).into_iter().filter(|_| !known) {
-                if secrets.insert(form.clone()) {
-                    self.alias.insert(form, secret.clone());
-                }
-            }
-        }
-        secrets
-    }
-
-    fn spread_all(&mut self, secrets: BTreeSet<String>) {
-        let issued: Vec<String> = secrets.iter().map(|s| self.placeholder(s)).collect();
-        self.issued.extend(issued);
-        self.spread = Spread::new(self.with_encodings(secrets).iter());
-    }
-
-    /// The placeholder of a secret, or of the decoded form of an encoded one.
-    fn placeholder(&self, secret: &str) -> String {
-        placeholder(&self.key, self.alias.get(secret).map_or(secret, String::as_str))
-    }
-
-    /// Replaces the found secrets in `text`. The app can send on a string of a body as it is, so a
-    /// string has the same result inside the body and alone.
-    fn spread(&self, text: &mut String) {
-        // A secret can be a JSON text itself, which goes whole.
-        if self.spread.has(text) {
-            *text = self.placeholder(text);
-            return;
-        }
-        let edited = edit_json(text, |_, scalar| {
-            let (Scalar::Text(value) | Scalar::Number(value)) = scalar;
-            let mut edited = value.to_owned();
-            self.spread(&mut edited);
-            (edited != value).then_some(edited)
-        });
-        if let Some(edited) = edited {
-            *text = edited;
-            return;
-        }
-        self.spread.apply(text, |secret| self.placeholder(secret));
-    }
-
-    fn spread_value(&self, value: &mut Value) {
-        match value {
-            Value::Array(items) => items.iter_mut().for_each(|item| self.spread_value(item)),
-            Value::Object(map) => map.values_mut().for_each(|item| self.spread_value(item)),
-            Value::String(text) => self.spread(text),
-            Value::Number(number) => {
-                let mut text = number.to_string();
-                self.spread(&mut text);
-                if text != number.to_string() {
-                    *value = text.into();
-                }
-            }
-            Value::Null | Value::Bool(_) => {}
-        }
-    }
-
-    fn spread_http(&self, headers: &mut [(String, String)], body: &mut Body) {
-        let kind = body_kind(headers);
-        for (_, value) in headers {
-            self.spread(value);
-        }
-        if kind != BodyKind::Opaque {
-            self.spread_body(body);
-        }
-    }
-
-    fn spread_body(&self, body: &mut Body) {
-        if let Body::Text(text) = body {
-            self.spread(text);
-        }
-    }
-
-    fn http(&mut self, headers: &mut [(String, String)], body: &mut Body) {
-        let kind = body_kind(headers);
-        self.headers(headers);
-        if kind != BodyKind::Opaque {
-            self.body(body, kind == BodyKind::Form);
-        }
-    }
-
-    /// Spreads into every text field of the effect, places blocked outbound HTTP headers, and
-    /// computes the key again, since a keyed field may now hold a placeholder.
-    fn effect(&mut self, effect: &mut Effect) {
-        for headers in call_headers(&mut effect.call) {
-            self.headers(headers);
-            for (_, value) in headers.iter_mut() {
-                self.spread(value);
-            }
-        }
-        if let Call::Http { url, .. } = &mut effect.call {
-            self.spread(url);
-        }
-        // Mongo wire bytes and gRPC bodies stay exact: encryption covers them.
-        let exact = match &effect.call {
-            Call::Mongo { .. } => true,
-            Call::Http { headers, .. } => body_kind(headers) == BodyKind::Opaque,
-            _ => false,
-        };
-        if !exact {
-            each_part(&mut effect.call, &mut |t| self.spread(t), &mut |b| self.spread_body(b));
-        }
-        if let Reply::Http { headers, body, trailers, .. } = &mut effect.reply {
-            self.spread_http(headers, body);
-            for (_, value) in trailers {
-                self.spread(value);
-            }
-        }
-        effect.key = effect.call.key();
-    }
 }

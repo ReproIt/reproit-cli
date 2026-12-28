@@ -300,6 +300,7 @@ impl EdgeOp {
             // Workers always run in UTC.
             timezone: Some("UTC".to_owned()),
             python_hash_seed: None,
+            kept_secrets: BTreeMap::new(),
         };
         let redactor = Redactor::new(&[], &[]);
         redactor.redact_with_key(&mut capture, try_random()?);

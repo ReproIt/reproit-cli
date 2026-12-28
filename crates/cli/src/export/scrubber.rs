@@ -122,6 +122,12 @@ impl Scrubber {
         }
     }
 
+    /// True for a value that the user keeps on purpose.
+    #[must_use]
+    pub fn is_kept(&self, value: &str) -> bool {
+        self.kept.contains(value)
+    }
+
     fn keeps(&mut self, name: &str, value: &str) -> bool {
         if self.keeps_column(name) {
             self.keep_value(value);
