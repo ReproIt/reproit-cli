@@ -57,6 +57,7 @@ java_control=sdk/java/src/main/java/com/reproit/internal/Control.java
 replace_first "$java_control" "SDK_VERSION = \"$old\";" "SDK_VERSION = \"$new\";"
 replace_first sdk/java/pom.xml "<version>$old</version>" "<version>$new</version>"
 replace_first examples/java/pom.xml "<version>$old</version>" "<version>$new</version>"
+replace_first docs/sdks.md "<version>$old</version>" "<version>$new</version>"
 for mod in sdk/go/*/go.mod examples/go/go.mod; do
   # Only the lines of the SDK modules, which share this version.
   awk -v old=" v$old" -v new=" v$new" '

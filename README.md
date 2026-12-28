@@ -90,21 +90,23 @@ The report is JSON for a GitHub issue. It has no row values, parameters, header 
 
 | Language | Install | Frameworks |
 |---|---|---|
-| Node.js 24+ | `npm install @reproit/node` | [Express, Fastify, Hono, Next.js, Prisma 7](docs/sdks.md#setup) |
+| Node.js 24+ | `npm install @reproit/node` | [Express, Fastify, Koa, Hono, Next.js, Prisma 7](docs/sdks.md#setup) |
 | Python 3.12+ | `uv add --python 3.12 reproit` | [FastAPI, Starlette, Django, other WSGI apps](docs/sdks.md#setup) |
 | Rust | `cargo add reproit` | [Axum and other Tower services](docs/sdks.md#setup) |
 | .NET 8 | `dotnet add package Reproit` | [ASP.NET Core, EF Core](docs/sdks.md#setup) |
+| Go 1.24+ | `go get github.com/ReproIt/reproit-cli/sdk/go` | [`net/http`, chi, gin, pgx, gRPC](docs/sdks.md#go) |
+| Java 17+ | Maven: `com.reproit:reproit` | [Spring Boot 3 and 4, Tomcat, Jetty, Undertow](docs/sdks.md#java) |
 
 If `uv add` cannot resolve `reproit`, set `requires-python = ">=3.12"` in your `pyproject.toml`.
 
-| Where it runs | Node.js | Python | Rust | .NET |
-|---|---|---|---|---|
-| Servers and containers | Yes | Yes | Yes | Yes |
-| [Background jobs](docs/sdks.md#background-jobs) | Yes | Yes | Yes | Yes |
-| [AWS Lambda](docs/sdks.md#aws-lambda-and-vercel-functions) | Yes | Yes | No | No |
-| [Vercel Functions](docs/sdks.md#aws-lambda-and-vercel-functions) | Yes | No | No | No |
-| [Cloudflare Workers](docs/sdks.md#cloudflare-workers-and-vercel-edge) | Yes | No | Yes, with the `edge` feature | No |
-| [Vercel Edge](docs/sdks.md#vercel-edge) | Yes, not tested on Vercel | No | No | No |
+| Where it runs | Node.js | Python | Rust | .NET | Go | Java |
+|---|---|---|---|---|---|---|
+| Servers and containers | Yes | Yes | Yes | Yes | Yes | Yes |
+| [Background jobs](docs/sdks.md#background-jobs) | Yes | Yes | Yes | Yes | Yes | Yes |
+| [AWS Lambda](docs/sdks.md#aws-lambda-and-vercel-functions) | Yes | Yes | No | No | No | No |
+| [Vercel Functions](docs/sdks.md#aws-lambda-and-vercel-functions) | Yes | No | No | No | No | No |
+| [Cloudflare Workers](docs/sdks.md#cloudflare-workers-and-vercel-edge) | Yes | No | Yes, with the `edge` feature | No | No | No |
+| [Vercel Edge](docs/sdks.md#vercel-edge) | Yes, not tested on Vercel | No | No | No | No | No |
 
 Serverless functions and Workers record in process and need no proxy. They record fewer clients than the proxy does: see the [serverless limits](docs/sdks.md#serverless-limits).
 
@@ -161,7 +163,7 @@ Serverless functions and Workers record in process and need no proxy. They recor
 | [Real-world validation](docs/real-world-validation.md) | Results on bugs in open-source apps |
 | [Releasing](docs/releasing.md) | Release steps and version policy |
 
-Runnable examples: [Node.js](examples/node), [Python](examples/python), [Rust](examples/rust), [.NET](examples/dotnet), [SQL Server with .NET](examples/mssql-dotnet), [multi-service](examples/multi-service), and [verify a capture from a GitHub issue](examples/github-verify-issue-cap).
+Runnable examples: [Node.js](examples/node), [Python](examples/python), [Rust](examples/rust), [.NET](examples/dotnet), [Go](examples/go), [Java](examples/java), [SQL Server with .NET](examples/mssql-dotnet), [multi-service](examples/multi-service), and [verify a capture from a GitHub issue](examples/github-verify-issue-cap).
 
 ## License
 

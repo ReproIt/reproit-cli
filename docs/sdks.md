@@ -15,6 +15,7 @@ Start in local dev or staging. Production capture is optional.
 | Rust | `reproit` | Tower layer (Axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` |
 | .NET 8 | `Reproit` | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` |
 | Go 1.24+ | `github.com/ReproIt/reproit-cli/sdk/go` | `net/http` middleware (chi, gin) | `Transport` | `Now`, `Float64`, `NewUUID`, `Env` |
+| Java 17+ | `com.reproit:reproit` | Servlet filter (Spring Boot 3 and 4) | `ReproitHttpClient` | `now`, `currentTimeMillis`, `clock`, `random`, `nextDouble`, `newUuid`, `env` |
 
 [Setup](#setup), [Startup and migrations](#startup-and-migrations), [Attribution](#attribution), [Background jobs](#background-jobs), [Hooks](#hooks), [Clock and random values](#clock-and-random-values), [Lambda and Vercel](#aws-lambda-and-vercel-functions), [Workers and Edge](#cloudflare-workers-and-vercel-edge)
 
@@ -27,6 +28,8 @@ cargo add reproit              # Rust
 dotnet add package Reproit     # .NET
 go get github.com/ReproIt/reproit-cli/sdk/go   # Go
 ```
+
+For Java, add the Maven dependency in [Java](#java).
 
 If `uv add` cannot resolve `reproit`, set `requires-python = ">=3.12"` in your `pyproject.toml`.
 
@@ -627,6 +630,111 @@ A background job is `reproit.NewJob(name, handler)`. Call `job.Replay(ctx)` once
 - Streaming gRPC calls, go-redis `MULTI` and blocking commands, `ClusterClient`, `Ring`, compressed Kafka batches, and SQL `BEGIN`, `COMMIT`, and `COPY` are not tagged or not captured.
 - On macOS and Windows, an app whose `go.mod` says less than `go 1.27` needs `godebug x509sslcertoverrideplatform=1` for HTTPS interception.
 
+### Java
+
+```xml
+<dependency>
+  <groupId>com.reproit</groupId>
+  <artifactId>reproit</artifactId>
+  <version>0.4.8</version>
+</dependency>
+```
+
+The SDK needs Java 17 or later and has no required dependency. Without `REPROIT_CONTROL` it does nothing.
+
+```java
+import com.reproit.jdbc.ReproitDataSource;
+import com.reproit.servlet.ReproitFilter;
+
+@Bean
+static FilterRegistrationBean<ReproitFilter> reproit() {
+    var filter = new FilterRegistrationBean<>(new ReproitFilter());
+    filter.setDispatcherTypes(DispatcherType.REQUEST, DispatcherType.ASYNC);
+    filter.setOrder(Ordered.HIGHEST_PRECEDENCE); // first, before other filters
+    return filter;
+}
+
+@Bean
+static DataSource dataSource() {
+    HikariConfig config = new HikariConfig();
+    // Needed only when DATABASE_URL holds a postgres:// URL and no JDBC URL.
+    config.setJdbcUrl(ReproitDataSource.jdbcUrl(System.getenv("DATABASE_URL")));
+    config.setConnectionTestQuery("SHOW server_version");       // Postgres
+    config.addDataSourceProperty("assumeMinServerVersion", "9.0"); // Postgres
+    return new ReproitDataSource(new HikariDataSource(config));   // around the pool
+}
+```
+
+A working app is in [examples/java](../examples/java).
+
+An app that holds a JDBC URL gets a JDBC URL in record and in replay. `reproit` takes `jdbc:postgresql:`, `jdbc:mysql:`, `jdbc:mariadb:`, and `jdbc:sqlserver:`. A Spring app names its variable in `.reproit/config.toml`:
+
+```toml
+[env]
+database = "SPRING_DATASOURCE_URL"   # or mysql = ..., or mssql = ...
+```
+
+The URL of a replay holds no login, so give the user and the password apart from the URL, as `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD` do. An older `reproit` does not open a capture with a JDBC URL and says `invalid backend_env`.
+
+- **Containers.** The filter is a `jakarta.servlet.Filter` for Tomcat 10.1 and 11, Jetty 12, Undertow, and Spring Boot 3 and 4. Outside Spring, register it for `REQUEST` and `ASYNC`, with async support. Old `javax.servlet` apps (Spring Boot 2, Tomcat 9) are not supported.
+- **Spring errors.** The filter reads the exception that Spring Boot puts in the request. For an `@ExceptionHandler` that makes its own response, call `request.setAttribute(ReproitFilter.ERROR_ATTRIBUTE, e)`.
+- **JDBC.** Wrap the `DataSource` that your code uses, outside the pool. The SDK tags each statement for the operation that runs it, also a prepared statement that another operation made. Hibernate, jOOQ, and `JdbcTemplate` need no change.
+- **Postgres pool settings.** Keep the two settings above. Without them the pool and the driver send statements that have no tag, and `reproit` drops a capture as ambiguous.
+
+#### Threads
+
+The operation belongs to the thread of the request. For another thread, wrap the task or the executor:
+
+```java
+CompletableFuture.supplyAsync(Reproit.wrapSupplier(() -> load(id)), pool);
+ExecutorService tasks = Reproit.executorService(pool); // also wrap, wrapCallable, wrapFunction
+```
+
+For Spring `@Async`, set the `TaskDecorator` of the executor to `Reproit::wrap`. The common `ForkJoinPool`, parallel streams, and reactive code (WebFlux, Reactor) do not carry the operation. Virtual threads work on Java 21 and later.
+
+#### Outbound calls
+
+```java
+HttpClient http = ReproitHttpClient.wrap(ReproitHttp.newBuilder().build());
+```
+
+- `ReproitHttp.newBuilder` sets the proxy of `HTTP_PROXY` and trusts `SSL_CERT_FILE`, because the JDK reads neither. `ReproitHttpClient.wrap` adds the operation headers. Use both. With Spring, give the client to `new JdkClientHttpRequestFactory(http)`.
+- Another HTTP client must add the headers of `Reproit.outboundHeaders(uri)` and use the proxy.
+- The wrapped client does not forward `close` of Java 21. Close the inner client.
+
+| Library | Use |
+|---|---|
+| Jedis | `ReproitJedis.connection(server, config)`, or `ReproitJedis.factory(server, config)` for `JedisPooled` |
+| Lettuce | `ReproitRedisClient.create(uri)`, for the sync and async APIs |
+| gRPC | `ReproitClientInterceptor`, `ReproitServerInterceptor`, `ReproitGrpc.register(services)`, `ReproitGrpc.proxyDetector()` |
+| Kafka | `interceptor.classes=com.reproit.kafka.ReproitProducerInterceptor` |
+| RabbitMQ | `channel.basicPublish(x, key, ReproitRabbit.tag(properties), body)` |
+
+#### Jobs and hooks
+
+```java
+var charge = Reproit.job("charge", Order.class, (order, metadata) -> pay(order));
+charge.replay();               // or Reproit.replayJobs(), before the consumer starts
+charge.run(order, Map.of("id", id));
+```
+
+`Reproit.recordValue(name, Flags.class, () -> loadFlags())`, `Reproit.verifyAuth(token, Claims.class, t -> verify(t))`, `Reproit.assertCondition(ok, reason)`, `Reproit.unreachable(reason)`, `Reproit.captureNow(reason)`, and `Reproit.runOp` work as in the other SDKs. Use `TypeRef` for a generic type. A record is copied through its accessors, and a plain class through its fields.
+
+#### Clock and random values
+
+Only these are recorded and replayed: `Reproit.now()`, `Reproit.currentTimeMillis()`, `Reproit.clock()`, `Reproit.newUuid()`, `Reproit.nextDouble()`, `Reproit.random()`, and `Reproit.env(name)`. There is no bytecode agent. `Instant.now()`, `System.currentTimeMillis()`, `UUID.randomUUID()`, `Math.random()`, `new Random()`, and timestamps that a library makes stay real. Give `Reproit.clock()` to code that takes a `java.time.Clock`.
+
+#### Java limits
+
+- **Request bodies.** The filter takes up to 4 MiB before the handler. It takes only the bytes that are there, and it stops after 250 ms with nothing new or 2 s in all. The request then runs, and it has no capture. Multipart bodies and larger bodies have no capture either. A request with `Expect: 100-continue` has no capture, so the handler can still refuse it.
+- **Chunked bodies on old Tomcat.** Tomcat before 10.1.35 and 11.0.3 can fail a good chunked upload after a read with no wait. On these versions a request with no `Content-Length` has no capture.
+- **SQL Server URLs.** A missing `encrypt` counts as off, as in an ADO.NET string, although the JDBC driver turns it on by default. Write `encrypt=true` for a server that needs TLS.
+- **SQL Server.** The batch of a `PreparedStatement` uses a prepared statement call that the proxy does not record, so a request with one has no capture. `reproit proxy` prints a warning and counts it in `fail_open` and `dropped_incomplete`. A batch of a plain `Statement` is recorded.
+- **JDBC.** `ResultSet.getStatement()` returns the statement of the driver, so a run through it has no new tag.
+- **gRPC.** Only unary server calls are recorded. Streaming calls pass through.
+- **Lettuce.** Pub/sub, cluster, and sentinel connections are not tagged.
+- **Not tested with the proxy.** Kafka and RabbitMQ (only their headers), gRPC, HTTPS upstreams, and Lettuce (only its wire form). The Redis proxy was tested with Jedis.
+
 ### Limits
 
 - HTTPS through the proxy needs the dev CA.
@@ -683,6 +791,7 @@ instrumentRedis(redis); // with ioredis: instrumentRedis(Redis)
 | .NET | `ReproitCommandInterceptor` (EF Core) | `AddReproitLease` (StackExchange.Redis) |
 | Rust | `tag_sql` | Manual only |
 | Go | `reproit.Open`, `reproitpgx.Wrap` | `reproitredis.Instrument` |
+| Java | `ReproitDataSource` | `ReproitJedis`, `ReproitRedisClient` (Lettuce) |
 
 | Tagger | Covers |
 |---|---|
