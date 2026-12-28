@@ -308,3 +308,21 @@ fn vendor_tokens_leave_free_text() {
         assert_eq!(body, want.replace("[REDACTED]", "tok_*"), "{cut}");
     }
 }
+
+/// The app compares its claims, so a secret that only a claim name gives away stays there.
+#[test]
+fn a_claim_keeps_a_value_that_only_its_name_marks() {
+    let all: Value = serde_json::from_str(CASES).unwrap();
+    let claims: Vec<[String; 4]> = serde_json::from_value(all["claims"].clone()).unwrap();
+    for [body, claim, secret, want] in claims {
+        let mut cap = capture("/", typed("application/json"), &body);
+        cap.ticks.auth = vec![serde_json::from_str(&claim).unwrap()];
+        let args = vec![Body::Text("GET".into()), Body::Text(secret.clone())];
+        cap.effects.push(Effect::new(Call::Redis { args }, Reply::Redis { wire: Body::default() }));
+        redact(&mut cap);
+        let want: Value = serde_json::from_str(&want).unwrap();
+        assert_eq!(norm(&cap.ticks.auth[0].to_string()), want.to_string(), "{claim}");
+        let Call::Redis { args } = &cap.effects[0].call else { unreachable!() };
+        assert_eq!(norm(args[1].as_text().unwrap()), "tok_*", "{claim}");
+    }
+}

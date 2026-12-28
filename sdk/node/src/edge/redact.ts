@@ -9,7 +9,7 @@ import { type Reading, UNREADABLE, unread } from './compressed.ts';
 import { type Body, type Capture, type Effect, type Headers, hex } from './capsule.ts';
 import { editJson } from './redact-json.ts';
 import {
-  FIELDS, type Json, MASK, fieldForm, isBlocked, isSecretName, isTokenCount, maskHex, replacePatterns,
+  FIELDS, type Json, MASK, encodings, fieldForm, isBlocked, isSecretName, isTokenCount, maskHex, replacePatterns,
 } from './redact-text.ts';
 
 export { maskText } from './redact-text.ts';
@@ -91,20 +91,6 @@ function stringsIn(value: Json, f: (text: string) => string): Json {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, stringsIn(v, f)]));
   }
   return value;
-}
-
-/** The other forms of a secret: in JSON, in JSON inside JSON, and percent encoded. An app that got
- *  it in one form can send it in another. */
-function encodings(secret: string): string[] {
-  // Half of a surrogate pair has no percent encoding.
-  if (/^[A-Za-z0-9_.~-]*$/.test(secret) || /[\uD800-\uDFFF]/u.test(secret)) return [];
-  const json = (text: string): string => JSON.stringify(text).slice(1, -1);
-  const script = encodeURIComponent(secret);
-  const strict = script.replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-  const percent = [...new Set([strict, script, strict.replaceAll('%2F', '/')])]
-    .flatMap((t) => [t, t.replace(/%../g, (pair) => pair.toLowerCase())])
-    .flatMap((t) => [t, t.replaceAll('%20', '+')]);
-  return [...new Set([json(secret), json(json(secret)), ...percent])].filter((t) => t !== secret);
 }
 
 const utf8 = new TextEncoder();
@@ -217,7 +203,7 @@ export class Redactor {
   }
 
   /** Rewrites the blocked fields in place. */
-  private blockedFields(value: Json): boolean {
+  private blockedFields(value: Json, fields: string[] = this.fields): boolean {
     if (!value || typeof value !== 'object') return false;
     let changed = false;
     const obj = value as Record<string, Json>;
@@ -227,9 +213,9 @@ export class Redactor {
         const clean = cookieField(form, x, (s) => this.token(s));
         changed ||= JSON.stringify(clean) !== JSON.stringify(x);
         obj[k] = clean;
-      } else if (!isBlocked(this.fields, k)) {
-        if (this.blockedFields(x)) changed = true;
-      } else if (x !== null && x !== '' && !isTokenCount(this.fields, k, x)) {
+      } else if (!isBlocked(fields, k)) {
+        if (this.blockedFields(x, fields)) changed = true;
+      } else if (x !== null && x !== '' && !isTokenCount(fields, k, x)) {
         this.listSecrets(x);
         obj[k] = this.token(typeof x === 'string' ? x : JSON.stringify(x));
         changed = true;
@@ -329,7 +315,7 @@ export class Redactor {
   }
 
   /** Sets the secrets to spread, longest first, so that a secret that holds another goes whole. */
-  private collect(outcome = false): void {
+  private collect(outcome = false, left = new Set<string>()): void {
     for (const s of [...this.found.keys()]) {
       // The forms of an encoded secret come from its decoded form.
       if (this.alias.has(s) || this.encoded.has(s)) continue;
@@ -344,6 +330,7 @@ export class Redactor {
     // An app gets a short secret decoded, where it stays, so its longer encoded form stays too,
     // except in the outcome text.
     const long = [...this.found.keys()].filter((s) => canSpread(s)
+      && !left.has(this.alias.get(s) ?? s)
       && (outcome || canSpread(this.alias.get(s) ?? s)));
     this.spreadList = byLength(long);
     this.whole = new Set(long);
@@ -423,11 +410,21 @@ export class Redactor {
       this.headerList(reply.http.headers);
       this.bodyText(reply.http.headers, reply.http.body);
     }
-    // Replay gives recorded values and auth claims to the app as it gives replies.
-    for (const list of [...Object.values(c.ticks.values), c.ticks.auth]) {
+    // Replay gives recorded values to the app as it gives replies.
+    for (const list of Object.values(c.ticks.values)) {
       this.blockedFields(list);
       list.forEach((v, i) => { list[i] = stringsIn(v, (t) => this.free(t)); });
     }
+  }
+
+  /** The claims that `verify_auth` returned. The app compares them, and a name such as
+   *  `authTokenType` does not say that its value is a secret, so a value under a blocked name
+   *  stays in the claims. It still leaves every other part of the capture and every output. A
+   *  secret pattern, and a field that the user configured, are replaced in the claims too. */
+  private claims(auth: Json[]): void {
+    this.blockedFields(auth, this.fields.slice(FIELDS.length));
+    auth.forEach((v, i) => { auth[i] = stringsIn(v, (t) => this.free(t)); });
+    if (this.collecting) this.blockedFields(structuredClone(auth));
   }
 
   /** Finds the secrets inside compressed bodies. The bytes stay as they are, so these secrets
@@ -448,6 +445,10 @@ export class Redactor {
     // app got and sent on is the same in both places, also when two secrets overlap.
     this.collecting = true;
     this.received(structuredClone(c));
+    const others = new Set(this.found.keys());
+    this.claims(structuredClone(c.ticks.auth));
+    // Secrets that only a claim name gave away stay in the claims.
+    const claimOnly = new Set([...this.found.keys()].filter((s) => !others.has(s)));
     this.collecting = false;
     this.collect();
     const { request: req } = c;
@@ -456,10 +457,14 @@ export class Redactor {
     if (c.job) this.spreadBody(c.job.payload);
     req.target = this.spread(req.target);
     [...c.effects, ...c.boot, ...c.support].forEach((e) => this.effect(e));
-    for (const list of [...Object.values(c.ticks.values), c.ticks.auth]) {
+    for (const list of Object.values(c.ticks.values)) {
       list.forEach((v, i) => { list[i] = this.spreadValue(v); });
     }
+    this.collect(false, claimOnly);
+    c.ticks.auth.forEach((v, i) => { c.ticks.auth[i] = this.spreadValue(v); });
+    this.collect();
     this.received(c);
+    this.claims(c.ticks.auth);
     // The error text and the assert reason reach Cloud and notices in clear.
     this.compressed(reading);
     for (const secret of this.inner) this.token(secret);

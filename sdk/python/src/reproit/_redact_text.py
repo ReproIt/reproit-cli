@@ -246,3 +246,13 @@ def encodings(secret: str) -> set[str]:
         for form in (upper, re.sub("%..", lambda pair: pair[0].lower(), upper)):
             forms |= {form, form.replace("%20", "+")}
     return forms - {secret}
+
+
+def strings(value: Any, change: Callable[[str], str]) -> Any:
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, list):
+        return [strings(v, change) for v in value]
+    if isinstance(value, dict):
+        return {k: strings(v, change) for k, v in value.items()}
+    return value
