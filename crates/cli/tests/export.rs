@@ -112,6 +112,27 @@ fn an_edited_file_sets_no_variable_and_no_command() {
     assert!(!app.dir.join("owned").exists());
 }
 
+/// A GitHub issue accepts no `.cap` attachment, so the file arrives as `.cap.txt`.
+#[test]
+fn a_file_keeps_working_with_the_name_that_an_issue_accepts() {
+    let app = App::cloned();
+    let file = exported(&failed_capture(1_797_166_490_000, None));
+    for name in ["bug.cap.txt", "Bug (1).CAP.TXT", "bug.cap.json"] {
+        std::fs::write(app.dir.join(name), file.to_string()).unwrap();
+        let out = reproit(&app.dir, &[], &[name]);
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", text(&out));
+        assert!(text(&out).contains("still_fails"), "{name}: {}", text(&out));
+        let out = reproit(&app.dir, &[], &["show", name]);
+        assert!(out.status.success() && text(&out).contains("GET /x"), "{name}: {}", text(&out));
+        let out = reproit(&app.dir, &[], &["bugreport", name, "--out", "report.json"]);
+        assert!(out.status.success(), "{name}: {}", text(&out));
+        assert!(app.dir.join("report.json").is_file(), "{name}");
+    }
+    // A text file that is no capture file name is still read as an ID.
+    let out = reproit(&app.dir, &[], &["show", "notes.txt"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+}
+
 #[test]
 fn a_file_needs_no_project_to_show_and_a_command_to_replay() {
     let app = App::cloned();
