@@ -9,9 +9,10 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use common::{Container, FakeHub, docker_available, start};
+use common::{Container, FakeHub, TwoOps, docker_available, start};
 use reproit_proxy::{Attribution, Mode, MssqlProxy, Replayed, UpstreamTls};
 use reproit_record::{Answer, Call, MssqlKind, Protocol};
 use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel};
@@ -245,4 +246,60 @@ async fn mssql_answers_with_guid_decimal_and_datetime2_reach_the_client() {
     }
     assert_eq!(stats.snapshot().divergent_replies, 0);
     eprintln!("RAN mssql_live answers against {IMAGE}");
+}
+
+/// Runs a statement and reads its whole reply.
+async fn run(client: &mut Client<Compat<TcpStream>>, sql: &str) {
+    client.simple_query(sql).await.unwrap().into_results().await.unwrap();
+}
+
+/// The work of one op in a transaction: an untagged begin, a tagged insert, an untagged commit.
+async fn insert_in_transaction(addr: &str, id: i32) {
+    let mut client = connect(addr).await;
+    run(&mut client, "BEGIN TRAN").await;
+    let sql = format!("/*reproit:op{id}*/ INSERT INTO t (id) VALUES (@P1)");
+    assert_eq!(client.execute(sql, &[&id]).await.unwrap().total(), 1);
+    run(&mut client, "COMMIT").await;
+}
+
+/// Two ops with a transaction each, interleaved on two connections: each capture gets its own
+/// commit, nothing is ambiguous, and the capture replays.
+#[tokio::test]
+async fn mssql_concurrent_transactions_keep_their_commits() {
+    if !available() {
+        return;
+    }
+    let container = start_server().await;
+    run(&mut connect(&container.addr).await, "CREATE TABLE t (id INT PRIMARY KEY)").await;
+    let hub = Arc::new(TwoOps::default());
+    let mode = Mode::Record { upstream: container.addr.clone(), tls: None };
+    let (addr, stats) = start(MssqlProxy { mode }, &hub).await;
+    let addr = addr.to_string();
+    let (mut a, mut b) = (connect(&addr).await, connect(&addr).await);
+    run(&mut a, "BEGIN TRAN").await;
+    run(&mut b, "BEGIN TRAN").await;
+    for (client, id) in [(&mut a, 1i32), (&mut b, 2)] {
+        let sql = format!("/*reproit:op{id}*/ INSERT INTO t (id) VALUES (@P1)");
+        assert_eq!(client.execute(sql, &[&id]).await.unwrap().total(), 1);
+    }
+    run(&mut b, "COMMIT").await;
+    run(&mut a, "COMMIT").await;
+    assert_eq!((hub.ambiguous.load(Ordering::SeqCst), stats.snapshot().fail_open), (0, 0));
+    for id in [1, 2] {
+        let op = Attribution::Op(format!("op{id}").try_into().unwrap());
+        let effects = hub.hub.effects();
+        let own = effects.iter().filter(|(a, _, support)| *a == op && !support);
+        let sql: Vec<&str> = own
+            .map(|(_, e, _)| match &e.call {
+                Call::Mssql { sql, .. } => sql.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(sql, ["INSERT INTO t (id) VALUES (@P1)", "COMMIT"], "op{id}");
+        let replay_hub = FakeHub::replaying_op(&hub.hub, &op);
+        let (addr, stats) = start(MssqlProxy { mode: Mode::Replay }, &replay_hub).await;
+        insert_in_transaction(&addr.to_string(), id).await;
+        assert_eq!(stats.snapshot().divergent_replies, 0);
+    }
+    eprintln!("RAN mssql_live transactions against {IMAGE}");
 }

@@ -1,7 +1,7 @@
 //! The transaction status that a Postgres server reports in `ReadyForQuery`, derived from the
 //! command tag of a reply. Replay uses it for every reply it makes up (an `--answer`), so a
 //! `BEGIN` that an answer completes opens a transaction as the real server would. Also the rule
-//! for which op a transaction statement belongs to, which the MySQL proxy shares.
+//! for which op a transaction statement belongs to, which the MySQL and SQL Server proxies share.
 
 use reproit_record::{Call, OpId, PgStep};
 
@@ -59,14 +59,21 @@ impl TxStatement {
 }
 
 /// The op that owns the open transaction of one connection. Drivers write the statements that
-/// open and end a transaction themselves (sqlx, tokio-postgres, mysql2), so the app cannot tag them.
+/// open and end a transaction themselves (sqlx, tokio-postgres, mysql2, `SqlClient`), so the app
+/// cannot tag them.
 #[derive(Debug, Default)]
 pub(crate) struct TxOwner {
-    /// The op of the last tagged call since the last `BEGIN`.
+    /// The op of the last tagged call since the last `BEGIN` or `forget`.
     op: Option<OpId>,
 }
 
 impl TxOwner {
+    /// Forgets the owner when the transaction of the connection ended, so that no later
+    /// statement goes to it: a pooled connection serves one op after the other.
+    pub(crate) fn forget(&mut self) {
+        self.op = None;
+    }
+
     /// The op of the next call of the connection, and whether the call is support because no op
     /// owns it. `tx` is the transaction statement that the call executes.
     pub(crate) fn own(

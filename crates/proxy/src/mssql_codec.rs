@@ -19,8 +19,11 @@ pub const SMP: u8 = 0x53;
 pub const HEADER_LEN: usize = 8;
 const EOM: u8 = 0x01;
 const IGNORE: u8 = 0x02;
-/// The status bits that ask the server to reset the connection. They belong to the first packet.
-const RESET_BITS: u8 = 0x18;
+/// The status bit that asks the server to reset the connection, which ends its transaction.
+pub const RESET_CONNECTION: u8 = 0x08;
+/// The status bits of a reset, also the one that keeps the transaction (`0x10`). They belong to
+/// the first packet.
+const RESET_BITS: u8 = RESET_CONNECTION | 0x10;
 /// A packet size that every server accepts, for messages that the proxy makes itself.
 pub const DEFAULT_PACKET: usize = 4096;
 

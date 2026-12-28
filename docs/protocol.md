@@ -325,6 +325,13 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 ### SQL Server
 
 - The proxy records `SQLBatch`, RPC `sp_executesql` and named procedures, `TransactionManager` requests, and `Attention`.
+- `SqlClient` sends begin, commit, rollback, and savepoints as `TransactionManager` requests with no tag. Other clients send them as batches, such as `BEGIN TRAN` and `COMMIT`. The proxy treats both forms in the same way, as for Postgres:
+  - A commit goes to the operation of the last tagged statement since the begin on that connection. A savepoint and a rollback to a savepoint do the same.
+  - A begin and a rollback without a tag belong to no operation. Every capture holds them.
+  - A transaction or savepoint with a name can hold a value of a request, so it is never in every capture. `__EFSavePoint` of EF Core is an exception.
+  - The owner ends at a commit, a rollback, and a connection reset (`RESETCONNECTION` or `sp_reset_connection`). A statement with no certain owner stays untagged. With concurrent operations it counts in `dropped_ambiguous`.
+  - Nested transactions have one owner. After an inner `BEGIN TRAN` with no tagged statement behind it, a commit has no certain owner.
+  - A batch that holds a transaction statement and other statements is not one of these forms. Tag it.
 - The limits are in [development.md](development.md#limits).
 
 ### MongoDB

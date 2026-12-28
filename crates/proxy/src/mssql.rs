@@ -14,12 +14,14 @@ use tokio::net::TcpStream;
 use crate::activity::within;
 use crate::mssql_codec::{
     ATTENTION, DEFAULT_PACKET, ENCRYPT_NOT_SUP, ENCRYPT_OFF, ENCRYPT_ON, ENCRYPT_REQ, LOGIN7,
-    Login7, LoginOutcome, Message, PRELOGIN, Prelogin, RESPONSE, RPC, SQL_BATCH,
+    Login7, LoginOutcome, Message, PRELOGIN, Prelogin, RESET_CONNECTION, RESPONSE, RPC, SQL_BATCH,
     TRANSACTION_MANAGER, encode_message, ends_with_attention, login_outcome, mssql_message,
 };
-use crate::mssql_request::parse_request;
+use crate::mssql_request::{Request, parse_request};
 use crate::mssql_tls::TdsTls;
+use crate::mssql_tx::tx_statement;
 use crate::pg::relay_both;
+use crate::pg_tx::{TxOwner, TxStatement};
 use crate::pump::{Direction, Recorder, Step, pump_both, read_frame};
 use crate::session::Session;
 use crate::{
@@ -108,6 +110,7 @@ async fn record(
                 rec: Arc::clone(&rec),
                 shared: Arc::clone(&shared),
                 session: Session::default(),
+                tx: TxOwner::default(),
             };
             let mut down = Replies { rec: Arc::clone(&rec), shared };
             pump_both(client, server, (cbuf, sbuf), (&mut up, &mut down), &rec).await
@@ -252,6 +255,39 @@ struct Requests {
     rec: Arc<Recorder>,
     shared: Arc<Shared>,
     session: Session,
+    tx: TxOwner,
+}
+
+impl Requests {
+    /// Queues the call of `request` for the op that its tag names. A transaction statement
+    /// without a tag goes to the op that owns the transaction, as for Postgres.
+    fn push(&mut self, request: Request, reset: bool) -> Result<(), ProxyError> {
+        let Request { call, tag, .. } = request;
+        let resets = matches!(&call, Call::Mssql { kind: MssqlKind::Rpc, sql, .. }
+            if sql.eq_ignore_ascii_case("sp_reset_connection"));
+        if reset || resets {
+            self.tx.forget();
+        }
+        let tx = tx_statement(&call);
+        let session = matches!(&call, Call::Mssql { kind, sql, params, .. }
+            if matches!(kind, MssqlKind::Batch | MssqlKind::Executesql)
+                && params.is_empty()
+                && self.session.is_support(sql, &[], tag.is_some()));
+        if !session
+            && tx.is_none()
+            && !matches!(&call, Call::Mssql { kind, .. }
+            if *kind == MssqlKind::Transaction)
+        {
+            self.session.ran_app_sql();
+        }
+        let (tag, unowned) = self.tx.own(tx.map(|(statement, _)| statement), tag);
+        if matches!(tx, Some((TxStatement::Commit | TxStatement::Rollback, _))) {
+            self.tx.forget();
+        }
+        // A name can hold a value of the request, so such a call is never support.
+        let support = session || unowned && tx.is_some_and(|(_, plain)| plain);
+        self.rec.push(Some(call), tag.as_ref(), support)
+    }
 }
 
 impl Direction for Requests {
@@ -264,16 +300,10 @@ impl Direction for Requests {
                 self.shared.attentions.fetch_add(1, Ordering::AcqRel);
             }
             SQL_BATCH | RPC | TRANSACTION_MANAGER => {
-                let request = parse_request(message.kind, &message.payload).inspect_err(log)?;
-                let support = matches!(&request.call, Call::Mssql { kind, sql, params, .. }
-                    if matches!(kind, MssqlKind::Batch | MssqlKind::Executesql)
-                        && params.is_empty()
-                        && self.session.is_support(sql, &[], request.tag.is_some()));
-                if !support && message.kind != TRANSACTION_MANAGER {
-                    self.session.ran_app_sql();
-                }
-                self.rec.push(Some(request.call), request.tag.as_ref(), support)?;
-                if let Some(payload) = request.rewritten {
+                let mut request = parse_request(message.kind, &message.payload).inspect_err(log)?;
+                let rewritten = request.rewritten.take();
+                self.push(request, message.reset_bits & RESET_CONNECTION != 0)?;
+                if let Some(payload) = rewritten {
                     let packets = encode_message(
                         message.kind,
                         &payload,

@@ -35,6 +35,7 @@ mod mssql_replay;
 pub mod mssql_request;
 mod mssql_tls;
 pub mod mssql_tokens;
+mod mssql_tx;
 mod mysql;
 mod mysql_answer;
 mod mysql_codec;
