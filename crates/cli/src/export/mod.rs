@@ -18,6 +18,7 @@ use crate::values::{self, Overrides};
 
 mod catalog;
 pub mod file;
+mod kind;
 mod mysql;
 mod notes;
 mod pg;

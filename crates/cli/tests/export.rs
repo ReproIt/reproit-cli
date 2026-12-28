@@ -418,3 +418,12 @@ fn json_reply(body: &Value) -> Capture {
     headers.retain(|(name, _)| name != "content-encoding");
     capture
 }
+
+#[test]
+fn a_runtime_error_type_stays_when_the_response_holds_its_name() {
+    let mut capture = json_reply(&json!({ "error": "TypeError" }));
+    capture.outcome.error =
+        Some(ErrorIdentity { kind: "TypeError".into(), message: "x".into(), frame: None });
+    let clean = scrub(&capture, &[], &[], &Keep::default()).unwrap();
+    assert_eq!(clean.outcome.error.unwrap().kind, "TypeError");
+}
