@@ -187,3 +187,41 @@ fn deallocate_and_discard_forget_statements() {
         feed(&statement(&format!("DEALLOCATE p{n}"), b'S')).unwrap();
     }
 }
+
+/// A pool checks an idle connection with an empty query (JDBC `isValid`, pgx `Ping`). It runs at
+/// other moments in replay, so it is never a call of the request, and replay always answers it.
+#[tokio::test]
+async fn a_ping_of_a_pool_is_no_call() {
+    let extended = |sql: &str| statement(sql, b'S');
+    let empty =
+        [encode_msg(b'1', b""), encode_msg(b'2', b""), encode_msg(b'I', b""), Backend::ready(b'I')]
+            .concat();
+    let simple = |sql: &str| encode_msg(b'Q', format!("{sql}\0").as_bytes());
+    let commented = [encode_msg(b'I', b""), Backend::ready(b'I')].concat();
+    let steps = vec![
+        (pg_startup_message(), session(7)),
+        (extended(""), empty),
+        (simple("-- ping"), commented),
+        (extended("select 'CCC'"), rows("CCC")),
+    ];
+    let (upstream, _server) = scripted(steps.clone()).await;
+    let hub = Arc::new(FakeHub::default());
+    let (addr, _) = start(PostgresProxy::new(Mode::Record { upstream, tls: None }), &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    for (send, reply) in &steps {
+        assert_eq!(&exchange(&mut client, send, reply).await, reply);
+    }
+    let sql: Vec<String> = calls(&hub).into_iter().map(|(sql, _)| sql).collect();
+    assert_eq!(sql, ["", "select 'CCC'"], "only the login and the query");
+
+    let replay = FakeHub::replaying(&hub);
+    let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &replay).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    exchange(&mut client, &steps[0].0, &session(0)).await;
+    // More pings than record saw, and in another order.
+    for step in [2, 1, 3, 1, 2] {
+        let (send, reply) = &steps[step];
+        assert_eq!(&exchange(&mut client, send, reply).await, reply);
+    }
+    assert_eq!(stats.snapshot().divergent_replies, 0);
+}

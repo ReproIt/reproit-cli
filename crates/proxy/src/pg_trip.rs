@@ -9,6 +9,7 @@ use crate::ProxyError;
 use crate::pg_codec::{FrontendMsg, strip_sql_tag};
 use crate::pg_tx::{TxOwner, TxStatement};
 use crate::session::{Released, Session, has_comment_value, has_literal, released_statements};
+use crate::sql_scan::{Token, scan};
 
 /// Named statements and portals that one connection may hold.
 const MAX_NAMES: usize = 10_000;
@@ -28,10 +29,11 @@ pub struct TripCall {
 }
 
 impl TripCall {
-    /// True for a round trip without a statement, such as Close and Sync.
+    /// True for a round trip without a statement, such as Close and Sync, or with only blank
+    /// ones. A pool pings an idle connection with a blank query (JDBC `isValid`, pgx `Ping`).
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        matches!(&self.call, Call::Postgres { steps } if steps.is_empty())
+        matches!(&self.call, Call::Postgres { steps } if steps.iter().all(|s| is_blank(&s.sql)))
     }
 }
 
@@ -210,6 +212,11 @@ impl Trip {
         self.push_run(sql, params);
         Ok(())
     }
+}
+
+/// True for SQL that holds no statement, which a server answers with `EmptyQueryResponse`.
+fn is_blank(sql: &str) -> bool {
+    scan(sql).is_some_and(|tokens| tokens.iter().all(|token| *token == Token::Symbol(';')))
 }
 
 /// The type OIDs after the SQL of a Parse message: a count, then one OID each.

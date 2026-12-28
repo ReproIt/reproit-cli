@@ -159,8 +159,7 @@ impl Replayer {
         let mut encoded = true;
         let reply = if trip.is_empty() {
             // Record mode does not record these (see `pg.rs`): the protocol fixes the reply.
-            let fixed = AnswerRows { columns: &[], types: &[], rows: &[], command: "", tx_status };
-            encode_answer_rows(&msgs, &self.trip, &fixed)
+            Some(no_statement_reply(&msgs, &self.trip, tx_status))
         } else {
             self.stats.add_call();
             match self.hub.replay(&trip.call) {
@@ -204,6 +203,36 @@ impl Replayer {
         out.extend(bytes);
         None
     }
+}
+
+/// The reply to a round trip without a statement: each blank query that runs gets
+/// `EmptyQueryResponse`.
+fn no_statement_reply(msgs: &[FrontendMsg], trip: &Trip, tx_status: u8) -> Vec<u8> {
+    let empty = || encode_msg(b'I', &[]);
+    let mut out = Vec::new();
+    for msg in msgs {
+        match msg {
+            FrontendMsg::Parse { .. } => out.extend(encode_msg(b'1', &[])),
+            FrontendMsg::Bind { .. } => out.extend(encode_msg(b'2', &[])),
+            FrontendMsg::Close { .. } => out.extend(encode_msg(b'3', &[])),
+            FrontendMsg::Describe { kind, name } => {
+                if *kind == b'S' {
+                    let types = trip.param_types(name).into_iter();
+                    let oids: Vec<u32> = types.map(|oid| oid.unwrap_or(TEXT_OID)).collect();
+                    out.extend(Backend::parameter_description(&oids));
+                }
+                out.extend(encode_msg(b'n', &[]));
+            }
+            FrontendMsg::Execute { .. } => out.extend(empty()),
+            FrontendMsg::Query { .. } => {
+                out.extend(empty());
+                out.extend(Backend::ready(tx_status));
+            }
+            FrontendMsg::Sync => out.extend(Backend::ready(tx_status)),
+            FrontendMsg::Flush | FrontendMsg::Terminate => {}
+        }
+    }
+    out
 }
 
 /// True when a reply holds an `ErrorResponse`.
