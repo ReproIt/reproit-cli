@@ -77,3 +77,18 @@ async fn replay_refuses_a_newer_api_versions_in_the_v0_layout() {
     }
     assert_eq!(api_versions(&mut client, 4).await, flexible_reply());
 }
+
+/// A broker that refuses a newer `ApiVersions` (franz-go sends v5) lists its versions in the
+/// error reply, and the client uses that list. So record caps it as any other.
+#[test]
+fn the_versions_in_a_refusal_are_capped_too() {
+    let entry = |(key, max): (i16, i16)| [key, 0, max].map(i16::to_be_bytes).concat();
+    let refusal = |produce, metadata| {
+        let mut body = vec![0, 0, 0, 7, 0, 35, 0, 0, 0, 2];
+        body.extend([(0, produce), (3, metadata)].map(entry).concat());
+        body
+    };
+    let mut body = refusal(12, 13);
+    cap_api_versions(&mut body, 5).unwrap();
+    assert_eq!(body, refusal(8, 8));
+}

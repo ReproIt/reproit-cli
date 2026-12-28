@@ -4,8 +4,8 @@
 //! its reply. Whatever it cannot follow (MARS, bulk load, SSPI, an app that wants TLS itself)
 //! is relayed unchanged and unrecorded. Replay is in `mssql_replay`.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use reproit_record::{Body, Call, MssqlKind, Protocol, Reply};
 use tokio::io::{AsyncRead, AsyncWriteExt};
@@ -17,15 +17,16 @@ use crate::mssql_codec::{
     Login7, LoginOutcome, Message, PRELOGIN, Prelogin, RESET_CONNECTION, RESPONSE, RPC, SQL_BATCH,
     TRANSACTION_MANAGER, encode_message, ends_with_attention, login_outcome, mssql_message,
 };
-use crate::mssql_request::{Request, parse_request};
+use crate::mssql_prepared::{Handles, Statement, take_handle, unprepared};
+use crate::mssql_request::{Prepared, Request, parse_request};
 use crate::mssql_tls::TdsTls;
 use crate::mssql_tx::tx_statement;
 use crate::pg::relay_both;
 use crate::pg_tx::{TxOwner, TxStatement};
 use crate::pump::{Direction, Recorder, Step, pump_both, read_frame};
-use crate::session::Session;
+use crate::session::{MSSQL_JDBC_PING, Session};
 use crate::{
-    Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, connect_upstream,
+    Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, connect_upstream, lock,
     mssql_replay,
 };
 
@@ -243,6 +244,10 @@ async fn login(
 /// proxy skipped for them.
 #[derive(Default)]
 struct Shared {
+    handles: Mutex<Handles>,
+    /// The statement of a `sp_prepexec` whose reply has not come. A connection without MARS
+    /// has one request at a time, so it is the next reply.
+    preparing: Mutex<Option<Statement>>,
     attentions: AtomicU32,
     skipped: AtomicU32,
 }
@@ -261,7 +266,20 @@ struct Requests {
 impl Requests {
     /// Queues the call of `request` for the op that its tag names. A transaction statement
     /// without a tag goes to the op that owns the transaction, as for Postgres.
-    fn push(&mut self, request: Request, reset: bool) -> Result<(), ProxyError> {
+    fn push(&mut self, mut request: Request, reset: bool) -> Result<(), ProxyError> {
+        if let Some(handles) = unprepared(&request) {
+            let mut known = lock(&self.shared.handles);
+            for handle in handles {
+                known.remove(handle);
+            }
+            // Its reply is paired and not recorded.
+            return self.rec.push(None, None, false);
+        }
+        lock(&self.shared.handles).resolve(&mut request)?;
+        if let Some(Prepared::Prepare { old }) = request.prepared {
+            lock(&self.shared.handles).remove(old);
+            *lock(&self.shared.preparing) = Statement::of(&request);
+        }
         let Request { call, tag, .. } = request;
         let resets = matches!(&call, Call::Mssql { kind: MssqlKind::Rpc, sql, .. }
             if sql.eq_ignore_ascii_case("sp_reset_connection"));
@@ -272,7 +290,8 @@ impl Requests {
         let session = matches!(&call, Call::Mssql { kind, sql, params, .. }
             if matches!(kind, MssqlKind::Batch | MssqlKind::Executesql)
                 && params.is_empty()
-                && self.session.is_support(sql, &[], tag.is_some()));
+                && (self.session.is_support(sql, &[], tag.is_some())
+                    || tag.is_none() && sql == MSSQL_JDBC_PING));
         if !session
             && tx.is_none()
             && !matches!(&call, Call::Mssql { kind, .. }
@@ -339,6 +358,7 @@ impl Direction for Replies {
         if message.kind != RESPONSE {
             return Err(ProxyError::Malformed("mssql reply type")).inspect_err(log);
         }
+        let preparing = lock(&self.shared.preparing).take();
         // A `DONE` with the attention bit answers a cancel. It is dropped even if this task read
         // it before the other one counted the `Attention`, because a server sends it for no
         // other reason.
@@ -357,7 +377,13 @@ impl Direction for Replies {
                     .inspect_err(log);
             }
         } else {
-            let wire = Body::from_bytes(&message.payload);
+            let mut payload = message.payload;
+            if let Some(statement) = preparing
+                && let Some(handle) = take_handle(&mut payload)
+            {
+                lock(&self.shared.handles).insert(handle, statement).inspect_err(log)?;
+            }
+            let wire = Body::from_bytes(&payload);
             self.rec.finish(Reply::Mssql { wire }).inspect_err(log)?;
         }
         out.extend_from_slice(&buf[..used]);
