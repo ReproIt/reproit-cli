@@ -222,6 +222,9 @@ export function addChunk(ctx: OpCtx, chunk: Uint8Array): void {
 /** Copies what a Node response writes, without changing it. Call it only when capturing. */
 function tapResponse(ctx: OpCtx, res: ServerResponse): void {
   const take = (c: unknown, enc: unknown): void => {
+    // Node sends no body for HEAD, 204, and 304, and none after `end`, so the client got none.
+    const { statusCode: status, writableEnded } = res;
+    if (writableEnded || res.req?.method === 'HEAD' || status === 204 || status === 304) return;
     if (typeof c === 'string') addChunk(ctx, Buffer.from(c, typeof enc === 'string' ? (enc as BufferEncoding) : 'utf8'));
     else if (c instanceof Uint8Array) addChunk(ctx, c);
   };

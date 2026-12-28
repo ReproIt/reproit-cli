@@ -4,6 +4,7 @@ import http from 'node:http';
 import { after, test } from 'node:test';
 import express from 'express';
 import Fastify from 'fastify';
+import Koa from 'koa';
 import { FakeControl, listen, useFake } from './fake.ts';
 
 const HUNG = ['start', 'skip', 'end'];
@@ -34,23 +35,29 @@ test('a hung engine costs one budget, then every adapter skips it until one prob
   const fastify = Fastify();
   await fastify.register(shim.fastifyPlugin);
   fastify.get('/x', async () => { ran++; return 'ok'; });
+  const koa = new Koa();
+  koa.use(shim.koaMiddleware());
+  koa.use((ctx) => { ran++; ctx.body = 'ok'; });
+  const koaServer = http.createServer(koa.callback());
   const urls = [`http://127.0.0.1:${await listen(expressServer)}/x`,
-    `${await fastify.listen({ port: 0, host: '127.0.0.1' })}/x`];
+    `${await fastify.listen({ port: 0, host: '127.0.0.1' })}/x`,
+    `http://127.0.0.1:${await listen(koaServer)}/x`];
   const get = async (url: string): Promise<void> => assert.equal(await (await fetch(url)).text(), 'ok');
   const job = async (): Promise<void> => assert.equal(await shim.runOp('mail', 1, (n) => { ran++; return n; }), 1);
   try {
     const first = await took(viaWeb);
     assert.ok(first < 2_600, `the first request took ${first} ms`);
-    for (const run of [viaWeb, job, () => get(urls[0]!), () => get(urls[1]!)]) {
+    for (const run of [viaWeb, job, ...urls.map((url) => () => get(url))]) {
       for (let i = 0; i < 3; i++) {
         const ms = await took(run);
         assert.ok(ms < FAST_MS, `a later op took ${ms} ms`);
       }
     }
-    assert.deepEqual([ran, fake.of('start').length], [13, 1]);
+    assert.deepEqual([ran, fake.of('start').length], [16, 1]);
 
     await cooldown();
-    const times = await Promise.all([viaWeb, job, () => get(urls[0]!), () => get(urls[1]!), viaWeb].map(took));
+    const times = await Promise.all([viaWeb, job, () => get(urls[0]!), () => get(urls[1]!), () => get(urls[2]!),
+      viaWeb].map(took));
     assert.equal(times.filter((ms) => ms > FAST_MS).length, 1, `one probe: ${times}`);
     assert.equal(fake.of('start').length, 2);
     assert.ok(await took(viaWeb) < FAST_MS, 'a failed probe opens the breaker again');
@@ -58,16 +65,18 @@ test('a hung engine costs one budget, then every adapter skips it until one prob
 
     fake.opts.silent = [];
     await cooldown();
-    for (const run of [viaWeb, job, () => get(urls[0]!)]) await run();
-    assert.equal(fake.of('start').length, 5, 'recording goes on');
-    await fake.frame('end', 5);
+    for (const run of [viaWeb, job, () => get(urls[0]!), () => get(urls[2]!)]) await run();
+    assert.equal(fake.of('start').length, 6, 'recording goes on');
+    await fake.frame('end', 6);
     // An op that the engine sees late must not stay open, and a close would make it a crash.
     const ends = new Map(fake.of('end').map((e) => [e.op, e.outcome.status]));
-    assert.deepEqual(fake.of('start').map((s) => ends.get(s.op)), [499, 499, 200, 200, 200]);
+    assert.deepEqual(fake.of('start').map((s) => ends.get(s.op)), [499, 499, 200, 200, 200, 200]);
     assert.equal(fake.connections, 1);
   } finally {
     expressServer.close();
     expressServer.closeAllConnections();
+    koaServer.close();
+    koaServer.closeAllConnections();
     await fastify.close();
   }
 });
