@@ -44,6 +44,11 @@ public final class TestServlet extends HttpServlet {
                     String.valueOf(Arrays.asList(request.getParameterNames().nextElement()))));
             }
             case "/ignore" -> response.getWriter().print("ignored");
+            case "/reject" -> response.sendError(401);
+            case "/reject-status" -> {
+                response.setStatus(401);
+                response.getWriter().print("no");
+            }
             case "/multipart" -> response.getWriter().print(new String(
                     request.getPart("f").getInputStream().readAllBytes(),
                     StandardCharsets.UTF_8));

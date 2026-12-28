@@ -69,6 +69,21 @@ class IntegrationTest {
     }
 
     @Test
+    void aRefusedTagKeepsTheRepliesInStep() throws Exception {
+        try (FakeEngine engine = new FakeEngine(); FakeRedis redis = new FakeRedis();
+                Jedis jedis = new Jedis(ReproitJedis.connection(
+                        new HostAndPort("127.0.0.1", redis.port()),
+                        DefaultJedisClientConfig.builder().build()))) {
+            redis.refuseTag = true;
+            Ops.inOp(() -> {
+                assertEquals("a", jedis.get("a"));
+                assertEquals("b", jedis.get("b"));
+                return null;
+            });
+        }
+    }
+
+    @Test
     void aServerThatIsNotAProxyGetsNoTag() throws Exception {
         try (FakeEngine engine = new FakeEngine(); FakeRedis redis = new FakeRedis()) {
             engine.environment.put("REPROIT_REDIS_PROXY", "127.0.0.1:1");

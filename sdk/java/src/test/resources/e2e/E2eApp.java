@@ -27,15 +27,15 @@ import org.apache.catalina.Context;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.tomcat.util.descriptor.web.FilterDef;
 import org.apache.tomcat.util.descriptor.web.FilterMap;
+import redis.clients.jedis.ConnectionPool;
 import redis.clients.jedis.DefaultJedisClientConfig;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.Jedis;
-import redis.clients.jedis.JedisPooled;
 
 /** {@code GET /orders/<id>} and, with the argument {@code worker}, a job from a Redis list. */
 public final class E2eApp {
     private static ReproitDataSource database;
-    private static JedisPooled redis;
+    private static ConnectionPool redis;
     private static HttpClient http;
     private static final ExecutorService POOL = Executors.newFixedThreadPool(4, task -> {
         Thread thread = new Thread(task);
@@ -44,6 +44,12 @@ public final class E2eApp {
     });
 
     public record Order(int id) {}
+
+    private static String discount(int id) {
+        try (var connection = redis.getResource()) {
+            return new Jedis(connection).get("discount:" + id);
+        }
+    }
 
     private static String price(int id) throws Exception {
         String item;
@@ -59,7 +65,7 @@ public final class E2eApp {
             }
         }
         String discount = CompletableFuture.supplyAsync(
-                () -> redis.get("discount:" + id), Reproit.executor(POOL)).get();
+                () -> discount(id), Reproit.executor(POOL)).get();
         HttpRequest rates = HttpRequest.newBuilder(
                 URI.create(System.getenv("MOCK_URL") + "/rates")).build();
         String rate = http.send(rates, BodyHandlers.ofString()).body();
@@ -101,7 +107,7 @@ public final class E2eApp {
         database = new ReproitDataSource(new HikariDataSource(config));
         http = ReproitHttpClient.wrap(
                 ReproitHttp.newBuilder().version(HttpClient.Version.HTTP_1_1).build());
-        redis = new JedisPooled(ReproitJedis.factory(redisServer(),
+        redis = new ConnectionPool(ReproitJedis.factory(redisServer(),
                 DefaultJedisClientConfig.builder().build()));
         if (args.length > 0) {
             worker();
@@ -113,14 +119,14 @@ public final class E2eApp {
         tomcat.getConnector().setProperty("address", "127.0.0.1");
         Context context = tomcat.addContext("", null);
         Tomcat.addServlet(context, "orders", new Orders());
-        context.addServletMappingDecoded("/orders/*", "orders");
+        context.addServletMapping("/orders/*", "orders");
         FilterDef filter = new FilterDef();
         filter.setFilterName("reproit");
         filter.setFilter(new ReproitFilter());
         context.addFilterDef(filter);
         FilterMap map = new FilterMap();
         map.setFilterName("reproit");
-        map.addURLPatternDecoded("/*");
+        map.addURLPattern("/*");
         context.addFilterMap(map);
         tomcat.start();
         tomcat.getServer().await();

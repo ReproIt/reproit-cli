@@ -17,6 +17,8 @@ public final class FakeRedis implements AutoCloseable {
     private final ServerSocket listener;
     private final List<Socket> clients = new CopyOnWriteArrayList<>();
     public final List<List<String>> connections = new CopyOnWriteArrayList<>();
+    /** While true, the server answers {@code REPROIT.OP} with an error, as a real Redis does. */
+    public volatile boolean refuseTag;
 
     public FakeRedis() throws IOException {
         listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
@@ -64,7 +66,7 @@ public final class FakeRedis implements AutoCloseable {
         return line.toString();
     }
 
-    private static void serve(Socket client, List<String> commands) {
+    private void serve(Socket client, List<String> commands) {
         try {
             InputStream in = new BufferedInputStream(client.getInputStream());
             OutputStream out = client.getOutputStream();
@@ -83,6 +85,7 @@ public final class FakeRedis implements AutoCloseable {
                     case "GET" -> "$" + words.get(1).length() + "\r\n" + words.get(1) + "\r\n";
                     case "HELLO" -> "-ERR unknown command 'HELLO'\r\n";
                     case "EXEC" -> "*1\r\n+OK\r\n";
+                    case "REPROIT.OP" -> refuseTag ? "-ERR unknown command\r\n" : "+OK\r\n";
                     default -> "+OK\r\n";
                 };
                 out.write(reply.getBytes(StandardCharsets.UTF_8));

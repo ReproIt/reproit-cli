@@ -47,16 +47,15 @@
     <kafka.version>3.9.0</kafka.version>
     <rabbitmq.version>5.22.0</rabbitmq.version>
 
-    <junit.version>5.11.4</junit.version>
-    <spring-boot.version>3.4.1</spring-boot.version>
-    <tomcat.version>10.1.34</tomcat.version>
-    <jetty.version>12.0.16</jetty.version>
-    <undertow.version>2.3.18.Final</undertow.version>
-    <postgresql.version>42.7.4</postgresql.version>
-    <mysql.version>9.1.0</mysql.version>
-    <mssql.version>12.8.1.jre11</mssql.version>
-    <hikari.version>6.2.1</hikari.version>
-    <protobuf.version>3.25.5</protobuf.version>
+    <junit.version>5.14.5</junit.version>
+    <spring-boot.version>3.5.16</spring-boot.version>
+    <tomcat.version>10.1.63</tomcat.version>
+    <jetty.version>12.0.42</jetty.version>
+    <undertow.version>2.3.27.Final</undertow.version>
+    <postgresql.version>42.7.15</postgresql.version>
+    <mysql.version>26.10.0</mysql.version>
+    <mssql.version>13.6.3.jre11</mssql.version>
+    <hikari.version>7.1.0</hikari.version>
   </properties>
 
   <dependencies>
@@ -64,9 +63,10 @@
     <dependency>
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
-      <version>2.0.16</version>
+      <version>2.0.20</version>
       <scope>test</scope>
     </dependency>
+    <!-- The provided versions are the lowest that are tested. The profile "latest" moves them. -->
     <!-- Each one is optional: an app has it already when it uses the integration. -->
     <dependency>
       <groupId>jakarta.servlet</groupId>
@@ -257,6 +257,29 @@
   </build>
 
   <profiles>
+    <!-- The newest release of each optional library and of the servlet containers. -->
+    <profile>
+      <id>latest</id>
+      <properties>
+        <servlet.version>6.1.0</servlet.version>
+        <tomcat.version>11.0.30</tomcat.version>
+        <jetty.version>12.1.16</jetty.version>
+        <grpc.version>1.86.0</grpc.version>
+        <lettuce.version>7.9.0.RELEASE</lettuce.version>
+        <jedis.version>8.1.0</jedis.version>
+        <kafka.version>4.4.0</kafka.version>
+        <rabbitmq.version>5.39.0</rabbitmq.version>
+      </properties>
+    </profile>
+    <!-- Spring Boot 4, which needs Servlet 6.1. -->
+    <profile>
+      <id>boot4</id>
+      <properties>
+        <spring-boot.version>4.2.1</spring-boot.version>
+        <servlet.version>6.1.0</servlet.version>
+        <tomcat.version>11.0.30</tomcat.version>
+      </properties>
+    </profile>
     <!-- Sources, Javadoc, and signatures, which Maven Central requires. -->
     <profile>
       <id>release</id>

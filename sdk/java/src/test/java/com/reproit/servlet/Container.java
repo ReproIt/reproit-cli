@@ -49,7 +49,7 @@ enum Container {
         Wrapper wrapper = Tomcat.addServlet(context, "test", servlet);
         wrapper.setAsyncSupported(true);
         wrapper.setMultipartConfigElement(new jakarta.servlet.MultipartConfigElement(""));
-        context.addServletMappingDecoded("/", "test");
+        context.addServletMapping("/", "test");
         FilterDef filter = new FilterDef();
         filter.setFilterName("reproit");
         filter.setFilter(new ReproitFilter());
@@ -57,7 +57,7 @@ enum Container {
         context.addFilterDef(filter);
         FilterMap map = new FilterMap();
         map.setFilterName("reproit");
-        map.addURLPatternDecoded("/*");
+        map.addURLPattern("/*");
         map.setDispatcher("REQUEST");
         map.setDispatcher("ASYNC");
         context.addFilterMap(map);
@@ -126,6 +126,8 @@ enum Container {
         manager.deploy();
         Undertow server = Undertow.builder()
                 .addHttpListener(0, "127.0.0.1")
+                // Newer releases take 2 MiB by default, and a test sends more.
+                .setServerOption(io.undertow.UndertowOptions.MAX_ENTITY_SIZE, 16L << 20)
                 .setHandler(manager.start())
                 .build();
         server.start();
