@@ -75,7 +75,7 @@ impl Run<'_> {
                     self.project.load_check(id)
                 };
                 let replayed = match loaded.and_then(|mut capture| {
-                    values::apply(&mut capture.ticks, self.values)?;
+                    values::apply(&mut capture, self.values)?;
                     Ok(capture)
                 }) {
                     Ok(capture) => {

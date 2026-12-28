@@ -5,8 +5,10 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, bail, ensure};
-use reproit_record::{Ticks, is_value_name};
+use reproit_record::{Capture, is_value_name};
 use serde_json::Value;
+
+use crate::proof;
 
 /// Override values by name.
 pub type Overrides = BTreeMap<String, Value>;
@@ -33,7 +35,7 @@ pub fn parse(arg: &str) -> Result<(String, Value), String> {
 
 /// The same rule as the engine has for recorded names, so an override can name any read.
 fn check_name(name: &str) -> Result<(), String> {
-    if !is_value_name(name) {
+    if !is_value_name(name) || [proof::PROOF, proof::BASIS].contains(&name) {
         return Err(format!(
             "{name:?} is not a value name (1 to 256 bytes, no control characters)"
         ));
@@ -58,7 +60,9 @@ pub fn collect(pairs: impl IntoIterator<Item = (String, Value)>) -> Result<Overr
 ///
 /// # Errors
 /// The copies would not fit in the control line.
-pub fn apply(ticks: &mut Ticks, overrides: &Overrides) -> Result<()> {
+pub fn apply(capture: &mut Capture, overrides: &Overrides) -> Result<()> {
+    proof::note_override(capture, overrides.keys());
+    let ticks = &mut capture.ticks;
     let mut total = 0;
     for (name, value) in overrides {
         let reads = ticks.values.get(name).map_or(0, Vec::len).max(READS);

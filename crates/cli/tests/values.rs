@@ -2,7 +2,6 @@
 
 use reproit_cli::cli::{Command, Invocation, parse};
 use reproit_cli::values::{self, Overrides};
-use reproit_record::Ticks;
 use serde_json::{Value, json};
 
 mod common;
@@ -48,12 +47,14 @@ fn replay_check_and_trace_take_values() {
 
 #[test]
 fn every_read_gets_the_override() {
-    let mut ticks = Ticks::default();
+    let mut capture = common::failed_capture(1, None);
+    let ticks = &mut capture.ticks;
     ticks.values.insert("opt_enabled".into(), vec![json!(true); 300]);
     ticks.values.insert("other".into(), vec![json!(1)]);
     let overrides: Overrides =
         [("opt_enabled".into(), json!(false)), ("new_flag".into(), json!("on"))].into();
-    values::apply(&mut ticks, &overrides).unwrap();
+    values::apply(&mut capture, &overrides).unwrap();
+    let ticks = &capture.ticks;
     // A recorded list keeps its length, a short or missing one gets a bounded run of reads.
     assert_eq!(ticks.values["opt_enabled"], vec![json!(false); 300]);
     assert_eq!(ticks.values["new_flag"], vec![json!("on"); 256]);
@@ -63,6 +64,6 @@ fn every_read_gets_the_override() {
 #[test]
 fn refuses_overrides_over_the_control_line_budget() {
     let big: Overrides = [("blob".into(), Value::String("x".repeat(20_000)))].into();
-    let err = values::apply(&mut Ticks::default(), &big).unwrap_err();
+    let err = values::apply(&mut common::failed_capture(1, None), &big).unwrap_err();
     assert!(err.to_string().contains("too large"), "{err}");
 }

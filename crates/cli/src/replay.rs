@@ -26,6 +26,7 @@ use crate::last_replay;
 use crate::pairs;
 use crate::portclash::{is_addr_in_use, output_is_addr_in_use};
 use crate::project::Project;
+use crate::proof::{self, Proof};
 use crate::queues;
 use crate::request;
 use crate::servers::{self, ANY_PORT, Running, Spec};
@@ -76,6 +77,7 @@ pub async fn replay(
         }
         let report = service.finish(outcome).await?;
         warn_unsaved(report.structure.save(project));
+        save_proof(project, &report);
         return Ok(report);
     }
     unreachable!()
@@ -85,6 +87,16 @@ pub async fn replay(
 #[must_use]
 pub fn secrets(project: &Project, capture: &Capture) -> BTreeSet<String> {
     show::secrets(capture.clone(), &project.redactor())
+}
+
+/// Keeps the proof of a run that reproduced a masked capture. Without it, a later fix that
+/// answers with a `4xx` gets no verdict, so a failed write is printed.
+pub(crate) fn save_proof(project: &Project, report: &Report) {
+    if report.reproduced
+        && let Err(err) = proof::record(project, &report.proof.fingerprint)
+    {
+        eprintln!("reproit: warning: the next replay does not know this result: {err:#}");
+    }
 }
 
 /// The saved structure only helps a bug report, so a read-only folder must not fail the replay.
@@ -123,6 +135,7 @@ impl Service {
     ) -> Result<Self> {
         let (ca, bundle) = project.interception()?.map_or((None, None), |(ca, b)| (Some(ca), b));
         let answers_keys: Vec<CallKey> = answers.keys().cloned().collect();
+        let proof = Proof::of(project, &capture, answers.is_empty());
         let replayer = if project.portable {
             Replayer::portable(capture.clone(), answers)
         } else {
@@ -169,6 +182,7 @@ impl Service {
             queue,
             queue_vars,
             hider,
+            proof,
         };
         Ok(Self {
             judge,

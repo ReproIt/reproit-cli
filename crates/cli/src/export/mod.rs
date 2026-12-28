@@ -183,7 +183,7 @@ pub async fn replay_file(
          has `[app] command`, or add it: reproit {} -- <cmd>...",
         path.display()
     );
-    values::apply(&mut capture.ticks, values)?;
+    values::apply(&mut capture, values)?;
     let id = format!("reproit {} ", capture.id);
     let answers = answers::load_answers(answers)?;
     let mut done = done(&replay::replay(&project, capture, answers, diff).await?);
