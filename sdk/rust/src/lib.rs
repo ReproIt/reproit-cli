@@ -143,10 +143,10 @@ pub fn record_value<T: serde::Serialize + serde::de::DeserializeOwned>(
         let next = Op::with(|op| op.state().next_value(name)).flatten();
         if let Some(why) = next.as_ref().and_then(snapshot::unrecorded) {
             let why = format!(
-                "reproit: the value {name:?} was not recorded, because {why}. Replay read it \
-                 live, so this replay cannot show a fix. Give it with --value."
+                "the value {name:?} was not recorded, because {why}. Replay read it live, so \
+                 this replay cannot show a fix. Give it with --value"
             );
-            eprintln!("{why}");
+            eprintln!("reproit: {why}.");
             Op::with(|op| {
                 op.state().unrecorded.get_or_insert(why);
             });

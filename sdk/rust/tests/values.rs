@@ -167,7 +167,8 @@ async fn the_engine_keeps_the_capture_and_replay_reports_the_missing_values() {
     let without_claims = live_answer().trim_end_matches("panic").to_owned();
     assert_eq!(call_as(&app(&addr, Mode::Replay), &op).await, (200, without_claims));
     let end = frames_of(&frames, "end", 1).await.remove(0);
-    let reason = end["outcome"]["capture_reason"].as_str().unwrap();
+    assert!(end["outcome"].get("capture_reason").is_none(), "{end}");
+    let reason = end["outcome"]["unrecorded"].as_str().unwrap();
     assert!(reason.contains("\"trap\" was not recorded"), "{reason}");
 }
 

@@ -95,6 +95,7 @@ impl Judge {
         if let (None, Some(o)) = (&diverged, &outcome)
             && !fails(o)
         {
+            refuse_unrecorded(&self.capture, o, &self.hider)?;
             refuse_unjudged(&self.capture, &self.replayer, self.routed, o)?;
             refuse_queue_read(&self.capture, &self.queue, &self.queue_vars)?;
         }
@@ -184,6 +185,17 @@ fn refuse_unjudged(
         );
     }
     Ok(())
+}
+
+/// Refuses a fix that can come from a value that replay read live and production did not have. A
+/// success check is judged by its own diff, which such a value changes when it matters.
+fn refuse_unrecorded(capture: &Capture, outcome: &Outcome, hider: &Hider) -> Result<()> {
+    let Some(why) = outcome.unrecorded.as_ref().filter(|_| capture.kind != Kind::Success) else {
+        return Ok(());
+    };
+    let mut why = why.clone();
+    hider.text(&mut why);
+    bail!("{}: {why}", capture.id)
 }
 
 /// Refuses a verdict on code that asked a job queue for data. The queue is not in the capture, so

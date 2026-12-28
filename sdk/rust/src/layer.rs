@@ -211,13 +211,11 @@ pub(crate) fn put_panic(identity: Option<Value>) {
 fn end_frame(op: &Op, status: u16, error: &Value, response: Option<Value>) -> Value {
     let outcome = json!({"status": status, "error": error});
     let mut end = json!({"t": "end", "op": op.id, "outcome": outcome, "ticks": op.state().seen});
-    // A reason of the app comes first: it can be the recorded one. Without it, a replay that read
-    // a value live must not look like a fix.
-    let state = op.state();
-    let reason = state.reason.clone().or_else(|| state.unrecorded.clone());
-    drop(state);
-    if let Some(reason) = reason {
+    if let Some(reason) = op.state().reason.clone() {
         end["outcome"]["capture_reason"] = reason.into();
+    }
+    if let Some(why) = op.state().unrecorded.clone() {
+        end["outcome"]["unrecorded"] = why.into();
     }
     if let Some(response) = response {
         end["outcome"]["response"] = response;

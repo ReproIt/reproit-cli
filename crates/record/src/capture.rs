@@ -58,6 +58,10 @@ pub struct Outcome {
     /// Set by `captureNow`: the app found a silent error, so the op is a failure at any status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_reason: Option<String>,
+    /// Set by a shim in replay when the app read a value that the capture does not hold, so the
+    /// replay cannot show a fix. It says why. A capture never holds it.
+    #[serde(default, skip_serializing)]
+    pub unrecorded: Option<String>,
     /// The response the app sent, when the shim kept it. See [`HttpResponse`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<HttpResponse>,
@@ -69,7 +73,7 @@ const MAX_REASON_BYTES: usize = 4_000;
 impl Outcome {
     #[must_use]
     pub fn new(status: u16, error: Option<ErrorIdentity>) -> Self {
-        Self { status, error, capture_reason: None, response: None }
+        Self { status, error, capture_reason: None, unrecorded: None, response: None }
     }
 
     /// A 5xx status, an unhandled exception, or a reason from `captureNow`.

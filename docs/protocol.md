@@ -183,6 +183,7 @@ A shim sends `skip` in place of `start` for a request or job that it cannot reco
 | `capture_response` | A record `start` reply may add `true`. Only then does the shim copy that response (replay always does) |
 | `outcome.response` | `{"status":200,"headers":[[...]],"body":{"text":"..."}}`. Over 4 MiB, the shim sends no `response` |
 | `capture_reason` | Optional on an outcome, max 1,000 chars, cut by the shim. It makes the op a failure like a 5xx |
+| `outcome.unrecorded` | Optional in replay only. It says which value the app read live because the capture does not hold it. `reproit` then reports an error in place of `fixed` |
 
 ### Waiting and ending
 

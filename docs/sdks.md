@@ -778,7 +778,7 @@ captureNow('stale price served');                           // captures even on 
 - **Async in .NET:** the function can return `Task<T>`. A `ValueTask<T>` is recorded as `null`, because it can be read only once.
 - **Value:** override a recorded value with [`--value`](verification.md#feature-flags---value).
 - **Value limits:** a value or claims nested deeper than 100 levels are not recorded.
-- **Values in Rust:** the SDK runs your `Serialize` to copy a value. If it fails or panics, or the value is too deep, your app gets the value unchanged, the SDK prints a warning (at most one in 10 seconds), and the capture marks that read. Replay then calls `f` for it, prints why, and adds a `capture_reason`, so that the replay cannot report `fixed`. Give the value with `--value` to replay without this. A panic still goes to your panic hook. With `panic = "abort"` no panic can be caught, so a `Serialize` that panics ends the process.
+- **Values in Rust:** the SDK runs your `Serialize` to copy a value. If it fails or panics, or the value is too deep, your app gets the value unchanged, the SDK prints a warning (at most one in 10 seconds), and the capture marks that read. Replay then calls `f` for it, and prints why. A replay that would report `fixed` then gives an error. A success check still compares the response. Give the value with `--value` to replay without this. A panic still goes to your panic hook. With `panic = "abort"` no panic can be caught, so a `Serialize` that panics ends the process.
 - **Forced capture:** call it before the response ends or the job returns, because the outcome is sent then.
 
 ## Clock and random values
