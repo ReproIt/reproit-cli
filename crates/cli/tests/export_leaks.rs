@@ -4,8 +4,9 @@
 use std::time::{Duration, Instant};
 
 use reproit_cli::export::{Keep, file, scrub, show_file};
+use reproit_engine::Redactor;
 use reproit_proxy::{Backend, encode_msg, error_response};
-use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, Reply};
+use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, HttpResponse, Reply};
 
 #[allow(dead_code)]
 #[path = "show/build.rs"]
@@ -141,6 +142,31 @@ fn a_dotted_error_type_stays_and_a_host_in_its_place_does_not() {
     let mut echoed = failed("Margaret.SmithError");
     echoed.request.body = Body::Text(r#"{"name":"Margaret.SmithError"}"#.to_owned());
     gone(&echoed, &["Margaret"]);
+}
+
+/// Record time gives the request and the response a placeholder, and a reply keeps the exact
+/// secret. Both are one value, so the file holds one placeholder for them.
+#[test]
+fn a_secret_that_a_reply_holds_exact_gets_the_placeholder_of_the_request() {
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    let note = format!("call me, key {token}");
+    for cell in [note.as_str(), token.as_str()] {
+        let rows = pg_rows(&["note"], &[&[Some(cell)]]);
+        let mut recorded = capture(vec![pg("SELECT note FROM t", &[], &rows)]);
+        let body = Body::Text(serde_json::json!({ "note": cell }).to_string());
+        recorded.request.body = body.clone();
+        recorded.outcome.response = Some(HttpResponse { status: 500, headers: vec![], body });
+        Redactor::new(&[], &[]).redact(&mut recorded);
+
+        let clean = scrub(&recorded, &[], &[], &Keep::default()).unwrap();
+        let body = clean.outcome.response.as_ref().unwrap().body.as_text().unwrap();
+        let shown: serde_json::Value = serde_json::from_str(body).unwrap();
+        let shown = shown["note"].as_str().unwrap();
+        let Reply::Postgres { wire } = &clean.effects[0].reply else { panic!("not Postgres") };
+        let wire = String::from_utf8_lossy(&wire.to_bytes().unwrap()).into_owned();
+        assert!(wire.contains(shown), "{shown} is not in {wire}");
+        gone(&recorded, &[&token]);
+    }
 }
 
 /// `show` of a file must cost about as much as its bytes, also when a stranger wrote it.

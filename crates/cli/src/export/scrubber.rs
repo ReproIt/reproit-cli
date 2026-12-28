@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 
-use reproit_engine::Redactor;
+use reproit_engine::{Known, Redactor};
 
 /// Names of numbers and dates that identify a person. A number under another name stays exact.
 pub const PRIVATE: [&str; 18] = [
@@ -74,6 +74,8 @@ pub struct Scrubber {
     private_numbers: HashSet<String>,
     given: HashMap<(Kind, String), String>,
     counts: HashMap<Kind, usize>,
+    /// The secrets that a reply holds exact, where other parts hold their placeholders.
+    pub known: Known,
     /// What must not be in the file, for the last check.
     replaced: BTreeSet<String>,
 }
@@ -92,6 +94,7 @@ impl Scrubber {
             private_numbers: HashSet::new(),
             given: HashMap::new(),
             counts: HashMap::new(),
+            known: Known::default(),
             replaced: BTreeSet::new(),
         }
     }
@@ -211,7 +214,12 @@ impl Scrubber {
 
     /// Like [`Self::text`], where the caller knows if the value is private.
     pub fn value(&mut self, name: &str, text: &str, private: bool) -> String {
-        if text.trim().is_empty() || self.keeps(name, text) || is_placeholder(text) {
+        if text.trim().is_empty() || self.keeps(name, text) {
+            return text.to_owned();
+        }
+        let recorded = self.recorded(text);
+        let text = recorded.as_str();
+        if is_placeholder(text) {
             return text.to_owned();
         }
         if self.collecting {
@@ -279,10 +287,23 @@ impl Scrubber {
 
     /// A placeholder for a value that no driver reads as its type, such as an argument of a call.
     pub fn opaque(&mut self, text: &str) -> String {
-        if self.kept.contains(text) || is_placeholder(text) {
+        if self.kept.contains(text) {
+            return text.to_owned();
+        }
+        let recorded = self.recorded(text);
+        let text = recorded.as_str();
+        if is_placeholder(text) {
             return text.to_owned();
         }
         self.give(Kind::Text, text)
+    }
+
+    /// `text` as record time wrote it in the request and the response, so that one value gets one
+    /// placeholder in the file.
+    fn recorded(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        self.known.text(&mut text);
+        text
     }
 
     pub fn host(&mut self, host: &str) -> String {

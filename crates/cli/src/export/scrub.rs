@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail, ensure};
-use reproit_engine::Redactor;
+use reproit_engine::{Known, Redactor};
 use reproit_proxy::is_session_sql;
 use reproit_record::{
     Body, Call, Capture, Effect, ErrorIdentity, HttpRequest, OpId, PgStep, Reply,
@@ -88,6 +88,7 @@ pub fn scrub(
     let fields: Vec<String> =
         fields.iter().cloned().chain(PRIVATE.iter().map(|name| (*name).to_owned())).collect();
     let mut s = Scrubber::new(Redactor::new(headers, &fields), keep);
+    s.known = Known::long_of(capture);
     // A later value can say that an earlier number is private, so the first pass runs twice.
     s.capture(capture)?;
     s.capture(capture)?;

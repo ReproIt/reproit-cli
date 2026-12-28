@@ -32,6 +32,17 @@ impl Known {
     /// ones count too, so a text of the app that only looks like one changes on both sides.
     #[must_use]
     pub fn of(capture: &Capture) -> Self {
+        Self::every(Self::forms(capture))
+    }
+
+    /// Like [`Self::of`], with only the secrets that are long enough to replace wherever they
+    /// occur. For a writer that keeps other text, such as an export.
+    #[must_use]
+    pub fn long_of(capture: &Capture) -> Self {
+        Self::new(Self::forms(capture))
+    }
+
+    fn forms(capture: &Capture) -> HashMap<String, String> {
         let mut tokens: HashMap<String, String> =
             capture.kept_secrets.iter().map(|(s, t)| (s.clone(), t.clone())).collect();
         for (secret, token) in tokens.clone() {
@@ -39,7 +50,7 @@ impl Known {
                 tokens.entry(form).or_insert_with(|| token.clone());
             }
         }
-        Self::every(tokens)
+        tokens
     }
 
     /// Like [`Self::new`], and the short ones are replaced too.

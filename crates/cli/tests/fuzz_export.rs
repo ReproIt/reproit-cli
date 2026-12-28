@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reproit_cli::export::{Keep, file, scrub, show_file};
-use reproit_engine::{Replayer, likeness};
+use reproit_engine::{Redactor, Replayer, likeness};
 use reproit_proxy::{Attribution, Hub, Replayed};
-use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, Reply};
+use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, HttpResponse, Reply};
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
@@ -70,6 +70,40 @@ fn no_planted_value_reaches_an_exported_file() {
         shell::needs_its_backends(&mut person, &read);
         app_encodes_again(read.clone(), style, &at);
         serves(read, &capture);
+    });
+}
+
+/// Record time gives the request and the response a placeholder, and the replies of a database
+/// and a cache keep the exact secret. The file holds one value for all of them.
+#[test]
+fn a_secret_has_one_placeholder_in_each_part_of_an_exported_file() {
+    dst::run(TEST, &[], |rng| {
+        let mut person = Person::new(rng);
+        let (token, name) = (person.token(), person.first());
+        let note = match person.rng.below(3) {
+            0 => token.clone(),
+            1 => format!("{name} key {token}"),
+            _ => json!({ "from": name, "text": format!("key {token}") }).to_string(),
+        };
+        let rows = build::pg_rows(&["note"], &[&[Some(&note)]]);
+        let cached = build::redis(&["GET", "note:1"], &build::bulk(&note));
+        let effects = vec![build::pg("SELECT note FROM t", &[], &rows), cached];
+        let mut capture = build::capture(effects);
+        let body = Body::Text(json!({ "note": note }).to_string());
+        capture.request.body = body.clone();
+        capture.outcome.response = Some(HttpResponse { status: 500, headers: vec![], body });
+        Redactor::new(&[], &[]).redact(&mut capture);
+
+        let clean = scrub(&capture, &[], &[], &Keep::default()).unwrap();
+        let body = clean.outcome.response.as_ref().unwrap().body.as_text().unwrap();
+        let shown: Value = serde_json::from_str(body).unwrap();
+        let shown = shown["note"].as_str().unwrap();
+        for effect in &clean.effects {
+            let wire = wire::decoded(&effect.reply).0;
+            assert!(wire.contains(shown), "{note:?}: {shown:?} is not in {wire:?}");
+            assert_gone(&person.gone, "a reply of the file", &wire);
+        }
+        assert_gone(&person.gone, "the response of the file", body);
     });
 }
 
