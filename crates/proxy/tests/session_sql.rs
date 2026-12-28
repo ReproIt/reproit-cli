@@ -19,6 +19,14 @@ fn connection_setup_of_the_drivers_is_support() {
         "/* driver */ SET client_min_messages TO warning",
         "SELECT set_config('bytea_output', 'hex', false)",
         "RESET ALL",
+        // pgjdbc on every new connection, and Connector/J when it connects and HikariCP asks.
+        "SET application_name = 'PostgreSQL JDBC Driver'",
+        "SHOW TRANSACTION ISOLATION LEVEL",
+        "SELECT @@session.transaction_isolation",
+        "SELECT @@session.transaction_read_only",
+        "/* mysql-connector-j-9.5.0 (Revision: a7b3c94f50efbddb9f0dd69b3e0d1aaa25305cd6) */\
+         SELECT  @@session.auto_increment_increment AS auto_increment_increment, \
+         @@character_set_client AS character_set_client",
         "SET search_path TO DEFAULT",
         // MySQL
         "SET NAMES utf8mb4",
@@ -50,6 +58,8 @@ fn a_set_that_can_hold_a_request_value_is_not_support() {
         "SET timezone = 'UTC'; SET app.tenant = 'ann'",
         "SET search_path TO tenant_ann, public",
         "SET application_name = 'ann'",
+        "SET application_name = 'PostgreSQL JDBC Driver ann'",
+        "SET application_name = 'PostgreSQL JDBC Driver', app.tenant = 'ann'",
         "SET ROLE ann",
         "SET SESSION AUTHORIZATION 'ann'",
         "SET SESSION AUTHORIZATION ann",
