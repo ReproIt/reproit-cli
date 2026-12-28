@@ -1,5 +1,6 @@
-//! The Kafka proxy. One call is one `Produce` request with its reply frame. Record pairs
-//! requests and replies through a FIFO, since a broker answers in request order. The proxy
+//! The Kafka proxy. One call is the records of one operation in a `Produce` request, with their
+//! results (see `kafka_split`). Record pairs requests and replies through a FIFO, since a broker
+//! answers in request order. The proxy
 //! also caps the versions in the `ApiVersions` reply and points every broker of a `Metadata`
 //! reply at itself, so a client cannot go around it. Consumer, group, and auth APIs, newer
 //! versions, and compressed batches make the connection fail open.
@@ -20,13 +21,12 @@ use crate::kafka_meta::{
     synth_api_versions, synth_init_producer_id, synth_metadata,
 };
 use crate::kafka_produce::{
-    CORRUPT_MESSAGE, MAX_PRODUCE, MIN_PRODUCE, PartitionResult, encode_produce_response,
-    parse_produce, parse_produce_response, produce_tag,
+    CORRUPT_MESSAGE, MAX_PRODUCE, MIN_PRODUCE, PartitionReply, PartitionResult,
+    encode_produce_response, parse_produce,
 };
+use crate::kafka_split::{Part, reply_partitions, split};
 use crate::pump::{Direction, Recorder, Step, pump_both, pump_replay};
-use crate::{
-    Attribution, Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_server, lock,
-};
+use crate::{Hub, Io, Mode, ProxyError, Replayed, Stats, WireProxy, connect_server, lock};
 
 /// Requests that wait for a reply on one connection. A client with more is relayed unrecorded.
 const MAX_PENDING: usize = 4096;
@@ -64,7 +64,8 @@ async fn record(
     local: SocketAddr,
 ) -> std::io::Result<()> {
     let shared = Arc::new(Shared {
-        rec: Recorder::new(Protocol::Kafka, hub, stats),
+        rec: Recorder::new(Protocol::Kafka, Arc::clone(&hub), stats),
+        hub,
         local,
         pending: Mutex::new(VecDeque::new()),
     });
@@ -78,14 +79,16 @@ struct Inflight {
     api_key: i16,
     version: i16,
     correlation_id: i32,
-    /// Only a Produce is a call. The other requests keep their place in the order.
-    call: Option<(Call, Attribution)>,
+    /// Only a Produce holds calls, one for each operation. The other requests keep their place
+    /// in the order.
+    calls: Vec<Part>,
 }
 
 /// The state of both directions. The Recorder's own FIFO holds calls only, but a reply needs to
 /// know which API it answers, so the proxy keeps its own queue.
 struct Shared {
     rec: Recorder,
+    hub: Arc<dyn Hub>,
     local: SocketAddr,
     pending: Mutex<VecDeque<Inflight>>,
 }
@@ -94,9 +97,7 @@ impl Shared {
     fn push(&self, entry: Inflight) -> Result<(), ProxyError> {
         let mut pending = lock(&self.pending);
         if pending.len() >= MAX_PENDING {
-            if let Some((_, attribution)) = entry.call {
-                self.rec.unanswered(attribution);
-            }
+            self.unanswered(entry.calls);
             return Err(ProxyError::Unsupported("too many pipelined requests"));
         }
         pending.push_back(entry);
@@ -111,6 +112,29 @@ impl Shared {
     fn pop(&self) -> Option<Inflight> {
         lock(&self.pending).pop_front()
     }
+
+    fn unanswered(&self, calls: Vec<Part>) {
+        for part in calls {
+            self.rec.unanswered(part.attribution);
+        }
+    }
+
+    /// Records each call of a request with its part of the reply frame `wire`.
+    fn record_reply(&self, entry: Inflight, wire: &[u8]) {
+        if entry.calls.is_empty() {
+            return;
+        }
+        let replies = reply_partitions(wire, entry.version);
+        for part in entry.calls {
+            let reply = part.reply(replies.as_deref(), entry.correlation_id, entry.version, wire);
+            if let Some(reply) = reply {
+                self.rec.record(part.attribution, part.call, reply, false);
+            } else {
+                self.rec.stats.warn_batch("a reply does not name each partition of a batch");
+                self.hub.release_lost(part.attribution);
+            }
+        }
+    }
 }
 
 impl Drop for Shared {
@@ -118,8 +142,8 @@ impl Drop for Shared {
     /// ends, so an operation that waits for its calls does not wait for this one.
     fn drop(&mut self) {
         let pending = std::mem::take(&mut *lock(&self.pending));
-        for (_, attribution) in pending.into_iter().filter_map(|entry| entry.call) {
-            self.rec.unanswered(attribution);
+        for entry in pending {
+            self.unanswered(entry.calls);
         }
     }
 }
@@ -136,24 +160,33 @@ impl Requests {
             return Err(ProxyError::Unsupported("kafka produce version"));
         }
         let request = parse_produce(&body[head.body_at..])?;
-        let tag = produce_tag(&request.records);
-        let call = Call::Kafka { records: request.records };
-        let attribution = self.shared.rec.attribute(tag.as_ref(), false);
+        let shared = &self.shared;
+        let split = split(
+            &shared.rec,
+            request.records,
+            |attribution| shared.hub.release(attribution),
+            |attribution| shared.hub.release_lost(attribution),
+        );
+        if let Some(why) = split.warning {
+            shared.rec.stats.warn_batch(why);
+        }
         if request.acks == 0 {
-            let reply = Reply::Kafka { version: head.version, wire: Body::default() };
-            self.shared.rec.record(attribution, call, reply, false);
+            for part in split.parts {
+                let reply = Reply::Kafka { version: head.version, wire: Body::default() };
+                shared.rec.record(part.attribution, part.call, reply, false);
+            }
             return Ok(None);
         }
-        Ok(Some(inflight(head, Some((call, attribution)))))
+        Ok(Some(inflight(head, split.parts)))
     }
 }
 
-fn inflight(head: &RequestHeader, call: Option<(Call, Attribution)>) -> Inflight {
+fn inflight(head: &RequestHeader, calls: Vec<Part>) -> Inflight {
     Inflight {
         api_key: head.api_key,
         version: head.version,
         correlation_id: head.correlation_id,
-        call,
+        calls,
     }
 }
 
@@ -169,7 +202,7 @@ impl Direction for Requests {
             key if FAIL_OPEN_APIS.contains(&key) => {
                 return Err(ProxyError::Unsupported("kafka consumer or auth api"));
             }
-            _ => Some(inflight(&head, None)),
+            _ => Some(inflight(&head, Vec::new())),
         };
         if let Some(entry) = entry {
             self.shared.push(entry)?;
@@ -204,10 +237,8 @@ impl Direction for Replies {
             }
             _ => out.extend_from_slice(&buf[..used]),
         }
-        let entry = self.shared.pop();
-        if let Some((call, attribution)) = entry.and_then(|entry| entry.call) {
-            let reply = Reply::Kafka { version, wire: Body::from_bytes(&buf[..used]) };
-            self.shared.rec.record(attribution, call, reply, false);
+        if let Some(entry) = self.shared.pop() {
+            self.shared.record_reply(entry, &buf[..used]);
         }
         Ok(Step::Consumed(used))
     }
@@ -258,8 +289,8 @@ impl Replayer {
         let request = parse_produce(&body[head.body_at..])?;
         self.stats.add_call();
         let call = Call::Kafka { records: request.records };
-        // The results of the partitions in order, and what a partition past them gets.
-        let (results, fallback): (Vec<PartitionResult>, PartitionResult) =
+        // The recorded results, and what a partition with none gets.
+        let (recorded, fallback): (Vec<PartitionReply>, PartitionResult) =
             match self.hub.replay(&call) {
                 Some(Replayed::Answer(Answer::Fault { fault, .. })) => {
                     return Ok(Some(Step::Hangup { after_ms: fault.after_ms() }));
@@ -277,6 +308,12 @@ impl Replayer {
             };
         // `acks` 0 gets no reply, as from a real broker.
         if request.acks != 0 {
+            let results: Vec<PartitionResult> = request
+                .topics
+                .iter()
+                .flat_map(|(topic, partitions)| partitions.iter().map(move |p| (topic, *p)))
+                .map(|(topic, partition)| result_for(&recorded, topic, partition, fallback))
+                .collect();
             let reply = encode_produce_response(
                 head.correlation_id,
                 head.version,
@@ -290,16 +327,27 @@ impl Replayer {
     }
 }
 
+/// The result for a requested partition. Replay gives each topic one partition, so the app can
+/// put records of several recorded partitions in it. An error of any of them must reach it.
+fn result_for(
+    recorded: &[PartitionReply],
+    topic: &str,
+    partition: i32,
+    fallback: PartitionResult,
+) -> PartitionResult {
+    let of_topic = || recorded.iter().filter(|r| r.topic == topic);
+    let found = of_topic()
+        .find(|r| r.result.0 != 0)
+        .or_else(|| of_topic().find(|r| r.partition == partition))
+        .or_else(|| of_topic().next());
+    found.map_or(fallback, |r| r.result)
+}
+
 /// The partition results of a recorded reply. A recording with none (`acks` 0) gives none, and
 /// a recording that does not parse refuses the publish.
-fn recorded_results(version: i16, wire: &Body) -> (Vec<PartitionResult>, PartitionResult) {
-    let parsed =
-        wire.to_bytes().map_err(|_| ProxyError::Malformed("recorded reply")).and_then(|bytes| {
-            match frame(&bytes)? {
-                Some((body, _)) => parse_produce_response(body, version),
-                None if bytes.is_empty() => Ok(Vec::new()),
-                None => Err(ProxyError::Malformed("short recorded reply")),
-            }
-        });
-    parsed.map_or_else(|_| (Vec::new(), (CORRUPT_MESSAGE, 0)), |results| (results, (0, 0)))
+fn recorded_results(version: i16, wire: &Body) -> (Vec<PartitionReply>, PartitionResult) {
+    let parsed = wire.to_bytes().ok().and_then(|bytes| {
+        if bytes.is_empty() { Some(Vec::new()) } else { reply_partitions(&bytes, version) }
+    });
+    parsed.map_or_else(|| (Vec::new(), (CORRUPT_MESSAGE, 0)), |results| (results, (0, 0)))
 }

@@ -24,6 +24,7 @@ mod kafka;
 pub mod kafka_codec;
 pub mod kafka_meta;
 pub mod kafka_produce;
+mod kafka_split;
 mod mongo;
 pub mod mongo_bson;
 mod mongo_primary;
@@ -126,6 +127,7 @@ pub struct Stats {
     divergent_replies: AtomicU64,
     last_overflow_warning: Mutex<Option<Instant>>,
     last_stop_warning: Mutex<Option<Instant>>,
+    last_batch_warning: Mutex<Option<Instant>>,
     guessed_unbound: AtomicU64,
     last_connect_warning: Mutex<Option<Instant>>,
     /// The proxy name and the variable that holds its URL, for the connect warning. Without a
@@ -202,6 +204,14 @@ impl Stats {
                 "reproit: {protocol:?}: stopped recording a connection ({why}). Captures of \
                  requests that run while the app uses it are dropped"
             );
+        }
+    }
+
+    /// Prints one stderr line, rate limited, when records of one batch cannot go to the
+    /// operation that sent them. `why` holds no payload bytes.
+    pub(crate) fn warn_batch(&self, why: &str) {
+        if warning_due(&self.last_batch_warning) {
+            eprintln!("reproit: Kafka: {why}. See the dropped counters in the stats");
         }
     }
 

@@ -50,14 +50,45 @@ pub fn parse_produce(body: &[u8]) -> Result<ProduceRequest, ProxyError> {
     Ok(ProduceRequest { acks, topics, records })
 }
 
-/// The op ID that the app put in a record header.
+/// What the headers of one record say about its operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordTag {
+    /// No header holds an op ID.
+    Untagged,
+    /// Every header that holds an op ID holds this one.
+    Op(OpId),
+    /// The headers name two or more operations, so the record can belong to each of them.
+    Conflict(Vec<OpId>),
+}
+
+/// The op IDs that the app put in the headers of `record`.
 #[must_use]
-pub fn produce_tag(records: &[KafkaRecord]) -> Option<OpId> {
-    crate::header_op(records.iter().flat_map(|record| &record.headers))
+pub fn record_tag(record: &KafkaRecord) -> RecordTag {
+    let mut ops: Vec<OpId> = Vec::new();
+    for header in &record.headers {
+        if let Some(op) = crate::header_op(std::iter::once(header))
+            && !ops.contains(&op)
+        {
+            ops.push(op);
+        }
+    }
+    match ops.len() {
+        0 => RecordTag::Untagged,
+        1 => ops.pop().map_or(RecordTag::Untagged, RecordTag::Op),
+        _ => RecordTag::Conflict(ops),
+    }
 }
 
 /// The outcome of one partition: its error code and base offset.
 pub type PartitionResult = (i16, i64);
+
+/// The result of one partition with its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartitionReply {
+    pub topic: String,
+    pub partition: i32,
+    pub result: PartitionResult,
+}
 
 /// Reads the partition results of a Produce reply body (the bytes after the size prefix) of
 /// `version`, in reply order.
@@ -68,13 +99,24 @@ pub fn parse_produce_response(
     body: &[u8],
     version: i16,
 ) -> Result<Vec<PartitionResult>, ProxyError> {
+    Ok(parse_produce_partitions(body, version)?.into_iter().map(|reply| reply.result).collect())
+}
+
+/// As `parse_produce_response`, with the topic and index of each partition.
+///
+/// # Errors
+/// The body is not a Produce reply of `version`.
+pub fn parse_produce_partitions(
+    body: &[u8],
+    version: i16,
+) -> Result<Vec<PartitionReply>, ProxyError> {
     let mut r = Reader::new(body);
     r.i32()?; // correlation id
-    let mut results = Vec::new();
+    let mut replies = Vec::new();
     for _ in 0..r.count(6)? {
-        r.string()?;
+        let topic = r.name()?;
         for _ in 0..r.count(14)? {
-            r.i32()?; // index
+            let partition = r.i32()?;
             let error = r.i16()?;
             let offset = r.i64()?;
             if version >= 2 {
@@ -90,10 +132,14 @@ pub fn parse_produce_response(
                 }
                 r.nullable_string()?; // error message
             }
-            results.push((error, offset));
+            replies.push(PartitionReply {
+                topic: topic.clone(),
+                partition,
+                result: (error, offset),
+            });
         }
     }
-    Ok(results)
+    Ok(replies)
 }
 
 /// A Produce reply frame of `version` for the request layout `topics`. The partition at flat

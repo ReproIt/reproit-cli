@@ -8,6 +8,9 @@ mod dedup;
 mod incomplete;
 mod isolation;
 mod job;
+mod kafka;
+#[path = "../../../proxy/tests/common/kafka.rs"]
+mod kafka_wire;
 mod known;
 mod notify;
 mod recorder;

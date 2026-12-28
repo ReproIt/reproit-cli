@@ -12,7 +12,7 @@ use reproit_proxy::{KafkaProxy, Mode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-const OFFERED: [(i16, i16, i16); 4] = [(0, 3, 8), (3, 0, 8), (18, 0, 4), (22, 0, 1)];
+const OFFERED: [(i16, i16, i16); 5] = [(0, 3, 8), (1, 4, 4), (3, 0, 8), (18, 0, 4), (22, 0, 1)];
 
 async fn replay() -> TcpStream {
     let (addr, _) = start(KafkaProxy { mode: Mode::Replay }, &Arc::new(FakeHub::default())).await;
@@ -42,7 +42,7 @@ async fn api_versions(client: &mut TcpStream, version: i16) -> Vec<u8> {
 
 /// The body of a v3 or v4 reply.
 fn flexible_reply() -> Vec<u8> {
-    let mut want = vec![0, 0, 0, 7, 0, 0, 5];
+    let mut want = vec![0, 0, 0, 7, 0, 0, 6];
     for (key, min, max) in OFFERED {
         want.extend([key, min, max].map(i16::to_be_bytes).concat());
         want.push(0);
@@ -63,7 +63,7 @@ async fn replay_answers_api_versions_3_and_4_alike() {
 /// on the same connection with a version from the list.
 #[tokio::test]
 async fn replay_refuses_a_newer_api_versions_in_the_v0_layout() {
-    let mut want = vec![0, 0, 0, 7, 0, 35, 0, 0, 0, 4];
+    let mut want = vec![0, 0, 0, 7, 0, 35, 0, 0, 0, 5];
     for (key, min, max) in OFFERED {
         want.extend([key, min, max].map(i16::to_be_bytes).concat());
     }

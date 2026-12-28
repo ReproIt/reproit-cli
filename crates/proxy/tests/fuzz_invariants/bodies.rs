@@ -9,7 +9,8 @@ use reproit_proxy::kafka_meta::{
     cap_api_versions, parse_metadata_topics, rewrite_metadata, synth_api_versions, synth_metadata,
 };
 use reproit_proxy::kafka_produce::{
-    ProduceRequest, encode_produce_response, parse_produce, parse_produce_response, produce_tag,
+    ProduceRequest, RecordTag, encode_produce_response, parse_produce, parse_produce_response,
+    record_tag,
 };
 use reproit_proxy::mongo_bson::{mask_object_ids, raw, without};
 use reproit_proxy::mongo_wire::{
@@ -396,7 +397,7 @@ fn kafka(rng: &mut Rng) {
     let layout = vec![(topic.clone(), (0..).take(parts.len()).collect::<Vec<i32>>())];
     let expected = ProduceRequest { acks: 1, topics: layout.clone(), records: parts.concat() };
     assert_eq!(request, expected);
-    assert_eq!(produce_tag(&request.records), Some(op));
+    assert!(request.records.iter().all(|r| record_tag(r) == RecordTag::Op(op.clone())));
     prefixes_fail(rng, "produce", &body, &[], |body| parse_produce(body).is_ok());
     let short = produce(rng, topic.as_bytes(), &parts, 1);
     assert!(parse_produce(&short).is_err(), "records after the count of a batch");
