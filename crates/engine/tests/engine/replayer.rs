@@ -4,8 +4,8 @@ use std::time::Duration;
 use reproit_engine::{Control, Replayer};
 use reproit_proxy::{Attribution, Hub, Replayed};
 use reproit_record::{
-    Answer, Body, Call, Effect, EngineMsg, PgStep, PgType, Protocol, RedisValue, Reply, Ticks,
-    TraceLink, answer_template,
+    Answer, Body, Call, Effect, EngineMsg, MssqlKind, PgStep, PgType, Protocol, RedisValue, Reply,
+    Ticks, TraceLink, answer_template,
 };
 use serde_json::{Value, json};
 
@@ -395,4 +395,23 @@ fn a_tenant_in_the_parameters_of_set_config_diverges_when_it_changes() {
     assert_eq!(same, Some(Replayed::Recorded(recorded.reply)));
     assert_eq!(replayer.replay(&set("other").call), None);
     assert!(replayer.divergence().is_some());
+}
+
+/// The recorded connection can be too fresh for its pool to check it. A replay process that
+/// checks its own still gets a reply, and no other SQL does.
+#[test]
+fn a_jdbc_pool_ping_that_record_did_not_see_is_answered() {
+    let batch = |sql: &str| Call::Mssql {
+        kind: MssqlKind::Batch,
+        sql: sql.to_owned(),
+        params: vec![],
+        declared: String::new(),
+    };
+    let replayer = Replayer::new(capture(vec![], vec![], vec![]), BTreeMap::new());
+    drop(replayer.start(op("op1"), request(), TraceLink::default()));
+    for _ in 0..2 {
+        assert!(matches!(replayer.replay(&batch("SELECT 1")), Some(Replayed::Answer(_))));
+    }
+    assert!(replayer.divergence().is_none());
+    assert_eq!(replayer.replay(&batch("SELECT 2")), None);
 }

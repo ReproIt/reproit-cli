@@ -23,7 +23,7 @@ use crate::mssql_tx::tx_statement;
 use crate::pg::relay_both;
 use crate::pg_tx::{TxOwner, TxStatement};
 use crate::pump::{Direction, Recorder, Step, pump_both, read_frame};
-use crate::session::Session;
+use crate::session::{MSSQL_JDBC_PING, Session};
 use crate::{
     Attribution, Hub, Io, Mode, ProxyError, Stats, UpstreamTls, WireProxy, connect_upstream,
     mssql_replay,
@@ -272,7 +272,8 @@ impl Requests {
         let session = matches!(&call, Call::Mssql { kind, sql, params, .. }
             if matches!(kind, MssqlKind::Batch | MssqlKind::Executesql)
                 && params.is_empty()
-                && self.session.is_support(sql, &[], tag.is_some()));
+                && (self.session.is_support(sql, &[], tag.is_some())
+                    || tag.is_none() && sql == MSSQL_JDBC_PING));
         if !session
             && tx.is_none()
             && !matches!(&call, Call::Mssql { kind, .. }

@@ -113,6 +113,10 @@ pub fn is_session_sql(sql: &str, tagged: bool) -> bool {
     Session::default().is_support(sql, &[], tagged)
 }
 
+/// The exact text that mssql-jdbc runs to check an idle pooled connection (`Connection.isValid`,
+/// which `HikariCP` calls). It reads no data and holds no value of a request.
+pub const MSSQL_JDBC_PING: &str = "SELECT 1";
+
 /// True when a comment of `sql` can hold a value. sqlcommenter adds the route of the request to
 /// each statement, so also to a `BEGIN`.
 pub(crate) fn has_comment_value(sql: &str) -> bool {

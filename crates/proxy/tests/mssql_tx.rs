@@ -176,3 +176,18 @@ fn reset_procedure() -> Request {
     payload.extend([0, 0]);
     (RPC, payload)
 }
+
+/// mssql-jdbc checks an idle pooled connection (`Connection.isValid`, which `HikariCP` calls) with
+/// an untagged `SELECT 1`. It is no call of an op. Any other untagged query stays ambiguous.
+#[tokio::test]
+async fn the_ping_of_a_jdbc_pool_is_support() {
+    let hub = Arc::new(TwoOps::default());
+    let mut client = connection(&hub).await;
+    run(&mut client, batch("SELECT 1"), 0).await;
+    assert_eq!(hub.ambiguous.load(Ordering::SeqCst), 0);
+    assert_eq!(calls(&hub, "opa"), (vec![], vec!["SELECT 1".to_owned()]));
+    for sql in ["SELECT 2", "SELECT 1 FROM users", "SELECT 1; SELECT name FROM users"] {
+        run(&mut client, batch(sql), 0).await;
+    }
+    assert_eq!(hub.ambiguous.load(Ordering::SeqCst), 3);
+}

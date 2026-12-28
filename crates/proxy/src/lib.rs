@@ -111,7 +111,7 @@ pub use pg_tx::TxStatement;
 pub use queue::QueueProxy;
 pub use redis::RedisProxy;
 pub use resp::{ReplyFrame, encode_value, parse_command, reply_frame};
-pub use session::is_session_sql;
+pub use session::{MSSQL_JDBC_PING, is_session_sql};
 pub use session_set::{SessionSet, schema_answer, session_set};
 pub use tls::{Ca, GeneratedCa, HttpUpstreamTls, LoopbackTls, UpstreamTls};
 
