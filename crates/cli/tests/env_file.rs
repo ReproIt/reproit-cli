@@ -209,7 +209,7 @@ async fn the_other_lines_of_the_file_reach_the_app_unchanged() {
 async fn a_file_with_no_backend_variable_adds_no_guard() {
     for (lang, name) in [(Lang::Node, "NODE_OPTIONS"), (Lang::Python, "PYTHONPATH")] {
         let app = App::new(lang, false).await;
-        let saw = app.replay("A=1\nDATABASE_URL=\n", "A", &format!("{name},A"), &[OVERRIDE]);
+        let saw = app.replay("A=1\nDATABASE_URL=\n", "NONE", &format!("{name},A"), &[OVERRIDE]);
         assert_eq!(saw[name].as_str().unwrap_or_default(), std::env::var(name).unwrap_or_default());
         assert_eq!(saw["text"], "A=1\nDATABASE_URL=\n");
     }
