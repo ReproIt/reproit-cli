@@ -2,6 +2,7 @@
 //! becomes a capture in the sink.
 
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,10 +16,11 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
 
 use crate::app::{self, App, Output, Stop};
-use crate::appenv::{self, EnvMode};
+use crate::appenv::{self, Addrs, AppEnv, EnvMode};
 use crate::config::Config;
 use crate::hash_seed;
 use crate::output;
+use crate::pairs;
 use crate::project::Project;
 use crate::queues;
 use crate::servers::{self, Spec};
@@ -50,10 +52,15 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let (ca_pem, names) = (ca_pem.as_deref(), &config.env);
     // Everything below sees the pinned URL, so a MongoDB cluster works as one plain server.
     let mongo = upstream::pinned_mongo(&names.mongodb, &shell, ca_pem).await;
-    let inherited =
+    let pinned =
         |name: &str| mongo.clone().filter(|_| name == names.mongodb).or_else(|| shell(name));
+    let paired = pairs::record(names, &pinned);
+    paired.warnings.iter().for_each(|warning| eprintln!("{warning}"));
+    // A URL variable of another server than the recorded one stays as it is.
+    let inherited =
+        |name: &str| pinned(name).filter(|_| !paired.hidden.iter().any(|hidden| hidden == name));
     let mode = |protocol, name: &str| {
-        upstream::record_mode(protocol, name, &inherited, ca_pem, config.proxy.postgres_tls)
+        paired.mode(protocol, name, &inherited, ca_pem, config.proxy.postgres_tls)
     };
     let targets = config.notify.targets(shell)?;
     let cooldown = config.notify.cooldown_secs.map_or(DEFAULT_COOLDOWN, Duration::from_secs);
@@ -65,8 +72,9 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     let tail = tail::spawn(project, recorder.clone());
     let retry = (project.store.has_local_cache())
         .then(|| tokio::spawn(retry_uploads(project.store.clone())));
+    let shown = paired.names(names);
     let spec = Spec {
-        env: names,
+        env: &shown,
         control: &config.proxy.control,
         http: &config.proxy.http,
         http_mode: HttpMode::Record,
@@ -86,14 +94,8 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         queues: None,
     };
     let running = servers::start(spec, recorder.clone(), recorder.clone()).await?;
-    let mode = EnvMode::Record { no_proxy: &config.proxy.no_proxy };
-    let mut env =
-        appenv::app_env(&mode, &running.addrs, &config.env, &inherited, bundle.as_deref())?;
-    env.set.push(appenv::redis_proxy_env([running.addrs.redis, None]));
-    env.set.extend(run_env(config, &recorder, shell(hash_seed::NAME).as_deref()));
-    let vars = queues::files(&project.root).into_iter().chain(queues::shell());
-    let backends = appenv::backend_env(&running.addrs, &config.env, &inherited)?;
-    recorder.set_backend_env(queues::with_shapes(backends, vars, &config.env));
+    let shells: [upstream::Env; 2] = [&inherited, &pinned];
+    let env = record_env(project, &recorder, &running.addrs, &paired, shells, bundle.as_deref())?;
     // Handlers go in before the spawn: a child inherits an ignored SIGINT (as in a background
     // shell job), and Python, for one, then never stops on the forwarded signal.
     let mut signals = Signals::new()?;
@@ -147,6 +149,30 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
     }
     drop(running);
     Ok(code)
+}
+
+/// The variables of the recorded app, and in `recorder` the backend variables that its captures
+/// keep. `pinned` is the environment with the URL variables of other servers still in it.
+fn record_env(
+    project: &Project,
+    recorder: &Recorder,
+    addrs: &Addrs,
+    paired: &pairs::Recording,
+    [inherited, pinned]: [upstream::Env; 2],
+    bundle: Option<&Path>,
+) -> Result<AppEnv> {
+    let config = &project.config;
+    let mode = EnvMode::Record { no_proxy: &config.proxy.no_proxy };
+    let mut env = appenv::app_env(&mode, addrs, &config.env, inherited, bundle)?;
+    paired.apply(&mut env, addrs, pinned, bundle.is_some());
+    env.set.push(appenv::redis_proxy_env([addrs.redis, None]));
+    let seed = std::env::var(hash_seed::NAME).ok();
+    env.set.extend(run_env(config, recorder, seed.as_deref()));
+    let vars = queues::files(&project.root).into_iter().chain(queues::shell());
+    let mut backends = appenv::backend_env(addrs, &config.env, inherited)?;
+    backends.extend(paired.shapes.clone());
+    recorder.set_backend_env(queues::with_shapes(backends, vars, &config.env));
+    Ok(env)
 }
 
 /// The recorder with the `[record]` and `[trace]` settings of the project.

@@ -23,6 +23,7 @@ use crate::envfile;
 use crate::hash_seed;
 use crate::judge::{self, Judge};
 use crate::last_replay;
+use crate::pairs;
 use crate::portclash::{is_addr_in_use, output_is_addr_in_use};
 use crate::project::Project;
 use crate::queues;
@@ -338,9 +339,12 @@ fn replay_environment(
     let inherited = |name: &str| std::env::var(name).ok();
     let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle)?;
     let files = dotenv::read(&project.root);
+    let recorded = capture.backend_env.as_ref();
+    let has_ca = bundle.is_some();
+    let replayed = pairs::Replayed { shell: &inherited, files: &files, used, recorded, has_ca };
+    let paired = pairs::replay(&mut env, &running.addrs, &cfg.env, replayed);
     let queue_env = running.stand_ins.map(|to| {
         let names = (&cfg.env, env.set.as_slice());
-        let recorded = capture.backend_env.as_ref();
         queues::replay_env(queues::shell(), queues::merge(&files), recorded, names, to)
     });
     let queue_env = queue_env.unwrap_or_default();
@@ -349,7 +353,8 @@ fn replay_environment(
     env.set.extend(queue_env.set);
     let proxies = (&running.addrs, &cfg.env);
     cover_files(&mut env, &mode, proxies, &files, &inherited, bundle.is_some())?;
-    let controlled = env.set.iter().filter(|(k, _)| cfg.env.contains(k) || queued.contains(k));
+    let named = |k: &String| cfg.env.contains(k) || queued.contains(k) || paired.contains(k);
+    let controlled = env.set.iter().filter(|(k, _)| named(k));
     let mut controlled: BTreeMap<String, String> = controlled.cloned().collect();
     // The guard compares names exactly, so it also gets each name as the file spells it.
     for (name, _) in &files {

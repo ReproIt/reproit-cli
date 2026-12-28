@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
+mod env;
 mod notify;
 mod trace;
+pub use env::{EnvNames, PairName};
 use notify::check_url;
 pub use notify::{Jira, Linear, Notify};
 pub use trace::Trace;
@@ -110,60 +112,6 @@ impl Default for App {
             request_timeout_ms: 30_000,
             debug: false,
         }
-    }
-}
-
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, default)]
-pub struct EnvNames {
-    pub database: String,
-    pub redis: String,
-    pub mysql: String,
-    pub mssql: String,
-    pub mongodb: String,
-    pub nats: String,
-    pub amqp: String,
-    pub kafka: String,
-}
-
-impl Default for EnvNames {
-    fn default() -> Self {
-        Self {
-            database: "DATABASE_URL".into(),
-            redis: "REDIS_URL".into(),
-            mysql: "MYSQL_URL".into(),
-            mssql: "MSSQL_URL".into(),
-            mongodb: "MONGODB_URL".into(),
-            nats: "NATS_URL".into(),
-            amqp: "AMQP_URL".into(),
-            kafka: "KAFKA_BROKERS".into(),
-        }
-    }
-}
-
-impl EnvNames {
-    /// True when `variable` holds the URL of one of the proxies.
-    #[must_use]
-    pub fn contains(&self, variable: &str) -> bool {
-        const PROXIES: [&str; 8] =
-            ["postgres", "redis", "mysql", "mssql", "mongodb", "nats", "amqp", "kafka"];
-        PROXIES.iter().any(|proxy| self.of(proxy) == Some(variable))
-    }
-
-    /// The variable that holds the upstream URL of the proxy `name`. HTTP has none.
-    #[must_use]
-    pub fn of(&self, name: &str) -> Option<&str> {
-        Some(match name {
-            "postgres" => &self.database,
-            "redis" => &self.redis,
-            "mysql" => &self.mysql,
-            "mssql" => &self.mssql,
-            "mongodb" => &self.mongodb,
-            "nats" => &self.nats,
-            "amqp" => &self.amqp,
-            "kafka" => &self.kafka,
-            _ => return None,
-        })
     }
 }
 
@@ -300,7 +248,8 @@ impl Config {
     /// # Errors
     /// The text is not valid TOML, has an unknown key, or a value is out of range.
     pub fn parse(text: &str) -> Result<Self> {
-        let config: Self = toml::from_str(text).context("invalid .reproit/config.toml")?;
+        let mut config: Self = toml::from_str(text).context("invalid .reproit/config.toml")?;
+        config.env.split_pairs()?;
         config.validate()?;
         Ok(config)
     }

@@ -9,6 +9,7 @@ use anyhow::Result;
 use reproit_record::{Call, CallKey, Capture, Origin, Protocol};
 
 use crate::config::{EnvNames, Trace};
+use crate::pairs;
 use crate::urls::parse_dep;
 
 // `postgresql://`, because SQLAlchemy 2 refuses `postgres://` and every other driver takes both.
@@ -67,11 +68,18 @@ impl EnvMode<'_> {
         match self {
             Self::Record { .. } => value.is_some(),
             Self::Replay { used, recorded, exported, .. } => {
-                used.contains(&dep.protocol)
-                    || recorded.map_or_else(
+                // An app that recorded a host and port pair, and no URL, gets no URL.
+                let paired = recorded.is_some_and(|r| {
+                    let same = |s| pairs::shape_protocol(s) == Some(Some(dep.protocol));
+                    !r.contains_key(dep.name) && r.values().any(|shape| same(shape))
+                });
+                let given = || {
+                    recorded.map_or_else(
                         || dep.name != dep.default || *exported && value.is_some_and(is_server),
                         |r| r.contains_key(dep.name),
                     )
+                };
+                !paired && (used.contains(&dep.protocol) || given())
             }
         }
     }
@@ -241,7 +249,11 @@ pub fn cover_files(
         env.set.push((dep.name.to_owned(), proxy_url(mode, &dep, format, addr)?));
         env.unset.retain(|name| name != dep.name);
         if dep.protocol == Protocol::Postgres {
-            env.set.extend(postgres_env(inherited, has_ca));
+            // A pair may have turned `PGSSLMODE` off already.
+            let new = postgres_env(inherited, has_ca)
+                .filter(|(name, _)| !env.set.iter().any(|(set, _)| set == name));
+            let new: Vec<_> = new.collect();
+            env.set.extend(new);
         }
     }
     Ok(())
@@ -256,7 +268,7 @@ pub fn redis_proxy_env(proxies: [Option<SocketAddr>; 2]) -> (String, String) {
 }
 
 /// libpq variables that would break the leg from the app to the proxy.
-fn postgres_env(
+pub(crate) fn postgres_env(
     inherited: &dyn Fn(&str) -> Option<String>,
     has_ca: bool,
 ) -> impl Iterator<Item = (String, String)> {
@@ -267,7 +279,11 @@ fn postgres_env(
     // a second database that the app reaches directly, so it is only for a run with no CA.
     let mode = inherited("PGSSLMODE").filter(|mode| mode != "disable");
     let mode = mode.map(|_| ("PGSSLMODE", if has_ca { "prefer" } else { "disable" }));
-    binding.into_iter().chain(mode).map(|(name, value)| (name.to_owned(), value.to_owned()))
+    // libpq connects to `PGHOSTADDR`, whatever host the URL of the proxy names.
+    let hostaddr = inherited("PGHOSTADDR").filter(|addr| !addr.is_empty());
+    let hostaddr = hostaddr.map(|_| ("PGHOSTADDR", "127.0.0.1"));
+    let all = binding.into_iter().chain(mode).chain(hostaddr);
+    all.map(|(name, value)| (name.to_owned(), value.to_owned()))
 }
 
 /// The backend variables that record mode gives the app, as `Capture::backend_env` keeps them.
