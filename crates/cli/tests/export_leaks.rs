@@ -124,6 +124,25 @@ fn an_error_message_is_always_a_placeholder() {
     gone(&out, &["billing", "internal", "Margaret", "reach"]);
 }
 
+#[test]
+fn a_dotted_error_type_stays_and_a_host_in_its_place_does_not() {
+    let failed = |kind: &str| {
+        let mut out = capture(vec![]);
+        let error = ErrorIdentity { kind: kind.into(), message: "x".into(), frame: None };
+        out.outcome.error = Some(error);
+        out
+    };
+    for kind in ["System.InvalidOperationException", "Npgsql.PostgresException", "a.B+CError"] {
+        assert!(exported(&failed(kind)).contains(kind), "{kind}");
+    }
+    gone(&failed("billing.corp.internal"), &["billing", "corp.internal"]);
+    gone(&failed("margaret.error"), &["margaret"]);
+    // A value of the capture stays a value, whatever its shape.
+    let mut echoed = failed("Margaret.SmithError");
+    echoed.request.body = Body::Text(r#"{"name":"Margaret.SmithError"}"#.to_owned());
+    gone(&echoed, &["Margaret"]);
+}
+
 /// `show` of a file must cost about as much as its bytes, also when a stranger wrote it.
 #[test]
 fn a_hostile_file_costs_no_more_than_its_size() {

@@ -161,7 +161,11 @@ impl Scrubber {
             let shown = self.is_name(name).then(|| name.to_owned())?;
             Some(line.map_or(shown.clone(), |line| format!("{shown}:{line}")))
         });
-        ErrorIdentity { kind: self.name(&error.kind), message: self.opaque(&error.message), frame }
+        ErrorIdentity {
+            kind: self.error_kind(&error.kind),
+            message: self.opaque(&error.message),
+            frame,
+        }
     }
 
     fn request(&mut self, request: &mut HttpRequest) -> Result<()> {

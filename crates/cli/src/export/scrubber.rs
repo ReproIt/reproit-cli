@@ -166,6 +166,18 @@ impl Scrubber {
         self.text("", name)
     }
 
+    /// The type name of an error. With its namespace, such as `System.TimeoutException`, it has
+    /// the shape of a host name, and a replay of another type is another failure.
+    pub fn error_kind(&mut self, kind: &str) -> String {
+        let parts: Vec<&str> = kind.split(['.', '+']).collect();
+        let class = parts.last().is_some_and(|p| p.ends_with("Exception") || p.ends_with("Error"));
+        let code = parts.len() > 1 && class && parts.iter().all(|part| self.is_name(part));
+        if code && !self.texts.contains(&kind.to_lowercase()) {
+            return kind.to_owned();
+        }
+        self.name(kind)
+    }
+
     #[must_use]
     pub fn is_name(&self, name: &str) -> bool {
         let mut clean = name.to_owned();
