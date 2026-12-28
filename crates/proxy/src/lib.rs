@@ -49,6 +49,8 @@ mod pg_tx;
 mod pump;
 mod queue;
 mod redis;
+mod redis_fit;
+mod redis_hello;
 mod redis_local;
 mod redis_tag;
 mod resp;

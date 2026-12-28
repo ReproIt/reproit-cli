@@ -12,7 +12,7 @@ use tokio::net::TcpStream;
 
 use crate::pump::{Direction, Step, pump_replay};
 use crate::resp::{Command, parse_command};
-use crate::{Hub, ProxyError, Stats, WireProxy, lock};
+use crate::{Hub, ProxyError, Stats, WireProxy, lock, redis_hello};
 
 /// `CLIENT` forms that clients send when they connect.
 const CLIENT_SETUP: &[&str] =
@@ -200,7 +200,7 @@ impl Connection {
             "PING" if args.len() < 2 => Some(b"+PONG\r\n".to_vec()),
             "PING" | "ECHO" => Some(bulk(key)),
             "INFO" => Some(bulk(INFO)),
-            "HELLO" => Some(self.hello(key)),
+            "HELLO" => Some(self.hello(args)),
             "LPUSH" | "RPUSH" => {
                 self.publish(&name);
                 Some(int(args.len().saturating_sub(2)))
@@ -253,17 +253,14 @@ impl Connection {
         self.queue.ids.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    fn hello(&mut self, version: &[u8]) -> Vec<u8> {
-        self.resp3 = version == b"3" || (version.is_empty() && self.resp3);
-        let proto = if self.resp3 { 3 } else { 2 };
-        let text = [("server", "redis"), ("version", "7.4.0"), ("mode", "standalone")];
-        let mut fields: Vec<_> = text.iter().flat_map(|(k, v)| [bulk(k), bulk(v)]).collect();
-        fields.extend([bulk("role"), bulk("master"), bulk("proto"), int(proto)]);
-        fields.extend([bulk("id"), int(1), bulk("modules"), list('*', &[])]);
-        if self.resp3 {
-            return [format!("%{}\r\n", fields.len() / 2).into_bytes(), fields.concat()].concat();
+    fn hello(&mut self, args: &[Vec<u8>]) -> Vec<u8> {
+        match redis_hello::protocol("HELLO", args) {
+            Ok(asked) => {
+                self.resp3 = asked.unwrap_or(self.resp3);
+                redis_hello::server_info(self.resp3)
+            }
+            Err(refusal) => refusal.to_vec(),
         }
-        list('*', &fields)
     }
 
     /// One confirmation for each channel. No message ever follows.

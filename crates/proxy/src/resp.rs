@@ -136,7 +136,7 @@ fn push_line(out: &mut Vec<u8>, kind: u8, text: &str) {
 
 /// The type byte, the line after it, and the position after its CRLF. `None` until the line is
 /// complete. An empty line has no type byte, and either peer can send one, so it is an error.
-fn header(buf: &[u8], pos: usize) -> Parsed<(u8, &[u8])> {
+pub(crate) fn header(buf: &[u8], pos: usize) -> Parsed<(u8, &[u8])> {
     let Some(rest) = buf.get(pos..) else { return Ok(None) };
     let Some(end) = rest.windows(2).position(|w| w == b"\r\n") else { return Ok(None) };
     if end == 0 {
@@ -146,7 +146,7 @@ fn header(buf: &[u8], pos: usize) -> Parsed<(u8, &[u8])> {
 }
 
 /// A length that may be -1 (null): `None` for null.
-fn blob_len(line: &[u8]) -> Result<Option<usize>, ProxyError> {
+pub(crate) fn blob_len(line: &[u8]) -> Result<Option<usize>, ProxyError> {
     if line == b"-1" {
         return Ok(None);
     }
