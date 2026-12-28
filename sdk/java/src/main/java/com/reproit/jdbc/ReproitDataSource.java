@@ -33,6 +33,16 @@ public final class ReproitDataSource implements DataSource, Closeable {
                 new ConnectionHandler(connection, () -> Dialect.of(connection)));
     }
 
+    /**
+     * The JDBC form of a database URL such as {@code postgres://user:secret@host:5432/shop},
+     * which is the form that {@code reproit} gives an app in a replay with no database URL in
+     * the shell. A URL that starts with {@code jdbc:} and holds no login is unchanged, and so
+     * is a value that this method does not know.
+     */
+    public static String jdbcUrl(String url) {
+        return JdbcUrl.of(url);
+    }
+
     private Connection tagged(Connection connection) {
         if (!Control.get().enabled() || connection == null) {
             return connection;

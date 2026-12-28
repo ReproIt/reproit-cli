@@ -243,8 +243,8 @@ class ControlTest {
                     "Billing, pay:8443 ,[::1]:8001,api.example.com:443");
             Ops.inOp(() -> {
                 String op = Reproit.currentOp();
-                for (String url : List.of("http://billing/x", "http://billing:81/", "https://pay:8443",
-                        "http://[::1]:8001/", "https://api.example.com/")) {
+                for (String url : List.of("http://billing/x", "http://billing:81/",
+                        "https://pay:8443", "http://[::1]:8001/", "https://api.example.com/")) {
                     Map<String, String> headers = Reproit.outboundHeaders(URI.create(url));
                     assertEquals(op, headers.get(Hosts.PARENT_HEADER), url);
                     assertEquals(32, headers.get(Hosts.TRACE_HEADER).length(), url);

@@ -10,7 +10,8 @@ import java.util.Locale;
 
 /**
  * The part of a request body that was read before the handler, because the start frame holds it.
- * The read never goes past the capture limit or a bounded wait.
+ * The read never goes past the capture limit. In record it also stops after a bounded wait, but on
+ * Tomcat one read can wait as long as the read timeout of the server.
  *
  * @param prefix the bytes that were read, or null when the body was not touched
  * @param rest the stream of the server, for what comes after the prefix
@@ -62,8 +63,11 @@ record ReadAhead(byte[] prefix, ServletInputStream rest, boolean complete, IOExc
         byte[] chunk = new byte[8192];
         long start = System.nanoTime();
         long last = start;
-        // The server sends 100 Continue at the first read, and the client waits for it.
-        boolean block = replay || request.getHeader("expect") != null;
+        // The server sends 100 Continue at the first read, and the client waits for it. Only
+        // Undertow looks at the socket in available(). In Tomcat and Jetty only a read shows the
+        // next bytes, or the end of a chunked body.
+        boolean always = replay || !in.getClass().getName().startsWith("io.undertow.");
+        boolean block = always || request.getHeader("expect") != null;
         boolean complete = false;
         IOException failure = null;
         try {
@@ -75,13 +79,17 @@ record ReadAhead(byte[] prefix, ServletInputStream rest, boolean complete, IOExc
                 int ready = block ? chunk.length : in.available();
                 if (ready > 0) {
                     int read = in.read(chunk, 0, Math.min(ready, chunk.length));
-                    block = replay;
+                    block = always;
                     if (read < 0) {
                         complete = true;
                         break;
                     }
                     copy.write(chunk, 0, read);
                     last = System.nanoTime();
+                    // A blocking read cannot be cut short, so the limit applies between reads.
+                    if (!replay && last - start > TOTAL_NANOS) {
+                        break;
+                    }
                     continue;
                 }
                 if (in.isFinished()) {

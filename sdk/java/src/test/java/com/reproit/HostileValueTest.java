@@ -157,6 +157,9 @@ class HostileValueTest {
                 assertSame(value, read);
                 return null;
             });
+            // A value that throws InterruptedException leaves the thread interrupted.
+            // Its own test asserts the status. Here it must only not end the next op.
+            Thread.interrupted();
             // The next op uses the same connection, so the frame did not cost it.
             Ops.inOp(() -> "again");
             Map<String, Object> end = engine.ends(2).get(0);
