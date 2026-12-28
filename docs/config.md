@@ -108,7 +108,7 @@ If there is no clear answer, the app uses that server directly, and `reproit` pr
 
 Record mode reads the variables from its own environment, not from `.env` files. Export these variables, or start `reproit proxy` from the shell that has them.
 
-A replay in a clean shell sets the host and port variables of the capture. It does not set the other variables of your app, such as `DB_TYPE=postgresdb` for n8n. Keep those in `.env` or in the app command.
+A replay in a clean shell sets the host and port variables of the capture, also when you removed their `[env]` line after the record. It does not set the other variables of your app, such as `DB_TYPE=postgresdb` for n8n. Keep those in `.env` or in the app command.
 
 **TLS settings beside a pair.** `<PREFIX>` is the host variable without `HOST`.
 
