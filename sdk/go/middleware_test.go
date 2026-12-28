@@ -9,12 +9,14 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ReproIt/reproit-cli/sdk/go/internal/fakeengine"
 )
 
 var errBoom = errors.New("boom")
 
 func TestWireFrames(t *testing.T) {
-	e := startEngine(t, Record, func(e *fakeEngine) { e.capture = true })
+	e := startEngine(t, Record, capture)
 	s := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		w.Header().Set("X-Seen", CurrentOp(r.Context()))
@@ -30,8 +32,8 @@ func TestWireFrames(t *testing.T) {
 	if status != 201 || body != `{"n":1}` {
 		t.Fatal(status, body)
 	}
-	end := e.end(t)
-	hello, start := e.of("hello")[0], e.of("start")[0]
+	end := e.Ends(t, 1)[0]
+	hello, start := e.Of("hello")[0], e.Of("start")[0]
 	if hello["sdk"] != "go" || hello["version"] != Version || hello["id"] != 0.0 {
 		t.Fatal("hello", hello)
 	}
@@ -61,8 +63,8 @@ func TestWireFrames(t *testing.T) {
 }
 
 func TestReplayServesTicks(t *testing.T) {
-	e := startEngine(t, Replay, func(e *fakeEngine) {
-		e.ticks = obj{"clock": []any{1765800000000.5}, "rand": []any{0.25},
+	e := startEngine(t, Replay, func(e *fakeengine.Engine) {
+		e.Ticks = obj{"clock": []any{1765800000000.5}, "rand": []any{0.25},
 			"uuid":   []any{"00000000-0000-4000-8000-000000000001"},
 			"env":    obj{"A": "recorded", "HOME": nil},
 			"values": obj{"flags": []any{obj{"beta": true}}, "gone": []any{marker(errNotJSON)}}}
@@ -88,7 +90,7 @@ func TestReplayServesTicks(t *testing.T) {
 	if status != 200 || body != "op-7" {
 		t.Fatal(status, body)
 	}
-	end := e.end(t)
+	end := e.Ends(t, 1)[0]
 	if !reflect.DeepEqual(end["ticks"], obj{}) ||
 		!strings.Contains(at(end, "outcome", "unrecorded").(string), `"gone"`) ||
 		at(end, "outcome", "response", "body", "text") != "op-7" {
@@ -97,7 +99,7 @@ func TestReplayServesTicks(t *testing.T) {
 }
 
 func TestReplayFailsClosed(t *testing.T) {
-	startEngine(t, Replay, func(e *fakeEngine) { e.garbage = `{"id":1,"t":"error"}` })
+	startEngine(t, Replay, func(e *fakeengine.Engine) { e.Garbage = `{"id":1,"t":"error"}` })
 	s := serve(t, func(http.ResponseWriter, *http.Request) { t.Error("the handler ran") })
 	status, body := send(t, s, "GET", "/", "", OpHeader, "op-7")
 	if status != 500 || !strings.Contains(body, "no recorded data") {
@@ -119,7 +121,7 @@ func TestPanicIsRecordedAndRaisedAgain(t *testing.T) {
 		if raised != value {
 			t.Fatalf("raised %v, want %v", raised, value)
 		}
-		end := e.ends(t, i+1)[i]
+		end := e.Ends(t, i+1)[i]
 		kind := []string{"panic", "*errors.errorString", "http.ErrAbortHandler", "panic"}[i]
 		if at(end, "outcome", "status") != 500.0 || at(end, "outcome", "error", "kind") != kind {
 			t.Fatal(end)
@@ -161,9 +163,9 @@ func TestSetErrorAndObservePanic(t *testing.T) {
 		m["x"] = 1
 	})
 	send(t, s, "GET", "/set", "")
-	first := e.end(t)
+	first := e.Ends(t, 1)[0]
 	send(t, s, "GET", "/observe", "")
-	second := e.ends(t, 2)[1]
+	second := e.Ends(t, 2)[1]
 	if at(first, "outcome", "error", "message") != "boom" {
 		t.Fatal(first)
 	}
@@ -175,7 +177,7 @@ func TestSetErrorAndObservePanic(t *testing.T) {
 
 // The wrapper has exactly the optional interfaces of the writer of the server.
 func TestOptionalInterfaces(t *testing.T) {
-	startEngine(t, Record, func(e *fakeEngine) { e.capture = true })
+	startEngine(t, Record, capture)
 	check := func(w http.ResponseWriter) (out [4]bool) {
 		_, out[0] = w.(http.Flusher)
 		_, out[1] = w.(http.Hijacker)
@@ -216,7 +218,7 @@ func TestOptionalInterfaces(t *testing.T) {
 }
 
 func TestFlushReadFromControllerAndHijack(t *testing.T) {
-	e := startEngine(t, Record, func(e *fakeEngine) { e.capture = true })
+	e := startEngine(t, Record, capture)
 	s := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		control := http.NewResponseController(w)
 		switch r.URL.Path {
@@ -239,13 +241,13 @@ func TestFlushReadFromControllerAndHijack(t *testing.T) {
 			_ = buf.Flush()
 			defer conn.Close()
 			// The op has ended while the connection still lives.
-			e.ends(t, 2)
+			e.Ends(t, 2)
 		}
 	})
 	if _, body := send(t, s, "GET", "/flush", ""); body != "abc" {
 		t.Fatal(body)
 	}
-	if got := at(e.end(t), "outcome", "response", "body", "text"); got != "abc" {
+	if got := at(e.Ends(t, 1)[0], "outcome", "response", "body", "text"); got != "abc" {
 		t.Fatal(got)
 	}
 	req, _ := http.NewRequest("GET", s.URL+"/ws", nil)
@@ -256,7 +258,7 @@ func TestFlushReadFromControllerAndHijack(t *testing.T) {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	ends := e.ends(t, 2)
+	ends := e.Ends(t, 2)
 	if at(ends[1], "outcome", "status") != 101.0 || at(ends[1], "outcome", "response") != nil {
 		t.Fatal(ends[1])
 	}
@@ -295,7 +297,7 @@ func TestInternalHostsAndTransport(t *testing.T) {
 	})
 	send(t, s, "GET", "/", "", TraceHeader, "t1")
 	inside := <-got
-	if inside.Get(OpHeader) != e.of("start")[0]["op"] || inside.Get(TraceHeader) != "" {
+	if inside.Get(OpHeader) != e.Of("start")[0]["op"] || inside.Get(TraceHeader) != "" {
 		t.Fatal(inside)
 	}
 	res, err := client.Get(target.URL)
