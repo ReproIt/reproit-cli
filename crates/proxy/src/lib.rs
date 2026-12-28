@@ -32,6 +32,7 @@ pub mod mongo_wire;
 mod mssql;
 pub mod mssql_answer;
 pub mod mssql_codec;
+mod mssql_prepared;
 mod mssql_replay;
 pub mod mssql_request;
 mod mssql_tls;
