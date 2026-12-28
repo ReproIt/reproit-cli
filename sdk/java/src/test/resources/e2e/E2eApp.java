@@ -119,14 +119,14 @@ public final class E2eApp {
         tomcat.getConnector().setProperty("address", "127.0.0.1");
         Context context = tomcat.addContext("", null);
         Tomcat.addServlet(context, "orders", new Orders());
-        context.addServletMapping("/orders/*", "orders");
+        context.addServletMappingDecoded("/orders/*", "orders");
         FilterDef filter = new FilterDef();
         filter.setFilterName("reproit");
         filter.setFilter(new ReproitFilter());
         context.addFilterDef(filter);
         FilterMap map = new FilterMap();
         map.setFilterName("reproit");
-        map.addURLPattern("/*");
+        map.addURLPatternDecoded("/*");
         context.addFilterMap(map);
         tomcat.start();
         tomcat.getServer().await();

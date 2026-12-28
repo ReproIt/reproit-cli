@@ -61,6 +61,12 @@ class ServletTest {
         return client.send(request.build(), BodyHandlers.ofString());
     }
 
+    // An old Tomcat loses its place in a chunked body, so there the SDK leaves it alone.
+    private static boolean leavesChunks(Container container) {
+        return container == Container.TOMCAT && !BodySource.chunksRead(
+                org.apache.catalina.util.ServerInfo.getServerNumber());
+    }
+
     private static Map<String, Object> request(FakeEngine engine, int at) {
         return Ops.map(engine.frames("start").get(at).get("req"));
     }
@@ -105,10 +111,13 @@ class ServletTest {
                     .expectContinue(true).POST(BodyPublishers.ofString("go")).build();
             assertEquals("go", client.send(expect, BodyHandlers.ofString()).body());
             engine.ends(3);
-            assertEquals(Map.of("b64", Base64.getEncoder().encodeToString(binary)),
-                    request(engine, 0).get("body"));
+            boolean untouched = leavesChunks(container);
+            if (!untouched) {
+                assertEquals(Map.of("b64", Base64.getEncoder().encodeToString(binary)),
+                        request(engine, 0).get("body"));
+            }
             // With "Expect: 100-continue" the SDK leaves the body to the handler.
-            assertEquals(List.of("unreadable"),
+            assertEquals(untouched ? List.of("unreadable", "unreadable") : List.of("unreadable"),
                     engine.frames("skip").stream().map(f -> f.get("reason")).toList());
         });
     }
@@ -141,7 +150,8 @@ class ServletTest {
             assertEquals("file", send(port, "/multipart", BodyPublishers.ofString(parts),
                     "content-type", "multipart/form-data; boundary=b").body());
             engine.ends(3);
-            assertEquals(List.of("too_large", "too_large", "unreadable"),
+            String chunked = leavesChunks(container) ? "unreadable" : "too_large";
+            assertEquals(List.of("too_large", chunked, "unreadable"),
                     engine.frames("skip").stream().map(s -> s.get("reason")).toList());
         });
     }

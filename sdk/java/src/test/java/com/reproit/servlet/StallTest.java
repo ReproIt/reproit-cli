@@ -1,6 +1,7 @@
 package com.reproit.servlet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.reproit.FakeEngine;
@@ -15,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -227,6 +229,39 @@ class StallTest {
             engine.ends(2);
             assertEquals(List.of("unreadable"), skips(engine));
         });
+    }
+
+    // Each byte comes alone, so the server stops at every place of the chunk framing.
+    @ParameterizedTest
+    @EnumSource(Container.class)
+    void aChunkedBodySentByteByByteArrivesWhole(Container container) throws Exception {
+        with(container, (engine, port) -> {
+            String framed = "3\r\nabc\r\n1;x=y\r\nd\r\nb\r\nefghijklmno\r\n0\r\nt: v\r\n\r\n";
+            try (Client client = new Client(port)) {
+                client.post("/echo", "transfer-encoding: chunked\r\n", "");
+                for (char one : framed.toCharArray()) {
+                    Thread.sleep(5);
+                    client.send(String.valueOf(one));
+                }
+                String answer = client.response();
+                assertTrue(answer.startsWith("HTTP/1.1 200") && answer.contains("abcdefghijklmno"),
+                        answer);
+                usedAgain(client);
+            }
+            engine.ends(2);
+        });
+    }
+
+    @Test
+    void onlyATomcatWithTheFixReadsAChunkedBodyWithoutAWait() {
+        for (String number : List.of("10.1.35.0", "10.1.63.0", "10.2.0.0", "11.0.3.0",
+                "11.1.0.0", "12.0.0.0")) {
+            assertTrue(BodySource.chunksRead(number), number);
+        }
+        for (String number : List.of("10.1.34.0", "10.0.27.0", "11.0.2.0", "9.0.99.0", "", "x.y.z",
+                "10.1")) {
+            assertFalse(BodySource.chunksRead(number), number);
+        }
     }
 
     @ParameterizedTest

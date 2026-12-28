@@ -51,6 +51,10 @@ record ReadAhead(byte[] prefix, ServletInputStream rest, boolean complete, IOExc
         if (!replay && request.getHeader("expect") != null) {
             return untouched(Control.UNREADABLE);
         }
+        // A body with no length is chunked, or comes in HTTP/2 frames.
+        if (!replay && length < 0 && BodySource.breaksChunks(request.getServletContext())) {
+            return untouched(Control.UNREADABLE);
+        }
         ServletInputStream in;
         try {
             in = request.getInputStream();

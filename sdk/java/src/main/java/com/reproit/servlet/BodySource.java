@@ -1,5 +1,6 @@
 package com.reproit.servlet;
 
+import jakarta.servlet.ServletContext;
 import jakarta.servlet.ServletInputStream;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.ByteArrayOutputStream;
@@ -52,6 +53,45 @@ interface BodySource {
             }
             return read;
         };
+    }
+
+    /**
+     * Whether the server can lose its place in a chunked body that is read without a wait. Tomcat
+     * before 10.1.35 and 11.0.3 does (bug 69545), and then the handler gets an error for a good
+     * upload. Such a body must stay untouched.
+     */
+    static boolean breaksChunks(ServletContext context) {
+        // The library of Tomcat can be on the class path of an app that another server runs.
+        boolean tomcat = context.getClass().getName().startsWith("org.apache.catalina.")
+                || String.valueOf(context.getServerInfo()).contains("Tomcat");
+        if (!tomcat) {
+            return false;
+        }
+        try {
+            Object number = Class.forName("org.apache.catalina.util.ServerInfo", true,
+                    context.getClass().getClassLoader())
+                    .getMethod("getServerNumber")
+                    .invoke(null);
+            return !chunksRead(String.valueOf(number));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            return true;
+        }
+    }
+
+    /** Whether this Tomcat version number, such as 10.1.34.0, has the fix. Unknown is no. */
+    static boolean chunksRead(String number) {
+        String[] parts = number.split("\\.");
+        try {
+            int major = Integer.parseInt(parts[0]);
+            int minor = Integer.parseInt(parts[1]);
+            int patch = Integer.parseInt(parts[2]);
+            if (major == 10) {
+                return minor > 1 || (minor == 1 && patch >= 35);
+            }
+            return major > 11 || (major == 11 && (minor > 0 || patch >= 3));
+        } catch (NumberFormatException | ArrayIndexOutOfBoundsException e) {
+            return false;
+        }
     }
 
     /**

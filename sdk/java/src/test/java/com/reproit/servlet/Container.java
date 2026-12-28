@@ -40,6 +40,8 @@ enum Container {
         };
     }
 
+    // The newest Tomcat deprecates these two methods, and the oldest one tested has no others.
+    @SuppressWarnings("deprecation")
     private static Running tomcat(Servlet servlet) throws Exception {
         Tomcat tomcat = new Tomcat();
         tomcat.setBaseDir(Files.createTempDirectory("reproit-tomcat").toString());
@@ -49,7 +51,7 @@ enum Container {
         Wrapper wrapper = Tomcat.addServlet(context, "test", servlet);
         wrapper.setAsyncSupported(true);
         wrapper.setMultipartConfigElement(new jakarta.servlet.MultipartConfigElement(""));
-        context.addServletMapping("/", "test");
+        context.addServletMappingDecoded("/", "test");
         FilterDef filter = new FilterDef();
         filter.setFilterName("reproit");
         filter.setFilter(new ReproitFilter());
@@ -57,7 +59,7 @@ enum Container {
         context.addFilterDef(filter);
         FilterMap map = new FilterMap();
         map.setFilterName("reproit");
-        map.addURLPattern("/*");
+        map.addURLPatternDecoded("/*");
         map.setDispatcher("REQUEST");
         map.setDispatcher("ASYNC");
         context.addFilterMap(map);
