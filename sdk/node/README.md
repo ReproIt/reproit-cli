@@ -49,7 +49,21 @@ Mount `expressErrors()` after the routes and before your own error handlers. A h
 
 `reproit init` saves your start command as `[app] command` in `.reproit/config.toml`. You can also edit it there. The proxy forwards calls to your real servers and records them. Replay makes no upstream calls.
 
-Without `REPROIT_CONTROL`, which the proxy sets, these adapters do nothing. See [setup](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#setup) for Fastify, Hono, Next.js, and Prisma 7.
+Without `REPROIT_CONTROL`, which the proxy sets, these adapters do nothing. See [setup](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#setup) for Fastify, Koa, Hono, Next.js, and Prisma 7.
+
+## Koa
+
+```js
+import Koa from 'koa';
+import { koaMiddleware, koaErrors } from '@reproit/node';
+
+const app = new Koa();
+app.use(koaMiddleware()); // first, before error middleware and body parsers
+app.use(yourErrorHandler);
+app.use(koaErrors()); // only if yourErrorHandler does not throw the error again
+```
+
+It works with Koa 2 and Koa 3. See [Koa](https://github.com/ReproIt/reproit-cli/blob/main/docs/sdks.md#koa) for Sequelize and the limits.
 
 ## Background jobs
 
