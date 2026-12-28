@@ -202,6 +202,8 @@ pub enum Command {
         /// Do not replay the file to check that it still fails.
         #[arg(long)]
         no_verify: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Serve the tools over MCP on stdio.
     Mcp,
@@ -325,6 +327,7 @@ pub fn run(invocation: Invocation) -> i32 {
                     | Command::Trace { json: true, .. }
                     | Command::Create { json: true, .. }
                     | Command::Remove { json: true, .. }
+                    | Command::Export { json: true, .. }
             )
     );
     let runtime = match tokio::runtime::Runtime::new() {
@@ -418,7 +421,7 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         Command::List { kept, all, success, .. } => {
             commands::list(&Project::open()?, Scope::from_flags(kept, all), success).await?
         }
-        Command::Export { id, out, keep_columns, keep_values, no_verify } => {
+        Command::Export { id, out, keep_columns, keep_values, no_verify, .. } => {
             let keep = export::Keep { columns: keep_columns, values: keep_values };
             let options = export::Options { out, keep, verify: !no_verify };
             export::export(&Project::open()?, &parse_id(&id)?, &options).await?

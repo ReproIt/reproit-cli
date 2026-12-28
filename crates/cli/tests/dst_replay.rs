@@ -121,6 +121,7 @@ fn replay(plan: &Plan) -> anyhow::Result<Report> {
         queue: queue.clone(),
         queue_vars: Vec::new(),
         hider: Arc::new(Hider::new(&Redactor::new(&[], &[]), &BTreeSet::new())),
+        proof: reproit_cli::proof::Proof::default(),
     };
     let (op, request) = (plan.capture.op_id.clone(), plan.capture.request.clone());
     let mut engine = Direct { replayer, queue, op, request };

@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use reproit_record::{Capture, Reply};
 use serde_json::Value;
 
-use super::is_redacted;
 use super::pairs::{BodyKind, body_kind, percent_decode};
+use super::{HEADERS, is_redacted};
 
 /// The longest name that a message prints.
 const MAX_NAME_CHARS: usize = 80;
@@ -40,6 +40,20 @@ pub fn masked_fields(capture: &Capture) -> Vec<String> {
         }
     }
     found.0.into_iter().collect()
+}
+
+/// [`masked_fields`] without the built-in credential headers, such as `authorization`. An app
+/// reads them to check who asks, and a `401` or a `403` shows when that check fails.
+#[must_use]
+pub fn masked_beyond_credentials(capture: &Capture) -> Vec<String> {
+    let credential = |field: &String| {
+        let header =
+            field.strip_prefix("header `").or_else(|| field.strip_prefix("reply header `"));
+        header.and_then(|rest| rest.strip_suffix('`')).is_some_and(|name| HEADERS.contains(&name))
+    };
+    let mut names = masked_fields(capture);
+    names.retain(|field| !credential(field));
+    names
 }
 
 #[derive(Default)]

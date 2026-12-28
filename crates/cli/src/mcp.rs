@@ -120,7 +120,9 @@ fn tools() -> Value {
             regression for a success check). pass means unchanged from the recording, not \
             correct: read note. diverged.hint names a likely cause. behavior lists the response and write differences. \
             Read warning when it is set: the replay failed for another reason than the recorded \
-            one (different_failure), or the fix answers 4xx.",
+            one (different_failure), the fix answers 4xx, or a masked value can be the reason \
+            for a fixed result. A fixed result with that warning is not proof of a fix: replay \
+            the capture on the code without the fix, and then the fix again.",
          "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id,
              "answers": answers, "values": values, "diff": diff}}},
         {"name": "keep", "description":

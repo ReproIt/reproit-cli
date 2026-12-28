@@ -29,6 +29,7 @@ pub mod output;
 pub mod pairs;
 mod portclash;
 pub mod project;
+pub mod proof;
 pub mod queues;
 pub mod record;
 pub mod replay;

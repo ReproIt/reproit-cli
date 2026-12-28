@@ -98,6 +98,33 @@ pub fn masked_input(masked: &str) -> String {
     )
 }
 
+/// The `warning` of a `fixed` result on a changed request that no replay has proven.
+#[must_use]
+pub fn unproven(masked: &str, exported: bool) -> String {
+    let way = if exported {
+        "If the code without the fix does not fail either, export again and keep the value with \
+         `--keep-column NAME` or `--keep-value VALUE`"
+    } else {
+        "If the code without the fix does not fail either, set `[redact] inbound = false` and \
+         record again"
+    };
+    format!(
+        "redaction changed values that the app got ({masked}), and replay has not reproduced the \
+         failure with them, so a masked value can be the reason that it did not occur. This is a \
+         fix only if a replay on the code without the fix gives still_fails: run that once, then \
+         replay the fix again. {way}"
+    )
+}
+
+/// The `warning` of a proven `fixed` result where the app now redirects a changed request.
+#[must_use]
+pub fn redirected(status: u16) -> String {
+    format!(
+        "the app now redirects the request with status {status}. If the fix must accept this \
+         request, it is not fixed"
+    )
+}
+
 /// The sentence for text output and the `warning` field of the JSON.
 #[must_use]
 pub fn warning(different: Option<&DifferentFailure>, client_error: Option<u16>) -> Option<String> {

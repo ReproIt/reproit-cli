@@ -21,7 +21,7 @@ app --NATS_URL, AMQP_URL,->  broker proxies    /
 | `reproit proxy [-- <argv>...]` | Records. It forwards every call upstream and writes a capture for each failed inbound request |
 | `reproit <id>` | Replays. Proxies listen on ephemeral ports with no upstream |
 | `reproit <file.cap> [-- <argv>...]` | Replays an exported file, with no key and no sink. `show` and `bugreport` take such a file too. Its name ends with `.cap`, `.cap.txt`, or `.cap.json` |
-| `reproit export <id> [--out <path>]` | Writes a scrubbed file and replays it. Exit 1 when the file no longer fails in the same way. See [exported files](security.md#exported-files) |
+| `reproit export <id> [--out <path>]` | Writes a scrubbed file and replays it. `--json` gives `path`, `verified`, `warnings`, `replaced` (all names), `suggested`, and `cannot_keep`. Exit 1 when the file no longer fails in the same way. See [exported files](security.md#exported-files) |
 
 - `proxy` starts the app with the environment below: the `-- <argv>` when given, else `[app] command` from the project root. With neither, it prints that environment.
 - `<id>` starts `[app] command`, sends the recorded request, and reports.
@@ -486,15 +486,26 @@ The result is:
 
 - A `process_crashed` capture is also `still_fails` on `app_exited` or `no_response` within `[app] request_timeout_ms`.
 - `still_fails` says that the replay failed, not that it failed for the recorded reason. When the status, the error kind, or the error message differs from the recorded one, the text output adds `WARNING: different failure: ...` and the JSON has `different_failure`. The result and the exit code stay. Digits, IDs, masked secrets, and the code location do not count as a difference.
-- With a request that redaction did not change, `fixed` with a 4xx that production did not answer prints `fixed (status 422, client error)` and a warning. The app now refuses the request, which can be the right fix or a sign that it still does not work. The exit code stays 0.
+- With a request that redaction did not change, or with a [proof](#proof-of-a-masked-capture), `fixed` with a 4xx that production did not answer prints `fixed (status 422, client error)` and a warning. The app now refuses the request, which can be the right fix or a sign that it still does not work. The exit code stays 0.
 - A divergence that makes the app exit, before or after it listens, is still `diverged`. The output keeps the call key and the `--answer` command.
 - No verdict: the app never started a job.
 - No verdict: the request got no whole answer (a timeout, or a connection that closed early), and the `end` of the shim names no failure. An `end` with status 200 does not count then. A `process_crashed` capture is `still_fails` instead. An interim response (`1xx`) is not the answer.
 - No verdict: in a trace replay, a service got its request and its shim sent no `end`. It is not `not_called`. The caller can answer without it, so replay gives it `[app] request_timeout_ms` more.
 - No verdict: the replayed code asked a [job queue](#job-queues-in-replay) for data, and the result is no failure.
-- No verdict: redaction changed a value that the app gets (in the inbound request, a `verify_auth` claim, a recorded value, or an HTTP reply), the result would be `fixed` or `regression`, and the app answers a 3xx or 4xx that production did not answer, or a 401/403. A masked value can be the cause. The message names each masked field, never its value. A 5xx of a success check stays `regression` with a warning.
-- A masked value can also make the app take another branch and answer 2xx. Replay detects that only when a recorded call changes (`diverged`) or a success check finds another response. A failure capture can then report `fixed`.
+- No verdict: redaction changed a value that the app gets (in the inbound request, a `verify_auth` claim, a recorded value, or an HTTP reply), the result would be `fixed` or `regression`, the app answers a 3xx or 4xx that production did not answer, and the capture has no [proof](#proof-of-a-masked-capture). A masked value can be the cause. The message names each masked field, never its value. A 401 or 403 gets no verdict also with a proof. A 5xx of a success check stays `regression` with a warning.
+- A masked value can also make the app take another branch and answer 2xx. Replay detects that only when a recorded call changes (`diverged`) or a success check finds another response. So a `fixed` result without a proof has a `warning` when redaction changed a value other than a built-in credential header (`authorization`, `cookie`, and the others in the redaction list). The exit code stays 0, and there is no `note`.
 - No verdict: a failure capture gets a 2xx/3xx before the app made any of the recorded calls (a login redirect for a masked cookie, or missing in-memory state). A capture with no recorded calls gets a verdict as usual.
+
+### Proof of a masked capture
+
+A replay that gives `still_fails` with the recorded status and error shows that the masked values do not stop the failure. For a success capture, `pass` shows the same. This is the proof of the capture.
+
+- A run with `--answer`, `--value`, or stored answers gives no proof. A proof of a run without them also counts for a run with them.
+- The proof is a SHA-256 of the capture content, without its name and answers. A capture with other content has no proof.
+- `replay`, `check`, `trace`, and MCP store it as an empty file in `.reproit/cache/proofs/`. The folder holds at most 1000 files, and the oldest go first.
+- `keep` writes it into the check, under the reserved recorded value `reproit:proof`, so that `check` on another machine gives the same verdict. `reproit` 0.4.x opens such a check and ignores the proof.
+
+With a proof, a new 3xx or 4xx other than 401 and 403 is `fixed` (or `regression` for a success check) with a warning.
 
 A success check with a recorded response is diffed. `--diff` reports the diff for bug captures without failing them:
 
@@ -516,7 +527,7 @@ A success check with a recorded response is diffed. `--diff` reports the diff fo
 | Command | Contract |
 |---|---|
 | `check` | Replays `.reproit/checks/` with stored answers |
-| `keep <id>` | Writes `.reproit/checks/<id>.cap` only on `fixed` or `pass` |
+| `keep <id>` | Writes `.reproit/checks/<id>.cap` only on `fixed` or `pass`, with the [proof](#proof-of-a-masked-capture) of the capture when it has one |
 | `remove <id>` | Deletes from sink and checks. `--kept-only` deletes only the check (`"removed_from_sink": false`) |
 | `rename <id> <name>` | Sets the display name of a kept check or trace. `""` clears it |
 | `show <id>` | Prints the request, the recorded clock, the `verify_auth` claims, and each recorded call with its decoded reply. Alias: `inspect`. Flags: `--full`, `--json` |
@@ -528,7 +539,7 @@ A success check with a recorded response is diffed. `--diff` reports the diff fo
 - `list --json` gives `{"bugs", "traces", "unreadable", "warnings", "dropped_ambiguous", "ambiguous_by_protocol"}`, with `kept` on each row.
 - `<id> --json` gives `result`, `id`, `name`, `capture_status`, `status`, `error`, `upstream_sockets`, `kind` (`failure`/`success`), `diverged`, and `behavior`. `queue` is present when a queue stand-in took messages.
 - It also gives `warning` (one sentence) and `different_failure` (`recorded` and `replayed`, each with `status` and `error`) when they apply. `check --json` and the trace report have the same fields.
-- `note` says what a pass shows: `bug fixed` for a bug, and a text that starts with `UNCHANGED` for a success check with a recorded response. It is left out for other results.
+- `note` says what a pass shows: `bug fixed` for a bug, and a text that starts with `UNCHANGED` for a success check with a recorded response. It is left out for other results, and when there is a `warning`.
 - `diverged.startup` is `true` when the call came before the replayed request or job. `diverged.hint` names a likely cause, when there is one.
 - `show --json` gives `request`, `outcome`, `source` (`sink` or `kept check`), `call_count`, and `calls`. Each call has `n`, `phase` (`startup` or `request`), `key`, `call`, and `reply`. A SQL reply has `results`, each with `columns`, `rows`, and `row_count`, or with `command` or `affected_rows`. A reply that cannot be decoded has only `undecoded_bytes`.
 - `show` gives at most 50 rows for each result, 200 calls, and 2,000 characters for each text. `--full` lifts these limits. `show` starts no app.

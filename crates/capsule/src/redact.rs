@@ -51,7 +51,7 @@ use fields::{blocked_fields, counts_tokens, describes_token, is_blocked_field};
 pub use hide::Hider;
 pub use known::Known;
 pub use link::link;
-pub use masked::masked_fields;
+pub use masked::{masked_beyond_credentials, masked_fields};
 use parts::strings_mut;
 use pass::Pass;
 pub(crate) use placeholder::stable_hash;

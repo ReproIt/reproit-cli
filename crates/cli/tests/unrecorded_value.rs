@@ -25,6 +25,7 @@ fn verdict(kind: Kind, outcome: Outcome) -> anyhow::Result<Verdict> {
         replayer,
         queue_vars: Vec::new(),
         hider: Arc::new(Hider::new(&Redactor::new(&[], &[]), &BTreeSet::new())),
+        proof: reproit_cli::proof::Proof::default(),
     };
     judge.report(Ok(Some(outcome)), (0, 0)).map(|report| report.result)
 }

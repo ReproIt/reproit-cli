@@ -20,7 +20,7 @@ use crate::config::SinkKind;
 use crate::output;
 use crate::portclash::{is_addr_in_use, port_taken};
 use crate::project::Project;
-use crate::replay::{Report, Run, Service, Verdict, secrets};
+use crate::replay::{Report, Run, Service, Verdict, save_proof, secrets};
 use crate::system::ServiceSpec;
 
 /// The most captures that `trace` reads from one sink to find the trace.
@@ -40,6 +40,8 @@ pub struct TraceRun {
     /// The text after `trace <trace_id>: `: the verdict, then one line per service.
     pub summary: String,
     pub upstream_sockets: u64,
+    /// For each member, the fingerprint of its proof when it has one.
+    pub proofs: Vec<Option<String>>,
 }
 
 impl TraceRun {
@@ -348,6 +350,7 @@ async fn replay_once(trace: &TraceId, members: &[Member], runs: &[Run]) -> Resul
         if report.kind == Kind::Success && answered && report.error.is_none() && changed {
             report.result = Verdict::Fixed;
         }
+        save_proof(&members[reports.len()].project, &report);
         reports.push(report);
     }
     Ok(summary(trace, members, &reports, caller))
@@ -403,7 +406,11 @@ fn summary<'a>(
     let json = json!({"result": verdict, "trace_id": trace, "upstream_sockets": sockets,
         "services": services});
     let (trace, summary) = (trace.clone(), lines.join("\n"));
-    TraceRun { trace, verdict, json, summary, upstream_sockets: sockets }
+    let proofs = reports
+        .iter()
+        .map(|r| (r.reproduced || r.proof.proven).then(|| r.proof.fingerprint.clone()));
+    let proofs = proofs.collect();
+    TraceRun { trace, verdict, json, summary, upstream_sockets: sockets, proofs }
 }
 
 #[cfg(test)]
