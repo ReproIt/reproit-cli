@@ -71,7 +71,7 @@ final class StatementHandler implements InvocationHandler {
 
     private PreparedStatement prepare(String op) throws Throwable {
         Object[] args = factoryArgs.clone();
-        args[0] = SqlTag.apply(sql, op);
+        args[0] = SqlTag.apply(sql, op, dialect);
         PreparedStatement statement =
                 (PreparedStatement) Delegation.call(raw, factory, args);
         if (op != null) {
@@ -123,7 +123,7 @@ final class StatementHandler implements InvocationHandler {
         }
         target.clearBatch();
         for (String text : plainBatch) {
-            target.addBatch(SqlTag.apply(text, op));
+            target.addBatch(SqlTag.apply(text, op, dialect));
         }
         tag = op;
     }
@@ -148,7 +148,7 @@ final class StatementHandler implements InvocationHandler {
             String text = (String) args[0];
             retagPlainBatch();
             String op = Reproit.currentOp();
-            Object result = Delegation.call(target, method, new Object[] {SqlTag.apply(text, op)});
+            Object result = Delegation.call(target, method, new Object[] {SqlTag.apply(text, op, dialect)});
             plainBatch.add(text);
             tag = op;
             return result;
@@ -166,7 +166,7 @@ final class StatementHandler implements InvocationHandler {
         boolean batched = name.endsWith("Batch");
         if (args != null && args.length > 0 && args[0] instanceof String text) {
             Object[] tagged = args.clone();
-            tagged[0] = SqlTag.apply(text, Reproit.currentOp());
+            tagged[0] = SqlTag.apply(text, Reproit.currentOp(), dialect);
             return Delegation.call(target, method, tagged);
         }
         if (sql != null) {
