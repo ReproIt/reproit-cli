@@ -229,6 +229,9 @@ pub const MAX_KEPT_SECRET_BYTES: usize = 1024 * 1024;
 const MAX_BACKEND_VARS: usize = 32;
 const MAX_BACKEND_BYTES: usize = 512;
 
+/// The databases that a `jdbc:<database>` scheme of a shape can name.
+pub const JDBC_DATABASES: [&str; 4] = ["postgresql", "mysql", "mariadb", "sqlserver"];
+
 /// A [`Capture::backend_env`] entry holds a variable name and a URL shape with no login,
 /// host, or query, because a capture must never keep a password.
 fn check_backend_var(name: &str, shape: &str) -> Result<(), RecordError> {
@@ -269,11 +272,18 @@ pub fn label(name: Option<&str>, id: &impl std::fmt::Display) -> String {
 
 impl Capture {
     /// The scheme and path of a [`Capture::backend_env`] shape. The scheme must be
-    /// `[a-z][a-z0-9+.-]*`: any other text there could point a replayed app at a remote host.
+    /// `[a-z][a-z0-9+.-]*`, or one of the JDBC schemes of [`JDBC_DATABASES`]: any other text
+    /// there could point a replayed app at a remote host.
+    ///
+    /// A `reproit` from before the JDBC schemes refuses a capture that holds one, and names it
+    /// in an `invalid backend_env` error.
     #[must_use]
     pub fn backend_shape(shape: &str) -> Option<(&str, &str)> {
         let (scheme, path) = shape.split_once(":///")?;
-        let mut bytes = scheme.bytes();
+        let plain = scheme.strip_prefix("jdbc:").map_or(scheme, |database| {
+            if JDBC_DATABASES.contains(&database) { database } else { "" }
+        });
+        let mut bytes = plain.bytes();
         let ok = bytes.next().is_some_and(|b| b.is_ascii_lowercase())
             && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+.-".contains(&b));
         ok.then_some((scheme, path))
