@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 
-use reproit_cli::appenv::{Addrs, EnvMode, app_env};
+use reproit_cli::appenv::{Addrs, AppEnv, EnvMode, app_env, cover_recorded};
 use reproit_cli::config::EnvNames;
 use reproit_cli::urls::{DepUrl, parse_dep};
 use reproit_record::Protocol::{self, Mssql, Mysql, Postgres};
@@ -19,17 +19,9 @@ fn dep(protocol: Protocol, value: &str) -> DepUrl {
     parse_dep(protocol, value).unwrap_or_else(|err| panic!("{value}: {err:#}"))
 }
 
-/// The variable that the app gets when `[env]` names `SPRING_DATASOURCE_URL` for `protocol`.
-fn given(protocol: Protocol, mode: &EnvMode, value: Option<&str>) -> Option<String> {
-    let mut names = EnvNames::default();
-    let name = match protocol {
-        Postgres => &mut names.database,
-        Mysql => &mut names.mysql,
-        _ => &mut names.mssql,
-    };
-    SPRING.clone_into(name);
+fn addrs() -> Addrs {
     let at = |port| Some(SocketAddr::from(([127, 0, 0, 1], port)));
-    let addrs = Addrs {
+    Addrs {
         control: proxy(),
         http: proxy(),
         postgres: at(7419),
@@ -40,7 +32,19 @@ fn given(protocol: Protocol, mode: &EnvMode, value: Option<&str>) -> Option<Stri
         nats: None,
         amqp: None,
         kafka: None,
+    }
+}
+
+/// The variable that the app gets when `[env]` names `SPRING_DATASOURCE_URL` for `protocol`.
+fn given(protocol: Protocol, mode: &EnvMode, value: Option<&str>) -> Option<String> {
+    let mut names = EnvNames::default();
+    let name = match protocol {
+        Postgres => &mut names.database,
+        Mysql => &mut names.mysql,
+        _ => &mut names.mssql,
     };
+    SPRING.clone_into(name);
+    let addrs = addrs();
     let shell: HashMap<_, _> = value.map(|v| (SPRING, v.to_owned())).into_iter().collect();
     let env = app_env(mode, &addrs, &names, &|n| shell.get(n).cloned(), None).unwrap();
     env.set.into_iter().find(|(n, _)| n == SPRING).map(|(_, v)| v)
@@ -182,5 +186,44 @@ fn a_jdbc_url_that_the_proxy_cannot_take_is_refused_with_no_value_in_the_error()
     }
     for value in ["jdbc:postgresql://a:1,b:2/d", "jdbc:postgresql:d", "jdbc:postgresql:///d"] {
         assert!(parse_dep(Postgres, value).is_err(), "{value}");
+    }
+}
+
+/// The line of `[env]` can go after the record. The app must still not get the real server.
+#[test]
+fn a_recorded_jdbc_variable_that_env_no_longer_names_stays_offline() {
+    for (shape, value, want) in [
+        (
+            "jdbc:postgresql:///shop",
+            "jdbc:postgresql://db.live/shop",
+            "jdbc:postgresql://127.0.0.1:7419/shop",
+        ),
+        ("jdbc:mysql:///shop", "jdbc:mysql://db.live/shop", "jdbc:mysql://127.0.0.1:7419/shop"),
+        (
+            "jdbc:mariadb:///shop",
+            "jdbc:mariadb://db.live/shop",
+            "jdbc:mariadb://127.0.0.1:7419/shop",
+        ),
+        (
+            "jdbc:sqlserver:///shop",
+            "jdbc:sqlserver://db.live;databaseName=shop",
+            "jdbc:sqlserver://127.0.0.1:7419;databaseName=shop;encrypt=false",
+        ),
+    ] {
+        let recorded = BTreeMap::from([(SPRING.to_owned(), shape.to_owned())]);
+        let mode = EnvMode::Replay {
+            port_env: "PORT",
+            port: 8000,
+            used: &[],
+            recorded: Some(&recorded),
+            mongo_db: None,
+            exported: false,
+        };
+        let shell = |name: &str| (name == SPRING).then(|| value.to_owned());
+        let mut env = AppEnv { set: Vec::new(), unset: Vec::new() };
+        let names = EnvNames::default();
+        let set = cover_recorded(&mut env, &mode, (&addrs(), &names), &[], &shell);
+        assert_eq!(set.unwrap(), [SPRING], "{shape}");
+        assert_eq!(env.set, [(SPRING.to_owned(), want.to_owned())], "{shape}");
     }
 }

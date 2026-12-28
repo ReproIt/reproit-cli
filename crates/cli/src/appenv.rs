@@ -288,10 +288,11 @@ pub fn cover_recorded(
             continue;
         }
         let protocol = Capture::backend_shape(shape).and_then(|(scheme, _)| {
+            let scheme = scheme.strip_prefix("jdbc:").unwrap_or(scheme);
             Some(match scheme.split('+').next()? {
                 "postgres" | "postgresql" => Protocol::Postgres,
                 "redis" | "rediss" => Protocol::Redis,
-                "mysql" => Protocol::Mysql,
+                "mysql" | "mariadb" => Protocol::Mysql,
                 "mssql" | "sqlserver" => Protocol::Mssql,
                 "mongodb" => Protocol::Mongo,
                 "nats" => Protocol::Nats,
