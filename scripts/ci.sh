@@ -5,7 +5,8 @@
 #         Needs rustup, Node.js 24 or later with npm, uv, the .NET 8 SDK, Postgres (initdb,
 #         pg_ctl), redis-server, and Docker (the MySQL, MongoDB, and broker live tests).
 #   go    The Go SDK. Needs rustup, Go 1.27 or later, Postgres with psql, and Redis.
-#   java  The Java SDK. Needs rustup, a JDK 17 in JAVA_HOME, Maven, and Postgres.
+#   java  The Java SDK. Needs rustup, a JDK 17 in JAVA_HOME, Maven, Postgres, and
+#         redis-server.
 # The Go and Java end-to-end tests run target/debug/reproit, so each part builds it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
