@@ -31,10 +31,12 @@ use plant::Person;
 use secret::assert_gone;
 
 const TEST: &str = "-p reproit-cli --test fuzz_export";
+/// Seeds whose list of binary numbers holds digits of a token by chance.
+const REGRESSIONS: [u64; 4] = [21061, 32727, 41778, 47710];
 
 #[test]
 fn no_planted_value_reaches_an_exported_file() {
-    dst::run(TEST, &[], |rng| {
+    dst::run(TEST, &REGRESSIONS, |rng| {
         let mut person = Person::new(rng);
         let mut capture = capture(&mut person);
         let (style, at) = (query::Style::new(&mut person), query::value(&mut person));
@@ -53,10 +55,15 @@ fn no_planted_value_reaches_an_exported_file() {
         let path = dir.path().join("bug.cap");
         file::write(&path, &bytes).unwrap();
         let read = file::read(&path).unwrap();
+        let mut numbers = String::new();
         for effect in calls(&read) {
-            text += &wire::decoded(&effect.reply);
+            let (bytes, in_binary) = wire::decoded(&effect.reply);
+            text += &bytes;
+            numbers += &in_binary;
         }
         assert_gone(&gone, "the file", &text);
+        let numeric = gone.iter().filter(|secret| secret.is_number());
+        assert_gone(numeric, "a binary number of the file", &numbers);
         let shown = show_file(&path, true).unwrap();
         assert_gone(&gone, "show", &shown.text);
         assert_gone(&gone, "show --json", &shown.json.to_string());
