@@ -65,6 +65,23 @@ impl Control for Recorder {
         Mode::Record
     }
 
+    /// The op of a refused `end` leaves the ops in flight. Else it would take the calls of later
+    /// requests, and only the close of the app would count it.
+    fn refused(&self, ended: Option<OpId>, why: &str) {
+        let lost = ended.is_some_and(|op| {
+            let mut state = self.state();
+            state.ignored.remove(&op);
+            let flight = state.in_flight.remove(&op);
+            state.bytes -= flight.as_ref().map_or(0, |f| f.bytes);
+            flight.is_some()
+        });
+        self.count(|s| {
+            s.bad_frames += 1;
+            s.dropped_incomplete += u64::from(lost);
+        });
+        self.shared.warn_frame(&self.redactor, lost, why);
+    }
+
     fn start(&self, op: OpId, mut req: HttpRequest, link: TraceLink) -> EngineMsg {
         // The request still runs. With no op in flight it can neither be ambiguous nor
         // make another op ambiguous, and its `end` finds no op and writes nothing.

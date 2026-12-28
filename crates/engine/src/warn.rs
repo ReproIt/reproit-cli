@@ -73,6 +73,19 @@ pub(crate) fn line(
     printable(&line).into_owned()
 }
 
+/// The warning for a control frame that the server refused. The reason can quote the frame.
+pub(crate) fn frame_line(redactor: &Redactor, lost: bool, why: &str, suppressed: u64) -> String {
+    let mut reason = why.replace('\n', " ");
+    redactor.text(&mut reason);
+    let effect = if lost { ", so a request has no capture" } else { "" };
+    let more = match suppressed {
+        0 => String::new(),
+        n => format!(" ({n} more refused frames since the last warning)"),
+    };
+    let line = format!("reproit: refused a control frame from the app{effect}: {reason}{more}");
+    printable(&line).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -107,7 +107,7 @@ pub async fn run(project: &Project, argv: &[String]) -> Result<i32> {
         signals.next().await;
         0
     } else {
-        let mut app = App::spawn(argv, &dir, &env, Output::Inherit)?;
+        let mut app = App::spawn(argv, &dir, &env, &Output::Inherit)?;
         let code = supervise(&mut app, &mut signals, &recorder).await?;
         // Requests open when the app ended become crash captures once the control server sees
         // the shim connection close. Wait for that before the flush.

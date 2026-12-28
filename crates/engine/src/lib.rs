@@ -7,6 +7,7 @@ mod control;
 mod dedup;
 mod error;
 mod matcher;
+mod matcher_kafka;
 mod notify;
 mod portable;
 mod queue;
@@ -23,12 +24,12 @@ pub use dedup::{Dedup, route_shape};
 pub use error::EngineError;
 pub use matcher::{KeyedCall, script_sha1};
 pub use notify::{DEFAULT_COOLDOWN, Notifier, Target};
-pub use portable::{CUT, is_placeholder, like, likeness};
+pub use portable::{CUT, escaped_byte, is_placeholder, like, likeness, percent_decode};
 pub use queue::QueueHub;
 pub use recorder::{RecordStats, Recorder};
 pub use replayer::{Divergence, Replayer};
 pub use reproit_capsule::{
-    Cipher, CipherError, Redactor, is_redacted, masked_inbound, placeholder_ranges,
+    Cipher, CipherError, Hider, Redactor, is_redacted, link, masked_inbound, placeholder_ranges,
 };
 pub use s3::{S3Config, S3Sink, SigningInput, sigv4_authorization};
 pub use sink::Sink;

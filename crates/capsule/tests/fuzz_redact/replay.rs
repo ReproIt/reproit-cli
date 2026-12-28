@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use reproit_capsule::Redactor;
+use reproit_capsule::{Known, Redactor};
 use reproit_record::{Body, Call, Capture, Effect, PgStep, Reply};
 use serde_json::Value;
 
@@ -121,119 +121,74 @@ fn received(capture: &Capture, inbound_only: bool) -> Got {
     got
 }
 
-/// The strings, the numbers, and the bytes between them of the object or list in `text`.
-fn pieces(text: &str) -> Option<Vec<&str>> {
-    let value = serde_json::from_str::<Value>(text).ok()?;
-    if !value.is_object() && !value.is_array() {
-        return None;
-    }
-    let (mut out, mut rest) = (Vec::new(), text);
-    while let Some(first) = rest.chars().next() {
-        let end = match first {
-            '"' => {
-                let mut escaped = false;
-                let end = rest.char_indices().skip(1).find(|(_, c)| {
-                    let end = *c == '"' && !escaped;
-                    escaped = *c == '\\' && !escaped;
-                    end
-                });
-                end.unwrap().0 + 1
-            }
-            '-' | '0'..='9' => rest.find([',', ']', '}', ' ']).unwrap(),
-            _ => first.len_utf8(),
-        };
-        out.push(&rest[..end]);
-        rest = &rest[end..];
-    }
-    Some(out)
-}
-
-/// True when `sent` is `given` byte for byte, except that a secret under 8 bytes is exact in `sent`.
-/// It stays so outside its field (see "What stays exact" in `docs/security.md`).
-fn same(before: &str, given: &str, sent: &str) -> bool {
-    if sent == given {
-        return true;
-    }
-    let [Some(before), Some(given), Some(sent)] = [before, given, sent].map(pieces) else {
-        return same_text(before, given, sent);
+/// The calls that send `text` on, one for each kind of place.
+fn calls(text: &str) -> [Call; 4] {
+    let body = Body::Text(text.to_owned());
+    let step =
+        PgStep { sql: "SELECT $1".into(), params: vec![Some(body.clone())], ..PgStep::default() };
+    let http = Call::Http {
+        method: "POST".into(),
+        url: "http://api/".into(),
+        headers: Vec::new(),
+        body: body.clone(),
     };
-    before.len() == given.len()
-        && given.len() == sent.len()
-        && before.iter().zip(given).zip(sent).all(|((before, given), sent)| {
-            let [before, plain, exact] = [*before, given, sent].map(plain);
-            given == sent || (plain != exact && same(&before, &plain, &exact))
-        })
+    let doc = Body::from_bytes(&bson(text));
+    [
+        http,
+        Call::Postgres { steps: vec![step] },
+        Call::Redis { args: vec![body] },
+        Call::Mongo { db: "a".into(), command: "insert".into(), doc },
+    ]
 }
 
-fn plain(piece: &str) -> String {
-    serde_json::from_str(piece).unwrap_or_else(|_| piece.to_owned())
+/// `{"note": text}` in BSON.
+fn bson(text: &str) -> Vec<u8> {
+    let value_len = i32::try_from(text.len() + 1).unwrap();
+    let body = [b"\x02note\0", &value_len.to_le_bytes()[..], text.as_bytes(), b"\0\0"].concat();
+    let len = i32::try_from(body.len() + 4).unwrap();
+    [&len.to_le_bytes()[..], &body].concat()
 }
 
-/// Goes through the placeholders of `given`. Each one is in `sent` too, or stands for a short part.
-fn same_text(before: &str, given: &str, sent: &str) -> bool {
-    let Some(at) = given.find("tok_") else { return before == given && given == sent };
-    let (Some(before), Some(sent)) =
-        (before.strip_prefix(&given[..at]), sent.strip_prefix(&given[..at]))
-    else {
-        return false;
-    };
-    let (token, given) = given[at..].split_at(20);
-    let ends = (0..=before.len()).filter(|end| before.is_char_boundary(*end));
-    let sent_token = sent.strip_prefix(token);
-    ends.into_iter().any(|end| {
-        let (secret, before) = before.split_at(end);
-        let exact = sent.strip_prefix(secret).filter(|_| (1..8).contains(&end));
-        [sent_token, exact].into_iter().flatten().any(|sent| same_text(before, given, sent))
-    })
+fn reply(call: &Call) -> Reply {
+    let wire = Body::default();
+    match call {
+        Call::Http { .. } => {
+            Reply::Http { status: 200, headers: Vec::new(), body: wire, trailers: Vec::new() }
+        }
+        Call::Postgres { .. } => Reply::Postgres { wire },
+        Call::Redis { .. } => Reply::Redis { wire },
+        _ => Reply::Mongo { wire },
+    }
 }
 
-/// Sends on all that the app got, redacts, and compares each copy with what replay gives the app.
+/// Sends on all that the app got, redacts, and compares each call with the one of the replay. There
+/// the app gets the redacted texts, and the exact ones from a database.
 pub fn assert_replays(capture: &mut Capture, redactor: &Redactor, inbound_only: bool) {
     let before = received(capture, inbound_only);
-    let sent: Vec<Body> = before.values().map(|text| Body::Text(text.clone())).collect();
-    let step = PgStep {
-        sql: "SELECT $1".into(),
-        params: sent.iter().cloned().map(Some).collect(),
-        ..PgStep::default()
-    };
-    let reply = Reply::Redis { wire: Body::default() };
-    let postgres = Reply::Postgres { wire: Body::default() };
+    // The app can only get an exact secret from a reply that the capture holds.
+    let rows = before.values().map(String::as_str).collect::<Vec<_>>().join("\0");
+    let wire = Body::from_bytes(rows.as_bytes());
+    let [_, query, ..] = calls("7");
+    capture.effects.push(Effect::new(query, Reply::Postgres { wire }));
     let first = capture.effects.len();
-    capture.effects.push(Effect::new(Call::Postgres { steps: vec![step] }, postgres));
-    capture.effects.push(Effect::new(Call::Redis { args: sent.clone() }, reply));
-    capture.effects.extend(sent.iter().map(|body| {
-        let call = Call::Http {
-            method: "POST".into(),
-            url: "http://api/".into(),
-            headers: Vec::new(),
-            body: body.clone(),
-        };
-        let reply = Reply::Http {
-            status: 200,
-            headers: Vec::new(),
-            body: Body::default(),
-            trailers: Vec::new(),
-        };
-        Effect::new(call, reply)
-    }));
+    for call in before.values().flat_map(|text| calls(text)) {
+        let reply = reply(&call);
+        capture.effects.push(Effect::new(call, reply));
+    }
     redactor.redact(capture);
     let after = received(capture, inbound_only);
-    let effects = &capture.effects[first..];
-    let Call::Postgres { steps } = &effects[0].call else { unreachable!() };
-    let Call::Redis { args } = &effects[1].call else { unreachable!() };
-    for (n, (place, before)) in before.iter().enumerate() {
+    let known = Known::of(capture);
+    let recorded = capture.effects[first..].as_chunks::<4>().0;
+    for ((place, exact), recorded) in before.iter().zip(recorded) {
         // A name can hold a secret, and a list under a blocked name becomes one placeholder.
-        let Some(given) = after.get(place) else { continue };
-        let Call::Http { body, .. } = &effects[n + 2].call else { unreachable!() };
-        for sent in [steps[0].params[n].as_ref().unwrap(), &args[n], body] {
-            let sent = sent.as_text().unwrap();
-            assert!(
-                same(before, given, sent),
-                "{place}: {before:?}\n got {given:?}\nsent {sent:?}"
-            );
+        for given in after.get(place).into_iter().chain([exact]) {
+            for (live, recorded) in calls(given).iter().zip(recorded) {
+                let [live, recorded] = [live, &recorded.call].map(|call| known.comparable(call));
+                assert_eq!(live, recorded, "{place}: {exact:?}\n got {given:?}");
+            }
         }
     }
-    for effect in effects {
+    for effect in &capture.effects[first..] {
         effect.validate().unwrap();
     }
 }

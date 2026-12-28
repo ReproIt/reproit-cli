@@ -12,7 +12,7 @@ fn replay<'a>(
     recorded: Option<&'a BTreeMap<String, String>>,
     mongo_db: Option<&'a str>,
 ) -> EnvMode<'a> {
-    EnvMode::Replay { port_env: "PORT", port: 9, used, recorded, mongo_db }
+    EnvMode::Replay { port_env: "PORT", port: 9, used, recorded, mongo_db, exported: false }
 }
 
 fn addrs() -> Addrs {
@@ -205,4 +205,48 @@ fn replay_keeps_the_recorded_sql_server_database() {
     let got = get(&env.unwrap(), "MSSQL_URL").unwrap().to_owned();
     assert!(got.contains("Database=shop") && got.contains("127.0.0.1,11"), "{got}");
     assert!(!got.contains("Secret1!"), "{got}");
+}
+
+/// An exported file names no variable of the recorded app, which may need one to start. So each
+/// server that the shell names gets a proxy with no calls, in the form of the shell value. A
+/// variable that is set nowhere is not made up, and a local file stays as it is.
+#[test]
+fn replay_of_an_exported_file_points_each_shell_backend_at_a_proxy() {
+    let exported = EnvMode::Replay {
+        port_env: "PORT",
+        port: 9,
+        used: &[Protocol::Http],
+        recorded: None,
+        mongo_db: None,
+        exported: true,
+    };
+    let mssql = "Server=db.live,1433;Database=shop;User Id=u;Password=p";
+    let shell = [
+        ("DATABASE_URL", "postgres://u:p@db.live:5432/shop", "postgres://u:p@127.0.0.1:3/shop"),
+        ("REDIS_URL", "rediss://cache.live:6380/2", "redis://127.0.0.1:4/2"),
+        ("MYSQL_URL", "mysql://u:p@my.live/shop", "mysql://u:p@127.0.0.1:5/shop"),
+        ("MSSQL_URL", mssql, "Database=shop"),
+        ("MONGODB_URL", "mongodb://u:p@m.live/shop", "mongodb://127.0.0.1:6/shop"),
+        ("NATS_URL", "nats://n.live:4222", "nats://127.0.0.1:7"),
+        ("AMQP_URL", "amqps://r.live/v", "amqp://127.0.0.1:8/v"),
+        ("KAFKA_BROKERS", "k1.live:9092,k2.live:9092", "127.0.0.1:10"),
+    ];
+    let inherited = |name: &str| {
+        shell.iter().find(|(n, ..)| *n == name).map(|(_, value, _)| (*value).to_owned())
+    };
+    let env = app_env(&exported, &addrs(), &EnvNames::default(), &inherited, None).unwrap();
+    for (name, _, want) in shell {
+        let got = get(&env, name).unwrap_or_else(|| panic!("{name}: {env:?}"));
+        assert!(got.contains(want) && !got.contains(".live"), "{name}: {got}");
+    }
+    assert!(env.unset.is_empty(), "{env:?}");
+    let env = app_env(&exported, &addrs(), &EnvNames::default(), &|_| None, None).unwrap();
+    for (name, ..) in shell {
+        assert_eq!(get(&env, name), None, "{name} is made up");
+    }
+    for local in ["", "sqlite:///x.db", "file:./x.db", "memory:"] {
+        let value = |name: &str| (name == "DATABASE_URL").then(|| local.to_owned());
+        let env = app_env(&exported, &addrs(), &EnvNames::default(), &value, None).unwrap();
+        assert_eq!((get(&env, "DATABASE_URL"), env.unset.len()), (None, 0), "{local:?}");
+    }
 }

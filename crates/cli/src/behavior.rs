@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Result, bail};
-use reproit_engine::{KeyedCall, Redactor, is_redacted};
+use reproit_engine::{Hider, KeyedCall, is_redacted};
 use reproit_record::{Body, Call, Capture, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -110,7 +110,7 @@ pub fn diff(
     outcome: &Outcome,
     unused: Vec<KeyedCall>,
     ignore: &[String],
-    redactor: &Redactor,
+    hider: &Hider,
 ) -> Option<Behavior> {
     let mut behavior = Behavior::default();
     if capture.outcome.status != outcome.status {
@@ -119,7 +119,7 @@ pub fn diff(
     }
     // Without a response on either side (an old capture or an old shim) there is nothing to compare.
     if let (Some(rec), Some(live)) = (&capture.outcome.response, &outcome.response) {
-        let (rec, live) = (masked(redactor, &rec.body), masked(redactor, &live.body));
+        let (rec, live) = (masked(hider, &rec.body), masked(hider, &live.body));
         match (json(&rec), json(&live)) {
             (Some(a), Some(b)) => walk(&mut behavior.fields, "$", Some(&a), Some(&b), ignore),
             _ if rec != live && !rec.as_text().is_some_and(is_redacted) => {
@@ -129,7 +129,7 @@ pub fn diff(
         }
     }
     for mut missing in unused.into_iter().filter(|m| m.call.is_write()) {
-        redactor.mask_call(&mut missing.call);
+        hider.call(&mut missing.call);
         let (key, call) = (missing.key.to_string(), call_line(&missing.call));
         behavior.missing_writes.push(MissingWrite { key, call });
     }
@@ -137,14 +137,14 @@ pub fn diff(
 }
 
 /// The body with secrets masked, by the same rules as an HTTP call body.
-fn masked(redactor: &Redactor, body: &Body) -> Body {
+fn masked(hider: &Hider, body: &Body) -> Body {
     let mut call = Call::Http {
         method: String::new(),
         url: String::new(),
         headers: Vec::new(),
         body: body.clone(),
     };
-    redactor.mask_call(&mut call);
+    hider.call(&mut call);
     match call {
         Call::Http { body, .. } => body,
         _ => Body::default(),

@@ -2,7 +2,7 @@
 //! and a failure can turn into a refused request. Both keep their result and exit code, and get a
 //! warning in every output, so that nobody takes them for the recorded bug or for a clean fix.
 
-use reproit_engine::{Redactor, like};
+use reproit_engine::{Hider, like};
 use reproit_record::{Capture, CaptureStatus, ErrorIdentity, Outcome};
 use serde::Serialize;
 
@@ -51,14 +51,14 @@ pub fn different_failure(
     (!same).then_some(DifferentFailure { recorded: was, replayed: now })
 }
 
-/// The exception text comes from the live app, so it can hold a secret that record-time
-/// redaction never saw. Text, JSON, and MCP output all print it.
+/// The exception text comes from the live app, which gets the exact database replies. So it can hold
+/// a secret that no name and no pattern gives away. Text, JSON, and MCP output all print it.
 #[must_use]
-pub fn mask_error(redactor: &Redactor, mut error: ErrorIdentity) -> ErrorIdentity {
-    redactor.text(&mut error.kind);
-    redactor.text(&mut error.message);
+pub fn mask_error(hider: &Hider, mut error: ErrorIdentity) -> ErrorIdentity {
+    hider.text(&mut error.kind);
+    hider.text(&mut error.message);
     if let Some(frame) = &mut error.frame {
-        redactor.text(frame);
+        hider.text(frame);
     }
     error
 }

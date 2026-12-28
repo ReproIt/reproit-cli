@@ -1,14 +1,14 @@
 //! Replay one capture offline: proxies with no upstream, the app from `[app] command`, the
 //! recorded request, and a verdict from the shim's outcome.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use reproit_engine::{QueueHub, Replayer};
+use reproit_engine::{Hider, QueueHub, Replayer};
 use reproit_proxy::{HttpMode, Mode, Route};
 use reproit_record::{Answer, CallKey, Capture, CaptureStatus, Outcome, Protocol};
 
@@ -27,6 +27,7 @@ use crate::project::Project;
 use crate::queues;
 use crate::request;
 use crate::servers::{self, ANY_PORT, Running, Spec};
+use crate::show;
 use crate::timezone;
 pub use crate::verdict::{Report, Verdict};
 
@@ -48,10 +49,11 @@ pub async fn replay(
 ) -> Result<Report> {
     const PORT_ATTEMPTS: usize = 3;
     warn_unsaved(last_replay::forget(project));
+    let hider = Arc::new(Hider::new(&project.redactor(), &secrets(project, &capture)));
     for attempt in 1..=PORT_ATTEMPTS {
         let port = servers::free_ports(1)?[0];
-        let mut service =
-            Service::start(project, capture.clone(), answers.clone(), Arc::new([]), port).await?;
+        let run = (capture.clone(), answers.clone(), Arc::clone(&hider));
+        let mut service = Service::start(project, run, Arc::new([]), port).await?;
         service.judge.diff = diff;
         let outcome = match service.ready().await {
             Ok(()) => service.drive().await,
@@ -73,12 +75,21 @@ pub async fn replay(
     unreachable!()
 }
 
+/// The secrets of `capture` that `reproit show` hides, and those that its stores still hold.
+#[must_use]
+pub fn secrets(project: &Project, capture: &Capture) -> BTreeSet<String> {
+    show::secrets(capture.clone(), &project.redactor())
+}
+
 /// The saved structure only helps a bug report, so a read-only folder must not fail the replay.
 fn warn_unsaved(saved: Result<()>) {
     if let Err(err) = saved {
         eprintln!("reproit: warning: `reproit bugreport` cannot show this replay: {err:#}");
     }
 }
+
+/// What one app replays, with the answers of the user, and what its output must not show.
+pub type Run = (Capture, BTreeMap<CallKey, Answer>, Arc<Hider>);
 
 /// One app under replay: its proxies with no upstream, its replayer, and the app process.
 pub struct Service {
@@ -92,15 +103,15 @@ pub struct Service {
 }
 
 impl Service {
-    /// Starts the proxies and the app on `port`. `routes` send calls to other services of a
+    /// Starts the proxies and the app on `port`. No output of the app or of the replay shows what
+    /// the `Hider` knows. `routes` send calls to other services of a
     /// trace live to their apps.
     ///
     /// # Errors
     /// A listener cannot bind, the CA does not load, or the app does not start.
     pub async fn start(
         project: &Project,
-        capture: Capture,
-        answers: BTreeMap<CallKey, Answer>,
+        (capture, answers, hider): Run,
         routes: Arc<[Route]>,
         port: u16,
     ) -> Result<Self> {
@@ -137,9 +148,9 @@ impl Service {
         let used = used_protocols(&capture, &answers_keys);
         let (env, queue_vars) =
             replay_environment(project, &capture, &used, (&running, port), bundle.as_deref())?;
-        let out = if cfg.app.debug { Output::Terminal } else { Output::Stderr };
+        let out = if cfg.app.debug { Output::Terminal } else { Output::Stderr(Arc::clone(&hider)) };
         let argv = replay_argv(&cfg.app.command, &cfg.app.port_env, port);
-        let app = App::spawn(&argv, &project.root, &env, out)?;
+        let app = App::spawn(&argv, &project.root, &env, &out)?;
         let ready_timeout = Duration::from_millis(cfg.app.ready_timeout_ms);
         let request_timeout = Duration::from_millis(cfg.app.request_timeout_ms);
         let judge = Judge {
@@ -150,7 +161,7 @@ impl Service {
             replayer,
             queue,
             queue_vars,
-            redactor: project.redactor(),
+            hider,
         };
         Ok(Self {
             judge,
@@ -204,7 +215,7 @@ impl Service {
     /// The redacted tail of the app's output, which often names the cause of a crash.
     async fn last_output(&mut self) -> String {
         let mut tail = self.app.tail().await;
-        self.judge.redactor.text(&mut tail);
+        self.judge.hider.text(&mut tail);
         if tail.is_empty() { tail } else { format!("\n  app output:\n    {tail}") }
     }
 
@@ -319,6 +330,7 @@ fn replay_environment(
         used,
         recorded: capture.backend_env.as_ref(),
         mongo_db: mongo_db.as_deref(),
+        exported: project.portable,
     };
     let inherited = |name: &str| std::env::var(name).ok();
     let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle)?;

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::common::{capture, local_store, op, pg, recorder_over};
+use crate::common::{capture, local_store, op, pg, recorder_over, redis};
 
 const START: &str = r#"{"id":2,"t":"start","op":"op1","req":{"method":"GET","target":"/x?a=1","headers":[["host","a"]],"body":{"text":""}}}"#;
 const END: &str = r#"{"id":3,"t":"end","op":"op1","outcome":{"status":500,"error":{"kind":"TypeError","message":"m","frame":"server.js:22"}},"ticks":{}}"#;
@@ -206,4 +206,29 @@ async fn sampled_success_over_the_socket_writes_one_capture_per_route() {
             assert_eq!((saved.kind, body.as_text()), (Kind::Success, Some(r#"{"n":1}"#)));
         }
     }
+}
+
+/// A frame that nests deeper than `serde_json` reads is refused, but never without a trace: the
+/// reply has its ID, it counts, and its op takes no call of a later request.
+#[tokio::test]
+async fn a_refused_end_is_counted_and_its_op_leaves_the_flight() {
+    let recorder = recorder_over(&local_store("refused"));
+    let mut conn = serve(recorder.clone()).await;
+    exchange(&mut conn, &frame("start", "deep")).await;
+    let nested = format!("{}0{}", "[".repeat(100_000), "]".repeat(100_000));
+    let end = format!(
+        r#"{{"id":8,"t":"end","op":"deep","outcome":{{"status":500,"error":null}},"ticks":{{"values":{{"v":[{nested}]}}}}}}"#
+    );
+    assert_eq!(exchange(&mut conn, end.as_bytes()).await, json!({"id":8,"t":"error"}));
+    assert_eq!(exchange(&mut conn, b"{nope").await, json!({"id":0,"t":"error"}));
+    exchange(&mut conn, &frame("start", "next")).await;
+    let to = recorder.attribute(Protocol::Redis, None);
+    recorder.record(to, redis(&["GET", "k"], "v"), false);
+    drop(conn);
+    recorder.settle(Duration::from_secs(5)).await;
+    recorder.flush().await;
+    let stats = recorder.stats();
+    let got = (stats.bad_frames, stats.dropped_incomplete, stats.dropped_ambiguous);
+    assert_eq!(got, (2, 1, 0));
+    assert_eq!((stats.crashed, stats.captures), (1, 1), "only the op that never ended");
 }

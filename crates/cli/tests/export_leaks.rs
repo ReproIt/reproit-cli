@@ -152,3 +152,33 @@ fn a_hostile_file_costs_no_more_than_its_size() {
         println!("{took:?}, {} bytes", shown.text.len());
     }
 }
+
+/// The app sends its own encoding of each value, so each part of a URL or a form that export
+/// does not replace keeps its bytes, and a placeholder gets the form of the value that it
+/// replaces.
+#[test]
+fn a_url_and_a_form_keep_their_percent_encoding() {
+    let same = "a=%3A&b=%3a&c=1%3a2&d=%20&e=+&f=&g=true&h=1&h=2&%70age=2&i=";
+    let clean = |capture: &Capture| scrub(capture, &[], &[], &Keep::default()).unwrap();
+    let out = clean(&request(&format!("/v1/a%2Fb?{same}"), &[], ""));
+    let (_, query) = out.request.target.split_once('?').unwrap();
+    assert_eq!(query, same);
+    let form = [("content-type", "application/x-www-form-urlencoded")];
+    for (target, want) in [
+        ("/x?at=slowly%3A200", "/x?at=str_001%3A200"),
+        ("/x?at=slowly%3a200", "/x?at=str_001%3a200"),
+        ("/x?at=slowly:200", "/x?at=str_001:200"),
+        ("/x?m=a%40corp.example.org", "/x?m=user_1%40example.invalid"),
+        ("/x?p=%2B1+415+555+0134", "/x?p=%2B10000000001"),
+        ("/x/slowly%3A200", "/x/str_001%3A200"),
+        (
+            "/x?u=https%3A%2F%2Fapi.corp.example.org%2Fa",
+            "/x?u=https%3A%2F%2Fhost-1.example.invalid%2Fa",
+        ),
+        ("/x?at=slowly%3A200#by%3Ajohn", "/x?at=str_001%3A200#str_002%3Astr_003"),
+    ] {
+        assert_eq!(clean(&request(target, &[], "")).request.target, want);
+    }
+    let body = clean(&request("/x", &form, "at=slowly%3a200&ok=%3A&n=")).request.body;
+    assert_eq!(body, Body::Text("at=str_001%3a200&ok=%3A&n=".into()));
+}

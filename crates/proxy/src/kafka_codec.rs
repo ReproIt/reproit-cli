@@ -8,6 +8,7 @@ use reproit_record::{Body, KafkaRecord};
 use crate::{Parsed, ProxyError, check_size};
 
 pub const API_PRODUCE: i16 = 0;
+pub const API_FETCH: i16 = 1;
 pub const API_METADATA: i16 = 3;
 pub const API_API_VERSIONS: i16 = 18;
 pub const API_INIT_PRODUCER_ID: i16 = 22;

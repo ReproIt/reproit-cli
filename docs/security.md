@@ -72,7 +72,9 @@ Redaction is on by default and runs before encryption. It covers captures, notic
 | Field name | `password`, `passwd`, `secret`, `token`, `apikey`, `accesskey`, `privatekey`, `credential`, `authorization`, `cardnumber`, `cvv`, `ssn` |
 | Pattern in text | Bearer tokens, JWTs, `AKIA...`, `ASIA...`, `sk_live_...`, `sk-...`, `reproit_live_...`, `whsec_...`, tokens of GitHub, GitLab, Slack, Google, and npm, private keys, presigned URL signatures, URL passwords |
 
-Replies of databases, caches, and brokers are the exception: they stay exact in the encrypted capture, because replay needs the exact bytes. `reproit show` and the MCP tool `show` decode these replies and redact them again before they print. They mask a column by its name, also behind an alias or as a JSON key, and mask the whole reply when they cannot follow a secret to its column. `show` also prints the `verify_auth` claims with these rules, and masks `jti`, `sid`, `nonce`, and session IDs in them. The subject, email, and roles stay. A value that `show` masks by its name is also masked where it occurs again in the output, when it has 8 bytes or more. A secret with no known name or pattern, such as a code in a `notes` column, is still shown, also when it equals a request secret that is already a placeholder in the capture. Read the output before you share it.
+Replies of databases, caches, and brokers are the exception: they stay exact in the encrypted capture, because replay needs the exact bytes. `reproit show` and the MCP tool `show` decode these replies and redact them again before they print. They mask a column by its name, also behind an alias or as a JSON key, and mask the whole reply when they cannot follow a secret to its column. `show` also prints the `verify_auth` claims with these rules, and masks `jti`, `sid`, `nonce`, and session IDs in them. The subject, email, and roles stay. A value that `show` masks by its name, or that the request held as a secret, is also masked where it occurs again in the output. A secret of 3 to 7 bytes is masked there only as a whole word. A secret with no known name or pattern, such as a code in a `notes` column, is still shown. Read the output before you share it.
+
+A replayed app gets the exact replies, so its errors, its calls, and its log lines can quote a secret. Each output of a replay hides what `show` hides: the text, `--json`, `--markdown`, MCP, and the lines that the app prints. With `--debug`, the app writes to your terminal directly, and nothing is masked.
 
 A field matches when its name contains one of these words, without regard to case, `-`, `_`, or `.`. Fields are found in JSON, also in a text that holds JSON, in form bodies, the query, and quoted text. A text that holds JSON keeps each other byte, with its spaces and the order of its names, because an app can use the text as it is.
 
@@ -90,7 +92,11 @@ Text that no replay reads has more rules: Cloud metadata, notices, proxy warning
 
 ### Placeholders
 
-Each secret becomes `tok_<16 hex>`, an HMAC under a random key that exists only while one capture is redacted. A secret gets the same placeholder everywhere in the capture, also where it is percent encoded or escaped for JSON, so a token lookup still replays.
+Each secret becomes `tok_<16 hex>`, an HMAC under a random key that exists only while one capture is redacted. A secret gets the same placeholder everywhere in the capture, also where it is percent encoded or escaped for JSON, so a token lookup still replays. All other bytes of a body stay, with the order of its names, its spaces, and its escapes.
+
+Your app can also read a secret back from a database, whose replies stay exact, and send it on. The recorded call then holds the placeholder. For this, the encrypted capture keeps a list of the replaced secrets that it still holds in another part, such as a reply, with their placeholders. The list adds no secret that is not in the capture already. Replay uses it to compare calls. No command prints it, and an exported file does not have it.
+
+Each service of a trace makes its own placeholders. `reproit trace` finds the pairs from the request that one service sent and the other one received, and uses one placeholder for both. The key does not come from the trace ID, because Cloud and logs can show that ID, and then a short password could be guessed from its placeholder.
 
 An app that verifies a token in process rejects the placeholder. Use the [`verifyAuth` hook](sdks.md#hooks), which records only the claims.
 
@@ -100,10 +106,10 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 |---|---|
 | A secret that your app sends in an outbound call from its own config | Only blocked headers, and secrets found in the inbound request, HTTP replies, or recorded values, are replaced in outbound calls |
 | Reply bytes of databases, caches, and brokers | Wire data is never changed |
-| MongoDB commands, gRPC and protobuf bodies, and binary bodies | They are not searched. gRPC headers are redacted |
+| gRPC and protobuf bodies, and binary bodies | They are not searched. gRPC headers are redacted. The strings and numbers of a MongoDB command are searched for the secrets of the request |
 | Environment values read with the `env(name)` hook | They are not searched. Do not read a secret through this hook. Read it from the environment directly |
 | Random bytes that the SDK records, such as those of `secrets.token_hex` or `crypto.getRandomValues` | Replay must give the same ID again. A token that your app makes from them can be rebuilt from the capture. `reproit show` leaves them out |
-| A secret under 8 bytes, outside the field that held it | A short value matches unrelated text. The error message and the assert reason are not exact: they reach Cloud and notices, so each short secret in them becomes `[REDACTED]`. A secret under 4 bytes is masked there only as a whole word |
+| A secret under 8 bytes, outside the field that held it | A short value matches unrelated text. Replay compares both forms as equal. The error message and the assert reason are not exact: they reach Cloud and notices, so each short secret in them becomes `[REDACTED]`. A secret under 4 bytes is masked there only as a whole word |
 | A number, a list, or an object under a blocked name, or a cookie field, in a text that holds JSON, such as a queue message in an HTTP body | A new text would not match the call that your app makes from it. The other strings under a blocked name are replaced. The error message, the assert reason, and `reproit show` do not show these values. The Node and Python SDKs replace each value in the event of a job |
 | A secret with no known name or pattern | Redaction cannot find it |
 
@@ -125,6 +131,8 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 | Service name, trace ID, and display name | Removed |
 | Error message | A placeholder. The error type stays, and a replay prints the message of your app |
 
+In a URL and a form, each part that stays keeps its percent encoding byte for byte. A placeholder gets the encoding that the signs of the old value had, so that your app sends the same bytes for it.
+
 **These stay, so look for them:**
 
 - Numbers, dates, and booleans under other names. An amount, an age, or an integer ID is exact.
@@ -134,7 +142,7 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 
 **The export fails closed.** It writes no file for a protocol other than HTTP, Postgres, MySQL, and Redis, or for a body or reply that it cannot decode, such as an image or protobuf. A database value of an unknown binary type also stops it. `--no-verify` skips only the replay.
 
-**A file from a stranger is data only.** Replay never takes a command or an environment variable from it, also after someone edits it. The command comes from your `.reproit/config.toml`, or from `-- <cmd>`. The recorded timezone is not in the file, so set `TZ` yourself for a timezone bug. `reproit` refuses a file with no `portable` and `scrubbed` marks. These marks are not a signature: they do not show who made the file, or that it is clean.
+**A file from a stranger is data only.** Replay never takes a command or an environment variable from it, also after someone edits it. The command comes from your `.reproit/config.toml`, or from `-- <cmd>`. The file does not say which backend variables your app needs, so set them in your shell or in `.env`, as to run the app. Replay points each one at a local proxy and never at your server ([protocol.md](protocol.md#backends-in-replay)). The recorded timezone is not in the file, so set `TZ` yourself for a timezone bug. `reproit` refuses a file with no `portable` and `scrubbed` marks. These marks are not a signature: they do not show who made the file, or that it is clean.
 
 Your app still runs on input from the file. To check a file from a public issue, use a container with no network, as in the [GitHub workflow example](../examples/github-verify-issue-cap).
 

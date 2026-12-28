@@ -76,7 +76,7 @@ async fn record_then_replay_pipelined_commands() {
         (cmd(&["INCR", "n"]), b":5\r\n"),
         (cmd(&["DEL", "k"]), b"-ERR reproit replay diverged\r\n"),
         (cmd(&["SELECT", "2"]), b"+OK\r\n"),
-        (cmd(&["HELLO", "3"]), b"-NOPROTO unsupported\r\n"),
+        (cmd(&["HELLO", "4"]), b"-NOPROTO unsupported protocol version\r\n"),
         // The ioredis ready check has no recording here, and it must not give `diverged`.
         (cmd(&["INFO"]), b"$0\r\n\r\n"),
     ];

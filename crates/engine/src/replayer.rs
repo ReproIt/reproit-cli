@@ -14,7 +14,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::matcher::{KeyedCall, Lookup, Matcher, Phase};
-use crate::{Control, Redactor};
+use crate::{Control, Hider};
 
 /// The first call that replay had no reply for.
 #[derive(Clone, Debug, Serialize)]
@@ -37,11 +37,12 @@ impl Divergence {
     /// The divergence with the secrets of both calls masked. `actual` is a live call that no
     /// redaction has seen, so every output of a divergence takes this form.
     #[must_use]
-    pub fn masked(mut self, redactor: &Redactor) -> Self {
-        redactor.mask_call(&mut self.actual.call);
+    pub fn masked(mut self, hider: &Hider) -> Self {
+        hider.call(&mut self.actual.call);
         if let Some(expected) = &mut self.expected {
-            redactor.mask_call(&mut expected.call);
+            hider.call(&mut expected.call);
         }
+        hider.known(&mut self.answer_template);
         self
     }
 }
@@ -148,6 +149,7 @@ impl Hub for Replayer {
     fn replay(&self, call: &Call) -> Option<Replayed> {
         let mut state = self.state();
         let phase = state.phase;
+        let call = &state.matcher.comparable(call);
         match state.matcher.lookup(phase, call) {
             Lookup::Hit(replayed) => Some(replayed),
             Lookup::Miss { expected, at_call } => {
@@ -170,6 +172,7 @@ impl Hub for Replayer {
     fn replay_setup(&self, call: &Call) -> Option<Replayed> {
         let mut state = self.state();
         let phase = state.phase;
+        let call = &state.matcher.comparable(call);
         let Lookup::Hit(replayed) = state.matcher.lookup(phase, call) else { return None };
         Some(replayed)
     }

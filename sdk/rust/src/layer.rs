@@ -198,12 +198,24 @@ pub(crate) fn panic_identity() -> Value {
     identity.unwrap_or_default()
 }
 
+/// The identity of the last panic of this thread, around code of the app whose panic is caught.
+pub(crate) fn take_panic() -> Option<Value> {
+    PANIC.take()
+}
+
+pub(crate) fn put_panic(identity: Option<Value>) {
+    PANIC.set(identity);
+}
+
 /// Replay reads nothing new, so its seen ticks are empty, as the protocol wants.
 fn end_frame(op: &Op, status: u16, error: &Value, response: Option<Value>) -> Value {
     let outcome = json!({"status": status, "error": error});
     let mut end = json!({"t": "end", "op": op.id, "outcome": outcome, "ticks": op.state().seen});
     if let Some(reason) = op.state().reason.clone() {
         end["outcome"]["capture_reason"] = reason.into();
+    }
+    if let Some(why) = op.state().unrecorded.clone() {
+        end["outcome"]["unrecorded"] = why.into();
     }
     if let Some(response) = response {
         end["outcome"]["response"] = response;

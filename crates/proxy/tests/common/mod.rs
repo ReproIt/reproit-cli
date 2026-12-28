@@ -4,10 +4,12 @@
 
 #![allow(dead_code)] // Each test binary uses a different part of this module.
 
+pub mod kafka;
+
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::process::Command;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -112,6 +114,31 @@ impl FakeHub {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         self.open_calls.load(Ordering::SeqCst)
+    }
+}
+
+/// A hub with two operations in flight: a call without a tag cannot belong to either.
+#[derive(Default)]
+pub struct TwoOps {
+    pub hub: FakeHub,
+    pub ambiguous: AtomicU32,
+}
+
+impl Hub for TwoOps {
+    fn attribute(&self, protocol: Protocol, tag: Option<&OpId>) -> Attribution {
+        if tag.is_some() {
+            return self.hub.attribute(protocol, tag);
+        }
+        self.ambiguous.fetch_add(1, Ordering::SeqCst);
+        Attribution::Dropped
+    }
+
+    fn record(&self, attribution: Attribution, effect: Effect, support: bool) {
+        self.hub.record(attribution, effect, support);
+    }
+
+    fn replay(&self, call: &Call) -> Option<Replayed> {
+        self.hub.replay(call)
     }
 }
 

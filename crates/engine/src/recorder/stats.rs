@@ -15,6 +15,9 @@ pub struct RecordStats {
     /// Failed ops dropped because a proxy stopped recording a connection while they ran.
     pub dropped_incomplete: u64,
     pub sink_errors: u64,
+    /// Control frames that the engine could not read. A refused `end` also counts in
+    /// `dropped_incomplete`.
+    pub bad_frames: u64,
     /// Files deleted from the sink folder or Cloud cache to keep it under `[store] max_bytes`.
     pub evicted: u64,
     pub ops_started: u64,
@@ -47,6 +50,7 @@ impl RecordStats {
             dropped_too_large,
             dropped_incomplete,
             sink_errors,
+            bad_frames,
             evicted,
             ops_started,
             crashed,
@@ -62,6 +66,7 @@ impl RecordStats {
         self.dropped_too_large += dropped_too_large;
         self.dropped_incomplete += dropped_incomplete;
         self.sink_errors += sink_errors;
+        self.bad_frames += bad_frames;
         self.evicted += evicted;
         self.ops_started += ops_started;
         self.crashed += crashed;

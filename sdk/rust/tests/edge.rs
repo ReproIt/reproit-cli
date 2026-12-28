@@ -274,3 +274,17 @@ async fn a_409_is_success_and_a_refusal_says_what_to_do() {
         assert_eq!(fake.seen.lock().unwrap().len(), calls, "{status} at {at}");
     }
 }
+
+#[test]
+fn a_value_or_claims_that_are_too_deep_are_marked_and_the_capture_stays() {
+    let nested = |depth| (0..depth).fold(json!(0), |inner, _| Value::Array(vec![inner]));
+    let mut op = recorder().start("get", "/deep", &[], b"", 1_800_000_000_000.0);
+    for depth in [100, 101, 100_000] {
+        op.record_value("v", nested(depth));
+    }
+    op.record_auth(nested(100_000));
+    let (_, capture) = open(&op.finish(500, None).unwrap());
+    let marker = json!({"reproit_unrecorded": "it is nested deeper than 100 levels"});
+    assert_eq!(capture.ticks.values["v"], [nested(100), marker.clone(), marker]);
+    assert_eq!(capture.ticks.auth, [Value::Null]);
+}

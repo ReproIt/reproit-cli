@@ -65,9 +65,10 @@ A `mongodb+srv://` URL or a host list becomes one host, the primary at start. Re
 - A backend variable is set when the recorded app got it, or when the capture or an answer calls that backend.
 - A capture with no list of recorded variables also gets a variable that `[env]` renames.
 - An authored capture gets all backend variables.
+- An exported file holds no list of recorded variables. So its replay also sets each backend variable that the shell of `reproit` holds with a server in it, because the app can need it to start. The value points at the proxy, which has no recorded call for that backend, and a call to it diverges offline. The scheme, login, and database are those of the shell value. An empty value and a `sqlite`, `file:`, or `memory:` value stay as they are. A variable that is set nowhere is not made up.
 - Otherwise replay removes the variable, also one in the shell of `reproit`, as in record.
 - A backend variable that a `.env` file holds is set in each replay, so a call to a backend that the capture does not use diverges offline. See [`.env` files in replay](#env-files-in-replay).
-- The URL scheme and database are the recorded ones. The capture keeps the scheme and path of each backend URL, never the user, password, host, or query.
+- The URL scheme and database are the recorded ones, when the capture has them. The capture keeps the scheme and path of each backend URL, never the user, password, host, or query.
 - With no recorded value, Postgres uses `postgresql://` and MongoDB the database of its recorded calls.
 - With no value in the shell, replay uses a fallback on port 1 (SQL logins `reproit:reproit`).
 
@@ -182,6 +183,7 @@ A shim sends `skip` in place of `start` for a request or job that it cannot reco
 | `capture_response` | A record `start` reply may add `true`. Only then does the shim copy that response (replay always does) |
 | `outcome.response` | `{"status":200,"headers":[[...]],"body":{"text":"..."}}`. Over 4 MiB, the shim sends no `response` |
 | `capture_reason` | Optional on an outcome, max 1,000 chars, cut by the shim. It makes the op a failure like a 5xx |
+| `outcome.unrecorded` | Optional in replay only. It says which value the app read live because the capture does not hold it. `reproit` then reports an error in place of `fixed` |
 
 ### Waiting and ending
 
@@ -196,6 +198,7 @@ A shim sends `skip` in place of `start` for a request or job that it cannot reco
 - **Client that goes away.** A request whose client leaves before it has the whole response is no success. In record the shim sends status 499 with no `response`, which writes no capture. It sends the real status when the app had already answered with 500 or more, and the error when the app failed for another reason. In replay the shim sends no `end`, so `reproit` reports that the app did not answer. Only an app failure (an uncaught error, a 5xx head that went out, or `captureNow`) still gets its `end`.
 - **WSGI limit.** A WSGI app cannot see a lost client before it returns its body, so there the shim sees only a body that the server closes early.
 - An `end` that is over 8 MiB or is not valid JSON costs the capture and never the request.
+- **Refused frames.** The engine answers a frame that it cannot read with `error`, counts it in `bad_frames`, and prints a warning. A frame nested deeper than 127 levels is such a frame. When it can still read that the frame is the `end` of an op, the op leaves the ops in flight at once and counts in `dropped_incomplete`.
 - On exit, the engine reads a closed connection to its end, also when its replies no longer reach the app. So no `end` that the app sent before it exited is lost.
 
 ### Connection close
@@ -229,6 +232,7 @@ Every field is optional.
 - Each value is at most 4 MiB as compact JSON.
 - Captures over a limit are dropped (`dropped_too_large`).
 - Values are redacted like HTTP bodies.
+- A shim records no value or claims nested deeper than 100 levels. Node.js and Python record `null` in that place. Rust records `{"reproit_unrecorded":"<why>"}` for a value, and `null` for claims.
 - Names that start with `reproit:` belong to the shim. `recordValue` calls `f` for such a name and records nothing.
 
 | Reserved name | Content |
@@ -236,6 +240,7 @@ Every field is optional.
 | `reproit:random/<n>` | Requests of `n` random bytes, as lowercase hex. Each size has its own list, so a request of another size shifts nothing |
 | `reproit:random-int/<min>/<max>` | Results of `crypto.randomInt` in Node.js |
 | `reproit:clock` | `["app"]` when `clock` leaves out the reads of loggers and database drivers. Replay leaves them out only for such a capture, or for one with an empty `clock` |
+| `reproit:real-kafkajs` | `["real"]` when Node.js kept the clock reads and random bytes of KafkaJS out of the tape. Without it, replay takes the ticks that KafkaJS recorded, and still gives KafkaJS the real time |
 
 ### Record filters
 
@@ -295,7 +300,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 | HTTP/2 | One stream and its trailers |
 | NATS | One `PUB` or `HPUB`, and the `MSG`/`HMSG` reply when it has a reply subject (JetStream publish, request) |
 | AMQP 0-9-1 | One `Basic.Publish` with its content, and its `Basic.Ack`/`Nack` in confirm mode |
-| Kafka | One `Produce` request (v3 to v8, uncompressed) and its response. `acks=0` has none |
+| Kafka | The records of one op in one `Produce` request (v3 to v8, uncompressed) and their results. `acks=0` has none |
 
 ### Postgres
 
@@ -308,6 +313,8 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 - `REPROIT.HOLD <op>` tags every command until the next `REPROIT.HOLD`, for a connection that one operation at a time has for itself. The proxy answers it in the same way. `REPROIT.OP` still wins for the next command.
   - The connection must have set the client name `reproit-lease` (`CLIENT SETNAME`), else the tag gets `-ERR`. A client sets its name again when it reconnects, so the proxy knows that the tag is gone.
   - On such a connection, a call without a tag is recorded for no operation, and no capture of the operations in flight is kept (`dropped_incomplete`). Setup and `QUIT` do not count.
+- `HELLO` and `AUTH` take any credentials in replay. A recorded reply to the same call (with each password masked) wins. Else the proxy answers as a standalone Redis 7.4 does. It refuses only what Redis refuses with any credentials, such as `NOPROTO` for a protocol other than 2 or 3.
+- A replay connection can use another protocol than the recording did, for example after a client upgrade. Replay then changes each recorded reply and `--answer` to the protocol of the connection. RESP3 types become RESP2 types. In the other direction, the command gives the RESP3 type: maps (`HGETALL`, `CONFIG GET`, `XREAD`, `XREADGROUP`), sets (`SMEMBERS`, `SINTER`, `SUNION`, `SDIFF`, `SPOP` with a count), scores, and pairs (`WITHSCORES`, `WITHVALUES`, `ZPOPMIN`, `ZPOPMAX`). Other commands, and replies inside `EXEC` or a script, change by type only. A reply that nests deeper than 64 levels diverges.
 - `ECHO` is relayed and never recorded. Replay sends back the bytes of the live call.
 - StackExchange.Redis opens a second connection that subscribes to `__Booksleeve_MasterChanged`. The proxy relays that subscription, its messages, and `UNSUBSCRIBE`, and records none of them. Replay confirms the subscription and sends no message.
 - `SUBSCRIBE` to any other channel, `PSUBSCRIBE`, `SSUBSCRIBE`, `MONITOR`, `CLIENT REPLY`, and other push frames fail open. In replay such a call diverges.
@@ -324,6 +331,13 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 ### SQL Server
 
 - The proxy records `SQLBatch`, RPC `sp_executesql` and named procedures, `TransactionManager` requests, and `Attention`.
+- `SqlClient` sends begin, commit, rollback, and savepoints as `TransactionManager` requests with no tag. Other clients send them as batches, such as `BEGIN TRAN` and `COMMIT`. The proxy treats both forms in the same way, as for Postgres:
+  - A commit goes to the operation of the last tagged statement since the begin on that connection. A savepoint and a rollback to a savepoint do the same.
+  - A begin and a rollback without a tag belong to no operation. Every capture holds them.
+  - A transaction or savepoint with a name can hold a value of a request, so it is never in every capture. `__EFSavePoint` of EF Core is an exception.
+  - The owner ends at a commit, a rollback, and a connection reset (`RESETCONNECTION` or `sp_reset_connection`). A statement with no certain owner stays untagged. With concurrent operations it counts in `dropped_ambiguous`.
+  - Nested transactions have one owner. After an inner `BEGIN TRAN` with no tagged statement behind it, a commit has no certain owner.
+  - A batch that holds a transaction statement and other statements is not one of these forms. Tag it.
 - The limits are in [development.md](development.md#limits).
 
 ### MongoDB
@@ -359,9 +373,13 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 
 - `ApiVersions` replies are capped to the versions that the proxy reads.
 - `Metadata` replies point every broker at the proxy, so the client never bypasses it.
-- The record header `reproit-op` or `x-reproit-op` tags the produce.
+- The record header `reproit-op` or `x-reproit-op` tags a record.
+- A producer puts the records of concurrent requests in one `Produce` request. Record mode gives each op one call with its own records only. The reply of that call holds only the partitions of those records, and each base offset is the offset of the first record of the op. A request whose records all say the same stays one call with the reply of the broker.
+- Records with no tag in a request with tags follow the rule for untagged calls ([attribution](#attribution-in-record-mode)). With one op in flight they are part of its call. With two or more, those ops become ambiguous (`dropped_ambiguous`). With none, they count in `dropped_unattributed`.
+- A record whose headers name two or more ops goes to none of them, and their captures are dropped (`dropped_incomplete`). The same applies to an op when the reply of the broker does not name a partition of its records. The proxy prints a warning in each of these cases.
 - Consumer and SASL APIs (`Fetch`, `JoinGroup`, `SyncGroup`, `Heartbeat`, offsets, `SaslHandshake`), compressed batches, and other versions fail open.
-- Replay answers `ApiVersions` (v0 to v4, and error 35 with the offered versions for a newer one), `Metadata` (one partition per topic), and `InitProducerId` itself.
+- Replay answers `ApiVersions` (v0 to v4, and error 35 with the offered versions for a newer one), `Metadata` (one partition per topic), and `InitProducerId` itself. It also offers `Fetch` v4, which librdkafka (Confluent.Kafka) needs before it sends record batches, and it closes the connection on a `Fetch` request.
+- Replay matches a `Produce` by its records, because the app can group them in another way than it did live. A recorded call with the same records is first. Else each record takes the first recorded record with the same topic, key, and value that no call has taken. A record with none is a divergence. An error of a recorded partition reaches the app for that topic. After a gap that another op left in a partition, an offset can be lower than the live one.
 
 ### All proxies
 

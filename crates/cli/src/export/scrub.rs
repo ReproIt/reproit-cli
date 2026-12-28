@@ -1,6 +1,8 @@
 //! One capture with synthetic values. The first pass reads every value, and the second one writes.
 //! A part that this module cannot read stops the export.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result, bail, ensure};
 use reproit_engine::Redactor;
 use reproit_record::{
@@ -90,7 +92,7 @@ pub fn scrub(
     s.capture(capture)?;
     s.rewrite();
     let out = s.capture(capture)?;
-    s.check(&out)?;
+    s.check(&out, &capture.kept_secrets)?;
     Ok(out)
 }
 
@@ -137,6 +139,7 @@ impl Scrubber {
             out.ticks.values.insert(shown, list);
         }
         super::file::without_env(&mut out);
+        out.kept_secrets.clear();
         out.op_id = OpId::try_from("export".to_owned()).map_err(|err| anyhow::anyhow!("{err}"))?;
         (out.trace_id, out.parent_op_id, out.service, out.name) = (None, None, None, None);
         Ok(out)
@@ -326,7 +329,7 @@ impl Scrubber {
     }
 
     /// The last check: no email, token, or ID that was replaced is still in the file.
-    fn check(&self, capture: &Capture) -> Result<()> {
+    fn check(&self, capture: &Capture, secrets: &BTreeMap<String, String>) -> Result<()> {
         let mut text = serde_json::to_string(capture)?.to_lowercase();
         for effect in capture.support.iter().chain(&capture.boot).chain(&capture.effects) {
             let (Reply::Postgres { wire } | Reply::Mysql { wire } | Reply::Redis { wire }) =
@@ -336,7 +339,9 @@ impl Scrubber {
             };
             text += &String::from_utf8_lossy(&wire.to_bytes()?).to_lowercase();
         }
-        let left = self.replaced().iter().map(|value| value.to_lowercase()).any(|value| {
+        let secrets = secrets.keys().filter(|secret| !self.is_kept(secret));
+        let private = self.replaced().iter().chain(secrets);
+        let left = private.map(|value| value.to_lowercase()).any(|value| {
             let certain = value.contains(|c: char| c.is_ascii_digit() || c == '@');
             value.len() >= MIN_LEAK && certain && text.contains(&value)
         });

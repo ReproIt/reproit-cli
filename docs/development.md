@@ -99,7 +99,7 @@ When a seed finds a bug, add the seed to the `regressions` list of the suite, an
 cargo test -p reproit-proxy --test mssql_live -- --nocapture
 ```
 
-`crates/proxy/tests/mssql_live.rs` starts `mcr.microsoft.com/mssql/server:2022-latest` as `reproit-mssql-live-<pid>-<n>` (`--rm`), records through the proxy with a `tiberius` client, replays with no server, and records again with upstream TLS.
+`crates/proxy/tests/mssql_live.rs` starts `mcr.microsoft.com/mssql/server:2022-latest` as `reproit-mssql-live-<pid>-<n>` (`--rm`), records through the proxy with a `tiberius` client, replays with no server, and records again with upstream TLS. It also runs two transactions at the same time.
 
 - It skips with a message when Docker is missing or the image cannot be pulled.
 - The image is x86_64 only, so the test also skips on other CPUs. Set `REPROIT_MSSQL_LIVE=1` to run it under emulation.
@@ -180,6 +180,7 @@ What the numbers show:
 |---|---|
 | Protocol | TDS 7.4 over TCP with SQL logins |
 | Recorded | `SQLBatch`, RPC `sp_executesql` and named procedures, `TransactionManager` requests, and `Attention` |
+| Transactions | A begin, commit, rollback, or savepoint has no tag. The proxy gives it to the operation of the transaction ([protocol.md](protocol.md#sql-server)) |
 | Reply size | A reply over 4 MiB passes on unrecorded |
 | Named instance | Refused |
 | Login | The user and password are never stored. The capture holds only the reply of the server |

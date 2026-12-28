@@ -3,12 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use reproit_capsule::Known;
 use reproit_proxy::{Replayed, TxStatement, schema_answer, session_set};
 use reproit_record::{Answer, Body, Call, CallKey, Capture, Effect, Reply, call_template};
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 
-use crate::portable;
+use crate::{matcher_kafka, portable};
 
 /// Where replay is relative to the replayed request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,12 +29,6 @@ pub struct KeyedCall {
     pub call: Call,
 }
 
-impl From<&Effect> for KeyedCall {
-    fn from(effect: &Effect) -> Self {
-        Self { key: effect.key.clone(), call: effect.call.clone() }
-    }
-}
-
 /// The result of one lookup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Lookup {
@@ -49,10 +44,17 @@ pub(crate) enum Lookup {
 /// Tracks which recorded effects replay has used.
 #[derive(Clone, Debug)]
 pub(crate) struct Matcher {
+    /// Its calls have the form of [`Known::comparable`], and the keys of that form.
     capture: Capture,
+    known: Known,
+    /// The recorded key of each comparable one, which `show` prints and `--answer` takes.
+    recorded_keys: BTreeMap<CallKey, CallKey>,
     answers: BTreeMap<CallKey, Answer>,
     boot_used: Vec<bool>,
     effects_used: Vec<bool>,
+    /// The Kafka records that replay has matched, at startup and after it.
+    boot_records: matcher_kafka::Taken,
+    effect_records: matcher_kafka::Taken,
     answers_hit: BTreeSet<CallKey>,
     /// The schema of a `SET search_path` that replay answered without a recording.
     schema: Option<String>,
@@ -62,14 +64,29 @@ pub(crate) struct Matcher {
 
 impl Matcher {
     #[must_use]
-    pub fn new(capture: Capture, answers: BTreeMap<CallKey, Answer>, portable: bool) -> Self {
+    pub fn new(mut capture: Capture, answers: BTreeMap<CallKey, Answer>, portable: bool) -> Self {
         // An `--answer` replaces an answer that the capture holds for the same key.
         let mut all = capture.parsed_answers();
         all.extend(answers);
+        let known = Known::of(&capture);
+        let (mut recorded_keys, mut comparable_keys) = (BTreeMap::new(), BTreeMap::new());
+        let effects = capture.boot.iter_mut().chain(&mut capture.effects);
+        for effect in effects.chain(&mut capture.support) {
+            effect.call = known.comparable(&effect.call);
+            let recorded = std::mem::replace(&mut effect.key, effect.call.key());
+            recorded_keys.entry(effect.key.clone()).or_insert_with(|| recorded.clone());
+            comparable_keys.insert(recorded, effect.key.clone());
+        }
+        let comparable = |key: CallKey| comparable_keys.get(&key).cloned().unwrap_or(key);
+        let all = all.into_iter().map(|(key, answer)| (comparable(key), answer)).collect();
         Self {
+            known,
+            recorded_keys,
             boot_used: vec![false; capture.boot.len()],
             effects_used: vec![false; capture.effects.len()],
             answers_hit: BTreeSet::new(),
+            boot_records: matcher_kafka::Taken::new(),
+            effect_records: matcher_kafka::Taken::new(),
             schema: None,
             portable,
             capture,
@@ -80,16 +97,26 @@ impl Matcher {
     /// The reply for `call` in `phase`, in protocol order: an `--answer`, the first unused
     /// effect of the phase list, a reusable support effect, then a call that a fresh process
     /// sends in another form or in addition.
+    ///
+    /// `call` has the form of [`Self::comparable`].
     pub fn lookup(&mut self, phase: Phase, call: &Call) -> Lookup {
         let key = call.key();
         if let Some(answer) = self.answers.get(&key) {
             self.answers_hit.insert(key);
             return Lookup::Hit(Replayed::Answer(answer.clone()));
         }
-        let (list, used) = match phase {
-            Phase::Boot => (&self.capture.boot, &mut self.boot_used),
-            Phase::Op | Phase::Ended => (&self.capture.effects, &mut self.effects_used),
+        let (list, used, taken) = match phase {
+            Phase::Boot => (&self.capture.boot, &mut self.boot_used, &mut self.boot_records),
+            Phase::Op | Phase::Ended => {
+                (&self.capture.effects, &mut self.effects_used, &mut self.effect_records)
+            }
         };
+        if let Call::Kafka { records } = call {
+            return match matcher_kafka::lookup(list, used, taken, &key, records) {
+                Some(reply) => Lookup::Hit(reply),
+                None => self.miss(phase, call),
+            };
+        }
         // A Parse and a Bind of one statement have the same key, but each needs its own reply.
         let messages = call.messages();
         let same_messages = |e: &Effect| {
@@ -172,9 +199,18 @@ impl Matcher {
         if let Some(answer) = self.schema.as_deref().and_then(|name| schema_answer(call, name)) {
             return Lookup::Hit(Replayed::Answer(answer));
         }
+        self.miss(phase, call)
+    }
+
+    /// The miss for `call`, with the first unused effect of its protocol in the phase list.
+    fn miss(&self, phase: Phase, call: &Call) -> Lookup {
+        let (list, used) = match phase {
+            Phase::Boot => (&self.capture.boot, &self.boot_used),
+            Phase::Op | Phase::Ended => (&self.capture.effects, &self.effects_used),
+        };
         let protocol = call.protocol();
         let index = (0..list.len()).find(|&i| !used[i] && list[i].call.protocol() == protocol);
-        let expected = index.map(|i| Box::new(KeyedCall::from(&list[i])));
+        let expected = index.map(|i| Box::new(self.recorded(&list[i])));
         let before = if phase == Phase::Boot { 0 } else { self.capture.boot.len() };
         Lookup::Miss { expected, at_call: index.map(|i| before + i + 1) }
     }
@@ -182,20 +218,45 @@ impl Matcher {
     /// The recorded op-phase effects that replay never used, in recorded order.
     #[must_use]
     pub fn unused_effects(&self) -> Vec<KeyedCall> {
-        let pairs = self.capture.effects.iter().zip(&self.effects_used);
-        pairs.filter(|(_, used)| !**used).map(|(e, _)| KeyedCall::from(e)).collect()
+        let pairs = self.capture.effects.iter().zip(&self.effects_used).enumerate();
+        pairs
+            .filter(|(_, (_, used))| !**used)
+            .map(|(index, (e, _))| {
+                // A Kafka call that replay made in part is missing only its other records.
+                matcher_kafka::rest(e, index, &self.effect_records)
+                    .map_or_else(|| self.recorded(e), |call| KeyedCall { key: call.key(), call })
+            })
+            .collect()
     }
 
     /// How many calls replay served from the capture's effects or from an answer.
     #[must_use]
     pub fn calls_served(&self) -> usize {
-        self.effects_used.iter().filter(|used| **used).count() + self.answers_hit.len()
+        let used = self.effects_used.iter().enumerate();
+        let started = |i| self.effect_records.range((i, 0)..=(i, usize::MAX)).next().is_some();
+        used.filter(|&(i, used)| *used || started(i)).count() + self.answers_hit.len()
     }
 
     /// The keys of answers that no call matched.
     #[must_use]
     pub fn unmatched_answers(&self) -> Vec<CallKey> {
-        self.answers.keys().filter(|key| !self.answers_hit.contains(*key)).cloned().collect()
+        let unmatched = self.answers.keys().filter(|key| !self.answers_hit.contains(*key));
+        unmatched.map(|key| self.recorded_key(key)).collect()
+    }
+
+    /// The app can send a secret that it read from a store, or the placeholder that it got in the
+    /// redacted request. In this form both are the placeholder.
+    #[must_use]
+    pub fn comparable(&self, call: &Call) -> Call {
+        self.known.comparable(call)
+    }
+
+    fn recorded_key(&self, key: &CallKey) -> CallKey {
+        self.recorded_keys.get(key).unwrap_or(key).clone()
+    }
+
+    fn recorded(&self, effect: &Effect) -> KeyedCall {
+        KeyedCall { key: self.recorded_key(&effect.key), call: effect.call.clone() }
     }
 
     /// The `reproit` command that gives replay a reply for `key`.

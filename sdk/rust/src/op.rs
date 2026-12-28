@@ -34,6 +34,8 @@ pub(crate) struct State {
     last_clock: Option<f64>,
     rng: u64,
     pub reason: Option<String>,
+    /// Set in replay when the app read a value that was not recorded.
+    pub unrecorded: Option<String>,
 }
 
 pub(crate) struct Op {

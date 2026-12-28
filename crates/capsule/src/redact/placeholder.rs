@@ -1,5 +1,7 @@
 //! The placeholder `tok_<16 hex>` that stands for a secret, and the checks that read it back.
 
+use std::sync::LazyLock;
+
 use hmac::{Hmac, Mac};
 use regex::Regex;
 use reproit_record::Capture;
@@ -41,9 +43,11 @@ pub(super) fn placeholder(key: &[u8; 32], secret: &str) -> String {
     format!("{PLACEHOLDER}{}", hex::encode(&mac.finalize().into_bytes()[..8]))
 }
 
+pub(super) static PLACEHOLDERS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"tok_[0-9a-f]{16}").expect("fixed pattern"));
+
 /// A hash of redacted text that is the same under every per-capture key of the placeholders.
 pub(crate) fn stable_hash(text: &str) -> String {
-    let placeholders = Regex::new(r"tok_[0-9a-f]{16}").expect("fixed pattern");
-    let text = placeholders.replace_all(text, PLACEHOLDER);
+    let text = PLACEHOLDERS.replace_all(text, PLACEHOLDER);
     hex::encode(&<Sha256 as sha2::Digest>::digest(text.as_bytes())[..6])
 }

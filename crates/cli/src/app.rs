@@ -6,10 +6,8 @@
 #[cfg(unix)]
 use std::io::IsTerminal;
 use std::io::Write;
-#[cfg(windows)]
-use std::os::windows::io::AsHandle;
 #[cfg(unix)]
-use std::os::{fd::AsFd, unix::process::ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 #[cfg(windows)]
 use std::path::PathBuf;
@@ -19,13 +17,15 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use reproit_engine::Hider;
+
 use crate::appenv::AppEnv;
 #[cfg(unix)]
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, killpg, pthread_sigmask};
 #[cfg(unix)]
 use nix::unistd::{Pid, getpgrp, tcsetpgrp};
-use tokio::io::AsyncReadExt;
-use tokio::process::{Child, ChildStderr, Command};
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 #[cfg(windows)]
 use win32job::{ExtendedLimitInfo, Job, JobError};
@@ -33,15 +33,19 @@ use win32job::{ExtendedLimitInfo, Job, JobError};
 const READY_POLL: Duration = Duration::from_millis(50);
 /// The stderr kept to explain a failed replay: enough for the last lines of a traceback.
 const TAIL_BYTES: usize = 2048;
+/// The longest line of the app that replay prints. A cut line could hold a part of a secret.
+const MAX_LINE_BYTES: usize = 64 * 1024;
 const TAIL_WAIT: Duration = Duration::from_millis(500);
 
-/// Where the app's stdout goes. Replay keeps reproit's stdout clean for `--json` and MCP, and
+/// Where the app's output goes. Replay keeps reproit's stdout clean for `--json` and MCP, and
 /// keeps the tail of the app's stderr to explain a crash. `Terminal` (`--debug`) also gives the
 /// app stdin and the terminal, so that pdb, gdb, and lldb can read keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Output {
     Inherit,
-    Stderr,
+    /// Both streams go to reproit's stderr, line by line and without the secrets of the capture.
+    /// The replayed app gets the exact database replies, and a CI log keeps what it prints.
+    Stderr(Arc<Hider>),
     Terminal,
 }
 
@@ -70,7 +74,7 @@ pub struct App {
 impl App {
     /// # Errors
     /// `argv` is empty or the program cannot start.
-    pub fn spawn(argv: &[String], dir: &Path, env: &AppEnv, out: Output) -> Result<Self> {
+    pub fn spawn(argv: &[String], dir: &Path, env: &AppEnv, out: &Output) -> Result<Self> {
         let Some((program, rest)) = argv.split_first() else {
             bail!(
                 "no app command: run 'reproit init -- <your app command>' or set [app] command \
@@ -85,12 +89,12 @@ impl App {
             .args(rest)
             .current_dir(dir)
             .envs(env.set.iter().map(|(k, v)| (k, v)))
-            .stdin(if out == Output::Terminal { Stdio::inherit() } else { Stdio::null() })
+            .stdin(if matches!(out, Output::Terminal) { Stdio::inherit() } else { Stdio::null() })
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        if out == Output::Stderr {
-            command.stdout(stderr_stdio()?).stderr(Stdio::piped());
+        if matches!(out, Output::Stderr(_)) {
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
         }
         for name in &env.unset {
             command.env_remove(name);
@@ -102,9 +106,17 @@ impl App {
         #[cfg(windows)]
         let job = job_of(&mut child);
         let tail = Arc::default();
-        let reader = child.stderr.take().map(|err| tokio::spawn(copy_tail(err, Arc::clone(&tail))));
+        let mut reader = None;
+        if let Output::Stderr(hider) = out {
+            if let Some(stdout) = child.stdout.take() {
+                tokio::spawn(copy_lines(stdout, Arc::clone(hider), None));
+            }
+            let kept = Some(Arc::clone(&tail));
+            let copy = |stderr| tokio::spawn(copy_lines(stderr, Arc::clone(hider), kept));
+            reader = child.stderr.take().map(copy);
+        }
         #[cfg(unix)]
-        let terminal = out == Output::Terminal && std::io::stdin().is_terminal();
+        let terminal = matches!(out, Output::Terminal) && std::io::stdin().is_terminal();
         // Only the foreground group may read the terminal. An app that read it before this got
         // SIGTTIN and stopped, so it gets SIGCONT.
         #[cfg(unix)]
@@ -232,9 +244,9 @@ const TIED: &str = "--exec-tied-to";
 
 /// The command that starts `program`. In record mode on Linux it goes through [`exec_tied`].
 #[cfg(target_os = "linux")]
-fn command(program: &str, out: Output) -> Command {
+fn command(program: &str, out: &Output) -> Command {
     const SELF: &str = "/proc/self/exe";
-    if out != Output::Inherit || !Path::new(SELF).exists() {
+    if !matches!(out, Output::Inherit) || !Path::new(SELF).exists() {
         return Command::new(program);
     }
     let mut command = Command::new(SELF);
@@ -288,7 +300,7 @@ fn shim(program: &str, dir: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn command(program: &str, _out: Output) -> Command {
+fn command(program: &str, _out: &Output) -> Command {
     Command::new(program)
 }
 
@@ -333,27 +345,71 @@ fn foreground(group: Pid) -> nix::Result<()> {
     set
 }
 
-/// A handle to reproit's stderr for the app's stdout, so that both write to one stream.
-#[cfg(unix)]
-fn stderr_stdio() -> std::io::Result<Stdio> {
-    Ok(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?))
-}
-
-#[cfg(windows)]
-fn stderr_stdio() -> std::io::Result<Stdio> {
-    Ok(Stdio::from(std::io::stderr().as_handle().try_clone_to_owned()?))
-}
-
-/// Copies the app's stderr to reproit's stderr and keeps its last `TAIL_BYTES`.
-async fn copy_tail(mut from: ChildStderr, tail: Arc<Mutex<Vec<u8>>>) {
+/// Copies the lines of `from` to reproit's stderr without the secrets that `hider` knows, and keeps
+/// the last `TAIL_BYTES` of them in `tail`.
+async fn copy_lines(
+    mut from: impl AsyncRead + Unpin,
+    hider: Arc<Hider>,
+    tail: Option<Arc<Mutex<Vec<u8>>>>,
+) {
+    let mut lines = Lines::default();
     let mut buf = [0u8; 4096];
-    while let Ok(n @ 1..) = from.read(&mut buf).await {
+    loop {
+        let read = from.read(&mut buf).await.unwrap_or(0);
+        let Some(mut text) = (if read == 0 { lines.end() } else { lines.add(&buf[..read]) }) else {
+            if read == 0 {
+                return;
+            }
+            continue;
+        };
+        hider.text(&mut text);
         // The copy is for the user to watch. A closed stderr must not stop the tail.
-        let _ = std::io::stderr().write_all(&buf[..n]);
-        let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
-        tail.extend_from_slice(&buf[..n]);
-        let cut = tail.len().saturating_sub(TAIL_BYTES);
-        tail.drain(..cut);
+        let _ = std::io::stderr().write_all(text.as_bytes());
+        if let Some(tail) = &tail {
+            let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
+            tail.extend_from_slice(text.as_bytes());
+            let cut = tail.len().saturating_sub(TAIL_BYTES);
+            tail.drain(..cut);
+        }
+        if read == 0 {
+            return;
+        }
+    }
+}
+
+/// Puts the parts of a stream together to whole lines.
+#[derive(Default)]
+struct Lines {
+    pending: Vec<u8>,
+    /// The line is too long, and its rest is still to come.
+    skipping: bool,
+}
+
+impl Lines {
+    /// The whole lines that end in `bytes`.
+    fn add(&mut self, bytes: &[u8]) -> Option<String> {
+        let mut out = Vec::new();
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+            let ends = part.ends_with(b"\n");
+            if !self.skipping {
+                self.pending.extend_from_slice(part);
+                if self.pending.len() > MAX_LINE_BYTES {
+                    self.pending.clear();
+                    self.skipping = true;
+                    out.extend_from_slice(b"[a line over 64 KiB is left out]\n");
+                } else if ends {
+                    out.append(&mut self.pending);
+                }
+            }
+            self.skipping &= !ends;
+        }
+        (!out.is_empty()).then(|| String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// The last line, when no line break ends it.
+    fn end(&mut self) -> Option<String> {
+        let rest = std::mem::take(&mut self.pending);
+        (!rest.is_empty()).then(|| String::from_utf8_lossy(&rest).into_owned())
     }
 }
 
@@ -372,4 +428,23 @@ fn killed_by(status: ExitStatus) -> Option<i32> {
 #[cfg(windows)]
 fn killed_by(_status: ExitStatus) -> Option<i32> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lines, MAX_LINE_BYTES};
+
+    #[test]
+    fn lines_come_whole_and_a_long_one_is_left_out() {
+        let mut lines = Lines::default();
+        assert_eq!(lines.add(b"pass"), None);
+        assert_eq!(lines.add(b"word\nnext\nla").as_deref(), Some("password\nnext\n"));
+        assert_eq!(lines.end().as_deref(), Some("la"));
+        assert_eq!(lines.end(), None);
+        let longest = [vec![b'a'; MAX_LINE_BYTES - 1], b"\n".to_vec()].concat();
+        assert_eq!(lines.add(&longest).map(|text| text.len()), Some(MAX_LINE_BYTES));
+        let left_out = lines.add(&vec![b'a'; MAX_LINE_BYTES + 1]);
+        assert_eq!(left_out.as_deref(), Some("[a line over 64 KiB is left out]\n"));
+        assert_eq!(lines.add(b"rest\nok\n").as_deref(), Some("ok\n"));
+    }
 }

@@ -5,6 +5,7 @@ mod common;
 
 use std::sync::Arc;
 
+use common::kafka::{batch, batch_with, header, produce, record, varint};
 use common::{FakeHub, exchange, scripted, start};
 use reproit_proxy::kafka_codec::{Put, Reader, frame, parse_records, with_size};
 use reproit_proxy::kafka_meta::{cap_api_versions, rewrite_metadata};
@@ -13,89 +14,6 @@ use reproit_proxy::{Attribution, KafkaProxy, MAX_FRAME_BYTES, Mode, Replayed, St
 use reproit_record::{Answer, Body, Call, KafkaRecord, Reply};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
-
-fn varint(out: &mut Vec<u8>, value: i64) {
-    let mut zig = ((value << 1) ^ (value >> 63)).cast_unsigned();
-    while zig >= 0x80 {
-        out.push(u8::try_from(zig & 0x7f).unwrap() | 0x80);
-        zig >>= 7;
-    }
-    out.push(u8::try_from(zig).unwrap());
-}
-
-fn varint_bytes(out: &mut Vec<u8>, bytes: Option<&[u8]>) {
-    varint(out, bytes.map_or(-1, |b| i64::try_from(b.len()).unwrap()));
-    out.extend(bytes.unwrap_or_default());
-}
-
-/// One record: key, value, and headers.
-fn record(key: Option<&str>, value: &str, headers: &[(&str, &str)]) -> Vec<u8> {
-    let mut body = vec![0u8, 0, 0]; // attributes, timestamp delta, offset delta
-    varint_bytes(&mut body, key.map(str::as_bytes));
-    varint_bytes(&mut body, Some(value.as_bytes()));
-    varint(&mut body, i64::try_from(headers.len()).unwrap());
-    for (name, val) in headers {
-        varint_bytes(&mut body, Some(name.as_bytes()));
-        varint_bytes(&mut body, Some(val.as_bytes()));
-    }
-    let mut out = Vec::new();
-    varint(&mut out, i64::try_from(body.len()).unwrap());
-    [out, body].concat()
-}
-
-/// A magic 2 batch with the compression bits `codec` and magic `magic`.
-fn batch_with(records: &[Vec<u8>], codec: i16, magic: i8) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.put_i32(-1); // partition leader epoch
-    body.push(magic.cast_unsigned());
-    body.put_i32(0); // crc: the proxy does not check it
-    body.put_i16(codec);
-    body.extend([0u8; 20]); // last offset delta, first and max timestamp
-    body.put_i64(-1);
-    body.put_i16(-1);
-    body.put_i32(-1);
-    body.put_i32(i32::try_from(records.len()).unwrap());
-    body.extend(records.concat());
-    let mut out = Vec::new();
-    out.put_i64(0);
-    out.put_i32(i32::try_from(body.len()).unwrap());
-    [out, body].concat()
-}
-
-fn batch(records: &[Vec<u8>]) -> Vec<u8> {
-    batch_with(records, 0, 2)
-}
-
-fn header(api: i16, version: i16, corr: i32) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.put_i16(api);
-    out.put_i16(version);
-    out.put_i32(corr);
-    out.put_string("test");
-    out
-}
-
-/// A Produce request frame for one topic and partition holding `blob`.
-fn produce(
-    version: i16,
-    corr: i32,
-    acks: i16,
-    topic: &str,
-    partition: i32,
-    blob: &[u8],
-) -> Vec<u8> {
-    let mut out = header(0, version, corr);
-    out.put_null_string();
-    out.put_i16(acks);
-    out.put_i32(1000);
-    out.put_i32(1);
-    out.put_string(topic);
-    out.put_i32(1);
-    out.put_i32(partition);
-    out.put_i32(i32::try_from(blob.len()).unwrap());
-    out.extend(blob);
-    with_size(&out)
-}
 
 fn topics(topic: &str, partition: i32) -> Vec<(String, Vec<i32>)> {
     vec![(topic.to_owned(), vec![partition])]
@@ -396,8 +314,8 @@ fn init_producer_reply(corr: i32) -> Vec<u8> {
 }
 
 fn synth_expect_v0() -> Vec<u8> {
-    let mut body = vec![0, 0, 0, 4, 0, 0, 0, 0, 0, 4];
-    for (key, min, max) in [(0i16, 3i16, 8i16), (3, 0, 8), (18, 0, 4), (22, 0, 1)] {
+    let mut body = vec![0, 0, 0, 4, 0, 0, 0, 0, 0, 5];
+    for (key, min, max) in [(0i16, 3i16, 8i16), (1, 4, 4), (3, 0, 8), (18, 0, 4), (22, 0, 1)] {
         body.extend([key, min, max].map(i16::to_be_bytes).concat());
     }
     with_size(&body)

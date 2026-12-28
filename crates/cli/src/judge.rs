@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use reproit_engine::{QueueHub, Redactor, Replayer, masked_inbound};
+use reproit_engine::{Hider, QueueHub, Replayer, masked_inbound};
 use reproit_record::{Capture, CaptureStatus, ErrorIdentity, Kind, Outcome};
 
 use crate::last_replay::LastReplay;
@@ -25,7 +25,8 @@ pub struct Judge {
     pub queue: Arc<QueueHub>,
     /// The variables that point at a queue stand-in.
     pub queue_vars: Vec<String>,
-    pub redactor: Redactor,
+    /// Hides what `reproit show` hides, in every output of the replay.
+    pub hider: Arc<Hider>,
 }
 
 impl Judge {
@@ -82,7 +83,7 @@ impl Judge {
         let divergence = self.replayer.divergence();
         let diverged = divergence
             .clone()
-            .map(|d| d.masked(&self.redactor))
+            .map(|d| d.masked(&self.hider))
             .map(|d| serde_json::to_value(d).context("cannot encode the divergence"))
             .transpose()?
             .map(|d| startup::with_hint(timezone::with_hint(d, &self.capture)));
@@ -94,6 +95,7 @@ impl Judge {
         if let (None, Some(o)) = (&diverged, &outcome)
             && !fails(o)
         {
+            refuse_unrecorded(&self.capture, o, &self.hider)?;
             refuse_unjudged(&self.capture, &self.replayer, self.routed, o)?;
             refuse_queue_read(&self.capture, &self.queue, &self.queue_vars)?;
         }
@@ -101,7 +103,7 @@ impl Judge {
         let behavior = match (&diverged, &outcome) {
             (None, Some(o)) if diffed => {
                 let unused = self.replayer.unused_effects();
-                behavior::diff(&self.capture, o, unused, &self.ignore_fields, &self.redactor)
+                behavior::diff(&self.capture, o, unused, &self.ignore_fields, &self.hider)
             }
             _ => None,
         };
@@ -115,7 +117,7 @@ impl Judge {
             (None, None) => Verdict::NotCalled,
         };
         let status = outcome.as_ref().map(|o| o.status);
-        let mask = |error| caveat::mask_error(&self.redactor, error);
+        let mask = |error| caveat::mask_error(&self.hider, error);
         let different_failure = outcome
             .as_ref()
             .filter(|_| result == Verdict::StillFails)
@@ -183,6 +185,17 @@ fn refuse_unjudged(
         );
     }
     Ok(())
+}
+
+/// Refuses a fix that can come from a value that replay read live and production did not have. A
+/// success check is judged by its own diff, which such a value changes when it matters.
+fn refuse_unrecorded(capture: &Capture, outcome: &Outcome, hider: &Hider) -> Result<()> {
+    let Some(why) = outcome.unrecorded.as_ref().filter(|_| capture.kind != Kind::Success) else {
+        return Ok(());
+    };
+    let mut why = why.clone();
+    hider.text(&mut why);
+    bail!("{}: {why}", capture.id)
 }
 
 /// Refuses a verdict on code that asked a job queue for data. The queue is not in the capture, so

@@ -11,6 +11,8 @@ use reproit_record::{Answer, Body, Call, Protocol, RedisValue, Reply};
 use tokio::net::TcpStream;
 
 use crate::pump::{Direction, Recorder, Step, pump_both, pump_replay};
+use crate::redis_fit::fit;
+use crate::redis_hello::{self, server_info};
 use crate::redis_local::{Local, is_confirmation, is_control_message, is_handshake};
 use crate::redis_tag::Tags;
 use crate::resp::{ReplyFrame, encode_value, parse_command, reply_frame};
@@ -272,12 +274,19 @@ impl Direction for Replayer {
             return Ok(Step::Consumed(used));
         }
         self.tags.take(&name, &args);
-        let hello3 = name == "HELLO" && args.get(1).is_some_and(|v| v.as_slice() == b"3");
         self.stats.add_call();
         if let Some(replies) = self.local.replies(&name, &args) {
             out.extend(replies.concat());
             return Ok(Step::Consumed(used));
         }
+        let asked = match redis_hello::protocol(&name, &args) {
+            Ok(asked) => asked,
+            Err(refusal) => {
+                out.extend_from_slice(refusal);
+                return Ok(Step::Consumed(used));
+            }
+        };
+        let resp3 = asked.unwrap_or(self.local.resp3);
         let call = redis_call(&args);
         let setup = SETUP.contains(&name.as_str()) || is_handshake(&args);
         let reply = match if setup { self.hub.replay_setup(&call) } else { self.hub.replay(&call) }
@@ -286,16 +295,19 @@ impl Direction for Replayer {
             Some(Replayed::Answer(Answer::Fault { fault, .. })) => {
                 return Ok(Step::Hangup { after_ms: fault.after_ms() });
             }
-            Some(Replayed::Answer(Answer::Redis(value))) => {
-                Some(encode_value(&value, self.local.resp3))
-            }
+            Some(Replayed::Answer(Answer::Redis(value))) => Some(encode_value(&value, resp3)),
             _ => None,
         };
-        let reply = reply.unwrap_or_else(|| self.fallback(&name, setup));
-        if hello3 && !reply.starts_with(b"-") {
-            self.local.resp3 = true;
+        // A recorded `HELLO` with no version names the protocol of the recording connection.
+        let reply = reply.filter(|_| name != "HELLO" || asked.is_some());
+        let reply = reply.unwrap_or_else(|| self.fallback(&name, &args, setup, resp3));
+        if reply.starts_with(b"-") {
+            out.extend_from_slice(&reply);
+        } else {
+            self.local.resp3 = resp3;
+            let fitted = fit(&args, &reply, resp3);
+            out.extend(fitted.unwrap_or_else(|| self.diverged()));
         }
-        out.extend_from_slice(&reply);
         Ok(Step::Consumed(used))
     }
 }
@@ -303,19 +315,24 @@ impl Direction for Replayer {
 impl Replayer {
     /// The reply when replay has none: setup commands get a neutral answer, so a client can
     /// connect, and anything else is a divergence.
-    fn fallback(&self, name: &str, setup: bool) -> Vec<u8> {
+    fn fallback(&self, name: &str, args: &[Vec<u8>], setup: bool, resp3: bool) -> Vec<u8> {
+        let client_id =
+            name == "CLIENT" && args.get(1).is_some_and(|sub| sub.eq_ignore_ascii_case(b"ID"));
         match name {
             "PING" => b"+PONG\r\n".to_vec(),
-            "HELLO" => b"-NOPROTO unsupported\r\n".to_vec(),
+            "HELLO" => server_info(resp3),
+            "CLIENT" if client_id => b":1\r\n".to_vec(),
             "INFO" => b"$0\r\n\r\n".to_vec(),
             "CONFIG" if setup => b"*0\r\n".to_vec(),
             "SENTINEL" | "CLUSTER" if setup => b"-ERR unknown command\r\n".to_vec(),
-            "GET" if setup => encode_value(&RedisValue::Null, self.local.resp3),
+            "GET" if setup => encode_value(&RedisValue::Null, resp3),
             _ if setup => b"+OK\r\n".to_vec(),
-            _ => {
-                self.stats.add_divergent();
-                b"-ERR reproit replay diverged\r\n".to_vec()
-            }
+            _ => self.diverged(),
         }
+    }
+
+    fn diverged(&self) -> Vec<u8> {
+        self.stats.add_divergent();
+        b"-ERR reproit replay diverged\r\n".to_vec()
     }
 }

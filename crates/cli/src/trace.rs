@@ -3,13 +3,14 @@
 //! to the local app of the callee, and every other call replays from the capture. See
 //! docs/protocol.md, "Trace replay".
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
+use reproit_engine::Hider;
 use reproit_proxy::{Route, header};
 use reproit_record::{Answer, Call, CallKey, Capture, Effect, Kind, TraceId, clean_name, label};
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ use crate::config::SinkKind;
 use crate::output;
 use crate::portclash::{is_addr_in_use, port_taken};
 use crate::project::Project;
-use crate::replay::{Report, Service, Verdict};
+use crate::replay::{Report, Run, Service, Verdict, secrets};
 use crate::servers::free_ports;
 use crate::system::ServiceSpec;
 
@@ -234,20 +235,47 @@ pub async fn replay(
     // Another process can take a free port before its service binds it, as in a single replay.
     // Every service stops before the next attempt, so new ports are free of this run.
     const PORT_ATTEMPTS: usize = 3;
+    let captures = linked(members);
+    // A secret of one service can reach the output of another one.
+    let known: BTreeSet<_> =
+        members.iter().zip(&captures).flat_map(|(m, c)| secrets(&m.project, c)).collect();
+    let hider = |member: &Member| Arc::new(Hider::new(&member.project.redactor(), &known));
+    let runs: Vec<_> =
+        captures.into_iter().zip(members).map(|(c, m)| (c, answers.clone(), hider(m))).collect();
     for _ in 1..PORT_ATTEMPTS {
-        let run = replay_once(trace, members, answers).await;
+        let run = replay_once(trace, members, &runs).await;
         if !run.as_ref().is_err_and(is_addr_in_use) {
             return run;
         }
     }
-    replay_once(trace, members, answers).await
+    replay_once(trace, members, &runs).await
 }
 
-async fn replay_once(
-    trace: &TraceId,
-    members: &[Member],
-    answers: &BTreeMap<CallKey, Answer>,
-) -> Result<TraceRun> {
+/// The captures with one placeholder for each secret, linked from the first caller on.
+fn linked(members: &[Member]) -> Vec<Capture> {
+    let parent = |at: usize| {
+        let op = members[at].capture.parent_op_id.as_ref()?;
+        members.iter().position(|member| member.capture.op_id == *op).filter(|p| *p != at)
+    };
+    let mut captures: Vec<Capture> = members.iter().map(|m| m.capture.clone()).collect();
+    let (roots, mut left): (BTreeSet<usize>, BTreeSet<usize>) =
+        (0..members.len()).partition(|at| parent(*at).is_none());
+    let mut callers = VecDeque::from_iter(roots);
+    while let Some(caller) = callers.pop_front() {
+        let hops: Vec<usize> =
+            left.iter().copied().filter(|at| parent(*at) == Some(caller)).collect();
+        for hop in hops {
+            left.remove(&hop);
+            callers.push_back(hop);
+            if let Ok([caller, hop]) = captures.get_disjoint_mut([caller, hop]) {
+                reproit_engine::link(caller, hop);
+            }
+        }
+    }
+    captures
+}
+
+async fn replay_once(trace: &TraceId, members: &[Member], runs: &[Run]) -> Result<TraceRun> {
     let ops: HashMap<_, _> = members.iter().map(|m| (&m.capture.op_id, m.name.as_str())).collect();
     let caller = |m: &Member| m.capture.parent_op_id.as_ref().and_then(|p| ops.get(p).copied());
     let parent = |m: &Member| {
@@ -269,8 +297,7 @@ async fn replay_once(
         {
             return Err(stop_all(started, err).await);
         }
-        let (project, capture) = (&member.project, member.capture.clone());
-        match Service::start(project, capture, answers.clone(), Arc::clone(&routes), *port).await {
+        match Service::start(&member.project, runs[i].clone(), Arc::clone(&routes), *port).await {
             Ok(service) => started.push(service),
             Err(err) => return Err(stop_all(started, err).await),
         }

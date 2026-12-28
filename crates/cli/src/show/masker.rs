@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Deref;
 
-use reproit_engine::{Redactor, is_redacted};
+use reproit_engine::{Hider, Redactor, is_redacted};
 use serde_json::Value;
 
 pub const MASK: &str = "[REDACTED]";
@@ -47,7 +47,11 @@ impl<'a> Masker<'a> {
     }
 
     pub fn echoes(&self, value: &mut Value) {
-        self.redactor.mask_found(value, &self.found.borrow());
+        Hider::new(self.redactor, &self.found.borrow()).value(value);
+    }
+
+    pub fn into_found(self) -> BTreeSet<String> {
+        self.found.into_inner()
     }
 }
 
