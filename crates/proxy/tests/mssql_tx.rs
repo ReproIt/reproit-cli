@@ -191,3 +191,24 @@ async fn the_ping_of_a_jdbc_pool_is_support() {
     }
     assert_eq!(hub.ambiguous.load(Ordering::SeqCst), 3);
 }
+
+/// mssql-jdbc ends a transaction with its own guarded batch, and `HikariCP` turns autocommit
+/// back on when a connection returns to the pool. Neither has a tag.
+#[tokio::test]
+async fn the_transaction_batches_of_mssql_jdbc_stay_with_their_op() {
+    let commit = || batch("IF @@TRANCOUNT > 0 COMMIT TRAN");
+    let rollback = || batch("IF @@TRANCOUNT > 0 ROLLBACK TRAN");
+    let reset = || batch("set implicit_transactions off IF @@TRANCOUNT > 0 COMMIT TRAN ");
+    let start = || batch("set implicit_transactions on ");
+    let hub = Arc::new(TwoOps::default());
+    let (mut a, mut b) = (connection(&hub).await, connection(&hub).await);
+    for request in [start(), statement("opa"), commit(), reset()] {
+        run(&mut a, request, 0).await;
+    }
+    for request in [start(), statement("opb"), rollback(), reset()] {
+        run(&mut b, request, 0).await;
+    }
+    assert_eq!(hub.ambiguous.load(Ordering::SeqCst), 0);
+    assert_eq!(calls(&hub, "opa").0, ["SELECT @p0", "IF @@TRANCOUNT > 0 COMMIT TRAN"]);
+    assert_eq!(calls(&hub, "opb").0, ["SELECT @p0"]);
+}
