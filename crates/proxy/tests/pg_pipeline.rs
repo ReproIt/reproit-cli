@@ -214,8 +214,8 @@ async fn a_ping_of_a_pool_is_no_call() {
     let sql: Vec<String> = calls(&hub).into_iter().map(|(sql, _)| sql).collect();
     assert_eq!(sql, ["", "select 'CCC'"], "only the login and the query");
 
-    let replay = FakeHub::replaying(&hub);
-    let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &replay).await;
+    let replayed = FakeHub::replaying(&hub);
+    let (addr, stats) = start(PostgresProxy::new(Mode::Replay), &replayed).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
     exchange(&mut client, &steps[0].0, &session(0)).await;
     // More pings than record saw, and in another order.
