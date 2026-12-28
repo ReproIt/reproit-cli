@@ -10,7 +10,7 @@ import redis.clients.jedis.Connection;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisClientConfig;
 import redis.clients.jedis.commands.ProtocolCommand;
-import redis.clients.jedis.util.RedisInputStream;
+import redis.clients.jedis.exceptions.JedisDataException;
 
 // Sends `REPROIT.OP` before each command of an operation and takes its reply out of the stream.
 // One thread uses a Jedis connection at a time.
@@ -51,12 +51,18 @@ final class TaggedConnection extends Connection {
         }
     }
 
+    // Every reply comes through this method, in Jedis 5 to 8. The parser below it changed its
+    // parameters in Jedis 8, so it is no place to hook.
     @Override
-    protected Object protocolRead(RedisInputStream stream) {
+    protected Object readProtocolWithCheckingBroken() {
         if (replies != null && Boolean.TRUE.equals(replies.poll())) {
-            super.protocolRead(stream);
+            try {
+                super.readProtocolWithCheckingBroken();
+            } catch (JedisDataException refused) {
+                // The server does not know the tag. The reply of the command comes next.
+            }
         }
-        return super.protocolRead(stream);
+        return super.readProtocolWithCheckingBroken();
     }
 
     // A new socket has no pending reply.

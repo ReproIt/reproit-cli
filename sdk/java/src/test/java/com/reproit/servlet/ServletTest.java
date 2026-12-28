@@ -107,8 +107,9 @@ class ServletTest {
             engine.ends(3);
             assertEquals(Map.of("b64", Base64.getEncoder().encodeToString(binary)),
                     request(engine, 0).get("body"));
-            assertEquals(Map.of("text", "go"), request(engine, 2).get("body"));
-            assertEquals(List.of(), engine.frames("skip"));
+            // With "Expect: 100-continue" the SDK leaves the body to the handler.
+            assertEquals(List.of("unreadable"),
+                    engine.frames("skip").stream().map(f -> f.get("reason")).toList());
         });
     }
 
@@ -162,13 +163,12 @@ class ServletTest {
                 assertTrue(answer.contains("abcd"), answer);
             }
             engine.ends(1);
-            // A Tomcat or Jetty read waits for the rest, so there the body is whole and captured.
-            assertEquals(container == Container.UNDERTOW ? 1 : 0, engine.frames("skip").size());
+            assertEquals("unreadable", engine.frames("skip").get(0).get("reason"));
         });
     }
 
     @ParameterizedTest
-    @EnumSource(value = Container.class, names = "UNDERTOW")
+    @EnumSource(Container.class)
     void aHandlerThatIgnoresTheBodyIsNotStalled(Container container) throws Exception {
         with(container, "record", (engine, port) -> {
             try (Socket socket = new Socket("127.0.0.1", port)) {
