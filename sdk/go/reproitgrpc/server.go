@@ -31,6 +31,21 @@ type replayCall struct {
 	ctx    context.Context // holds the operation
 	method string          // the full method, with the leading slash
 	err    error           // what the handler returned
+	panic  any             // what it panicked with
+}
+
+// run calls the handler of the replayed call. It keeps a panic, so that the job raises it again
+// with the same value, also when the server has a recovery interceptor or none.
+func (r *replayCall) run(
+	ctx context.Context, req any, handler grpc.UnaryHandler,
+) (resp any, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			r.panic, resp, err = v, nil, status.Error(codes.Internal, "the handler panicked")
+		}
+	}()
+	resp, r.err = handler(ctx, req)
+	return resp, r.err
 }
 
 // serverFault reports whether err is a failure of the server, as a 5xx status is for HTTP. A code
@@ -80,9 +95,7 @@ func UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 			return handler(ctx, req)
 		}
 		if r := replaying.Load(); r != nil && r.method == info.FullMethod {
-			resp, err := handler(reproit.AttachOp(ctx, r.ctx), req)
-			r.err = err
-			return resp, err
+			return r.run(reproit.AttachOp(ctx, r.ctx), req, handler)
 		}
 		message, ok := req.(proto.Message)
 		if !ok {
@@ -207,6 +220,9 @@ func invoke(
 	err = cc.Invoke(metadata.NewOutgoingContext(context.WithoutCancel(ctx), md), method,
 		&payload, &reply, grpc.ForceCodec(rawCodec{}),
 		grpc.MaxCallRecvMsgSize(64<<20), grpc.MaxCallSendMsgSize(64<<20))
+	if call.panic != nil {
+		panic(call.panic)
+	}
 	if call.err != nil {
 		err = call.err
 	}
