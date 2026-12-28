@@ -7,11 +7,14 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Locale;
+import java.util.concurrent.Semaphore;
 
 /**
  * The part of a request body that was read before the handler, because the start frame holds it.
  * The read never goes past the capture limit, and in record mode it takes only what is there, for
  * at most 250 ms with nothing new and 2 s in all. The handler reads the rest from the server.
+ * A wait holds a request thread of the server, so only {@value #MAX_WAITS} requests may wait at
+ * one time. A request over that runs at once.
  *
  * @param prefix the bytes that were read, or null when the body was not touched
  * @param rest the stream of the server, for what comes after the prefix
@@ -24,6 +27,9 @@ record ReadAhead(byte[] prefix, ServletInputStream rest, boolean complete, IOExc
     // The longest pause with no new bytes in record mode, and the longest wait in all.
     private static final long IDLE_NANOS = 250_000_000L;
     private static final long TOTAL_NANOS = 2_000_000_000L;
+    // Half of the smallest default pool of request threads, which is that of Undertow.
+    static final int MAX_WAITS = 8;
+    private static final Semaphore WAITS = new Semaphore(MAX_WAITS);
 
     private static ReadAhead untouched(String skip) {
         return new ReadAhead(null, null, false, null, skip);
@@ -70,6 +76,7 @@ record ReadAhead(byte[] prefix, ServletInputStream rest, boolean complete, IOExc
         ByteArrayOutputStream copy = new ByteArrayOutputStream();
         boolean complete = false;
         IOException failure = null;
+        boolean waits = false;
         try {
             // A replay sends the whole body at once, so there a read may wait for it.
             BodySource source = replay ? blocking(in) : BodySource.of(request, in);
@@ -90,12 +97,20 @@ record ReadAhead(byte[] prefix, ServletInputStream rest, boolean complete, IOExc
                 if (!replay && (now - last > IDLE_NANOS || now - start > TOTAL_NANOS)) {
                     break;
                 }
-                if (read == 0 && !pause()) {
-                    break;
+                if (read == 0) {
+                    // Only a body that is not here yet needs one of the places to wait.
+                    waits = waits || WAITS.tryAcquire();
+                    if (!waits || !pause()) {
+                        break;
+                    }
                 }
             }
         } catch (IOException e) {
             failure = e;
+        } finally {
+            if (waits) {
+                WAITS.release();
+            }
         }
         // A body that ends short of its length is not the body that the client meant to send.
         complete = complete && (length < 0 || copy.size() == length);

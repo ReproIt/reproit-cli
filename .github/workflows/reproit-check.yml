@@ -62,11 +62,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - name: Install Postgres
+      - name: Install Postgres and Redis
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql
-          sudo systemctl stop postgresql
+          sudo apt-get install -y postgresql redis-server
+          sudo systemctl stop redis-server postgresql
           find /usr/lib/postgresql -maxdepth 2 -name bin -type d | sort | tail -1 >> "$GITHUB_PATH"
       - name: Run the Java checks
         run: ./scripts/ci.sh java
