@@ -81,7 +81,11 @@ fn has_null_array(args: &[Vec<u8>]) -> bool {
 /// The reply to `args` in RESP3 or RESP2. `None` when the reply is not complete RESP, or nests
 /// deeper than the limit.
 pub(crate) fn fit(args: &[Vec<u8>], reply: &[u8], resp3: bool) -> Option<Vec<u8>> {
-    let (node, _) = parse(reply, 0, 0)?;
+    let (node, end) = parse(reply, 0, 0)?;
+    // Some replies have more than one part, such as one confirmation for each channel.
+    if end < reply.len() {
+        return Some(reply.to_vec());
+    }
     let node = match node {
         Node::Line(b'_', _) if !resp3 && has_null_array(args) => Node::Many(b'*', None),
         node => retype(node, resp3),
@@ -242,6 +246,20 @@ fn write(node: &Node, out: &mut Vec<u8>) {
             for item in items {
                 write(item, out);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn a_reply_of_several_parts_stays_whole() {
+        let args = [b"SUBSCRIBE".to_vec(), b"a".to_vec(), b"b".to_vec()];
+        let reply = b"*3\r\n+subscribe\r\n+a\r\n:1\r\n*3\r\n+subscribe\r\n+b\r\n:2\r\n";
+        for resp3 in [false, true] {
+            assert_eq!(fit(&args, reply, resp3).as_deref(), Some(&reply[..]));
         }
     }
 }
