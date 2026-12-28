@@ -46,10 +46,15 @@ pub fn without_env(capture: &mut Capture) {
     capture.python_hash_seed = None;
 }
 
+/// The ends of the names of exported files. A GitHub issue accepts no `.cap` attachment, so a
+/// reporter adds `.txt` or `.json`, and the file then works as it comes from the issue.
+const NAME_ENDS: [&str; 3] = [".cap", ".cap.txt", ".cap.json"];
+
 /// True for an argument that names a file and not a capture ID.
 #[must_use]
 pub fn is_path(text: &str) -> bool {
-    Path::new(text).extension().is_some_and(|end| end.eq_ignore_ascii_case("cap"))
+    let name = text.to_ascii_lowercase();
+    NAME_ENDS.iter().any(|end| name.ends_with(end))
 }
 
 /// Reads an exported file. Nothing in it reaches the environment of the app, also when someone

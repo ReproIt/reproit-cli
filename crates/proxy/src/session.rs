@@ -13,6 +13,7 @@ use reproit_record::Body;
 
 use crate::session_prisma::{names_own_table, reads_signature, sets_formats};
 use crate::session_set::{plain, set_config, set_statement};
+use crate::session_tables::tables;
 use crate::sql_scan::{Token, scan};
 
 /// Functions whose result depends only on the server and the session, never on table data.
@@ -219,7 +220,7 @@ impl Token {
         matches!(self, Self::Word(word) if word == want)
     }
 
-    fn is_word_in(&self, list: &[&str]) -> bool {
+    pub(crate) fn is_word_in(&self, list: &[&str]) -> bool {
         matches!(self, Self::Word(word) if list.contains(&word.as_str()))
     }
 }
@@ -339,8 +340,17 @@ impl Statement<'_> {
     /// A type lookup, whose reply changes only with the schema: it reads type catalogs and
     /// nothing else, and its literals and parameters are type names and OIDs.
     fn reads_type_catalogs(&self, statement: &[Token]) -> bool {
-        const NOT_LOOKUP: &[&str] =
-            &["insert", "update", "delete", "merge", "into", "set_config", "current_setting"];
+        // `TABLE users` reads a table with no `FROM`.
+        const NOT_LOOKUP: &[&str] = &[
+            "insert",
+            "update",
+            "delete",
+            "merge",
+            "into",
+            "table",
+            "set_config",
+            "current_setting",
+        ];
         let harmless = |token: &Token| match token {
             Token::Text(text) => plain(text, CATALOG_CHARS),
             Token::Quoted(name) => plain(name, "_ "),
@@ -376,86 +386,6 @@ fn names_only(rest: &[Token]) -> bool {
             Token::Word(_) | Token::Symbol('.') => true,
             _ => false,
         })
-}
-
-/// The tables that the `FROM` and `JOIN` parts of a statement read, without its own CTEs.
-/// `None` when a part has a form that this does not know.
-fn tables(statement: &[Token]) -> Option<Vec<&str>> {
-    let mut found: Vec<&str> = Vec::new();
-    let mut ctes: Vec<&str> = Vec::new();
-    // One entry for each open parenthesis: true while a comma there separates tables.
-    let mut lists = vec![false];
-    let mut at = 0;
-    while let Some(token) = statement.get(at) {
-        at += 1;
-        let table_next = match token {
-            Token::Symbol('(') => {
-                lists.push(false);
-                false
-            }
-            Token::Symbol(')') => {
-                lists.pop();
-                // The test SQL of a driver can be cut, but never closes more than it opened.
-                lists.last()?;
-                false
-            }
-            Token::Symbol(',') => *lists.last()?,
-            Token::Word(word) => match word.as_str() {
-                "from" | "join" => {
-                    *lists.last_mut()? = true;
-                    true
-                }
-                "where" | "group" | "order" | "having" | "limit" | "union" | "select" | "on" => {
-                    // A comma in `ON` is inside parentheses, but a table can follow the condition.
-                    *lists.last_mut()? = word == "on";
-                    false
-                }
-                _ => {
-                    ctes.extend(cte_name(statement, at).then_some(word.as_str()));
-                    false
-                }
-            },
-            _ => false,
-        };
-        if !table_next {
-            continue;
-        }
-        while statement.get(at).is_some_and(|t| t.is_word_in(&["lateral", "only"])) {
-            at += 1;
-        }
-        // A subquery: its own `FROM` is found when the loop gets there.
-        if statement.get(at) == Some(&Token::Symbol('(')) {
-            continue;
-        }
-        let name = |at: usize| statement.get(at)?.name();
-        let mut table = name(at)?;
-        at += 1;
-        if statement.get(at) == Some(&Token::Symbol('.')) {
-            if table != "pg_catalog" {
-                return None;
-            }
-            table = name(at + 1)?;
-            at += 2;
-        }
-        if statement.get(at) == Some(&Token::Symbol('(')) {
-            return None;
-        }
-        found.push(table);
-    }
-    found.retain(|table| !ctes.contains(table));
-    Some(found)
-}
-
-/// True when the word before `at` names a CTE: `name AS (` or `name (columns) AS (`.
-fn cte_name(statement: &[Token], mut at: usize) -> bool {
-    if statement.get(at) == Some(&Token::Symbol('(')) {
-        let close = statement[at..].iter().position(|token| *token == Token::Symbol(')'));
-        at += close.map_or(0, |close| close + 1);
-    }
-    let mut after = Cursor::new(statement.get(at..).unwrap_or_default());
-    let named = after.eat("as");
-    let _ = after.eat("materialized") || after.eat("not materialized");
-    named && after.eat_symbol('(')
 }
 
 /// The prepared statements that a Postgres statement removes.

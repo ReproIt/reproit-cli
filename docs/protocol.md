@@ -20,7 +20,7 @@ app --NATS_URL, AMQP_URL,->  broker proxies    /
 |---|---|
 | `reproit proxy [-- <argv>...]` | Records. It forwards every call upstream and writes a capture for each failed inbound request |
 | `reproit <id>` | Replays. Proxies listen on ephemeral ports with no upstream |
-| `reproit <file.cap> [-- <argv>...]` | Replays an exported file, with no key and no sink. `show` and `bugreport` take such a file too |
+| `reproit <file.cap> [-- <argv>...]` | Replays an exported file, with no key and no sink. `show` and `bugreport` take such a file too. Its name ends with `.cap`, `.cap.txt`, or `.cap.json` |
 | `reproit export <id> [--out <path>]` | Writes a scrubbed file and replays it. Exit 1 when the file no longer fails in the same way. See [exported files](security.md#exported-files) |
 
 - `proxy` starts the app with the environment below: the `-- <argv>` when given, else `[app] command` from the project root. With neither, it prints that environment.

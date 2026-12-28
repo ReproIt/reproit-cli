@@ -125,9 +125,13 @@ fn postgres(p: &mut Person, at: usize, is_binary: bool) -> Effect {
         let (column, value) =
             if p.rng.chance(50) { ("password", p.secret()) } else { ("b", p.token()) };
         let name = p.name();
-        let sql = format!(
-            "/* {name} /* x */ {name} */ SELECT {names} FROM t{at} WHERE a=$1 AND c=$2 AND {column}=$3"
-        );
+        let filter = format!("WHERE a=$1 AND c=$2 AND {column}=$3");
+        // Some calls read as the type lookup of a driver, whose cells follow other rules.
+        let sql = if at % 3 == 2 {
+            format!("SELECT {names} FROM pg_catalog.pg_type t{at} {filter}")
+        } else {
+            format!("/* {name} /* x */ {name} */ SELECT {names} FROM t{at} {filter}")
+        };
         (sql, vec![Some(p.any()), None, Some(value)])
     };
     let params = params.into_iter().map(|param| param.map(Body::Text)).collect();
@@ -228,17 +232,18 @@ fn bytes(reply: &Reply) -> Vec<u8> {
     }
 }
 
-/// The reply bytes as text, so that base64 in the file hides nothing.
-pub fn decoded(reply: &Reply) -> String {
+/// The reply bytes as text, so that base64 in the file hides nothing. Also each run of 8 bytes
+/// as a number, because a binary number is a secret too. Only a numeric secret can be in one:
+/// such a list holds the digits of a part of a token by chance.
+pub fn decoded(reply: &Reply) -> (String, String) {
     let bytes = bytes(reply);
-    // A binary number is a secret too, so each run of 8 bytes is also printed as a number.
     let numbers = bytes.windows(8).flat_map(|w| {
         let w: [u8; 8] = w.try_into().unwrap();
         [u64::from_be_bytes(w), u64::from_le_bytes(w)]
     });
     let numbers =
         numbers.filter(|n| *n > 9_999_999).fold(String::new(), |out, n| format!("{out} {n}"));
-    format!("\n{}\n{numbers}\n", String::from_utf8_lossy(&bytes))
+    (format!("\n{}\n", String::from_utf8_lossy(&bytes)), numbers)
 }
 
 /// Each message keeps its type, each cell its NULL, and the number over 64 bits its digits.

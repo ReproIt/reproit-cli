@@ -68,6 +68,7 @@ reproit export <id> --out bug.cap     # synthetic values, then a replay that che
 reproit show bug.cap                  # read all of it before you share it
 reproit bug.cap                       # anyone with the app: no key, no account, no database
 reproit bug.cap -- node server.js     # the same in a folder with no .reproit/config.toml
+reproit bug.cap.txt                   # the name that a GitHub issue accepts also works
 ```
 
 - **What it replaces:** every text in bodies, queries, SQL, and database and Redis replies, and also paths, hosts, IP addresses, and credentials. Equal values stay equal, and types, NULLs, and large numbers stay.

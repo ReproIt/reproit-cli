@@ -126,3 +126,39 @@ fn an_apostrophe_in_a_line_comment_opens_no_literal() {
         assert!(!is_session_sql(sql, false), "{sql}");
     }
 }
+
+/// Each of these reads a user table, although only catalogs follow a `FROM` or a `JOIN`.
+#[test]
+fn a_table_that_is_hidden_from_the_from_list_is_not_support() {
+    let app = [
+        "SELECT typname FROM pg_type UNION TABLE users",
+        "SELECT typname, (TABLE users) FROM pg_type",
+        "SELECT * FROM (users CROSS JOIN pg_type)",
+        "SELECT * FROM pg_type t, (users u JOIN pg_class c ON true)",
+        "SELECT * FROM ((users CROSS JOIN pg_type))",
+        // Inside its own body, a CTE name is the real table.
+        "WITH users AS (SELECT * FROM users) SELECT * FROM users, pg_type",
+        "WITH a(n) AS (SELECT * FROM a) SELECT * FROM a, pg_type",
+        // A CTE of a subquery has no meaning outside it.
+        "SELECT * FROM (WITH users AS (SELECT 1) SELECT * FROM users) x, users, pg_type",
+        "SELECT * FROM pg_type, public.pg_type",
+        "SELECT * FROM pg_type, \"PG_TYPE\"",
+    ];
+    for sql in app {
+        assert!(!is_session_sql(sql, false), "{sql}");
+    }
+}
+
+#[test]
+fn a_cte_over_the_catalogs_is_support() {
+    let setup = [
+        "WITH t AS (SELECT oid FROM pg_type) SELECT * FROM t",
+        "WITH RECURSIVE t(oid) AS (SELECT oid FROM pg_type UNION SELECT oid FROM t) \
+         SELECT * FROM t",
+        "WITH a AS (SELECT oid FROM pg_type), b AS (SELECT * FROM a) SELECT * FROM b",
+        "SELECT * FROM (SELECT oid FROM pg_type) AS t",
+    ];
+    for sql in setup {
+        assert!(is_session_sql(sql, false), "{sql}");
+    }
+}

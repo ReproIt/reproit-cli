@@ -187,7 +187,7 @@ pub enum Command {
     /// Write a capture as a file to share: no key, synthetic values, and verified by a replay.
     Export {
         id: String,
-        /// The file to write (default: <id>.cap). Its name must end with .cap.
+        /// The file to write (default: <id>.cap). Its name ends with .cap, .cap.txt, or .cap.json.
         #[arg(long, value_name = "PATH")]
         out: Option<PathBuf>,
         /// Keep the values of this column or field (repeatable). They become public.

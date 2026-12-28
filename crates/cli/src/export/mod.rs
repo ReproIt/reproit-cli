@@ -49,7 +49,10 @@ pub async fn export(project: &Project, id: &CaptureId, options: &Options) -> Res
     let redact = &project.config.redact;
     let clean = scrub(&capture, &redact.fields, &redact.headers, &options.keep)?;
     let path = options.out.clone().unwrap_or_else(|| PathBuf::from(format!("{id}.cap")));
-    ensure!(file::is_path(&path.to_string_lossy()), "--out must end with .cap");
+    ensure!(
+        file::is_path(&path.to_string_lossy()),
+        "--out must end with .cap, .cap.txt, or .cap.json"
+    );
     file::write(&path, &file::encode(clean)?)?;
     let shown = path.display();
     let mut lines = vec![format!("wrote {shown}")];

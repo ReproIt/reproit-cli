@@ -59,6 +59,7 @@ mod resp;
 mod session;
 mod session_prisma;
 mod session_set;
+mod session_tables;
 mod sql_scan;
 mod tls;
 mod tls_trust;
