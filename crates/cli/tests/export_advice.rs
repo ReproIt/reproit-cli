@@ -78,6 +78,10 @@ async fn the_refusal_of_a_private_value_names_the_column_that_holds_it() {
     assert!(said.contains("a private value is still in the export"), "{said}");
     assert!(said.contains("drop --keep-column note"), "{said}");
     assert!(!said.contains("drop --keep-column svc") && !said.contains("Planted"), "{said}");
+
+    let out = reproit(dir, &[], &["export", id, "--no-verify", "--json"]);
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+    assert_eq!(json["replaced"], json!(["note", "password", "svc"]));
 }
 
 /// A value that the SQL holds too is most often a constant that the app compares. A replay that
