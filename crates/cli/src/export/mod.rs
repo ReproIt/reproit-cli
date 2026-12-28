@@ -24,6 +24,7 @@ mod redis;
 mod scrub;
 mod scrubber;
 mod text;
+mod unpack;
 
 pub use scrub::scrub;
 pub use scrubber::Keep;

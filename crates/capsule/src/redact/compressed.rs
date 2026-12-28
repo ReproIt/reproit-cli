@@ -21,7 +21,7 @@ pub const UNREADABLE: &str = "[REDACTED] (a compressed body cannot be read, so i
                               not known)";
 
 /// A compressed body as a reader of its text sees it.
-pub(super) enum Decoded {
+pub enum Decoded {
     /// Not compressed, or the client that recorded it decoded it already.
     Plain,
     Bytes(Vec<u8>),
@@ -75,6 +75,12 @@ fn layers(headers: &[(String, String)], body: &Body) -> Vec<Option<Encoding>> {
     } else {
         Vec::new()
     }
+}
+
+/// Decodes one body within the limits of a body.
+#[must_use]
+pub fn unpack(headers: &[(String, String)], body: &Body) -> Decoded {
+    decode(headers, body, &mut { MAX_DECODED_BYTES })
 }
 
 /// True for a body that a reader cannot read as it is.

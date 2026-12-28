@@ -1,11 +1,15 @@
 //! The exported file as a stranger can send it: what the loader refuses, and that nothing in the
 //! file reaches the environment or the command of the app.
 
+use std::collections::BTreeSet;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use reproit_cli::behavior;
 use reproit_cli::export::{Keep, file, scrub};
 use reproit_cli::project::Project;
-use reproit_record::{Body, Call, Capture, Effect, Reply};
+use reproit_engine::{Hider, Redactor};
+use reproit_record::{Body, Call, Capture, Effect, HttpResponse, Outcome, Reply};
 use serde_json::{Value, json};
 
 mod common;
@@ -290,4 +294,78 @@ async fn an_app_that_needs_an_unused_backend_verifies_and_never_reaches_it() {
     assert!(seen.starts_with("redis://u:s3cret@127.0.0.1:") && seen.ends_with("/2"), "{seen}");
     assert!(!url.starts_with(seen));
     assert_eq!(live.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+fn gzip(text: &[u8]) -> Body {
+    let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    out.write_all(text).unwrap();
+    Body::from_bytes(&out.finish().unwrap())
+}
+
+/// A capture whose call got `body` under `Content-Encoding: gzip`.
+fn gzip_reply(body: Body) -> Capture {
+    let mut capture = failed_capture(1_797_166_490_000, None);
+    let call = Call::Http {
+        method: "GET".into(),
+        url: "http://api.example.com/items".into(),
+        headers: vec![],
+        body: Body::default(),
+    };
+    let headers = vec![
+        ("content-type".into(), "application/json".into()),
+        ("content-encoding".into(), "gzip".into()),
+        ("content-length".into(), body.len().to_string()),
+    ];
+    let reply = Reply::Http { status: 200, headers, body, trailers: vec![] };
+    capture.effects = vec![Effect::new(call, reply)];
+    capture
+}
+
+#[test]
+fn a_compressed_reply_is_exported_decoded_and_scrubbed() {
+    let sent = gzip(br#"{"password": "PlantedGzipPw-4c1d9e77", "items": []}"#);
+    let clean = scrub(&gzip_reply(sent), &[], &[], &Keep::default()).unwrap();
+    let Reply::Http { headers, body, .. } = &clean.effects[0].reply else { unreachable!() };
+    let body = body.as_text().unwrap();
+    assert!(!body.contains("PlantedGzipPw"), "{body}");
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap()["items"], json!([]));
+    assert!(headers.iter().all(|(name, _)| name != "content-encoding"), "{headers:?}");
+    let length = ("content-length".to_owned(), body.len().to_string());
+    assert!(headers.contains(&length), "{headers:?}");
+}
+
+/// A small body that decompresses without end stops at the limit of a capture.
+#[test]
+fn a_compressed_reply_that_cannot_be_read_stops_the_export() {
+    let limit = 4 * 1024 * 1024;
+    for (body, why) in [
+        (gzip(&vec![b'a'; limit + 1]), "more than 4194304 bytes"),
+        (gzip(&vec![b'a'; 64 * limit]), "more than 4194304 bytes"),
+        (Body::from_bytes(&[0x1f, 0x8b, 0x08, 0xff]), "broken"),
+        (gzip(&[0xff; 64]), "binary"),
+    ] {
+        let why_not = scrub(&gzip_reply(body), &[], &[], &Keep::default()).unwrap_err();
+        let why_not = format!("{why_not:#}");
+        assert!(why_not.contains("reply of request call 1") && why_not.contains(why), "{why_not}");
+    }
+}
+
+/// An exported file holds the recorded response decoded, and the app still compresses its answer.
+#[test]
+fn a_compressed_answer_is_compared_by_its_text() {
+    let response = |body: Body, encoding: &str| HttpResponse {
+        status: 200,
+        headers: vec![("content-encoding".into(), encoding.into())],
+        body,
+    };
+    let mut capture = failed_capture(1_797_166_490_000, None);
+    capture.outcome = Outcome::new(200, None);
+    capture.outcome.response = Some(response(Body::Text(r#"{"n": 1}"#.into()), "identity"));
+    let hider = Hider::new(&Redactor::new(&[], &[]), &BTreeSet::new());
+    for (text, same) in [(r#"{"n": 1}"#, true), (r#"{"n": 2}"#, false)] {
+        let mut now = Outcome::new(200, None);
+        now.response = Some(response(gzip(text.as_bytes()), "gzip"));
+        let diff = behavior::diff(&capture, &now, vec![], &[], &hider);
+        assert_eq!(diff.is_none(), same, "{text}: {diff:?}");
+    }
 }

@@ -3099,6 +3099,7 @@ dependencies = [
  "anyhow",
  "bson",
  "clap",
+ "flate2",
  "futures-util",
  "hickory-resolver",
  "iana-time-zone",

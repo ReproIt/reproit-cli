@@ -14,6 +14,7 @@ use serde_json::Value;
 use super::catalog::is_catalog;
 use super::pg::{Source, plain_text};
 use super::scrubber::{Keep, PRIVATE, Scrubber, is_digits};
+use super::unpack::{fit_length, unpacked};
 use super::{mysql, pg, redis};
 use crate::show::Described;
 use crate::show::pg::Field;
@@ -87,6 +88,8 @@ pub fn scrub(
     );
     let fields: Vec<String> =
         fields.iter().cloned().chain(PRIVATE.iter().map(|name| (*name).to_owned())).collect();
+    // The file holds each body that replay serves decoded, so its values can be replaced.
+    let capture = &unpacked(capture)?;
     let mut s = Scrubber::new(Redactor::new(headers, &fields), keep);
     s.known = Known::long_of(capture);
     // A later value can say that an earlier number is private, so the first pass runs twice.
@@ -123,6 +126,7 @@ impl Scrubber {
             let headers = response.headers.clone();
             response.body = self.body(&headers, &response.body, From::Inbound)?;
             self.headers(&mut response.headers, From::Backend);
+            fit_length(&mut response.headers, &response.body);
         }
         out.outcome.capture_reason = out.outcome.capture_reason.map(|text| self.opaque(&text));
         out.outcome.error = out.outcome.error.map(|error| self.error(&error));
@@ -172,6 +176,7 @@ impl Scrubber {
     fn request(&mut self, request: &mut HttpRequest) -> Result<()> {
         request.body = self.body(&request.headers, &request.body, From::Inbound)?;
         self.headers(&mut request.headers, From::Inbound);
+        fit_length(&mut request.headers, &request.body);
         request.target = if request.method == "JOB" {
             format!("/{}", self.name(request.target.trim_start_matches('/')))
         } else {
@@ -262,6 +267,7 @@ impl Scrubber {
                 headers.retain(|(name, _)| name.eq_ignore_ascii_case("content-type"));
                 self.headers(headers, From::App);
                 self.headers(sent, From::Backend);
+                fit_length(sent, reply);
                 self.headers(trailers, From::Backend);
             }
             (Call::Postgres { steps }, Reply::Postgres { wire }) => {

@@ -46,7 +46,7 @@ mod shown;
 mod spread;
 mod text;
 
-pub use compressed::{UNREADABLE, has_compressed, has_unreadable, is_compressed};
+pub use compressed::{Decoded, UNREADABLE, has_compressed, has_unreadable, is_compressed, unpack};
 use fields::{blocked_fields, counts_tokens, describes_token, is_blocked_field};
 pub use hide::Hider;
 pub use known::Known;

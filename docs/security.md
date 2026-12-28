@@ -150,7 +150,9 @@ In a URL and a form, each part that stays keeps its percent encoding byte for by
 - The capture ID, which holds the time of the failure, and the recorded clock and `Math.random` values.
 - Each value that you keep. `--keep-column <name>` keeps the values of a column or a field, and `--keep-value <literal>` keeps one value. You can repeat both.
 
-**The export fails closed.** It writes no file for a protocol other than HTTP, Postgres, MySQL, and Redis, or for a body or reply that it cannot decode, such as an image or protobuf. A database value of an unknown binary type also stops it. `--no-verify` skips only the replay.
+The export writes a compressed body of the request, of an HTTP reply, or of the response decoded and without `content-encoding`, so that its values can be replaced.
+
+**The export fails closed.** It writes no file for a protocol other than HTTP, Postgres, MySQL, and Redis, or for a body or reply that it cannot decode, such as an image or protobuf, also compressed. A compressed body with an unknown encoding, broken bytes, or more than 4 MiB of text stops it. A database value of an unknown binary type also stops it. `--no-verify` skips only the replay.
 
 **A file from a stranger is data only.** Replay never takes a command or an environment variable from it, also after someone edits it. The command comes from your `.reproit/config.toml`, or from `-- <cmd>`. The file does not say which backend variables your app needs, so set them in your shell or in `.env`, as to run the app. Replay points each one at a local proxy and never at your server ([protocol.md](protocol.md#backends-in-replay)). The recorded timezone is not in the file, so set `TZ` yourself for a timezone bug. `reproit` refuses a file with no `portable` and `scrubbed` marks. These marks are not a signature: they do not show who made the file, or that it is clean.
 

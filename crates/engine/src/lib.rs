@@ -29,8 +29,8 @@ pub use queue::QueueHub;
 pub use recorder::{RecordStats, Recorder};
 pub use replayer::{Divergence, Replayer};
 pub use reproit_capsule::{
-    Cipher, CipherError, Hider, Known, Redactor, has_unreadable, is_compressed, is_redacted, link,
-    masked_fields, masked_inbound, message_strings, placeholder_ranges,
+    Cipher, CipherError, Decoded, Hider, Known, Redactor, has_unreadable, is_compressed,
+    is_redacted, link, masked_fields, masked_inbound, message_strings, placeholder_ranges, unpack,
 };
 pub use s3::{S3Config, S3Sink, SigningInput, sigv4_authorization};
 pub use sink::Sink;
