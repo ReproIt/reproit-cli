@@ -1,7 +1,7 @@
 //! The client requests that the proxy records: `SQLBatch`, RPC to `sp_executesql`, `sp_prepexec`,
-//! `sp_execute`, or a named procedure, and transaction manager requests. Each becomes a call without the parts that
-//! change in every process (the `ALL_HEADERS` block with the transaction descriptor) and without
-//! the op tag.
+//! `sp_execute`, or a named procedure, and transaction manager requests. Each becomes a call
+//! without the parts that change in every process (the `ALL_HEADERS` block with the transaction
+//! descriptor) and without the op tag.
 
 use reproit_record::{Body, Call, MssqlKind, MssqlParam, OpId};
 

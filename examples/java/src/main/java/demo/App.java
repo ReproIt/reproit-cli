@@ -43,9 +43,6 @@ public class App {
     static DataSource dataSource() {
         HikariConfig config = new HikariConfig();
         config.setJdbcUrl(ReproitDataSource.jdbcUrl(System.getenv("DATABASE_URL")));
-        // Both keep the driver from sending statements that no operation owns.
-        config.setConnectionTestQuery("SHOW server_version");
-        config.addDataSourceProperty("assumeMinServerVersion", "9.0");
         return new ReproitDataSource(new HikariDataSource(config));
     }
 

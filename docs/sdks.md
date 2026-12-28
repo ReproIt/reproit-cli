@@ -659,8 +659,6 @@ static DataSource dataSource() {
     HikariConfig config = new HikariConfig();
     // Needed only when DATABASE_URL holds a postgres:// URL and no JDBC URL.
     config.setJdbcUrl(ReproitDataSource.jdbcUrl(System.getenv("DATABASE_URL")));
-    config.setConnectionTestQuery("SHOW server_version");       // Postgres
-    config.addDataSourceProperty("assumeMinServerVersion", "9.0"); // Postgres
     return new ReproitDataSource(new HikariDataSource(config));   // around the pool
 }
 ```
@@ -679,7 +677,6 @@ The URL of a replay holds no login, so give the user and the password apart from
 - **Containers.** The filter is a `jakarta.servlet.Filter` for Tomcat 10.1 and 11, Jetty 12, Undertow, and Spring Boot 3 and 4. Outside Spring, register it for `REQUEST` and `ASYNC`, with async support. Old `javax.servlet` apps (Spring Boot 2, Tomcat 9) are not supported.
 - **Spring errors.** The filter reads the exception that Spring Boot puts in the request. For an `@ExceptionHandler` that makes its own response, call `request.setAttribute(ReproitFilter.ERROR_ATTRIBUTE, e)`.
 - **JDBC.** Wrap the `DataSource` that your code uses, outside the pool. The SDK tags each statement for the operation that runs it, also a prepared statement that another operation made. Hibernate, jOOQ, and `JdbcTemplate` need no change.
-- **Postgres pool settings.** Keep the two settings above. Without them the pool and the driver send statements that have no tag, and `reproit` drops a capture as ambiguous.
 
 #### Threads
 
@@ -729,7 +726,7 @@ Only these are recorded and replayed: `Reproit.now()`, `Reproit.currentTimeMilli
 - **Request bodies.** The filter takes up to 4 MiB before the handler. It takes only the bytes that are there, and it stops after 250 ms with nothing new or 2 s in all. The request then runs, and it has no capture. Multipart bodies and larger bodies have no capture either. A request with `Expect: 100-continue` has no capture, so the handler can still refuse it.
 - **Chunked bodies on old Tomcat.** Tomcat before 10.1.35 and 11.0.3 can fail a good chunked upload after a read with no wait. On these versions a request with no `Content-Length` has no capture.
 - **SQL Server URLs.** A missing `encrypt` counts as off, as in an ADO.NET string, although the JDBC driver turns it on by default. Write `encrypt=true` for a server that needs TLS.
-- **SQL Server.** The batch of a `PreparedStatement` uses a prepared statement call that the proxy does not record, so a request with one has no capture. `reproit proxy` prints a warning and counts it in `fail_open` and `dropped_incomplete`. A batch of a plain `Statement` is recorded.
+- **SQL Server.** `sp_prepare`, cursor calls, and several calls in one message are not recorded, and `reproit proxy` prints a warning. The exact batch `SELECT 1` counts as the check of a connection pool: a fix that only adds or removes it does not diverge.
 - **JDBC.** `ResultSet.getStatement()` returns the statement of the driver, so a run through it has no new tag.
 - **gRPC.** Only unary server calls are recorded. Streaming calls pass through.
 - **Lettuce.** Pub/sub, cluster, and sentinel connections are not tagged.
