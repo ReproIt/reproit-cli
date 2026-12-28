@@ -5,7 +5,7 @@ import { shared } from './hooks.ts';
 // between a warm process and a replay, so a tape of them would shift the reads of the app.
 const KEEP_REAL = new Set(['pg', 'pg-pool', 'pg-protocol', 'pg-cursor', 'pg-query-stream',
   'postgres', 'mysql', 'mysql2', 'mongodb', 'redis', 'ioredis', 'tedious', 'mssql', 'pino',
-  'winston', 'logform', 'bunyan', 'log4js', 'debug', 'morgan', 'tarn']);
+  'winston', 'logform', 'bunyan', 'log4js', 'debug', 'morgan', 'tarn', 'sequelize-pool']);
 const KEEP_REAL_SCOPE = '@redis';
 // KafkaJS keeps the real clock too, so that its request timeout compares two real times. It is apart
 // from the list, because older captures hold a tick for each of its reads.
