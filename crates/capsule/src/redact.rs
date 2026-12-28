@@ -42,6 +42,7 @@ mod pass;
 mod placeholder;
 mod portable;
 mod protobuf;
+mod scan;
 mod shown;
 mod spread;
 mod text;
@@ -63,6 +64,7 @@ pub use portable::placeholder_ranges;
 pub fn message_strings(capture: &Capture) -> BTreeSet<String> {
     protobuf::strings(capture).found
 }
+use scan::Reader;
 use spread::{MIN_SPREAD, mask_short};
 use text::Patterns;
 
@@ -251,7 +253,7 @@ impl Redactor {
 
     /// Masks the secrets of a free text that is only read, for example in a failure notice.
     pub fn text(&self, text: &mut String) {
-        self.patterns.replace(&self.fields, text, |_| MASK.to_owned());
+        self.patterns.replace(&self.fields, text, Reader::Person, |_| MASK.to_owned());
         self.patterns.mask_read_only(&self.fields, text);
     }
 }

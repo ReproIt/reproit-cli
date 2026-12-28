@@ -14,6 +14,7 @@ use super::known::Known;
 use super::pairs::{BodyKind, body_kind, mask_pairs, percent_decode};
 use super::parts::{call_headers, strings_mut};
 use super::placeholder::placeholder;
+use super::scan::Reader;
 use super::spread::MIN_SPREAD;
 use super::text::is_secret_name;
 use super::{FIELDS, MASK, Redactor};
@@ -264,7 +265,7 @@ impl Pass<'_> {
             *text = edited;
             return;
         }
-        redactor.patterns.replace(&redactor.fields, text, |raw| {
+        redactor.patterns.replace(&redactor.fields, text, Reader::App, |raw| {
             // In a URL, a `+` of a token stays or is encoded. It is never a space.
             self.encoded_token(raw, percent_decode(&raw.replace('+', "%2B")))
         });

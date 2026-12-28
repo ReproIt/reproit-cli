@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::cookie::{blocked_header, is_cookie_field};
 use super::pairs::mask_pairs;
 use super::parts::{call_headers, each_part, in_json_text};
+use super::scan::Reader;
 use super::text::{is_pin, is_secret_name};
 use super::{MASK, Redactor, blocked_fields, describes_token, field_form};
 
@@ -153,7 +154,8 @@ impl Redactor {
             Value::Array(items) => items.iter_mut().for_each(|item| self.mask_strings(item)),
             Value::Object(map) => {
                 let pairs = std::mem::take(map).into_iter().map(|(mut name, mut value)| {
-                    self.patterns.replace(&self.fields, &mut name, |_| MASK.to_owned());
+                    self.patterns
+                        .replace(&self.fields, &mut name, Reader::Person, |_| MASK.to_owned());
                     self.mask_strings(&mut value);
                     (name, value)
                 });
