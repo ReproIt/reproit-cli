@@ -62,7 +62,7 @@ func (s *sqlStmt) reprepare(ctx context.Context, text string) error {
 func (s *sqlStmt) ExecContext(
 	ctx context.Context, args []driver.NamedValue,
 ) (driver.Result, error) {
-	if text := autoTag(ctx, s.query); text != s.text {
+	if text := TagStatement(ctx, s.query); text != s.text {
 		if e, ok := s.conn.inner.(driver.ExecerContext); ok {
 			if res, err := e.ExecContext(ctx, text, args); err != driver.ErrSkip {
 				return res, err
@@ -88,7 +88,7 @@ func (s *sqlStmt) ExecContext(
 func (s *sqlStmt) QueryContext(
 	ctx context.Context, args []driver.NamedValue,
 ) (driver.Rows, error) {
-	if text := autoTag(ctx, s.query); text != s.text {
+	if text := TagStatement(ctx, s.query); text != s.text {
 		if q, ok := s.conn.inner.(driver.QueryerContext); ok {
 			if rows, err := q.QueryContext(ctx, text, args); err != driver.ErrSkip {
 				return rows, err

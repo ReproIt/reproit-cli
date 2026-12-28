@@ -26,10 +26,10 @@ func TagSQL(ctx context.Context, sql string) string {
 	return tagOpen + id + "*/ " + sql
 }
 
-// autoTag is TagSQL for the driver wrapper. It leaves a statement alone when a driver reads its
-// first bytes: COPY of lib/pq, INSERTBULK of go-mssqldb, and the name of a stored procedure, which
-// go-mssqldb calls as an RPC only when the text is nothing but a name.
-func autoTag(ctx context.Context, sql string) string {
+// TagStatement is TagSQL for code that passes SQL to a driver. It leaves a statement alone when a driver reads its
+// first bytes: COPY of lib/pq, INSERTBULK of go-mssqldb, and a text that is only a name, such as a
+// stored procedure or a prepared statement of pgx.
+func TagStatement(ctx context.Context, sql string) string {
 	if CurrentOp(ctx) == "" {
 		return sql
 	}

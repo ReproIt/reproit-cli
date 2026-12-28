@@ -135,7 +135,7 @@ func (c *sqlConn) prepare(ctx context.Context, query string) (driver.Stmt, error
 }
 
 func (c *sqlConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	text := autoTag(ctx, query)
+	text := TagStatement(ctx, query)
 	s, err := c.prepare(ctx, text)
 	if err != nil {
 		return nil, err
@@ -178,7 +178,7 @@ func (c *sqlConn) ExecContext(
 ) (driver.Result, error) {
 	switch e := c.inner.(type) {
 	case driver.ExecerContext:
-		return e.ExecContext(ctx, autoTag(ctx, query), args)
+		return e.ExecContext(ctx, TagStatement(ctx, query), args)
 	case driver.Execer: //nolint:staticcheck
 		v, err := values(args)
 		if err != nil {
@@ -187,7 +187,7 @@ func (c *sqlConn) ExecContext(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return e.Exec(autoTag(ctx, query), v)
+		return e.Exec(TagStatement(ctx, query), v)
 	}
 	return nil, driver.ErrSkip
 }
@@ -197,7 +197,7 @@ func (c *sqlConn) QueryContext(
 ) (driver.Rows, error) {
 	switch q := c.inner.(type) {
 	case driver.QueryerContext:
-		return q.QueryContext(ctx, autoTag(ctx, query), args)
+		return q.QueryContext(ctx, TagStatement(ctx, query), args)
 	case driver.Queryer: //nolint:staticcheck
 		v, err := values(args)
 		if err != nil {
@@ -206,7 +206,7 @@ func (c *sqlConn) QueryContext(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return q.Query(autoTag(ctx, query), v)
+		return q.Query(TagStatement(ctx, query), v)
 	}
 	return nil, driver.ErrSkip
 }
