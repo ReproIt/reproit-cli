@@ -1,13 +1,13 @@
 //! Redis replies with synthetic values. The RESP type of each part stays, and each length follows
 //! its new text.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+use reproit_engine::wire::bytes::plain_text;
+use reproit_engine::wire::resp::{self, Data, Resp};
 use reproit_record::Body;
 
-use super::pg::plain_text;
 use super::scrubber::Scrubber;
 
-const MAX_DEPTH: usize = 32;
 /// Status texts and error codes that a client library reads.
 const STATUS: [&str; 4] = ["OK", "QUEUED", "PONG", "Background saving started"];
 /// Commands whose reply has names and values in turn.
@@ -38,88 +38,60 @@ pub fn reply(s: &mut Scrubber, wire: &[u8], args: &[Body]) -> Result<Vec<u8>> {
     let command = text(0).to_ascii_uppercase();
     // `HGET user:1 email` names its value, and `GET session` does too.
     let name = if command == "HGET" { text(2) } else { "" };
-    let (mut rest, mut out) = (wire, Vec::new());
     let pairs = PAIRS.contains(&command.as_str());
-    let mut reader = Reader { s, rest: &mut rest, out: &mut out };
-    reader.value(name, pairs, 0)?;
+    let mut out = Vec::new();
     // A push or an attribute can come before the reply.
-    while !reader.rest.is_empty() {
-        reader.value(name, pairs, 0)?;
+    for mut reply in resp::read(wire).context("the Redis reply cannot be read")? {
+        value(s, &mut reply, name, pairs)?;
+        reply.write(&mut out);
     }
     Ok(out)
 }
 
-struct Reader<'a, 'b> {
-    s: &'a mut Scrubber,
-    rest: &'a mut &'b [u8],
-    out: &'a mut Vec<u8>,
-}
-
-impl Reader<'_, '_> {
-    fn line(&mut self, kind: u8, text: &str) {
-        self.out.push(kind);
-        self.out.extend(text.as_bytes());
-        self.out.extend(b"\r\n");
-    }
-
-    /// Copies one value, and returns its text when it can be the name of the next one.
-    fn value(&mut self, name: &str, pairs: bool, depth: usize) -> Result<Option<String>> {
-        let bad = "the Redis reply cannot be read";
-        let end = self.rest.windows(2).position(|w| w == b"\r\n").context(bad)?;
-        let kind = *self.rest.first().filter(|_| depth <= MAX_DEPTH && end > 0).context(bad)?;
-        let text = std::str::from_utf8(&self.rest[1..end]).context(bad)?.to_owned();
-        *self.rest = &self.rest[end + 2..];
-        match kind {
-            b'+' => {
-                let known = STATUS.contains(&text.as_str());
-                let new = if known { text } else { self.s.text(name, &text) };
-                self.line(kind, &new);
-            }
-            b'-' => {
-                let new = error(self.s, &text);
-                self.line(kind, &new);
-            }
+/// Replaces one value, and returns its old text when it can be the name of the next one. With
+/// `pairs`, a list has names and values in turn, and a text is a name.
+fn value(s: &mut Scrubber, part: &mut Resp, name: &str, pairs: bool) -> Result<Option<String>> {
+    let (kind, is_map) = (part.kind, part.is_map());
+    match &mut part.data {
+        Data::Line(text) => match kind {
+            b'+' if !STATUS.contains(&text.as_str()) => *text = s.text(name, text),
+            b'-' => *text = error(s, text),
             b':' | b'(' | b',' => {
-                let private = self.s.is_private(name);
-                let new = self.s.number(&text, private, true).unwrap_or(text);
-                self.line(kind, &new);
+                let private = s.is_private(name);
+                *text = s.number(text, private, true).unwrap_or_else(|| text.clone());
             }
-            b'#' | b'_' => self.line(kind, &text),
-            b'$' | b'*' if text == "-1" => self.line(kind, &text),
-            b'$' | b'!' | b'=' => {
-                let len: usize = text.parse().context(bad)?;
-                let bytes = self.rest.get(..len).context(bad)?;
-                *self.rest = self.rest[len..].strip_prefix(b"\r\n").context(bad)?;
-                let Some(text) = plain_text(bytes) else {
-                    bail!("a Redis value is binary, so it cannot be made safe")
-                };
-                let new = match kind {
-                    b'!' => error(self.s, text),
-                    b'=' => text.get(..4).unwrap_or("txt:").to_owned() + &self.s.opaque(text),
-                    _ if pairs => self.s.name(text),
-                    _ => self.s.text(name, text),
-                };
-                self.line(kind, &new.len().to_string());
-                self.out.extend(new.as_bytes());
-                self.out.extend(b"\r\n");
-                return Ok(Some(text.to_owned()));
-            }
-            b'*' | b'~' | b'>' | b'%' | b'|' => {
-                let map = matches!(kind, b'%' | b'|');
-                let count: usize = text.parse().context(bad)?;
-                self.line(kind, &text);
-                let mut before = String::new();
-                for at in 0..count.saturating_mul(if map { 2 } else { 1 }) {
-                    let is_name = (map || pairs) && at % 2 == 0;
-                    let under = if is_name { "" } else { &before };
-                    let under = if map || pairs { under } else { name }.to_owned();
-                    before = self.value(&under, is_name, depth + 1)?.unwrap_or_default();
-                }
-            }
-            _ => bail!(bad),
+            _ => {}
+        },
+        Data::Blob(bytes) => {
+            let Some(text) = plain_text(bytes).map(str::to_owned) else {
+                bail!("a Redis value is binary, so it cannot be made safe")
+            };
+            let new = match kind {
+                b'!' => error(s, &text),
+                b'=' => text.get(..4).unwrap_or("txt:").to_owned() + &s.opaque(&text),
+                _ if pairs => s.name(&text),
+                _ => s.text(name, &text),
+            };
+            *bytes = new.into_bytes();
+            return Ok(Some(text));
         }
-        Ok(None)
+        Data::Items(items) => {
+            // It would hide which text of a map is a name.
+            ensure!(items.iter().all(|item| item.kind != b'|'), "a Redis value has an attribute");
+            let mut before = String::new();
+            for (at, item) in items.iter_mut().enumerate() {
+                let in_turn = is_map || pairs;
+                let is_name = in_turn && at % 2 == 0;
+                let under = match in_turn {
+                    true if is_name => "",
+                    true => &before,
+                    false => name,
+                };
+                before = value(s, item, under, is_name)?.unwrap_or_default();
+            }
+        }
     }
+    Ok(None)
 }
 
 /// An error keeps its code, such as `WRONGTYPE`.

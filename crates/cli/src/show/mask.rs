@@ -4,9 +4,9 @@
 
 use std::collections::HashSet;
 
+use reproit_engine::wire::{Column, Decoded, ResultSet};
 use serde_json::Value;
 
-use super::bytes::{Column, Decoded, ResultSet};
 use super::masker::{MASK, Masker, mask_tokens, names_secret, words};
 use super::tokens::{Token, tokens};
 

@@ -5,6 +5,7 @@
 use std::cmp::Reverse;
 
 use reproit_capsule::placeholder_ranges;
+use reproit_capsule::wire::http::percent_decode;
 use reproit_record::{Body, Call, Effect, PgStep, Reply, collapse_sql};
 
 use crate::matcher::{PARSE_COMPLETE, eval_sha1, without_parse};
@@ -156,31 +157,6 @@ fn parts(recorded: &[&str], live: &[&str], plus_is_space: bool) -> Option<usize>
     let mut pairs = recorded.iter().zip(live);
     let same = recorded.len() == live.len();
     same.then(|| pairs.try_fold(0, |sum, pair| Some(sum + usize::from(one(pair)?))))?
-}
-
-/// The text of one part of a URL or a form. A `+` is a space in a query and a form only.
-#[must_use]
-pub fn percent_decode(text: &str, plus_is_space: bool) -> String {
-    let bytes = text.as_bytes();
-    let (mut out, mut at) = (Vec::with_capacity(bytes.len()), 0);
-    while let Some(&byte) = bytes.get(at) {
-        if let Some(escaped) = escaped_byte(&bytes[at..]) {
-            out.push(escaped);
-            at += 3;
-        } else {
-            out.push(if byte == b'+' && plus_is_space { b' ' } else { byte });
-            at += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// The byte of the `%XX` at the start of `bytes`.
-#[must_use]
-pub fn escaped_byte(bytes: &[u8]) -> Option<u8> {
-    let [b'%', high, low, ..] = *bytes else { return None };
-    let digit = |byte: u8| char::from(byte).to_digit(16);
-    u8::try_from(digit(high)? * 16 + digit(low)?).ok()
 }
 
 /// `Some(true)` for equal texts, and `Some(false)` when they differ only where `recorded` has a

@@ -6,6 +6,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
+use reproit_engine::wire::bytes::{json_or_text, readable};
+use reproit_engine::wire::http::{BodyKind, body_kind, mime};
+use reproit_engine::wire::{Column, Decoded, mssql, mysql, pg};
 use reproit_engine::{Hider, Redactor, has_unreadable, is_redacted};
 use reproit_proxy::{ServerFrame, mssql_tokens::recorded_login, parse_server};
 use reproit_record::{
@@ -16,18 +19,13 @@ use serde_json::{Map, Value, json};
 use crate::commands::Done;
 use crate::project::Project;
 
-pub(crate) mod bytes;
 pub(crate) mod mask;
 pub(crate) mod masker;
 mod mongo;
-mod mssql;
-pub(crate) mod mysql;
-pub(crate) mod pg;
 mod redis;
 mod text;
 pub(crate) mod tokens;
 
-use bytes::{Column, Decoded, json_or_text, readable};
 use mask::Statement;
 use masker::{MASK, Masker, mask_claims, mask_tokens};
 pub use text::render;
@@ -245,7 +243,7 @@ impl Shown<'_> {
                 });
                 let call = json!({"statements": each.collect::<Vec<_>>(), 
                     "executed": steps.iter().any(|step| step.execute)});
-                (call, sql(&statement, pg::decode(&wire, known)))
+                (call, sql(&statement, pg::read(&wire, known).and_then(pg::Reply::decoded)))
             }
             Call::Mysql { sql: text, params, execute } => {
                 let params = params.iter().map(|p| p.as_ref().map_or(Value::Null, raw));
@@ -393,10 +391,8 @@ impl Shown<'_> {
     }
 
     fn body(&self, headers: &[(String, String)], body: &Body) -> Value {
-        let mime = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
-        let mime = mime.map_or(String::new(), |(_, value)| value.to_ascii_lowercase());
         // Redaction never reads these bodies, so only their size is safe.
-        let opaque = ["application/grpc", "protobuf", "+proto"].iter().any(|t| mime.contains(t));
+        let opaque = body_kind(headers) == BodyKind::Opaque || mime(headers).contains("protobuf");
         match body.as_text().filter(|_| !opaque) {
             Some(text) => {
                 let mut value = json_or_text(text);
@@ -457,18 +453,7 @@ fn raw(body: &Body) -> Value {
 }
 
 fn reply_wire(reply: &Reply) -> Vec<u8> {
-    let wire = match reply {
-        Reply::Http { .. } => return Vec::new(),
-        Reply::Postgres { wire }
-        | Reply::Redis { wire }
-        | Reply::Mysql { wire }
-        | Reply::Mssql { wire }
-        | Reply::Mongo { wire }
-        | Reply::Nats { wire }
-        | Reply::Amqp { wire }
-        | Reply::Kafka { wire, .. } => wire,
-    };
-    wire.to_bytes().unwrap_or_default()
+    reply.wire().and_then(|wire| wire.to_bytes().ok()).unwrap_or_default()
 }
 
 /// Cuts long texts, and says how long they are.

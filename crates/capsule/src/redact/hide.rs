@@ -7,13 +7,14 @@ use std::collections::BTreeSet;
 use reproit_record::{Body, Call};
 use serde_json::Value;
 
-use super::bson::edit_bson;
-use super::compressed::{UNREADABLE, is_compressed};
+use super::compressed::UNREADABLE;
 use super::encoded::encodings;
-use super::json::{Scalar, edit_json};
 use super::parts::{call_headers, each_part};
 use super::spread::{MIN_SPREAD, Spread, replace_short};
 use super::{MASK, Redactor, is_redacted};
+use crate::wire::bson::edit_bson;
+use crate::wire::compressed::is_compressed;
+use crate::wire::json::{Scalar, edit_scalars};
 
 /// A shorter secret, such as `1` or `en`, is in most texts by chance.
 const MIN_SHOWN: usize = 3;
@@ -144,7 +145,7 @@ impl Hider {
     fn body(&self, body: &mut Body) {
         match body {
             Body::Text(text) => {
-                let edited = edit_json(text, |_, scalar| {
+                let edited = edit_scalars(text, |_, scalar| {
                     let (Scalar::Text(before) | Scalar::Number(before)) = scalar;
                     let mut text = before.to_owned();
                     self.known(&mut text);

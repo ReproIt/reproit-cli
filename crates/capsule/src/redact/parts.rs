@@ -1,6 +1,6 @@
 //! The parts of a call or a value that a rule can rewrite.
 
-use reproit_record::{Body, Call};
+use reproit_record::{Body, Call, Capture, Effect, Reply};
 use serde_json::Value;
 
 /// Calls `text` on the SQL and `body` on the bodies, params, and args of a call. HTTP headers,
@@ -83,4 +83,31 @@ pub(super) fn in_json_text(text: &mut String, change: impl FnOnce(&mut Value) ->
         *text = inner.to_string();
     }
     changed
+}
+
+/// Each HTTP message and broker publish of `capture`: its headers and its body.
+pub(super) fn messages(capture: &Capture) -> Vec<(&[(String, String)], &Body)> {
+    let (headers, body) = capture.inbound();
+    let mut all: Vec<(&[(String, String)], &Body)> = vec![(headers, body)];
+    let response = capture.outcome.response.iter();
+    all.extend(response.map(|r| (r.headers.as_slice(), &r.body)));
+    let effects = capture.effects.iter().chain(&capture.boot).chain(&capture.support);
+    effects.for_each(|effect| messages_of(effect, &mut all));
+    all
+}
+
+fn messages_of<'a>(effect: &'a Effect, all: &mut Vec<(&'a [(String, String)], &'a Body)>) {
+    match &effect.call {
+        Call::Http { headers, body, .. } | Call::Amqp { headers, body, .. } => {
+            all.push((headers, body));
+        }
+        Call::Nats { headers, payload, .. } => all.push((headers, payload)),
+        Call::Kafka { records } => {
+            all.extend(records.iter().filter_map(|r| Some((&r.headers[..], r.value.as_ref()?))));
+        }
+        _ => {}
+    }
+    if let Reply::Http { headers, body, .. } = &effect.reply {
+        all.push((headers, body));
+    }
 }

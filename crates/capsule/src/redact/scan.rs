@@ -108,10 +108,8 @@ impl Scanner {
     /// Where the secrets of `text` are, rule by rule. Two of them can overlap.
     #[must_use]
     pub fn find(&self, text: &str, reader: Reader) -> Vec<Range<usize>> {
-        let decoded = View::new(text, &self.escape, reader);
-        let same = |piece: &Piece| Piece { view: piece.text.clone(), text: piece.text.clone() };
-        let pieces = decoded.pieces.iter().map(same).collect();
-        let kept = View { text: Cow::Borrowed(text), pieces };
+        let view = |escapes| View::new(text, &self.escape, reader, escapes);
+        let (decoded, kept) = (view(Escapes::Decode), view(Escapes::Keep));
         let mut out = Vec::new();
         for rule in &self.rules {
             let view = if rule.escapes == Escapes::Keep { &kept } else { &decoded };
@@ -141,19 +139,19 @@ impl Rule {
 }
 
 impl<'a> View<'a> {
-    fn new(text: &'a str, escape: &Regex, reader: Reader) -> Self {
+    fn new(text: &'a str, escape: &Regex, reader: Reader, escapes: Escapes) -> Self {
         let (mut out, mut pieces, mut copied) = (String::new(), Vec::new(), 0);
         for found in escape.captures_iter(text) {
             let raw = found.get_match();
             out += &text[copied..raw.start()];
             let from = out.len();
-            if found.name("mark").is_some() {
+            if found.name("control").is_some() {
+                out.extend((reader == Reader::App).then_some(BREAK));
+            } else if found.name("code").is_some() && escapes == Escapes::Decode {
+                out.push(decoded(raw.as_str()));
+            } else {
                 // The letter of `\n` can also be the first one of a token in a path: `C:\npm_x`.
                 out += raw.as_str();
-            } else if found.name("code").is_some() {
-                out.push(decoded(raw.as_str()));
-            } else if reader == Reader::App {
-                out.push(BREAK);
             }
             pieces.push(Piece { view: from..out.len(), text: raw.range() });
             copied = raw.end();

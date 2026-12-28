@@ -8,7 +8,7 @@ use reproit_record::{Body, Call, Capture};
 use serde_json::Value;
 
 use super::cookie::{blocked_header, is_cookie_field};
-use super::pairs::mask_pairs;
+use super::fields::mask_pairs;
 use super::parts::{call_headers, each_part, in_json_text};
 use super::scan::Reader;
 use super::text::{is_pin, is_secret_name};

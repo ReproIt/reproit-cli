@@ -4,6 +4,9 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail, ensure};
+use reproit_engine::wire::bytes::{parse_uuid, plain_text, uuid};
+use reproit_engine::wire::http::{BodyKind, body_kind, mime};
+use reproit_engine::wire::pg::Field;
 use reproit_engine::{Known, Redactor};
 use reproit_proxy::is_session_sql;
 use reproit_record::{
@@ -13,12 +16,11 @@ use serde_json::Value;
 
 use super::catalog::is_catalog;
 use super::notes::{Notes, PrivateLeft};
-use super::pg::{Source, plain_text};
 use super::scrubber::{Keep, PRIVATE, Scrubber, is_digits};
+use super::sql::Source;
 use super::unpack::{fit_length, unpacked};
 use super::{mysql, pg, redis};
 use crate::show::Described;
-use crate::show::pg::Field;
 
 const MIN_LEAK: usize = 8;
 
@@ -249,9 +251,7 @@ impl Scrubber {
     }
 
     fn body(&mut self, headers: &[(String, String)], body: &Body, from: From) -> Result<Body> {
-        let mime = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
-        let mime = mime.map_or("", |(_, v)| v.split(';').next().unwrap_or_default());
-        let mime = mime.trim().to_ascii_lowercase();
+        let mime = mime(headers);
         let binary = ["grpc", "proto", "octet-stream", "msgpack"].iter().any(|m| mime.contains(m));
         let text = body.as_text().filter(|text| !binary && plain_text(text.as_bytes()).is_some());
         let Some(text) = text.or(body.is_empty().then_some("")) else {
@@ -259,7 +259,7 @@ impl Scrubber {
             let (Body::Text(raw) | Body::B64(raw)) = body;
             return Ok(Body::Text(self.opaque(raw)));
         };
-        Ok(Body::Text(if mime == "application/x-www-form-urlencoded" {
+        Ok(Body::Text(if body_kind(headers) == BodyKind::Form {
             self.pairs(text)
         } else if let Ok(Value::String(inner)) = serde_json::from_str(text) {
             Value::from(self.text("", &inner)).to_string()
@@ -334,8 +334,8 @@ impl Scrubber {
                 Some(text) if private => self.private_text(text),
                 Some(text) => self.text("", text),
                 None if bytes.len() == 16 => {
-                    let uuid = crate::show::bytes::uuid(&bytes).unwrap_or_default();
-                    let new = pg::parse_uuid(&self.text("", &uuid)).unwrap_or_default();
+                    let old = uuid(&bytes).unwrap_or_default();
+                    let new = parse_uuid(&self.text("", &old)).unwrap_or_default();
                     *param = Body::from_bytes(&new);
                     continue;
                 }
@@ -359,11 +359,7 @@ impl Scrubber {
     fn check(&self, capture: &Capture, secrets: &BTreeMap<String, String>) -> Result<()> {
         let mut text = serde_json::to_string(capture)?.to_lowercase();
         for effect in capture.support.iter().chain(&capture.boot).chain(&capture.effects) {
-            let (Reply::Postgres { wire } | Reply::Mysql { wire } | Reply::Redis { wire }) =
-                &effect.reply
-            else {
-                continue;
-            };
+            let Some(wire) = effect.reply.wire() else { continue };
             text += &String::from_utf8_lossy(&wire.to_bytes()?).to_lowercase();
         }
         let secrets = secrets.keys().filter(|secret| !self.is_kept(secret));

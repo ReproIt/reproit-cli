@@ -4,19 +4,7 @@
 //! so RESP2 to RESP3 goes by the command. A reply in the right protocol stays as it is.
 //! Replies inside `EXEC` or a script change by type only, because no command names their shape.
 
-use crate::resp::{blob_len, header};
-
-/// A deeper reply is not converted. Redis commands nest a few levels.
-const MAX_DEPTH: usize = 64;
-
-enum Node<'a> {
-    /// A one-line type: its type byte and its text.
-    Line(u8, &'a [u8]),
-    /// A length-prefixed type. `None` is the RESP2 null.
-    Blob(u8, Option<&'a [u8]>),
-    /// An aggregate. A map holds its keys and values in turn. `None` is the RESP2 null array.
-    Many(u8, Option<Vec<Node<'a>>>),
-}
+use reproit_capsule::wire::resp::{Data, Resp, read};
 
 /// How the reply of a command differs between the protocols, apart from the types.
 #[derive(Clone, Copy)]
@@ -81,115 +69,94 @@ fn has_null_array(args: &[Vec<u8>]) -> bool {
 /// The reply to `args` in RESP3 or RESP2. `None` when the reply is not complete RESP, or nests
 /// deeper than the limit.
 pub(crate) fn fit(args: &[Vec<u8>], reply: &[u8], resp3: bool) -> Option<Vec<u8>> {
-    let (node, end) = parse(reply, 0, 0)?;
+    let mut parts = read(reply)?;
+    drop_attributes(&mut parts);
     // Some replies have more than one part, such as one confirmation for each channel.
-    if end < reply.len() {
-        return Some(reply.to_vec());
-    }
+    let Ok([node]) = <[Resp; 1]>::try_from(parts) else { return Some(reply.to_vec()) };
     let node = match node {
-        Node::Line(b'_', _) if !resp3 && has_null_array(args) => Node::Many(b'*', None),
+        Resp { kind: b'_', .. } if !resp3 && has_null_array(args) => line(b'*', "-1"),
         node => retype(node, resp3),
     };
     let node = if resp3 { to_resp3(node, shape(args)) } else { to_resp2(node, shape(args)) };
     let mut out = Vec::with_capacity(reply.len());
-    write(&node, &mut out);
+    node.write(&mut out);
     Some(out)
 }
 
-fn parse(buf: &[u8], pos: usize, depth: usize) -> Option<(Node<'_>, usize)> {
-    if depth > MAX_DEPTH {
-        return None;
-    }
-    let ((kind, line), mut pos) = header(buf, pos).ok()??;
-    let node = match kind {
-        b'+' | b'-' | b':' | b'_' | b',' | b'#' | b'(' => Node::Line(kind, line),
-        b'$' | b'!' | b'=' => match blob_len(line).ok()? {
-            Some(len) => {
-                let text = buf.get(pos..pos + len)?;
-                pos += len + 2;
-                Node::Blob(kind, Some(text))
-            }
-            None => Node::Blob(kind, None),
-        },
-        b'*' | b'~' | b'>' | b'%' | b'|' => {
-            let Some(count) = blob_len(line).ok()? else {
-                return Some((Node::Many(kind, None), pos));
-            };
-            let children = if matches!(kind, b'%' | b'|') { count * 2 } else { count };
-            let mut items = Vec::with_capacity(children.min(1024));
-            for _ in 0..children {
-                let (item, next) = parse(buf, pos, depth + 1)?;
-                items.push(item);
-                pos = next;
-            }
-            // An attribute describes the element after it. No client needs it.
-            if kind == b'|' {
-                return parse(buf, pos, depth + 1);
-            }
-            Node::Many(kind, Some(items))
+fn line(kind: u8, text: &str) -> Resp {
+    Resp { kind, data: Data::Line(text.to_owned()) }
+}
+
+fn many(kind: u8, items: Vec<Resp>) -> Resp {
+    Resp { kind, data: Data::Items(items) }
+}
+
+/// An attribute describes the element after it. No client needs it.
+fn drop_attributes(items: &mut Vec<Resp>) {
+    items.retain(|item| item.kind != b'|');
+    for item in items {
+        if let Data::Items(items) = &mut item.data {
+            drop_attributes(items);
         }
-        _ => return None,
-    };
-    Some((node, pos))
+    }
 }
 
 /// Changes each type that the protocol does not have.
-fn retype(node: Node<'_>, resp3: bool) -> Node<'_> {
-    match node {
-        Node::Many(kind, items) => {
-            let items = items.map(|all| all.into_iter().map(|n| retype(n, resp3)).collect());
-            match items {
-                None if resp3 => Node::Line(b'_', b""),
-                items => Node::Many(if resp3 { kind } else { b'*' }, items),
-            }
+fn retype(Resp { kind, data }: Resp, resp3: bool) -> Resp {
+    match (kind, data) {
+        (_, Data::Items(items)) => {
+            let items = items.into_iter().map(|item| retype(item, resp3)).collect();
+            many(if resp3 { kind } else { b'*' }, items)
         }
-        Node::Blob(_, None) if resp3 => Node::Line(b'_', b""),
-        node if resp3 => node,
-        Node::Line(b'_', _) => Node::Blob(b'$', None),
-        Node::Line(b'#', text) => Node::Line(b':', if text == b"t" { b"1" } else { b"0" }),
-        Node::Line(b',' | b'(', text) => Node::Blob(b'$', Some(text)),
+        // The null string and the null array of RESP2.
+        (b'$' | b'*', Data::Line(_)) if resp3 => line(b'_', ""),
+        (_, data) if resp3 => Resp { kind, data },
+        (b'_', _) => line(b'$', "-1"),
+        (b'#', Data::Line(text)) => line(b':', if text == "t" { "1" } else { "0" }),
+        (b',' | b'(', Data::Line(text)) => Resp { kind: b'$', data: Data::Blob(text.into()) },
         // The first four bytes name the format, such as `txt:`.
-        Node::Blob(b'=', text) => Node::Blob(b'$', text.map(|t| t.get(4..).unwrap_or_default())),
-        Node::Blob(b'!', text) => {
-            let line = text.unwrap_or_default().split(|b| matches!(b, b'\r' | b'\n')).next();
-            Node::Line(b'-', line.unwrap_or_default())
+        (b'=', Data::Blob(text)) => {
+            Resp { kind: b'$', data: Data::Blob(text.get(4..).unwrap_or_default().to_vec()) }
         }
-        node => node,
+        (b'!', Data::Blob(text)) => {
+            let first = text.split(|b| matches!(b, b'\r' | b'\n')).next().unwrap_or_default();
+            line(b'-', &String::from_utf8_lossy(first))
+        }
+        (_, data) => Resp { kind, data },
     }
 }
 
-fn is_many(node: &Node) -> bool {
-    matches!(node, Node::Many(..))
+fn is_many(node: &Resp) -> bool {
+    matches!(node.data, Data::Items(_))
 }
 
-fn is_pair(node: &Node) -> bool {
-    matches!(node, Node::Many(_, Some(items)) if items.len() == 2)
+fn is_pair(node: &Resp) -> bool {
+    matches!(&node.data, Data::Items(items) if items.len() == 2)
 }
 
-fn double(node: Node<'_>) -> Node<'_> {
+fn double(node: Resp) -> Resp {
     match node {
-        Node::Blob(b'$', Some(text)) => Node::Line(b',', text),
+        Resp { kind: b'$', data: Data::Blob(text) } => line(b',', &String::from_utf8_lossy(&text)),
         node => node,
     }
 }
 
-fn pairs(items: Vec<Node<'_>>) -> Vec<Node<'_>> {
+fn pairs(items: Vec<Resp>) -> Vec<Resp> {
     let mut items = items.into_iter();
-    std::iter::from_fn(|| Some(Node::Many(b'*', Some(vec![items.next()?, items.next()?]))))
-        .collect()
+    std::iter::from_fn(|| Some(many(b'*', vec![items.next()?, items.next()?]))).collect()
 }
 
-fn flatten(items: Vec<Node<'_>>) -> Vec<Node<'_>> {
-    let inner = |node| match node {
-        Node::Many(_, Some(items)) => items,
-        node => vec![node],
+fn flatten(items: Vec<Resp>) -> Vec<Resp> {
+    let inner = |node: Resp| match node.data {
+        Data::Items(items) => items,
+        data => vec![Resp { kind: node.kind, data }],
     };
     items.into_iter().flat_map(inner).collect()
 }
 
 /// The RESP2 form of a reply whose types are already RESP2. A map is a flat list by then.
-fn to_resp2(node: Node<'_>, shape: Shape) -> Node<'_> {
-    let Node::Many(kind, Some(items)) = node else { return node };
+fn to_resp2(node: Resp, shape: Shape) -> Resp {
+    let Resp { kind, data: Data::Items(items) } = node else { return node };
     let items = match shape {
         // Only a RESP3 reply to these commands was a map, and its keys are not arrays.
         Shape::Streams if items.len() % 2 == 0 && !items.first().is_some_and(is_many) => {
@@ -198,12 +165,12 @@ fn to_resp2(node: Node<'_>, shape: Shape) -> Node<'_> {
         Shape::Pairs(_) if items.iter().all(is_pair) => flatten(items),
         _ => items,
     };
-    Node::Many(kind, Some(items))
+    many(kind, items)
 }
 
-fn to_resp3(node: Node<'_>, shape: Shape) -> Node<'_> {
+fn to_resp3(node: Resp, shape: Shape) -> Resp {
     let (kind, items) = match node {
-        Node::Many(kind, Some(items)) => (kind, items),
+        Resp { kind, data: Data::Items(items) } => (kind, items),
         node if matches!(shape, Shape::Score) => return double(node),
         node => return node,
     };
@@ -223,31 +190,7 @@ fn to_resp3(node: Node<'_>, shape: Shape) -> Node<'_> {
         }
         _ => (kind, items),
     };
-    Node::Many(kind, Some(items))
-}
-
-fn write(node: &Node, out: &mut Vec<u8>) {
-    let mut line = |kind: u8, text: &[u8]| {
-        out.push(kind);
-        out.extend_from_slice(text);
-        out.extend_from_slice(b"\r\n");
-    };
-    match node {
-        Node::Line(kind, text) => line(*kind, text),
-        Node::Blob(kind, Some(text)) => {
-            line(*kind, text.len().to_string().as_bytes());
-            out.extend_from_slice(text);
-            out.extend_from_slice(b"\r\n");
-        }
-        Node::Blob(kind, None) | Node::Many(kind, None) => line(*kind, b"-1"),
-        Node::Many(kind, Some(items)) => {
-            let count = if *kind == b'%' { items.len() / 2 } else { items.len() };
-            line(*kind, count.to_string().as_bytes());
-            for item in items {
-                write(item, out);
-            }
-        }
-    }
+    many(kind, items)
 }
 
 #[cfg(test)]

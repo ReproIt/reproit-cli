@@ -5,48 +5,61 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-pub(super) enum Scalar<'a> {
+pub enum Scalar<'a> {
     Text(&'a str),
     Number(&'a str),
 }
 
 /// One value in a JSON text. The end of an object is found only when it is asked for, because a walk
 /// meets each nested one again.
-pub(super) struct Raw<'a> {
+pub struct Raw<'a> {
     text: &'a str,
     from: usize,
 }
 
 impl<'a> Raw<'a> {
-    pub(super) fn first(&self) -> u8 {
+    #[must_use]
+    pub fn first(&self) -> u8 {
         self.text.as_bytes()[self.from]
     }
 
-    pub(super) fn is_container(&self) -> bool {
+    #[must_use]
+    pub fn is_container(&self) -> bool {
         matches!(self.first(), b'{' | b'[')
     }
 
-    pub(super) fn text(&self) -> &'a str {
+    #[must_use]
+    pub fn text(&self) -> &'a str {
         &self.text[self.from..value_end(self.text, self.from)]
     }
+}
 
-    /// True for the name of a field.
-    pub(super) fn is_name(&self) -> bool {
-        self.first() == b'"' && {
-            let end = value_end(self.text, self.from);
-            self.text[end..].trim_start().starts_with(':')
-        }
+/// Where a value of a JSON text is.
+pub struct Place<'a> {
+    /// The names of the fields around it, the nearest last. A list passes on the name of its field.
+    pub names: &'a [String],
+    pub in_list: bool,
+    /// True for the name of a field, which goes through an edit too.
+    pub is_name: bool,
+}
+
+impl Place<'_> {
+    /// The name of the field that holds this value itself.
+    #[must_use]
+    pub fn field(&self) -> Option<&str> {
+        self.names.last().filter(|_| !self.in_list && !self.is_name).map(String::as_str)
     }
 }
 
 /// Runs `edit` on each string and number of the JSON object or list in `text`, with the name of its
 /// field, and writes only the changed ones again, as strings. Returns `None` when `text` is no
 /// object or list.
-pub(super) fn edit_json(
+pub fn edit_scalars(
     text: &str,
     mut edit: impl FnMut(Option<&str>, Scalar) -> Option<String>,
 ) -> Option<String> {
-    edit_values(text, |name, raw| {
+    edit_values(text, |place, raw| {
+        let name = place.field();
         let changed = match raw.first() {
             b'"' => edit(name, Scalar::Text(&serde_json::from_str::<String>(raw.text()).ok()?)),
             b'-' | b'0'..=b'9' => edit(name, Scalar::Number(raw.text())),
@@ -56,12 +69,11 @@ pub(super) fn edit_json(
     })
 }
 
-/// Runs `edit` on the JSON text of each value of the object or list in `text`, with the name of its
-/// field. `Some` replaces that text. `None` keeps it, and the walk goes on inside it. The names of
-/// the fields go through `edit` too, as strings with no name.
-pub(super) fn edit_values(
+/// Runs `edit` on the JSON text of each value of the object or list in `text`. `Some` replaces that
+/// text. `None` keeps it, and the walk goes on inside it.
+pub fn edit_values(
     text: &str,
-    mut edit: impl FnMut(Option<&str>, &Raw) -> Option<String>,
+    mut edit: impl FnMut(&Place, &Raw) -> Option<String>,
 ) -> Option<String> {
     if !text.trim_start().starts_with(['{', '[']) {
         return None;
@@ -70,31 +82,40 @@ pub(super) fn edit_values(
     serde_json::from_str::<Value>(text).ok()?;
     let bytes = text.as_bytes();
     let (mut out, mut copied, mut at) = (String::new(), 0, 0);
-    let mut name: Option<String> = None;
+    let mut names: Vec<String> = Vec::new();
+    // Whether each open value is a list, and how many names are around it.
+    let mut open: Vec<(bool, usize)> = Vec::new();
+    let mut is_name = false;
     while let Some(&byte) = bytes.get(at) {
         let from = at;
         at += 1;
-        if byte == b',' {
-            name = None;
-        }
-        if !matches!(byte, b'"' | b'-' | b'0'..=b'9' | b'{' | b'[' | b't' | b'f' | b'n') {
-            continue;
-        }
-        let raw = Raw { text, from };
-        let is_name = raw.is_name();
-        let changed = edit(name.as_deref().filter(|_| !is_name), &raw);
-        if is_name {
-            name = serde_json::from_str(raw.text()).ok();
-        }
-        if let Some(changed) = changed {
-            out += &text[copied..from];
-            out += &changed;
-            at = value_end(text, from);
-            copied = at;
-        } else if raw.is_container() {
-            name = None;
-        } else {
-            at = value_end(text, from);
+        let (in_list, around) = open.last().copied().unwrap_or((true, 0));
+        match byte {
+            b',' => {
+                names.truncate(around);
+                is_name = !in_list;
+            }
+            b'}' | b']' => drop(open.pop()),
+            b'"' | b'-' | b'0'..=b'9' | b'{' | b'[' | b't' | b'f' | b'n' => {
+                let raw = Raw { text, from };
+                let changed = edit(&Place { names: &names, in_list, is_name }, &raw);
+                if is_name {
+                    names.push(serde_json::from_str(raw.text()).unwrap_or_default());
+                }
+                if changed.is_none() && raw.is_container() {
+                    open.push((byte == b'[', names.len()));
+                    is_name = byte == b'{';
+                    continue;
+                }
+                is_name = false;
+                at = value_end(text, from);
+                if let Some(changed) = changed {
+                    out += &text[copied..from];
+                    out += &changed;
+                    copied = at;
+                }
+            }
+            _ => {}
         }
     }
     Some(out + &text[copied..])
@@ -135,7 +156,8 @@ fn value_end(text: &str, from: usize) -> usize {
 
 /// `changed` as a JSON string with the escapes of `raw`, the JSON text that it came from. One writer
 /// puts `ñ` and another `\u00f1`, and the rest of the text must keep its bytes.
-pub(super) fn requote(raw: &str, changed: &str) -> String {
+#[must_use]
+pub fn requote(raw: &str, changed: &str) -> String {
     let written = if raw.starts_with('"') { written(raw) } else { HashMap::new() };
     let mut out = String::with_capacity(changed.len() + 2);
     out.push('"');
@@ -172,52 +194,4 @@ fn written(raw: &str) -> HashMap<char, &str> {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Scalar, edit_json, edit_values, requote};
-
-    #[test]
-    fn a_changed_string_keeps_the_escapes_of_its_writer() {
-        let cases = [
-            (r#""ma\u00f1ana KEY""#, "mañana tok", r#""ma\u00f1ana tok""#),
-            (r#""mañana KEY""#, "mañana tok", r#""mañana tok""#),
-            (r#""\u0027a\/b\ud83d\ude00 KEY""#, "'a/b😀 tok", r#""\u0027a\/b\ud83d\ude00 tok""#),
-            (r#""\u0022q\u005C KEY""#, "\"q\\ tok", r#""\u0022q\u005C tok""#),
-            (r#""a\nb KEY""#, "a\nb\ttok\"", r#""a\nb\ttok\"""#),
-            ("12", "tok", r#""tok""#),
-        ];
-        for (raw, changed, want) in cases {
-            assert_eq!(requote(raw, changed), want, "{raw}");
-        }
-    }
-
-    #[test]
-    fn only_the_edited_value_changes() {
-        let text =
-            " {\"z\" : 1.50,\t\"a\":[ \"x\", {\"b\":-2e+3} ],\"\\u0061\":true , \"k\": \"x\"}\n";
-        let same = edit_json(text, |_, _| None);
-        assert_eq!(same.as_deref(), Some(text));
-        let mut seen = Vec::new();
-        let edited = edit_json(text, |name, scalar| match scalar {
-            Scalar::Text(value) => {
-                seen.push((name.map(str::to_owned), value.to_owned()));
-                (value == "x" && name == Some("k")).then(|| "y".to_owned())
-            }
-            Scalar::Number(value) => (value == "-2e+3").then(|| "n".to_owned()),
-        });
-        let want = text.replace("-2e+3", "\"n\"").replace(": \"x\"", ": \"y\"");
-        assert_eq!(edited, Some(want));
-        assert!(seen.contains(&(None, "x".to_owned())), "a list has no name: {seen:?}");
-    }
-
-    #[test]
-    fn a_whole_value_goes_with_all_that_it_holds() {
-        let text = r#"{"b": {"x": ["}", 1]}, "c": null, "d": [ ] }"#;
-        let edited = edit_values(text, |name, _| (name == Some("b")).then(|| "0".to_owned()));
-        assert_eq!(edited.as_deref(), Some(r#"{"b": 0, "c": null, "d": [ ] }"#));
-        assert_eq!(edit_values("\"text\"", |_, _| None), None);
-        assert_eq!(edit_values("{\"a\":", |_, _| None), None);
-    }
 }

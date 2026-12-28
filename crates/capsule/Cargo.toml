@@ -25,6 +25,7 @@ getrandom = { version = "0.2", features = ["js"] }
 flate2 = "1"
 brotli-decompressor = "5"
 ruzstd = "0.8"
+time = "0.3"
 
 [lints]
 workspace = true

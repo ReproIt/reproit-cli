@@ -25,18 +25,15 @@ use std::collections::BTreeSet;
 
 use reproit_record::{Capture, HttpRequest};
 
-mod bson;
 mod compressed;
 mod cookie;
 mod encoded;
 mod fields;
 mod hide;
 mod job;
-mod json;
 mod known;
 mod link;
 mod masked;
-mod pairs;
 mod parts;
 mod pass;
 mod placeholder;
@@ -47,7 +44,8 @@ mod shown;
 mod spread;
 mod text;
 
-pub use compressed::{Decoded, UNREADABLE, has_compressed, has_unreadable, is_compressed, unpack};
+pub use crate::wire::compressed::{Decoded, is_compressed, unpack};
+pub use compressed::{UNREADABLE, has_compressed, has_unreadable};
 use fields::{blocked_fields, counts_tokens, describes_token, is_blocked_field};
 pub use hide::Hider;
 pub use known::Known;

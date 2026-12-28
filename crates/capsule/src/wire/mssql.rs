@@ -3,9 +3,8 @@
 use reproit_record::MssqlParam;
 use serde_json::Value;
 
-use super::bytes::{
-    Bytes, Column, DbError, Decoded, ResultSet, clock, date, decimal, float, readable, uuid,
-};
+use super::bytes::{Bytes, clock, date, decimal, float, readable, uuid};
+use super::{Column, DbError, Decoded, ResultSet};
 
 const PLP: u16 = 0xFFFF;
 const PLP_NULL: u64 = u64::MAX;
@@ -24,6 +23,7 @@ struct Kind {
 
 /// `encrypted` is true when the login acknowledged column encryption, which adds a key table
 /// count to each `COLMETADATA`.
+#[must_use]
 pub fn decode(wire: &[u8], encrypted: bool) -> Option<Decoded> {
     let (mut b, mut out) = (Bytes(wire), Decoded::default());
     let (mut kinds, mut open): (Vec<Kind>, Option<ResultSet>) = (Vec::new(), None);
@@ -86,6 +86,7 @@ pub fn decode(wire: &[u8], encrypted: bool) -> Option<Decoded> {
 }
 
 /// The value of an RPC parameter. Its type information starts with the status flags.
+#[must_use]
 pub fn param(param: &MssqlParam) -> Value {
     let Some(body) = &param.value else { return Value::Null };
     if let Some(text) = body.as_text().filter(|_| is_wide(param)) {

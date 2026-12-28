@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use reproit_record::{Capture, Reply};
 use serde_json::Value;
 
-use super::pairs::{BodyKind, body_kind, percent_decode};
 use super::{HEADERS, is_redacted};
+use crate::wire::http::{BodyKind, body_kind, percent_decode};
 
 /// The longest name that a message prints.
 const MAX_NAME_CHARS: usize = 80;
@@ -84,7 +84,7 @@ impl Names {
         for pair in text.split('&').filter(|pair| is_redacted(pair)) {
             match pair.split_once('=') {
                 Some((name, value)) if is_redacted(value) => {
-                    self.add(place, &percent_decode(name));
+                    self.add(place, &percent_decode(name, true));
                 }
                 _ => self.whole(other),
             }

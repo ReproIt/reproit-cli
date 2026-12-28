@@ -8,8 +8,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use reproit_record::{Body, Capture};
 
-use super::compressed::{Decoded, MAX_CAPTURE_DECODED_BYTES, decode, messages};
+use super::parts::messages;
 use super::spread::MIN_SPREAD;
+use crate::wire::compressed::{Decoded, MAX_CAPTURE_DECODED_BYTES, decode};
+use crate::wire::http::{header, mime};
+use crate::wire::protobuf::fields;
 
 const MAX_STRINGS: usize = 10_000;
 const MAX_DEPTH: usize = 16;
@@ -29,8 +32,7 @@ enum Kind {
 }
 
 fn kind(headers: &[(String, String)]) -> Option<Kind> {
-    let mime = header(headers, "content-type")?.split(';').next().unwrap_or_default().trim();
-    let mime = mime.to_ascii_lowercase();
+    let mime = mime(headers);
     if mime.starts_with("application/grpc-web-text") {
         return Some(Kind::Frames { base64: true });
     }
@@ -43,11 +45,6 @@ fn kind(headers: &[(String, String)]) -> Option<Kind> {
         || mime == "application/vnd.google.protobuf"
         || mime.ends_with("+proto");
     bare.then_some(Kind::Bare)
-}
-
-fn header<'a>(headers: &'a [(String, String)], wanted: &str) -> Option<&'a str> {
-    let found = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case(wanted));
-    found.map(|(_, value)| value.as_str())
 }
 
 /// True when `capture` has a gRPC or protobuf message.
@@ -137,48 +134,6 @@ impl Strings {
             self.found.insert(text.to_owned());
         }
     }
-}
-
-/// The length-delimited fields of a message, or `None` when the bytes are no message.
-fn fields(mut bytes: &[u8]) -> Option<Vec<&[u8]>> {
-    let mut found = Vec::new();
-    while !bytes.is_empty() {
-        let tag = varint(&mut bytes)?;
-        if tag >> 3 == 0 {
-            return None;
-        }
-        let skip = match tag & 7 {
-            0 => {
-                varint(&mut bytes)?;
-                0
-            }
-            1 => 8,
-            2 => {
-                let length = usize::try_from(varint(&mut bytes)?).ok()?;
-                let (field, rest) = bytes.split_at_checked(length)?;
-                found.push(field);
-                bytes = rest;
-                0
-            }
-            5 => 4,
-            _ => return None,
-        };
-        bytes = bytes.get(skip..)?;
-    }
-    Some(found)
-}
-
-fn varint(bytes: &mut &[u8]) -> Option<u64> {
-    let mut value = 0;
-    for shift in (0..64).step_by(7) {
-        let (&byte, rest) = bytes.split_first()?;
-        *bytes = rest;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte < 0x80 {
-            return Some(value);
-        }
-    }
-    None
 }
 
 /// grpc-web-text joins the base64 of each chunk, so padding can stand in the middle.

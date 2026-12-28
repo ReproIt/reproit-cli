@@ -9,13 +9,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use reproit_record::{Body, Call, Capture, MAX_KEPT_SECRET_BYTES, MssqlParam, Reply};
 use serde_json::Value;
 
-use super::bson::edit_bson;
 use super::encoded::encodings;
-use super::json::{Scalar, edit_values, requote};
-use super::pairs::{BodyKind, body_kind};
 use super::parts::each_part;
 use super::placeholder::has_placeholder;
 use super::spread::Spread;
+use crate::wire::bson::edit_bson;
+use crate::wire::http::{BodyKind, body_kind};
+use crate::wire::json::{Scalar, edit_values, requote};
 
 /// Replaces each known secret with its placeholder.
 #[derive(Clone, Debug, Default)]
@@ -202,7 +202,10 @@ impl Known {
                 self.find(body, &mut hits);
             });
             hits.append(&mut texts);
-            self.find(reply_bytes(&effect.reply), &mut hits);
+            let http = if let Reply::Http { body, .. } = &effect.reply { Some(body) } else { None };
+            if let Some(bytes) = effect.reply.wire().or(http) {
+                self.find(bytes, &mut hits);
+            }
         }
         self.find(&capture.request.body, &mut hits);
         for claim in &capture.ticks.auth {
@@ -237,20 +240,6 @@ impl Known {
                 self.spread.hits(&String::from_utf16_lossy(&units), hits);
             }
         }
-    }
-}
-
-fn reply_bytes(reply: &Reply) -> &Body {
-    match reply {
-        Reply::Http { body, .. } => body,
-        Reply::Postgres { wire }
-        | Reply::Redis { wire }
-        | Reply::Mysql { wire }
-        | Reply::Mongo { wire }
-        | Reply::Nats { wire }
-        | Reply::Amqp { wire }
-        | Reply::Kafka { wire, .. }
-        | Reply::Mssql { wire } => wire,
     }
 }
 
