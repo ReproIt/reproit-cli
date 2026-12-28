@@ -73,6 +73,8 @@ pub fn serve(connections: usize, mut answer: impl FnMut(&Value) -> (u16, Option<
     for stream in listener.incoming().take(connections) {
         let mut stream = stream.unwrap();
         let head = read_head(&mut stream);
+        // A close with unread bytes resets the connection, so the body is read too.
+        read_body(&mut stream, &head);
         let op = head.lines().find_map(|l| l.strip_prefix("x-reproit-op: ")).map(str::to_owned);
         let Some(op) = op else { continue };
         let req = json!({"method": "GET", "target": "/x", "headers": [], "body": {"text": ""}});
@@ -123,6 +125,21 @@ pub fn read_head(stream: &mut TcpStream) -> String {
     String::from_utf8_lossy(&head).to_ascii_lowercase()
 }
 
+/// Reads the body that `head` announces: chunks to the last one, or `content-length` bytes.
+fn read_body(stream: &mut TcpStream, head: &str) {
+    let mut body = Vec::new();
+    if head.contains("transfer-encoding: chunked") {
+        let mut byte = [0u8];
+        while !body.ends_with(b"\r\n0\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+            body.push(byte[0]);
+        }
+        return;
+    }
+    let len = head.lines().find_map(|l| l.strip_prefix("content-length: "));
+    body.resize(len.and_then(|len| len.parse().ok()).unwrap_or(0), 0);
+    let _ = stream.read_exact(&mut body);
+}
+
 /// Holds the replay port like the process that took it, answers the first real request with 200
 /// (readiness only connects and sends nothing), and exits with the text of a failed bind.
 pub fn decoy_then_collide() -> ! {
@@ -157,6 +174,7 @@ pub fn fake_cloud(status: u16, body: &'static str) -> String {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let head = read_head(&mut stream);
+            eprintln!("HEAD {head:?}");
             let len = head.lines().find_map(|l| l.strip_prefix("content-length: "));
             let len = len.map_or(0, |n| n.trim().parse().unwrap());
             stream.read_exact(&mut vec![0; len]).unwrap();
