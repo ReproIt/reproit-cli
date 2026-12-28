@@ -9,6 +9,11 @@ public final class Safe {
      * not be hidden, and keeps the interrupt status of the thread.
      */
     public static void check(Throwable t) {
+        // Reflection wraps what an accessor or a constructor of the app throws.
+        if (t instanceof java.lang.reflect.InvocationTargetException wrapped
+                && wrapped.getCause() != null) {
+            t = wrapped.getCause();
+        }
         // A StackOverflowError ends with the stack that caused it. Another VM error does not.
         if (t instanceof VirtualMachineError fatal && !(t instanceof StackOverflowError)) {
             throw fatal;
