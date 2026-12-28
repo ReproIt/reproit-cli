@@ -15,8 +15,8 @@ use reproit_record::{Answer, CallKey, Capture, CaptureStatus, Outcome, Protocol}
 use crate::app::{App, Output};
 use crate::app_ports::lease_ports;
 use crate::appenv::{
-    AppEnv, EnvMode, app_env, cover_files, mongo_db, redis_proxy_env, replay_argv, trace_env,
-    used_protocols,
+    AppEnv, EnvMode, app_env, calls_of, cover_files, cover_recorded, mongo_db, redis_proxy_env,
+    replay_argv, trace_env, used_protocols,
 };
 use crate::dotenv;
 use crate::envfile;
@@ -150,8 +150,9 @@ impl Service {
         let running = servers::start(spec, replayer.clone(), replayer.clone()).await?;
         let cfg = &project.config;
         let used = used_protocols(&capture, &answers_keys);
+        let protocols = (&*used, calls_of(&capture, &answers_keys).contains(&Protocol::Redis));
         let (env, queue_vars) =
-            replay_environment(project, &capture, &used, (&running, port), bundle.as_deref())?;
+            replay_environment(project, &capture, protocols, (&running, port), bundle.as_deref())?;
         let out = if cfg.app.debug { Output::Terminal } else { Output::Stderr(Arc::clone(&hider)) };
         let argv = replay_argv(&cfg.app.command, &cfg.app.port_env, port);
         let app = App::spawn(&argv, &project.root, &env, &out)?;
@@ -322,7 +323,7 @@ impl Service {
 fn replay_environment(
     project: &Project,
     capture: &Capture,
-    used: &[Protocol],
+    (used, redis_called): (&[Protocol], bool),
     (running, port): (&Running, u16),
     bundle: Option<&Path>,
 ) -> Result<(AppEnv, Vec<String>)> {
@@ -341,7 +342,8 @@ fn replay_environment(
     let files = dotenv::read(&project.root);
     let recorded = capture.backend_env.as_ref();
     let has_ca = bundle.is_some();
-    let replayed = pairs::Replayed { shell: &inherited, files: &files, used, recorded, has_ca };
+    let shell = &inherited;
+    let replayed = pairs::Replayed { shell, files: &files, used, redis_called, recorded, has_ca };
     let paired = pairs::replay(&mut env, &running.addrs, &cfg.env, replayed);
     let queue_env = running.stand_ins.map(|to| {
         let names = (&cfg.env, env.set.as_slice());
@@ -353,7 +355,10 @@ fn replay_environment(
     env.set.extend(queue_env.set);
     let proxies = (&running.addrs, &cfg.env);
     cover_files(&mut env, &mode, proxies, &files, &inherited, bundle.is_some())?;
-    let named = |k: &String| cfg.env.contains(k) || queued.contains(k) || paired.contains(k);
+    let covered = cover_recorded(&mut env, &mode, proxies, &files, &inherited)?;
+    let named = |k: &String| {
+        cfg.env.contains(k) || [&queued, &paired, &covered].iter().any(|names| names.contains(k))
+    };
     let controlled = env.set.iter().filter(|(k, _)| named(k));
     let mut controlled: BTreeMap<String, String> = controlled.cloned().collect();
     // The guard compares names exactly, so it also gets each name as the file spells it.

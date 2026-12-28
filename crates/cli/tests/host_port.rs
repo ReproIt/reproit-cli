@@ -197,7 +197,11 @@ fn two_pairs_of_one_protocol() {
     assert!(!said.contains(".live"), "{said}");
     // The capture keeps both names and no host.
     let shapes: Vec<_> = out.shapes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let both = [("PGHOST", "pair+postgres:///"), ("POSTGRES_HOST", "pair+postgres:///")];
+    let both = [
+        ("PGHOST", "pair+postgres:///PGPORT"),
+        ("POSTGRES_HOST", "pair+postgres:///POSTGRES_PORT"),
+        ("reproit:pairs", ""),
+    ];
     assert_eq!(shapes, both);
     // A socket directory beside a TCP pair is not the source.
     let out = record(&EnvNames::default(), &[("PGHOST", "/tmp"), ("POSTGRES_HOST", "b.live")]);
@@ -291,8 +295,14 @@ fn replay(
     let recorded: Option<BTreeMap<String, String>> =
         recorded.map(|r| r.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect());
     let mut env = AppEnv::default();
-    let capture =
-        Replayed { shell: &shell, files: &files, used, recorded: recorded.as_ref(), has_ca: true };
+    let capture = Replayed {
+        shell: &shell,
+        files: &files,
+        used,
+        redis_called: used.contains(&Redis),
+        recorded: recorded.as_ref(),
+        has_ca: true,
+    };
     pairs::replay(&mut env, &addrs(), &EnvNames::default(), capture);
     env
 }
@@ -313,7 +323,8 @@ fn replay_points_each_pair_at_its_proxy() {
     let env = replay(&[], &[("PGHOST", "db.live"), ("pgport", "6000")], &[], Some(&[]));
     assert_proxied(&env, "PGHOST", "PGPORT", "3");
     // A clean shell: the names of the capture are enough.
-    let recorded = [("DB_HOST", "pair+mysql:///"), ("REDIS_HOST", "pair+redis:///")];
+    let recorded =
+        [("DB_HOST", "pair+mysql:///DB_PORT"), ("REDIS_HOST", "pair+redis:///REDIS_PORT")];
     let env = replay(&[], &[], &[Mysql], Some(&recorded));
     assert_proxied(&env, "DB_HOST", "DB_PORT", "5");
     assert_proxied(&env, "REDIS_HOST", "REDIS_PORT", "4");
@@ -331,9 +342,13 @@ fn replay_points_each_pair_at_its_proxy() {
 
 #[test]
 fn replay_removes_a_pair_that_the_recorded_app_did_not_have() {
-    let env = replay(&[("PAPERLESS_DBHOST", "db.live")], &[], &[], Some(&[]));
+    let marked = Some(&[("reproit:pairs", "")][..]);
+    let env = replay(&[("PAPERLESS_DBHOST", "db.live")], &[], &[], marked);
     assert!(env.set.is_empty(), "{env:?}");
     assert_eq!(env.unset, ["PAPERLESS_DBHOST", "PAPERLESS_DBPORT"]);
+    // A capture of an older CLI names no pair, also when its app had one.
+    let env = replay(&[("PAPERLESS_DBHOST", "db.live")], &[], &[], Some(&[]));
+    assert_proxied(&env, "PAPERLESS_DBHOST", "PAPERLESS_DBPORT", "3");
     // A Redis that the capture does not use is left to the queue stand-in.
     let env = replay(&[("REDIS_HOST", "cache.live")], &[], &[Postgres], None);
     assert!(env.set.is_empty() && env.unset.is_empty(), "{env:?}");
@@ -342,7 +357,7 @@ fn replay_removes_a_pair_that_the_recorded_app_did_not_have() {
 /// An app that recorded a pair and no URL may switch to a URL variable when one is set.
 #[test]
 fn a_recorded_pair_gets_no_url_variable() {
-    let recorded = BTreeMap::from([("PGHOST".to_owned(), "pair+postgres:///".to_owned())]);
+    let recorded = BTreeMap::from([("PGHOST".to_owned(), "pair+postgres:///PGPORT".to_owned())]);
     let mode = EnvMode::Replay {
         port_env: "PORT",
         port: 9,
@@ -363,4 +378,13 @@ fn pghostaddr_points_at_the_proxy_with_a_url() {
     let shell = |name: &str| vars.get(name).cloned();
     let env = app_env(&mode, &addrs(), &EnvNames::default(), &shell, None).unwrap();
     assert_eq!(get(&env, "PGHOSTADDR"), Some("127.0.0.1"));
+}
+
+/// An exported file names no variables. With a Redis URL set, its Redis calls came from the URL,
+/// so the Redis pair is a job queue.
+#[test]
+fn a_redis_pair_beside_a_redis_url_is_a_queue() {
+    let shell = [("REDIS_HOST", "queue.live"), ("REDIS_URL", "redis://cache.live")];
+    let env = replay(&shell, &[], &[Redis], None);
+    assert!(env.set.is_empty() && env.unset.is_empty(), "{env:?}");
 }

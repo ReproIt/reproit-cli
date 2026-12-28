@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use reproit_proxy::Mode;
 use reproit_record::Protocol;
 
-use super::{Lookup, MAX_KEPT, Pair, Server, find, same_server, shape_protocol};
+use super::{Lookup, MARKER, MAX_KEPT, Pair, Server, find, read_shape, same_server};
 use crate::appenv::{Addrs, AppEnv, postgres_env};
 use crate::config::{EnvNames, PostgresTls};
 use crate::upstream::record_mode;
@@ -100,7 +100,12 @@ impl Recording {
 pub fn record(names: &EnvNames, get: Lookup) -> Recording {
     let pairs = find(names, get);
     let mut out = Recording {
-        shapes: pairs.iter().take(MAX_KEPT).map(Pair::shape).collect(),
+        shapes: pairs
+            .iter()
+            .take(MAX_KEPT)
+            .map(Pair::shape)
+            .chain([(MARKER.to_owned(), String::new())])
+            .collect(),
         warnings: pairs.iter().filter(|p| p.protocol.is_none()).map(Pair::unclear).collect(),
         ..Recording::default()
     };
@@ -191,6 +196,9 @@ pub struct Replayed<'a> {
     pub files: &'a [(String, String)],
     /// The protocols that the capture or an answer calls.
     pub used: &'a [Protocol],
+    /// A call or an answer of the capture is a Redis one. `used` of an authored capture holds
+    /// every protocol, also with no such call.
+    pub redis_called: bool,
     pub recorded: Option<&'a BTreeMap<String, String>>,
     pub has_ca: bool,
 }
@@ -199,7 +207,7 @@ pub struct Replayed<'a> {
 /// no replay reaches the real server. A pair that the recorded app did not have is removed, as
 /// a URL variable is. Returns the variables that it set.
 pub fn replay(env: &mut AppEnv, addrs: &Addrs, names: &EnvNames, capture: Replayed) -> Vec<String> {
-    let Replayed { shell, files, used, recorded, has_ca } = capture;
+    let Replayed { shell, files, used, redis_called, recorded, has_ca } = capture;
     let filed = |name: &str| {
         let found = files.iter().find(|(n, v)| n.eq_ignore_ascii_case(name) && !v.is_empty());
         found.map(|(_, value)| value.clone())
@@ -213,17 +221,28 @@ pub fn replay(env: &mut AppEnv, addrs: &Addrs, names: &EnvNames, capture: Replay
     });
     let only_recorded: Vec<Pair> = only_recorded.collect();
     pairs.extend(only_recorded);
+    // A capture of an older CLI cannot say which pairs the app had.
+    let old = recorded.is_some_and(|r| !r.contains_key(MARKER));
     let mut claimed = Vec::new();
     for mut pair in pairs {
         let shape = recorded.and_then(|r| r.get(&pair.host_var));
-        // Record settled the type, also when this machine cannot tell.
-        pair.protocol = shape.and_then(|s| shape_protocol(s)).flatten().or(pair.protocol);
+        // Record settled the type and the names, also when this machine cannot tell.
+        if let Some((protocol, port_var)) = shape.and_then(|s| read_shape(s)) {
+            pair.protocol = protocol.or(pair.protocol);
+            port_var.clone_into(&mut pair.port_var);
+        }
         let called = pair.protocol.is_some_and(|p| used.contains(&p));
         let wanted = if pair.protocol == Some(Protocol::Redis) {
-            // A Redis that replay does not proxy goes to the queue stand-in.
-            called || shape.is_some()
+            // Else it is a job queue, for the stand-in. An older CLI recorded no pair, so the
+            // Redis calls of its captures came from the URL variable. A capture that names no
+            // variables, such as an exported file, has them from a pair when no URL is set.
+            shape.is_some() || recorded.is_none() && redis_called && get(&names.redis).is_none()
         } else {
-            recorded.is_none() || shape.is_some() || called || filed(&pair.host_var).is_some()
+            recorded.is_none()
+                || old
+                || shape.is_some()
+                || called
+                || filed(&pair.host_var).is_some()
         };
         if wanted {
             let addr = pair.protocol.and_then(|p| proxy(addrs, p)).unwrap_or_else(|| {

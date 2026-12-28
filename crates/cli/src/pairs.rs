@@ -19,8 +19,11 @@ pub type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// Put before the protocol in a `Capture::backend_env` shape. So a pair is never read as a URL.
 const SHAPE: &str = "pair+";
-/// `Capture` keeps at most 32 variables, and the URL and queue variables take 24.
-pub const MAX_KEPT: usize = 8;
+/// `Capture::backend_env` holds this name, which no variable has, when the CLI that recorded it
+/// knows pairs. With it, a pair that is not there was not set at record time.
+pub const MARKER: &str = "reproit:pairs";
+/// `Capture` keeps at most 32 variables. The URL and queue variables take 24, the marker one.
+pub const MAX_KEPT: usize = 7;
 
 /// How the protocol of a pair is known.
 #[derive(Clone, Copy, Debug)]
@@ -278,7 +281,7 @@ impl Pair {
         Some(format!("{host}:{port}"))
     }
 
-    /// The `Capture::backend_env` entry: the name and the server type, never the host.
+    /// The `Capture::backend_env` entry: both names and the server type, never a value.
     #[must_use]
     pub fn shape(&self) -> (String, String) {
         let protocol = match self.protocol {
@@ -287,17 +290,17 @@ impl Pair {
             Some(Protocol::Redis) => "redis",
             _ => "unknown",
         };
-        (self.host_var.clone(), format!("{SHAPE}{protocol}:///"))
+        (self.host_var.clone(), format!("{SHAPE}{protocol}:///{}", self.port_var))
     }
 
     /// A pair of a capture that no variable of this machine names, so that a replay in a clean
-    /// shell has it too.
+    /// shell has it too. The capture names both variables, so `[env]` can change.
     #[must_use]
     pub fn recorded(env: &EnvNames, host_var: &str, shape: &str) -> Option<Self> {
-        let protocol = shape_protocol(shape)?;
-        let (host, port, configured, _) = names(env).find(|(host, ..)| *host == host_var)?;
+        let (protocol, port_var) = read_shape(shape)?;
+        let configured = env.pairs.iter().any(|pair| pair.host == host_var);
         let server = Server::Unusable("only the capture names it");
-        let (host_var, port_var) = (host.to_owned(), port.to_owned());
+        let (host_var, port_var) = (host_var.to_owned(), port_var.to_owned());
         Some(Self { host_var, port_var, configured, protocol, server, combined: false })
     }
 
@@ -313,13 +316,18 @@ impl Pair {
     }
 }
 
-/// The server type in a `backend_env` shape of a pair: `None` for a shape of another kind.
+/// The server type and the port variable in a `backend_env` shape of a pair: `None` for a shape
+/// of another kind.
 #[must_use]
-pub fn shape_protocol(shape: &str) -> Option<Option<Protocol>> {
-    Some(match shape.strip_prefix(SHAPE)?.strip_suffix(":///")? {
+pub fn read_shape(shape: &str) -> Option<(Option<Protocol>, &str)> {
+    let (protocol, port_var) = shape.strip_prefix(SHAPE)?.split_once(":///")?;
+    let protocol = match protocol {
         "postgres" => Some(Protocol::Postgres),
         "mysql" => Some(Protocol::Mysql),
         "redis" => Some(Protocol::Redis),
         _ => None,
-    })
+    };
+    let named = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let valid = !port_var.is_empty() && port_var.chars().all(named);
+    valid.then_some((protocol, port_var))
 }
