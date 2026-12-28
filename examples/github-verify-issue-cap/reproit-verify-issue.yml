@@ -1,0 +1,314 @@
+# Verifies a .cap file that a reporter attached to an issue. Copy to .github/workflows/.
+# The file comes from a stranger. Read README.md before you change a security setting.
+name: reproit verify issue
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+env:
+  REPROIT_VERSION: v0.4.9 # EDIT: a release that has `reproit export`
+  REPLAY_SECONDS: 300
+
+defaults:
+  run:
+    shell: bash # adds pipefail
+
+jobs:
+  # Runs the app. Its token is read-only, and no container gets the token.
+  verify:
+    if: >-
+      (github.event_name == 'issues' && github.event.label.name == 'verify-cap') ||
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '/verify-cap') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+      github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: reproit-verify-${{ github.event.issue.number }}
+    outputs:
+      allowed: ${{ steps.gate.outputs.allowed }}
+      reason: >-
+        ${{ steps.ref.outputs.reason || steps.fetch.outputs.reason ||
+        steps.build.outputs.reason }}
+      ref: ${{ steps.ref.outputs.name }}
+      results: ${{ steps.replay.outputs.results }}
+      calls: ${{ steps.replay.outputs.calls }}
+    steps:
+      # Text from the event is read from the event file, never put into a script.
+      # A label event has no association, and an issue template can add a label for
+      # a stranger. Thus the permission of the actor is checked for both triggers.
+      - name: Check who asked
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" \
+            --jq '.permission + " " + .role_name') || role=""
+          case " $role " in
+            *" admin "* | *" write "* | *" maintain "* | *" triage "*) ;;
+            *) echo "The actor cannot triage this repository. Stop."; exit 0 ;;
+          esac
+          ref=""
+          if [ "$GITHUB_EVENT_NAME" = issue_comment ]; then
+            line=$(jq -r '.comment.body | split("\n")[0] | gsub("[\r\t]"; " ")' \
+              "$GITHUB_EVENT_PATH")
+            pattern='^/verify-cap( +(.*[^ ]))? *$'
+            [[ $line =~ $pattern ]] || exit 0
+            ref=${BASH_REMATCH[2]}
+          fi
+          { echo "allowed=true"; echo "ref=$ref"; } >>"$GITHUB_OUTPUT"
+
+      - name: Check out the default branch
+        if: steps.gate.outputs.allowed == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: main
+          fetch-depth: 0 # all branches and tags, no pull request refs
+          persist-credentials: false
+
+      # Only a tag of this repository, or a full SHA that a tag or the default branch
+      # contains. GitHub also serves commits of forks by SHA.
+      - name: Check out the requested version
+        id: ref
+        if: steps.gate.outputs.ref != ''
+        env:
+          REF: ${{ steps.gate.outputs.ref }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          refuse() {
+            echo "reason=The version must be a tag, or a full SHA on $BRANCH or in a tag." \
+              >>"$GITHUB_OUTPUT"
+            exit 1
+          }
+          tag_pattern='^[A-Za-z0-9][A-Za-z0-9._+/-]{0,99}$'
+          [[ $REF =~ $tag_pattern && $REF != *..* ]] || refuse
+          if [[ $REF =~ ^[0-9a-f]{40}$ ]]; then
+            sha=$REF
+            found=$(git -C main for-each-ref --contains "$sha" --count=1 \
+              refs/tags "refs/remotes/origin/$BRANCH") || refuse
+            [ -n "$found" ] || refuse
+          else
+            sha=$(git -C main rev-parse --verify --quiet "refs/tags/$REF^{commit}") || refuse
+          fi
+          git -C main worktree add --quiet --detach "$PWD/ref" "$sha"
+          # A version from before you adopted reproit uses the current config.
+          if [ ! -f ref/.reproit/config.toml ]; then
+            mkdir -p ref/.reproit
+            cp main/.reproit/config.toml ref/.reproit/config.toml
+          fi
+          echo "name=$REF" >>"$GITHUB_OUTPUT"
+
+      # GitHub accepts no .cap attachment, so the reporter adds .txt or .json.
+      - name: Download the attachment
+        id: fetch
+        if: steps.gate.outputs.allowed == 'true'
+        run: |
+          refuse() {
+            echo "reason=$1" >>"$GITHUB_OUTPUT"
+            exit 1
+          }
+          exact='^https://github\.com/user-attachments/files/[0-9]{1,20}/'
+          exact+='[A-Za-z0-9._-]{1,100}\.cap(\.txt|\.json)?$'
+          links() {
+            jq -r "$1 // \"\"" "$GITHUB_EVENT_PATH" |
+              { grep -oE 'https://github\.com/user-attachments/files/[^][()<>"`[:space:]'\'']+' ||
+                true; } |
+              { grep -E "$exact" || true; } | sort -u
+          }
+          url=$(links .comment.body)
+          [ -n "$url" ] || url=$(links .issue.body)
+          [ -n "$url" ] || refuse "No .cap.txt or .cap.json attachment is in the text."
+          [[ $url != *$'\n'* ]] || refuse "Attach only one capture file."
+          # --max-filesize needs a declared length, so head also limits the stream.
+          max=5242880
+          status=0
+          curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+            --max-redirs 3 --max-time 60 --max-filesize "$max" "$url" |
+            head -c "$((max + 1))" >/tmp/issue.cap || status=$?
+          [ "$(wc -c </tmp/issue.cap)" -le "$max" ] && [ "$status" != 63 ] ||
+            refuse "The file is larger than 5 MiB."
+          [ "$status" = 0 ] || refuse "The download failed."
+          jq -es 'length == 1 and (.[0] | type == "object" and .portable == true)' \
+            /tmp/issue.cap >/dev/null 2>&1 ||
+            refuse "The file is not a portable capture. Make it with reproit export."
+          chmod 0644 /tmp/issue.cap
+
+      # The build has network access and runs only your code. It never sees the file.
+      - name: Build the images
+        id: build
+        if: steps.gate.outputs.allowed == 'true'
+        timeout-minutes: 15
+        run: |
+          # EDIT the lines between "app" markers: base image, dependencies, build.
+          cat >"$RUNNER_TEMP/Dockerfile" <<'DOCKERFILE'
+          FROM node:24-bookworm-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
+          ARG REPROIT_VERSION
+          RUN curl --proto '=https' --proto-redir '=https' -fsSL -o /tmp/install.sh \
+            "https://github.com/ReproIt/reproit-cli/releases/download/$REPROIT_VERSION/install.sh" \
+            && REPROIT_INSTALL_DIR=/usr/local/bin sh /tmp/install.sh
+          WORKDIR /app
+          # --- app: begin
+          COPY package.json package-lock.json ./
+          RUN npm ci
+          COPY . .
+          # --- app: end
+          # Replay writes .reproit/cache, and the app does not run as root.
+          RUN mkdir -p .reproit/cache && chown -R 10001:10001 .reproit
+          ENV HOME=/tmp
+          USER 10001:10001
+          DOCKERFILE
+          printf '%s\n' .git .reproit/cache .reproit/captures .reproit/local.key \
+            .reproit/ca.key >"$RUNNER_TEMP/Dockerfile.dockerignore"
+          build() {
+            DOCKER_BUILDKIT=1 docker build --quiet -f "$RUNNER_TEMP/Dockerfile" \
+              --build-arg "REPROIT_VERSION=$REPROIT_VERSION" -t "reproit-verify:$1" "$1"
+          }
+          build main || { echo "reason=The image of the default branch did not build." \
+            >>"$GITHUB_OUTPUT"; exit 1; }
+          # An old version can fail to build. The default branch is still verified.
+          if [ -d ref ]; then build ref || echo "The image of the version did not build."; fi
+
+      # No network: the app has loopback only, and reproit needs nothing else.
+      - name: Replay
+        id: replay
+        if: steps.gate.outputs.allowed == 'true'
+        timeout-minutes: 12
+        run: |
+          sandbox() {
+            docker run --rm --init --network=none --cap-drop=ALL \
+              --security-opt=no-new-privileges --memory=2g --memory-swap=2g --cpus=2 \
+              --pids-limit=512 --log-driver=none \
+              -v /tmp/issue.cap:/tmp/issue.cap:ro "$@"
+          }
+          # Prints one JSON line. Only known values leave this function: the output of
+          # the container is untrusted, and `error.message` is never read.
+          replay() {
+            if ! docker image inspect "reproit-verify:$1" >/dev/null 2>&1; then
+              echo '{"result":"no_image"}'
+              return
+            fi
+            start=$SECONDS
+            code=0
+            # stderr is dropped, because the log obeys commands such as ::add-mask::.
+            sandbox --name "replay-$1" --entrypoint timeout "reproit-verify:$1" \
+              -k 10 "$REPLAY_SECONDS" reproit /tmp/issue.cap --json 2>/dev/null |
+              head -c 65536 >"$RUNNER_TEMP/$1.json" || code=$?
+            docker rm -f "replay-$1" >/dev/null 2>&1 || true
+            seconds=$((SECONDS - start))
+            jq -cs --argjson code "$code" --argjson seconds "$seconds" '
+              def count(max): if type == "number" and . == floor and . >= 0 and . <= max
+                then . else null end;
+              {fixed: 0, pass: 0, still_fails: 1, regression: 1, not_called: 0,
+                error: 2, diverged: 3} as $exit
+              | (if length == 1 and (.[0] | type) == "object" then .[0] else {} end) as $r
+              | ($r.result | if type == "string" and $exit[.] == $code then . else "error" end)
+              | {result: (if $code == 124 or $code == 137 then "timeout" else . end),
+                  status: ($r.status | count(999)),
+                  upstream_sockets: ($r.upstream_sockets | count(1000000000)),
+                  seconds: $seconds}' "$RUNNER_TEMP/$1.json" 2>/dev/null ||
+              echo "{\"result\":\"error\",\"seconds\":$seconds}"
+          }
+          results=$(jq -cn --argjson main "$(replay main)" '{main: $main}')
+          if [ -d ref ]; then
+            results=$(jq -c --argjson ref "$(replay ref)" '. + {ref: $ref}' <<<"$results")
+          fi
+          echo "results=$results" >>"$GITHUB_OUTPUT"
+
+          # The call list holds the structure and no values. The app does not run here.
+          calls=$(sandbox --entrypoint sh reproit-verify:main -c \
+            'timeout 60 reproit bugreport /tmp/issue.cap --out /tmp/r.json >/dev/null &&
+             cat /tmp/r.json' 2>/dev/null | head -c 1048576 |
+            jq -c '
+              def text: if type == "string" then . elif . == null then "" else tojson end;
+              [.capture.calls[]? | [
+                (.n, .phase, .protocol, .command, .method,
+                  (.sql // ([.statements[]?.sql] | join("; ")))),
+                (.status | if . == null then "" else "-> \(.)" end),
+                (.reply // ((.reply_messages // []) | join(", ")) | text
+                  | if . == "" then . else "-> " + . end)
+              ] | map(text | select(. != "")) | join(" ") | .[0:200]]
+              | {total: length, lines: .[0:40]}') || calls=""
+          echo "calls=$calls" >>"$GITHUB_OUTPUT"
+
+  # Writes the one comment. It has no checkout and runs nothing from the file.
+  comment:
+    needs: verify
+    if: ${{ !cancelled() && needs.verify.outputs.allowed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Comment on the issue
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          REASON: ${{ needs.verify.outputs.reason }}
+          REF: ${{ needs.verify.outputs.ref }}
+          RESULTS: ${{ needs.verify.outputs.results }}
+          CALLS: ${{ needs.verify.outputs.calls }}
+        with:
+          script: |
+            const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
+            const results = parse(process.env.RESULTS);
+            const calls = parse(process.env.CALLS);
+            const ref = process.env.REF;
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}` +
+              `/actions/runs/${context.runId}`;
+            const known = ['fixed', 'still_fails', 'diverged', 'error', 'pass', 'regression',
+              'not_called', 'timeout', 'no_image'];
+
+            // One fenced block, so that no mention, link, or markdown renders.
+            const fenced = (text) => {
+              const safe = String(text)
+                .replace(/[^\P{C}\n]/gu, '')
+                .replace(/[\u2028\u2029]/g, '')
+                .replace(/@/g, '(at)')
+                .slice(0, 8000);
+              const ticks = (safe.match(/`+/g) || []).map((run) => run.length);
+              const fence = '`'.repeat(Math.max(3, ...ticks.map((length) => length + 1)));
+              return `${fence}text\n${safe}\n${fence}`;
+            };
+
+            const out = ['### Repro It verification'];
+            if (!results?.main) {
+              out.push('The verification did not finish.', process.env.REASON);
+            } else {
+              const verdict = (r) => (known.includes(r?.result) ? r.result : 'error');
+              const main = verdict(results.main);
+              const old = results.ref && verdict(results.ref);
+              const both = `${old} ${main}`;
+              const summary = {
+                'still_fails fixed': `Reproduced on \`${ref}\`, already fixed on main.`,
+                'still_fails still_fails': `Reproduced on \`${ref}\` and on main.`,
+                'fixed still_fails': `Reproduced on main, but not on \`${ref}\`.`,
+                'fixed fixed': `Not reproduced on \`${ref}\` or on main.`,
+              }[both];
+              if (summary) out.push(`**${summary}**`);
+              const number = (value) => (Number.isInteger(value) ? value : 'none');
+              const line = (name, r) => `- ${name}: **${verdict(r)}** (HTTP status ` +
+                `${number(r.status)}, ${number(r.seconds)} s, upstream_sockets ` +
+                `${number(r.upstream_sockets)})`;
+              out.push([line('main', results.main),
+                ...(results.ref ? [line(`\`${ref}\``, results.ref)] : [])].join('\n'));
+              if (Array.isArray(calls?.lines) && calls.lines.length) {
+                out.push(`Recorded calls (${calls.lines.length} of ${Number(calls.total)}), ` +
+                  'as the reporter file states them:', fenced(calls.lines.join('\n')));
+              }
+            }
+            out.push(`[Workflow run](${run})`);
+            await github.rest.issues.createComment({
+              ...context.repo,
+              issue_number: context.issue.number,
+              body: out.filter(Boolean).join('\n\n'),
+            });
