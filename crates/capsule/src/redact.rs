@@ -165,6 +165,10 @@ impl Redactor {
         // Secrets of a kept request stay exact in effects, since replay sends them again.
         let kept = (!self.inbound).then(|| (inbound_text(&capture.request), pass.found.clone()));
         pass.received(&mut copy);
+        let others = pass.found.clone();
+        pass.claims(&mut copy.ticks.auth);
+        // Secrets that only a claim name gave away stay in the claims.
+        let claim_only = pass.found.difference(&others).cloned().collect();
         pass.compressed(capture);
         pass.collecting = false;
         let kept_out = |s: &str| kept.as_ref().is_some_and(|(t, f)| t.contains(s) || f.contains(s));
@@ -184,9 +188,12 @@ impl Redactor {
         }
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
         effects.chain(&mut capture.support).for_each(|effect| pass.effect(effect));
-        let values = capture.ticks.values.values_mut().flatten().chain(&mut capture.ticks.auth);
+        let values = capture.ticks.values.values_mut().flatten();
         values.for_each(|value| pass.known.value(value));
+        let known = pass.known_without(&claim_only);
+        capture.ticks.auth.iter_mut().for_each(|value| known.value(value));
         pass.received(capture);
+        pass.claims(&mut capture.ticks.auth);
         capture.kept_secrets = pass.kept(capture);
         self.leaving_text(&mut pass, capture);
         capture.split_job();

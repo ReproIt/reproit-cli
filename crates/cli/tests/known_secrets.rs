@@ -139,3 +139,54 @@ async fn a_capture_of_an_earlier_version_shows_no_secret_of_a_compressed_reply()
         assert!(shown.contains("login failed for tok_"), "{args:?}: {shown}");
     }
 }
+
+/// A claim name that holds `token` says nothing about its value, and the app compares it.
+#[tokio::test]
+async fn a_verify_auth_claim_stays_exact_and_no_output_shows_it() {
+    const KIND: &str = "identity-access-token";
+    const ID: &str = "7f3a1c9e-2b4d-4e8a-9c1f-5a6b7c8d9e0f";
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(reproit(dir, &[], &["init", "--", "true"]).status.success());
+    let mut capture = common::failed_capture(1_797_166_490_000, None);
+    capture.ticks.auth = vec![json!({"authTokenType": KIND, "identityAccessTokenId": ID,
+        "secret_id": "vault-secret-4411", "sub": "u1"})];
+    let exact = capture.ticks.auth.clone();
+    capture.outcome.error = Some(ErrorIdentity {
+        kind: "Error".to_owned(),
+        message: format!("no identity {ID} of {KIND} with vault-secret-4411"),
+        frame: None,
+    });
+    Redactor::new(&[], &[]).redact(&mut capture);
+    assert_eq!(capture.ticks.auth, exact);
+    // Cloud metadata and notices take their texts from here.
+    let sent = capture.outcome.error.clone().unwrap().message;
+    let id = capture.id.to_string();
+    let project = Project::at(dir.to_path_buf()).unwrap();
+    project.store.save(&capture).await.unwrap();
+    let mut shown = vec![sent];
+    for args in [&["list"][..], &["list", "--json"], &["show", &id], &["show", &id, "--json"]] {
+        shown.push(text(&reproit(dir, &[], args)));
+    }
+    shown.push(text(&reproit(dir, &[], &["bugreport", &id])));
+    for output in &shown {
+        for secret in [KIND, ID, "vault-secret-4411"] {
+            assert!(!output.contains(secret), "{secret}: {output}");
+        }
+    }
+
+    let clean = scrub(&capture, &[], &[], &Keep::default()).unwrap();
+    let file = String::from_utf8_lossy(&file::encode(clean).unwrap()).into_owned();
+    assert!(!file.contains(ID) && !file.contains("vault-secret-4411"), "{file}");
+}
+
+/// A field that the user configured is replaced in the claims too.
+#[test]
+fn a_configured_field_of_a_claim_is_replaced() {
+    let mut capture = common::failed_capture(1, None);
+    capture.ticks.auth = vec![json!({"email": "person@example.com", "sessionToken": "abc"})];
+    Redactor::new(&[], &["email".to_owned()]).redact(&mut capture);
+    let claims = &capture.ticks.auth[0];
+    assert_ne!(claims["email"], "person@example.com");
+    assert_eq!(claims["sessionToken"], "abc");
+}

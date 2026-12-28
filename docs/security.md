@@ -106,6 +106,7 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 |---|---|
 | A secret that your app sends in an outbound call from its own config | Only blocked headers, and secrets found in the inbound request, HTTP replies, or recorded values, are replaced in outbound calls |
 | Reply bytes of databases, caches, and brokers | Wire data is never changed |
+| A value under a secret name in the claims that `verify_auth` returned | The app compares the claims, and a name such as `authTokenType` does not say that its value is a secret. It is replaced in every other part, it leaves the error message and the assert reason, and `show` and replay mask it. A secret pattern, and a field in `[redact] fields`, are replaced in the claims too |
 | gRPC and protobuf bodies, and binary bodies | They are not searched. gRPC headers are redacted. The strings and numbers of a MongoDB command are searched for the secrets of the request |
 | Environment values read with the `env(name)` hook | They are not searched. Do not read a secret through this hook. Read it from the environment directly |
 | Random bytes that the SDK records, such as those of `secrets.token_hex` or `crypto.getRandomValues` | Replay must give the same ID again. A token that your app makes from them can be rebuilt from the capture. `reproit show` leaves them out |

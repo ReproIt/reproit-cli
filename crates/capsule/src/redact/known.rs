@@ -205,6 +205,9 @@ impl Known {
             self.find(reply_bytes(&effect.reply), &mut hits);
         }
         self.find(&capture.request.body, &mut hits);
+        for claim in &capture.ticks.auth {
+            self.spread.hits(&claim.to_string(), &mut hits);
+        }
         let mut kept = BTreeMap::new();
         let mut size = 0;
         for form in forms.filter(|form| hits.contains(*form)) {
