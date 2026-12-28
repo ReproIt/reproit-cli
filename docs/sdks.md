@@ -10,7 +10,7 @@ Start in local dev or staging. Production capture is optional.
 
 | Language | Package | Inbound | Outbound header | Deterministic values |
 |---|---|---|---|---|
-| Node.js 24+ | `@reproit/node` | Express, Fastify, `withReproit` (Next.js, Hono) | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.randomInt`, `env()` |
+| Node.js 24+ | `@reproit/node` | Express, Fastify, Koa, `withReproit` (Next.js, Hono) | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.randomInt`, `env()` |
 | Python 3.12+ | `reproit` | ASGI (FastAPI, Starlette), WSGI (Django) | `httpx`, `urllib`, `http.client` | `time`, `datetime`, `random`, `secrets`, `uuid4`, `uuid7` (Python 3.14), `env()` |
 | Rust | `reproit` | Tower layer (Axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` |
 | .NET 8 | `Reproit` | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` |
@@ -130,6 +130,57 @@ await app.listen({ port: Number(process.env.PORT || 3000) });
 The plugin applies to every route of the app. It needs Fastify 5 or later.
 
 It starts the operation in an `onRequest` hook, and Fastify runs hooks in the order in which you add them. Register `fastifyPlugin` before every plugin or hook that queries a database or calls a service in `onRequest`. The plugin reads the request body (up to 4 MiB) before later hooks run, also for a request that a later hook refuses.
+
+### Koa
+
+```bash
+npm install @reproit/node koa pg
+```
+
+```js
+import Koa from 'koa';
+import pg from 'pg';
+import { instrumentPg, koaMiddleware, koaErrors } from '@reproit/node';
+
+instrumentPg(pg);
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+
+const app = new Koa();
+app.use(koaMiddleware()); // first, before error middleware and body parsers
+app.use(async (ctx, next) => {
+  try {
+    await next();
+  } catch (error) {
+    ctx.status = error.status ?? 500;
+    ctx.body = { error: 'failed' };
+  }
+});
+app.use(koaErrors()); // directly after your own error middleware
+app.use(async (ctx) => {
+  const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1', [ctx.query.id]);
+  ctx.body = rows[0] ?? null;
+});
+app.listen(process.env.PORT || 3000);
+```
+
+`koaMiddleware` records each request. It works with Koa 2 and Koa 3, with `import` and with `require`. It records the error that reaches it, also when your app has its own `ctx.onerror`. It changes no response and no `error` event.
+
+**Errors that your middleware catches.** If an error middleware does not throw the error again, mount `koaErrors()` directly after it. Without it, the capture of a 5xx has no error name, unless the middleware calls `ctx.app.emit('error', error, ctx)`. A 4xx, for example `ctx.throw(404)`, is not a failure.
+
+**Order.** Middleware that you add before `koaMiddleware()` runs outside the operation. The middleware reads the request body (up to 4 MiB) before later middleware runs.
+
+**Limits.**
+
+- Code that runs after the middleware chain runs outside the operation. Examples are a `toJSON` method and the `read` method of a lazy body stream.
+- On Koa 3, a body stream that fails before the response head resets the connection. The capture holds status 500 and the error.
+
+### Koa with Sequelize
+
+`instrumentPg(pg)` tags the queries of Sequelize. Sequelize 6 makes `DataTypes.UUIDV4` values from a pool of random bytes that replay cannot repeat. Replay then stops as `diverged` at the insert. Use `crypto.randomUUID` instead:
+
+```js
+id: { type: DataTypes.UUID, primaryKey: true, defaultValue: () => crypto.randomUUID() }
+```
 
 ### Hono
 
@@ -804,7 +855,7 @@ Record gives your app the real clock and real random bytes, and keeps a copy. Re
 
 | Runtime | Packages |
 |---|---|
-| Node.js | `pg`, `pg-pool`, `pg-protocol`, `pg-cursor`, `pg-query-stream`, `postgres`, `mysql`, `mysql2`, `mongodb`, `redis`, `@redis/*`, `ioredis`, `tedious`, `mssql`, `tarn`, `kafkajs`, `pino`, `winston`, `logform`, `bunyan`, `log4js`, `debug`, `morgan`, and Node.js itself |
+| Node.js | `pg`, `pg-pool`, `pg-protocol`, `pg-cursor`, `pg-query-stream`, `postgres`, `mysql`, `mysql2`, `mongodb`, `redis`, `@redis/*`, `ioredis`, `tedious`, `mssql`, `tarn`, `sequelize-pool`, `kafkajs`, `pino`, `winston`, `logform`, `bunyan`, `log4js`, `debug`, `morgan`, and Node.js itself |
 | Python | `logging`, `sqlalchemy.pool`, `sqlalchemy.dialects`, `asyncpg`, `psycopg`, `psycopg_pool`, `pymysql`, `pymongo`, `redis` |
 
 A capture of SDK 0.4.8 or earlier holds the clock reads of these packages, and replay still gives them back.
