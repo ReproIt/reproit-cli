@@ -64,6 +64,7 @@ A `mongodb+srv://` URL or a host list becomes one host, the primary at start. Re
 - A capture with no list of recorded variables also gets a variable that `[env]` renames.
 - An authored capture gets all backend variables.
 - Otherwise replay removes the variable, also one in the shell of `reproit`, as in record.
+- A backend variable that a `.env` file holds is set in each replay, so a call to a backend that the capture does not use diverges offline. See [`.env` files in replay](#env-files-in-replay).
 - The URL scheme and database are the recorded ones. The capture keeps the scheme and path of each backend URL, never the user, password, host, or query.
 - With no recorded value, Postgres uses `postgresql://` and MongoDB the database of its recorded calls.
 - With no value in the shell, replay uses a fallback on port 1 (SQL logins `reproit:reproit`).
@@ -78,10 +79,24 @@ A queue with its own variable, such as `CELERY_BROKER_URL` or `QUEUE_URL`, is no
 - Celery reads `CELERY_BROKER_URL` before the broker in its code. Replay sets it to the stand-in when neither the shell nor the capture has it.
 - The stand-in accepts messages from Celery and BullMQ. It delivers none and compares none. The output has a `QUEUE:` line, and `--json` has `queue` with `messages` and `variables`.
 - Any other command gets an error reply, because its true reply is not known. When the replayed code sends one, a result other than a failure is no verdict (exit 2).
-- `.env` and `.env.*` in the project root count too (at most 32 files of 1 MiB, no `.example`, `.sample`, `.template`, or `.dist`). Replay sets their queue variables, because dotenv loaders leave a variable that is set. A variable in the shell wins. An `[env]` name that has no proxy in this replay, such as a `REDIS_URL` that only `.env` has, goes to the stand-in.
+- `.env` and `.env.*` in the project root count too (at most 32 files of 1 MiB, no `.example`, `.sample`, `.template`, or `.dist`). Replay sets their queue variables. A variable in the shell wins. An `[env]` name that has no proxy in this replay, such as a `REDIS_URL` that only `.env` has, goes to the stand-in.
 - `<PREFIX>HOST` or `<PREFIX>HOSTNAME` with `<PREFIX>PORT` points at a stand-in when the prefix holds `REDIS`, `VALKEY`, `QUEUE`, `BULL`, `CELERY`, `BROKER`, `RABBIT`, or `AMQP`, or the port is 6379 or 5672. Well-known ports of web, mail, and SQL servers do not count.
 - Such a host with no port variable becomes a name that does not exist, and `reproit` prints the variable. The app can take the port from its code, and a real server can listen there.
-- **Limit:** replay cannot replace an address that is only in the code, in another config file, or in a `.env` file outside the project root. It also cannot stop a loader that overrides set variables (`override: true`, `load_dotenv(override=True)`). The app then reaches the real server, and `upstream_sockets` does not count it. For these apps, stop the queue server or block the network before a replay.
+- **Limit:** replay cannot replace an address that is only in the code, in another config file, or in a `.env` file outside the project root. The app then reaches the real server, and `upstream_sockets` does not count it. For these apps, stop the server or block the network before a replay.
+
+### `.env` files in replay
+
+The files are `.env` and `.env.*` in the project root, with the limits above. A loader in the app must not take a live server from them.
+
+- Each `[env]` name with a value in one of these files gets a replay URL. A queue URL goes to the stand-in, and each other one to its proxy. The scheme and database come from the shell, else from the file. A `sqlite`, `file:`, or `memory:` value names no server and stays.
+- A loader that keeps set variables needs no more. This covers the defaults of dotenv and pydantic-settings, and `node --env-file` and `process.loadEnvFile`.
+- An override loader needs a guard. Replay adds it only when a file has a value for a variable that replay controls (the `[env]` names that it sets, and the queue variables).
+- With the guard, a read of a file named `.env` or `.env.*` returns the replay values for these variables. All other lines stay as they are, and the file on disk does not change.
+- Node gets the guard with `--require` in `NODE_OPTIONS`, after your options. It covers `fs.readFileSync`, `fs.readFile`, and `fs.promises.readFile`.
+- Python gets it as a `sitecustomize` first on `PYTHONPATH`, before your paths. It covers `open` and `io.open`, and it then runs your `sitecustomize`.
+- The guard files are in the `guard` folder of the cache (`[store] cache_dir`). The values go to the app in `REPROIT_ENV_GUARD`, never to disk. When `reproit` cannot write the guard, the replay stops.
+- **Limit:** there is no guard for other runtimes, such as `dotenvy::dotenv_override` in Rust or DotNetEnv in .NET, which overrides by default. In these apps, load `.env` without override when `REPROIT_MODE` is `replay`.
+- **Limit:** the guard does not apply to `python -E`, `-I`, or `-S`, to a command that replaces `NODE_OPTIONS` or `PYTHONPATH`, or to a read with other functions, such as `fs.createReadStream` or `os.open`.
 
 ### Replay, trace, and jobs
 

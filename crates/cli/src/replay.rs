@@ -2,6 +2,7 @@
 //! recorded request, and a verdict from the shim's outcome.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,12 +10,15 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use reproit_engine::{QueueHub, Replayer};
 use reproit_proxy::{HttpMode, Mode, Route};
-use reproit_record::{Answer, CallKey, Capture, CaptureStatus, Outcome};
+use reproit_record::{Answer, CallKey, Capture, CaptureStatus, Outcome, Protocol};
 
 use crate::app::{App, Output};
 use crate::appenv::{
-    EnvMode, app_env, mongo_db, redis_proxy_env, replay_argv, trace_env, used_protocols,
+    AppEnv, EnvMode, app_env, cover_files, mongo_db, redis_proxy_env, replay_argv, trace_env,
+    used_protocols,
 };
+use crate::dotenv;
+use crate::envfile;
 use crate::hash_seed;
 use crate::judge::{self, Judge};
 use crate::last_replay;
@@ -127,29 +131,8 @@ impl Service {
         let running = servers::start(spec, replayer.clone(), replayer.clone()).await?;
         let cfg = &project.config;
         let used = used_protocols(&capture, &answers_keys);
-        let mongo_db = mongo_db(&capture);
-        let mode = EnvMode::Replay {
-            port_env: &cfg.app.port_env,
-            port,
-            used: &used,
-            recorded: capture.backend_env.as_ref(),
-            mongo_db: mongo_db.as_deref(),
-        };
-        let inherited = |name: &str| std::env::var(name).ok();
-        let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle.as_deref())?;
-        let queue_env = running.stand_ins.map(|to| {
-            let names = (&cfg.env, env.set.as_slice());
-            let files = queues::files(&project.root);
-            queues::replay_env(queues::shell(), files, capture.backend_env.as_ref(), names, to)
-        });
-        let queue_env = queue_env.unwrap_or_default();
-        env.unset.retain(|name| !queue_env.known.contains(name));
-        env.set.extend(queue_env.set);
-        let stand_in = running.stand_ins.map(|to| to.redis);
-        env.set.push(redis_proxy_env([running.addrs.redis, stand_in]));
-        env.set.extend(trace_env(&cfg.trace, capture.is_job().then_some(&capture)));
-        env.set.extend(timezone::replay_env(capture.timezone.as_deref()));
-        env.set.extend(capture.python_hash_seed.map(hash_seed::env));
+        let (env, queue_vars) =
+            replay_environment(project, &capture, &used, (&running, port), bundle.as_deref())?;
         let out = if cfg.app.debug { Output::Terminal } else { Output::Stderr };
         let argv = replay_argv(&cfg.app.command, &cfg.app.port_env, port);
         let app = App::spawn(&argv, &project.root, &env, out)?;
@@ -162,7 +145,7 @@ impl Service {
             routed: other_services,
             replayer,
             queue,
-            queue_vars: queue_env.known,
+            queue_vars,
             redactor: project.redactor(),
         };
         Ok(Self {
@@ -314,6 +297,48 @@ impl Service {
         drop(self.running);
         self.judge.report(outcome, sockets)
     }
+}
+
+/// The variables of the replayed app, and the queue variables among them.
+fn replay_environment(
+    project: &Project,
+    capture: &Capture,
+    used: &[Protocol],
+    (running, port): (&Running, u16),
+    bundle: Option<&Path>,
+) -> Result<(AppEnv, Vec<String>)> {
+    let cfg = &project.config;
+    let mongo_db = mongo_db(capture);
+    let mode = EnvMode::Replay {
+        port_env: &cfg.app.port_env,
+        port,
+        used,
+        recorded: capture.backend_env.as_ref(),
+        mongo_db: mongo_db.as_deref(),
+    };
+    let inherited = |name: &str| std::env::var(name).ok();
+    let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle)?;
+    let files = dotenv::read(&project.root);
+    let queue_env = running.stand_ins.map(|to| {
+        let names = (&cfg.env, env.set.as_slice());
+        let recorded = capture.backend_env.as_ref();
+        queues::replay_env(queues::shell(), queues::merge(&files), recorded, names, to)
+    });
+    let queue_env = queue_env.unwrap_or_default();
+    env.unset.retain(|name| !queue_env.known.contains(name));
+    let queued: Vec<String> = queue_env.set.iter().map(|(name, _)| name.clone()).collect();
+    env.set.extend(queue_env.set);
+    let proxies = (&running.addrs, &cfg.env);
+    cover_files(&mut env, &mode, proxies, &files, &inherited, bundle.is_some())?;
+    let controlled = env.set.iter().filter(|(k, _)| cfg.env.contains(k) || queued.contains(k));
+    let controlled = controlled.cloned().collect();
+    env.set.extend(envfile::guard(project, &files, &controlled)?);
+    let stand_in = running.stand_ins.map(|to| to.redis);
+    env.set.push(redis_proxy_env([running.addrs.redis, stand_in]));
+    env.set.extend(trace_env(&cfg.trace, capture.is_job().then_some(capture)));
+    env.set.extend(timezone::replay_env(capture.timezone.as_deref()));
+    env.set.extend(capture.python_hash_seed.map(hash_seed::env));
+    Ok((env, queue_env.known))
 }
 
 /// The app never started the recorded job, so replay has no verdict on it.

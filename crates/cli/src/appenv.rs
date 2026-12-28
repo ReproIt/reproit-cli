@@ -170,23 +170,67 @@ pub fn app_env(
             }
             continue;
         }
-        // Replay needs only the format, so a URL that record cannot proxy must not stop it.
-        let mut url = match parse_dep(dep.protocol, value.as_deref().unwrap_or(dep.fallback)) {
-            Err(_) if replay => parse_dep(dep.protocol, dep.fallback)?,
-            url => url?,
-        };
-        if replay {
-            url = url.without_mongo_login();
-        }
-        if let Some(shape) = mode.shape(&dep) {
-            url = url.with_shape(&shape);
-        }
-        out.set.push((dep.name.to_owned(), url.app_url(addr)));
+        out.set.push((dep.name.to_owned(), proxy_url(mode, &dep, value.as_deref(), addr)?));
         if dep.protocol == Protocol::Postgres {
             out.set.extend(postgres_env(inherited, ca_bundle.is_some()));
         }
     }
     Ok(out)
+}
+
+/// The URL of the proxy at `addr` for `dep`, in the format of `value`.
+fn proxy_url(mode: &EnvMode, dep: &Dep, value: Option<&str>, addr: SocketAddr) -> Result<String> {
+    let replay = matches!(mode, EnvMode::Replay { .. });
+    // Replay needs only the format, so a URL that record cannot proxy must not stop it.
+    let mut url = match parse_dep(dep.protocol, value.unwrap_or(dep.fallback)) {
+        Err(_) if replay => parse_dep(dep.protocol, dep.fallback)?,
+        url => url?,
+    };
+    if replay {
+        url = url.without_mongo_login();
+    }
+    if let Some(shape) = mode.shape(dep) {
+        url = url.with_shape(&shape);
+    }
+    Ok(url.app_url(addr))
+}
+
+/// Gives a proxy URL to each backend variable that a `.env` file holds and that `env` does not
+/// set yet. A loader in the app would else take the live server from the file. `files` are the
+/// entries of the `.env` files.
+///
+/// # Errors
+/// A fallback URL cannot be parsed.
+pub fn cover_files(
+    env: &mut AppEnv,
+    mode: &EnvMode,
+    (addrs, names): (&Addrs, &EnvNames),
+    files: &[(String, String)],
+    inherited: &dyn Fn(&str) -> Option<String>,
+    has_ca: bool,
+) -> Result<()> {
+    // These name a local file or memory, and the app needs them as they are.
+    let server = |value: &str| {
+        !value.is_empty() && !["sqlite", "file:", "memory:"].iter().any(|s| value.starts_with(s))
+    };
+    let defaults = EnvNames::default();
+    for dep in deps(names, &defaults, addrs) {
+        let Some(addr) = dep.addr else { continue };
+        let found = files.iter().find(|(name, value)| name == dep.name && server(value));
+        let Some((_, value)) = found else { continue };
+        if env.set.iter().any(|(name, _)| name == dep.name) {
+            continue;
+        }
+        // The shell wins over the file, as in a loader. A reference to a variable is not a URL.
+        let value = inherited(dep.name).unwrap_or_else(|| value.clone());
+        let format = Some(value.as_str()).filter(|value| !value.contains('$'));
+        env.set.push((dep.name.to_owned(), proxy_url(mode, &dep, format, addr)?));
+        env.unset.retain(|name| name != dep.name);
+        if dep.protocol == Protocol::Postgres {
+            env.set.extend(postgres_env(inherited, has_ca));
+        }
+    }
+    Ok(())
 }
 
 /// `REPROIT_REDIS_PROXY`: the address of every Redis listener that takes the `REPROIT.OP` tag. The

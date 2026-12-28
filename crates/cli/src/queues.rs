@@ -161,19 +161,25 @@ pub fn shell() -> impl Iterator<Item = (String, String)> {
 /// because only the app knows which files it loads.
 #[must_use]
 pub fn files(dir: &Path) -> BTreeMap<String, String> {
+    merge(&dotenv::read(dir))
+}
+
+/// [`files`] for `.env` files that are read already.
+#[must_use]
+pub fn merge(entries: &[(String, String)]) -> BTreeMap<String, String> {
     let mut vars = BTreeMap::<String, String>::new();
-    for (name, value) in dotenv::read(dir) {
+    for (name, value) in entries {
         let queue = |value: &str| {
             let found = schemes(value).into_iter().map(|(start, end)| &value[start..end]);
             found.map(str::to_ascii_lowercase).find(|scheme| server(scheme).is_some())
         };
         // A loader expands no variable that is set, so a value with a reference goes.
-        let value = match queue(&value) {
+        let value = match queue(value) {
             Some(scheme) if value.contains('$') => format!("{scheme}://"),
-            _ => value,
+            _ => value.clone(),
         };
-        if vars.get(&name).is_none_or(|old| queue(old).is_none() && queue(&value).is_some()) {
-            vars.insert(name, value);
+        if vars.get(name).is_none_or(|old| queue(old).is_none() && queue(&value).is_some()) {
+            vars.insert(name.clone(), value);
         }
     }
     vars

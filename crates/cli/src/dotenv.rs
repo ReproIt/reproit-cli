@@ -1,5 +1,5 @@
 //! The `.env` files in the folder of the app. A loader in the app (dotenv, Next.js,
-//! pydantic-settings) leaves a variable that is set already, so replay reads the files first.
+//! pydantic-settings) can set a live server from them, so replay reads the files first.
 //! Values never go to a log or a message.
 
 use std::io::Read;
@@ -33,7 +33,7 @@ pub fn read(dir: &Path) -> Vec<(String, String)> {
         if i >= MAX_FILES || read.map_or(true, |len| len as u64 > MAX_BYTES) {
             eprintln!(
                 "reproit: replay cannot read {name} (at most {MAX_FILES} files of 1 MiB), so a \
-                 queue server that only this file names stays reachable"
+                 server that only this file names stays reachable"
             );
             continue;
         }

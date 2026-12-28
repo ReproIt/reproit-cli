@@ -690,7 +690,9 @@ Give the queue its own variable, such as `QUEUE_URL` or `CELERY_BROKER_URL`, and
 
 Replay also finds the queue in `.env` and `.env.*` in the project root, and in pairs such as `REDIS_HOST` and `REDIS_PORT`. Set both variables of a pair.
 
-**Limit:** replay cannot replace an address that is only in the code, in another config file, or in a `.env` file outside the project root. It also cannot stop a loader that overrides set variables (`override: true`). Such an app reaches the real queue in replay, so stop the queue server first. The exception is a Celery broker in the code: replay sets `CELERY_BROKER_URL`, which Celery reads first.
+A loader that overrides set variables (`override: true`, `load_dotenv(override=True)`) does not reach a live server from these files in Node or Python. See [`.env` files in replay](protocol.md#env-files-in-replay).
+
+**Limit:** replay cannot replace an address that is only in the code, in another config file, or in a `.env` file outside the project root. It also cannot stop an override loader in another runtime, such as `dotenvy::dotenv_override` in Rust or DotNetEnv in .NET, which overrides by default. In these apps, load `.env` without override when `REPROIT_MODE` is `replay`. The exception is a Celery broker in the code: replay sets `CELERY_BROKER_URL`, which Celery reads first.
 
 If the queue shares `REDIS_URL` with the app, the polling of the consumer makes concurrent jobs ambiguous. BullMQ with 5 jobs at once kept 10 of 10 failures with its own variable and 4 of 10 with a shared one.
 

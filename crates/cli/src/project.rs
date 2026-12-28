@@ -306,7 +306,7 @@ fn cloud(config: &Config) -> Result<Cloud> {
 /// Where Cloud blobs are cached by default. Git ignores it.
 const CACHE: &str = "cache";
 
-fn cache_dir(root: &Path, config: &Config) -> PathBuf {
+pub(crate) fn cache_dir(root: &Path, config: &Config) -> PathBuf {
     match &config.store.cache_dir {
         Some(dir) => root.join(dir),
         None => root.join(DIR).join(CACHE),
@@ -314,7 +314,7 @@ fn cache_dir(root: &Path, config: &Config) -> PathBuf {
 }
 
 /// Writes a file of this process, making its folder.
-fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(path, bytes))
