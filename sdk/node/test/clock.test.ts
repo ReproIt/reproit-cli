@@ -42,7 +42,6 @@ const libraries: Reads[] = [windows, ...await Promise.all([
   'node_modules/pg-pool/index.js',
   'node_modules/pg/lib/deep/client.js',
   'node_modules/pino/lib/time.mjs',
-  'node_modules/sequelize-pool/lib/Pool.js',
   'node_modules/@redis/client/dist/index.js',
   'node_modules/.pnpm/pg-pool@3.0.0_pg@8.0.0/node_modules/pg-pool/index.js',
 ].map(moduleAt))];

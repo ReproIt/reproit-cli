@@ -5,18 +5,20 @@ import { shared } from './hooks.ts';
 // between a warm process and a replay, so a tape of them would shift the reads of the app.
 const KEEP_REAL = new Set(['pg', 'pg-pool', 'pg-protocol', 'pg-cursor', 'pg-query-stream',
   'postgres', 'mysql', 'mysql2', 'mongodb', 'redis', 'ioredis', 'tedious', 'mssql', 'pino',
-  'winston', 'logform', 'bunyan', 'log4js', 'debug', 'morgan', 'tarn', 'sequelize-pool']);
+  'winston', 'logform', 'bunyan', 'log4js', 'debug', 'morgan', 'tarn']);
 const KEEP_REAL_SCOPE = '@redis';
-// KafkaJS keeps the real clock too, so that its request timeout compares two real times. It is apart
-// from the list, because older captures hold a tick for each of its reads.
-const KAFKAJS = 'kafkajs';
+// These keep the real clock too: KafkaJS compares two real times for its request timeout, and the
+// idle timer of Sequelize's pool can read the clock during a request in replay only. They are apart
+// from the list, because older captures hold a tick for each of their reads.
+const LATE = ['kafkajs', 'sequelize-pool'] as const;
+export type Late = (typeof LATE)[number];
 const MAX_CACHED_SCRIPTS = 1_000;
 const SITES = { sourceMap: false };
-/** Who reads the clock or the random source: the app, a driver, or KafkaJS. */
-export type Caller = 'app' | 'real' | 'kafkajs';
+/** Who reads the clock or the random source: the app, a driver, or a package of `LATE`. */
+export type Caller = 'app' | 'real' | Late;
 const known = new Map<string, Caller>();
-/** True when KafkaJS made a read in an operation of this process. */
-export const kafkajs = shared('reproit.kafkajs', () => ({ seen: false }));
+/** The `LATE` packages that made a read in an operation of this process. */
+export const lateSeen = shared('reproit.late', () => new Set<Late>());
 
 // A bundled app has no package paths, so its drivers count as app code.
 function classify(script: string): Caller {
@@ -25,7 +27,8 @@ function classify(script: string): Caller {
   const at = file.lastIndexOf('/node_modules/');
   if (at < 0) return 'app';
   const [first = ''] = file.slice(at + '/node_modules/'.length).split('/');
-  if (first === KAFKAJS) return 'kafkajs';
+  const late = LATE.find((name) => name === first);
+  if (late) return late;
   return first === KEEP_REAL_SCOPE || KEEP_REAL.has(first) ? 'real' : 'app';
 }
 
@@ -52,6 +55,6 @@ export function callerKind(): Caller {
     kind = classify(caller.scriptName);
     if (known.size < MAX_CACHED_SCRIPTS) known.set(caller.scriptName, kind);
   }
-  if (kind === 'kafkajs') kafkajs.seen = true;
+  if (kind !== 'app' && kind !== 'real') lateSeen.add(kind);
   return kind;
 }
