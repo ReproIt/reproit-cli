@@ -5,6 +5,7 @@
 
 use reproit_record::{Body, KafkaRecord};
 
+use crate::reader::Reader;
 use crate::{Parsed, ProxyError, check_size};
 
 pub const API_PRODUCE: i16 = 0;
@@ -37,71 +38,19 @@ pub fn with_size(body: &[u8]) -> Vec<u8> {
     [&size.to_be_bytes()[..], body].concat()
 }
 
-/// A forward cursor over bytes. Every read fails with `Malformed` at the end of the input.
-pub struct Reader<'a> {
-    buf: &'a [u8],
-    pos: usize,
+#[must_use]
+pub fn reader(body: &[u8]) -> Reader<'_> {
+    Reader::new(body, "short input")
 }
 
+/// The field types of Kafka.
 impl<'a> Reader<'a> {
-    #[must_use]
-    pub fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
-    }
-
-    #[must_use]
-    pub fn pos(&self) -> usize {
-        self.pos
-    }
-
-    #[must_use]
-    pub fn remaining(&self) -> usize {
-        self.buf.len() - self.pos
-    }
-
-    /// # Errors
-    /// Fewer than `n` bytes remain.
-    pub fn take(&mut self, n: usize) -> Result<&'a [u8], ProxyError> {
-        let end = self.pos.checked_add(n).filter(|end| *end <= self.buf.len());
-        let bytes = &self.buf[self.pos..end.ok_or(BAD("short input"))?];
-        self.pos += n;
-        Ok(bytes)
-    }
-
-    /// # Errors
-    /// The input ends first.
-    pub fn i8(&mut self) -> Result<i8, ProxyError> {
-        Ok(i8::from_be_bytes(self.array()?))
-    }
-
-    /// # Errors
-    /// The input ends first.
-    pub fn i16(&mut self) -> Result<i16, ProxyError> {
-        Ok(i16::from_be_bytes(self.array()?))
-    }
-
-    /// # Errors
-    /// The input ends first.
-    pub fn i32(&mut self) -> Result<i32, ProxyError> {
-        Ok(i32::from_be_bytes(self.array()?))
-    }
-
-    /// # Errors
-    /// The input ends first.
-    pub fn i64(&mut self) -> Result<i64, ProxyError> {
-        Ok(i64::from_be_bytes(self.array()?))
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], ProxyError> {
-        self.take(N)?.try_into().map_err(|_| BAD("short input"))
-    }
-
     /// A string with an `i16` length, which can be null (`None`).
     ///
     /// # Errors
     /// The length is under -1 or past the input.
     pub fn nullable_string(&mut self) -> Result<Option<&'a [u8]>, ProxyError> {
-        match self.i16()? {
+        match self.be_i16()? {
             -1 => Ok(None),
             n => Ok(Some(self.take(usize::try_from(n).map_err(|_| BAD("string length"))?)?)),
         }
@@ -127,7 +76,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     /// The length is under -1 or past the input.
     pub fn nullable_bytes(&mut self) -> Result<Option<&'a [u8]>, ProxyError> {
-        match self.i32()? {
+        match self.be_i32()? {
             -1 => Ok(None),
             n => Ok(Some(self.take(usize::try_from(n).map_err(|_| BAD("bytes length"))?)?)),
         }
@@ -139,12 +88,12 @@ impl<'a> Reader<'a> {
     /// # Errors
     /// The count is negative (but not -1) or too big for the input.
     pub fn nullable_count(&mut self, min_each: usize) -> Result<Option<usize>, ProxyError> {
-        let count = self.i32()?;
+        let count = self.be_i32()?;
         if count == -1 {
             return Ok(None);
         }
         let count = usize::try_from(count).map_err(|_| BAD("array length"))?;
-        if count.saturating_mul(min_each) > self.remaining() {
+        if count.saturating_mul(min_each) > self.rest().len() {
             return Err(BAD("array longer than the input"));
         }
         Ok(Some(count))
@@ -160,7 +109,7 @@ impl<'a> Reader<'a> {
     fn uvarint_u64(&mut self, max_bytes: usize) -> Result<u64, ProxyError> {
         let mut value = 0u64;
         for shift in (0..max_bytes).map(|i| i * 7) {
-            let byte = self.take(1)?[0];
+            let byte = self.u8()?;
             value |= u64::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {
                 return Ok(value);
@@ -204,13 +153,6 @@ impl<'a> Reader<'a> {
             self.take(usize::try_from(size).map_err(|_| BAD("tag size"))?)?;
         }
         Ok(())
-    }
-
-    /// The bytes that are left, which the reader then counts as read.
-    pub fn rest(&mut self) -> &'a [u8] {
-        let rest = &self.buf[self.pos..];
-        self.pos = self.buf.len();
-        rest
     }
 }
 
@@ -280,8 +222,8 @@ impl RequestHeader {
     /// # Errors
     /// The header is cut short or malformed.
     pub fn parse(body: &[u8]) -> Result<Self, ProxyError> {
-        let mut r = Reader::new(body);
-        let (api_key, version, correlation_id) = (r.i16()?, r.i16()?, r.i32()?);
+        let mut r = reader(body);
+        let (api_key, version, correlation_id) = (r.be_i16()?, r.be_i16()?, r.be_i32()?);
         r.nullable_string()?;
         if api_key == API_API_VERSIONS && version >= 3 {
             r.skip_tagged_fields()?;
@@ -308,20 +250,20 @@ pub fn parse_records(
     partition: i32,
     out: &mut Vec<KafkaRecord>,
 ) -> Result<(), ProxyError> {
-    let mut r = Reader::new(blob);
-    while r.remaining() > 0 {
+    let mut r = reader(blob);
+    while !r.rest().is_empty() {
         r.take(8)?; // base offset
-        let length = usize::try_from(r.i32()?).map_err(|_| BAD("batch length"))?;
-        let mut batch = Reader::new(r.take(length)?);
+        let length = usize::try_from(r.be_i32()?).map_err(|_| BAD("batch length"))?;
+        let mut batch = reader(r.take(length)?);
         if length < BATCH_HEADER {
             return Err(BAD("short batch"));
         }
         batch.take(4)?; // partition leader epoch
-        if batch.i8()? != 2 {
+        if batch.u8()? != 2 {
             return Err(ProxyError::Unsupported("kafka record batch is not magic 2"));
         }
         batch.take(4)?; // crc
-        if batch.i16()? & COMPRESSION_MASK != 0 {
+        if batch.be_i16()? & COMPRESSION_MASK != 0 {
             return Err(ProxyError::Unsupported("kafka record batch is compressed"));
         }
         batch.take(4 + 8 + 8 + 8 + 2 + 4)?; // last offset delta .. base sequence
@@ -329,7 +271,7 @@ pub fn parse_records(
         for _ in 0..count {
             out.push(parse_record(&mut batch, topic, partition)?);
         }
-        if batch.remaining() > 0 {
+        if !batch.rest().is_empty() {
             return Err(BAD("bytes after the records"));
         }
     }
@@ -342,14 +284,14 @@ fn parse_record(
     partition: i32,
 ) -> Result<KafkaRecord, ProxyError> {
     let length = usize::try_from(batch.varint()?).map_err(|_| BAD("record length"))?;
-    let mut r = Reader::new(batch.take(length)?);
-    r.i8()?; // attributes
+    let mut r = reader(batch.take(length)?);
+    r.u8()?; // attributes
     r.varlong()?; // timestamp delta
     r.varint()?; // offset delta
     let key = varint_bytes(&mut r)?.map(Body::from_bytes);
     let value = varint_bytes(&mut r)?.map(Body::from_bytes);
     let count = usize::try_from(r.varint()?).map_err(|_| BAD("header count"))?;
-    if count.saturating_mul(2) > r.remaining() {
+    if count.saturating_mul(2) > r.rest().len() {
         return Err(BAD("headers longer than the record"));
     }
     let mut headers = Vec::with_capacity(count);
@@ -361,7 +303,7 @@ fn parse_record(
             String::from_utf8_lossy(val).into_owned(),
         ));
     }
-    if r.remaining() > 0 {
+    if !r.rest().is_empty() {
         return Err(BAD("bytes after the record"));
     }
     Ok(KafkaRecord { topic: topic.to_owned(), partition, key, value, headers })

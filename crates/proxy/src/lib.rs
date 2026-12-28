@@ -51,6 +51,7 @@ mod pg_trip;
 mod pg_tx;
 mod pump;
 mod queue;
+mod reader;
 mod redis;
 mod redis_fit;
 mod redis_hello;

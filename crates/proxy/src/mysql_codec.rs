@@ -2,8 +2,10 @@
 
 use std::collections::HashMap;
 
+use reproit_capsule::wire::mysql::fixed_len;
 use reproit_record::{Body, Call, OpId};
 
+use crate::reader::Reader;
 use crate::sql_scan::runs_text;
 use crate::{Parsed, ProxyError, check_size, strip_sql_tag};
 
@@ -225,14 +227,14 @@ fn quoted_len(text: &[u8], quote: u8) -> usize {
 /// # Errors
 /// A cursor is asked for, the types are unknown, or the payload is too short.
 pub fn execute_params(payload: &[u8], stmt: &mut Statement) -> Result<Params, ProxyError> {
-    let mut cur = Cur(payload.get(5..).unwrap_or_default());
-    if cur.byte()? != 0 {
+    let mut cur = reader(payload.get(5..).unwrap_or_default());
+    if cur.u8()? != 0 {
         return Err(ProxyError::Unsupported("mysql execute flags"));
     }
     cur.take(4)?; // The iteration count, always 1.
     let count = usize::from(stmt.param_count);
     let nulls = cur.take(count.div_ceil(8))?;
-    if count > 0 && cur.byte()? == 1 {
+    if count > 0 && cur.u8()? == 1 {
         stmt.types = cur.take(count * 2)?.chunks(2).map(|t| [t[0], t[1]]).collect();
     }
     if stmt.types.len() != count {
@@ -241,18 +243,18 @@ pub fn execute_params(payload: &[u8], stmt: &mut Statement) -> Result<Params, Pr
     let null = |i: usize| nulls[i / 8] & (1 << (i % 8)) != 0;
     let mut values = stmt.types.iter().enumerate();
     values.try_fold(Vec::new(), |mut out, (i, &[kind, _])| {
-        out.push(if null(i) { None } else { Some(cur.value(kind)?) });
+        out.push(if null(i) { None } else { Some(value(&mut cur, kind)?) });
         Ok(out)
     })
 }
 
 /// The statement ID, column count, and parameter count of a prepare OK.
 pub fn prepare_ok(payload: &[u8]) -> Result<(u32, u16, u16), ProxyError> {
-    let mut cur = Cur(payload);
-    if cur.byte()? != 0 {
+    let mut cur = reader(payload);
+    if cur.u8()? != 0 {
         return Err(ProxyError::Malformed("mysql prepare reply"));
     }
-    Ok((u32::try_from(cur.uint(4)?).unwrap_or(0), cur.u16()?, cur.u16()?))
+    Ok((cur.le_u32()?, cur.le_u16()?, cur.le_u16()?))
 }
 
 /// Finds the last packet of one reply (a prepare reply, or OK, ERR, or result sets).
@@ -282,7 +284,7 @@ impl ReplyCut {
     /// The packet does not fit the reply, or it asks for a `LOAD DATA LOCAL` file.
     pub fn feed(&mut self, payload: &[u8]) -> Result<bool, ProxyError> {
         let eof = u64::from(!self.deprecate_eof);
-        let mut rest = Cur(payload.get(1..).unwrap_or_default());
+        let mut rest = reader(payload.get(1..).unwrap_or_default());
         Ok(match (self.state, self.prepare, payload.first()) {
             (_, _, None) => return Err(ProxyError::Malformed("empty mysql packet")),
             (State::Skip(left, rows), ..) => !self.go(left - 1, rows),
@@ -292,12 +294,12 @@ impl ReplyCut {
                 let defs = |n: u16| if n == 0 { 0 } else { u64::from(n) + eof };
                 !self.go(defs(columns) + defs(params), false)
             }
-            (State::Start, _, Some(0x00)) => self.more(rest.ok_status()?),
+            (State::Start, _, Some(0x00)) => self.more(ok_status(&mut rest)?),
             // A column count. LOAD DATA LOCAL (0xFB) fails here, and a huge count only grows.
-            (State::Start, ..) => !self.go(Cur(payload).lenenc()?.saturating_add(eof), true),
+            (State::Start, ..) => !self.go(lenenc(&mut reader(payload))?.saturating_add(eof), true),
             // A row that starts with 0xFE would be 16 MiB or more, which the framing refuses.
-            (State::Rows, _, Some(0xFE)) if self.deprecate_eof => self.more(rest.ok_status()?),
-            (State::Rows, _, Some(0xFE)) => self.more(rest.take(2).and_then(|_| rest.u16())?),
+            (State::Rows, _, Some(0xFE)) if self.deprecate_eof => self.more(ok_status(&mut rest)?),
+            (State::Rows, _, Some(0xFE)) => self.more(rest.take(2).and_then(|_| rest.le_u16())?),
             (State::Rows, ..) => false,
         })
     }
@@ -327,57 +329,34 @@ pub fn ok_packet(seq: u8) -> Vec<u8> {
     encode_packet(seq, &[0, 0, 0, 2, 0, 0, 0])
 }
 
-struct Cur<'a>(&'a [u8]);
-
-impl<'a> Cur<'a> {
-    fn take(&mut self, len: usize) -> Result<&'a [u8], ProxyError> {
-        let head = self.0.get(..len).ok_or(ProxyError::Malformed("mysql packet body"))?;
-        self.0 = &self.0[len..];
-        Ok(head)
+fn lenenc(cur: &mut Reader) -> Result<u64, ProxyError> {
+    match cur.u8()? {
+        first @ 0..=0xFA => Ok(u64::from(first)),
+        0xFC => cur.le_u16().map(u64::from),
+        0xFD => cur.array::<3>().map(|[a, b, c]| u64::from(u32::from_le_bytes([a, b, c, 0]))),
+        0xFE => cur.array().map(u64::from_le_bytes),
+        _ => Err(ProxyError::Malformed("mysql length")),
     }
+}
 
-    fn byte(&mut self) -> Result<u8, ProxyError> {
-        Ok(self.take(1)?[0])
-    }
+/// The status flags of an OK body, after the rows changed and the insert ID.
+fn ok_status(cur: &mut Reader) -> Result<u16, ProxyError> {
+    lenenc(cur)?;
+    lenenc(cur)?;
+    cur.le_u16()
+}
 
-    fn uint(&mut self, size: usize) -> Result<u64, ProxyError> {
-        let mut bytes = [0u8; 8];
-        bytes[..size].copy_from_slice(self.take(size)?);
-        Ok(u64::from_le_bytes(bytes))
-    }
+/// The bytes of one binary protocol value, without its length prefix.
+fn value(cur: &mut Reader, kind: u8) -> Result<Body, ProxyError> {
+    let width = match (fixed_len(kind), kind) {
+        (Some(width), _) => width,
+        (None, 0x06) => 0,                                    // NULL
+        (None, 0x07 | 0x0A..=0x0C) => usize::from(cur.u8()?), // dates and times
+        _ => usize::try_from(lenenc(cur)?).map_err(|_| ProxyError::Malformed("length"))?,
+    };
+    Ok(Body::from_bytes(cur.take(width)?))
+}
 
-    fn u16(&mut self) -> Result<u16, ProxyError> {
-        self.uint(2).map(|n| u16::try_from(n).unwrap_or(0))
-    }
-
-    fn lenenc(&mut self) -> Result<u64, ProxyError> {
-        match self.byte()? {
-            first @ 0..=0xFA => Ok(u64::from(first)),
-            0xFC => self.uint(2),
-            0xFD => self.uint(3),
-            0xFE => self.uint(8),
-            _ => Err(ProxyError::Malformed("mysql length")),
-        }
-    }
-
-    /// The status flags of an OK body, after the rows changed and the insert ID.
-    fn ok_status(&mut self) -> Result<u16, ProxyError> {
-        self.lenenc()?;
-        self.lenenc()?;
-        self.u16()
-    }
-
-    /// The bytes of one binary protocol value, without its length prefix.
-    fn value(&mut self, kind: u8) -> Result<Body, ProxyError> {
-        let width = match kind {
-            0x01 => 1,                                       // TINY
-            0x02 | 0x0D => 2,                                // SHORT, YEAR
-            0x03 | 0x04 | 0x09 => 4,                         // LONG, FLOAT, INT24
-            0x05 | 0x08 => 8,                                // DOUBLE, LONGLONG
-            0x06 => 0,                                       // NULL
-            0x07 | 0x0A..=0x0C => usize::from(self.byte()?), // dates and times
-            _ => usize::try_from(self.lenenc()?).map_err(|_| ProxyError::Malformed("length"))?,
-        };
-        Ok(Body::from_bytes(self.take(width)?))
-    }
+fn reader(payload: &[u8]) -> Reader<'_> {
+    Reader::new(payload, "mysql packet body")
 }

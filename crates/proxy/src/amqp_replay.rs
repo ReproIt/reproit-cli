@@ -8,10 +8,11 @@ use reproit_record::{Answer, Reply};
 
 use crate::amqp_assemble::{Assembler, Done};
 use crate::amqp_codec::{
-    AMQP_HEADER, AmqpField, BODY, HEADER, HEARTBEAT, METHOD, Reader, amqp_frame, amqp_method,
-    confirm_frame, encode_amqp_table, is_nack, split_method,
+    AMQP_HEADER, AmqpField, BODY, HEADER, HEARTBEAT, METHOD, amqp_frame, amqp_method,
+    confirm_frame, encode_amqp_table, is_nack, reader, split_method,
 };
 use crate::pump::{Direction, Step};
+use crate::reader::Reader;
 use crate::{Hub, ProxyError, Replayed, Stats};
 
 /// Channels with state at once. The tune reply allows 2047, so this bound is never hit by a
@@ -91,7 +92,7 @@ impl Replayer {
         id: (u16, u16),
         args: &[u8],
     ) -> Result<Option<(u16, Vec<u8>)>, ProxyError> {
-        let mut r = Reader::new(args);
+        let mut r = reader(args);
         Ok(match id {
             (10, 11) => Some((
                 30,
@@ -111,31 +112,31 @@ impl Replayer {
                 Some((41, Vec::new()))
             }
             (40, 10) => no_wait(args, 0x10, 11, Vec::new(), |r| {
-                r.u16()?;
+                r.be_u16()?;
                 r.shortstr()?;
                 r.shortstr().map(drop)
             })?,
             (40, 20) => no_wait(args, 0x02, 21, Vec::new(), |r| {
-                r.u16().and_then(|_| r.shortstr().map(drop))
+                r.be_u16().and_then(|_| r.shortstr().map(drop))
             })?,
             (40, 30 | 40) => {
                 let reply = if id.1 == 30 { 31 } else { 51 };
                 no_wait(args, 0x01, reply, Vec::new(), |r| {
-                    r.u16()?;
+                    r.be_u16()?;
                     (0..3).try_for_each(|_| r.shortstr().map(drop))
                 })?
             }
             (50, 10) => self.queue_declare(&mut r)?,
             (50, 20) => no_wait(args, 0x01, 21, Vec::new(), |r| {
-                r.u16()?;
+                r.be_u16()?;
                 (0..3).try_for_each(|_| r.shortstr().map(drop))
             })?,
             (50, 30) => no_wait(args, 0x01, 31, 0u32.to_be_bytes().to_vec(), |r| {
-                r.u16()?;
+                r.be_u16()?;
                 r.shortstr().map(drop)
             })?,
             (50, 40) => no_wait(args, 0x04, 41, 0u32.to_be_bytes().to_vec(), |r| {
-                r.u16()?;
+                r.be_u16()?;
                 r.shortstr().map(drop)
             })?,
             (50, 50) => Some((51, Vec::new())),
@@ -167,7 +168,7 @@ impl Replayer {
     }
 
     fn queue_declare(&mut self, r: &mut Reader<'_>) -> Result<Option<(u16, Vec<u8>)>, ProxyError> {
-        r.u16()?;
+        r.be_u16()?;
         let mut name = r.shortstr()?;
         let bits = r.u8()?;
         if bits & 0x10 != 0 {
@@ -183,7 +184,7 @@ impl Replayer {
     }
 
     fn consume(&mut self, r: &mut Reader<'_>) -> Result<Option<(u16, Vec<u8>)>, ProxyError> {
-        r.u16()?;
+        r.be_u16()?;
         r.shortstr()?;
         let mut tag = r.shortstr()?;
         let bits = r.u8()?;
@@ -295,7 +296,7 @@ fn no_wait(
     reply_args: Vec<u8>,
     skip: impl FnOnce(&mut Reader<'_>) -> Result<(), ProxyError>,
 ) -> Result<Option<(u16, Vec<u8>)>, ProxyError> {
-    let mut r = Reader::new(args);
+    let mut r = reader(args);
     skip(&mut r)?;
     Ok((r.u8()? & mask == 0).then_some((reply, reply_args)))
 }

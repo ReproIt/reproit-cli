@@ -4,7 +4,7 @@
 
 use crate::ProxyError;
 use crate::kafka_codec::{
-    API_API_VERSIONS, API_FETCH, API_INIT_PRODUCER_ID, API_METADATA, API_PRODUCE, Put, Reader,
+    API_API_VERSIONS, API_FETCH, API_INIT_PRODUCER_ID, API_METADATA, API_PRODUCE, Put, reader,
     with_size,
 };
 
@@ -51,9 +51,9 @@ fn cap_for(api_key: i16) -> Option<i16> {
 /// # Errors
 /// The body is not an `ApiVersions` reply of `version`.
 pub fn cap_api_versions(body: &mut [u8], version: i16) -> Result<(), ProxyError> {
-    let mut r = Reader::new(body);
-    r.i32()?; // correlation id
-    let refused = r.i16()? == UNSUPPORTED_VERSION;
+    let mut r = reader(body);
+    r.be_i32()?; // correlation id
+    let refused = r.be_i16()? == UNSUPPORTED_VERSION;
     let compact = !refused && version >= 3;
     let count = if compact {
         // A compact array stores its length plus one.
@@ -61,15 +61,15 @@ pub fn cap_api_versions(body: &mut [u8], version: i16) -> Result<(), ProxyError>
     } else {
         r.count(6)?
     };
-    if count > r.remaining() / 6 {
+    if count > r.rest().len() / 6 {
         return Err(bad("array longer than the input"));
     }
     let mut edits = Vec::new();
     for _ in 0..count {
-        let key = r.i16()?;
-        r.i16()?; // min version
+        let key = r.be_i16()?;
+        r.be_i16()?; // min version
         let at = r.pos();
-        if r.i16()? > cap_for(key).unwrap_or(i16::MAX) {
+        if r.be_i16()? > cap_for(key).unwrap_or(i16::MAX) {
             edits.push((at, key));
         }
         if compact {
@@ -98,10 +98,10 @@ pub fn rewrite_metadata(
     host: &str,
     port: i32,
 ) -> Result<Vec<u8>, ProxyError> {
-    let mut r = Reader::new(body);
-    r.i32()?; // correlation id
+    let mut r = reader(body);
+    r.be_i32()?; // correlation id
     if version >= 3 {
-        r.i32()?; // throttle time
+        r.be_i32()?; // throttle time
     }
     let brokers = r.count(10)?;
     let mut out = body[..r.pos() - 4].to_vec();
@@ -109,7 +109,7 @@ pub fn rewrite_metadata(
     for _ in 0..brokers {
         out.extend_from_slice(r.take(4)?); // node id
         r.string()?;
-        r.i32()?;
+        r.be_i32()?;
         out.put_string(host);
         out.put_i32(port);
         if version >= 1 {
@@ -160,7 +160,7 @@ pub fn synth_api_versions(correlation_id: i32, version: i16) -> Vec<u8> {
 /// # Errors
 /// The body is cut short or malformed.
 pub fn parse_metadata_topics(body: &[u8], version: i16) -> Result<Option<Vec<String>>, ProxyError> {
-    let mut r = Reader::new(body);
+    let mut r = reader(body);
     let Some(count) = r.nullable_count(2)? else { return Ok(None) };
     // Version 0 asks for all topics with an empty array.
     if version == 0 && count == 0 {

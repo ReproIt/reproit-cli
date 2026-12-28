@@ -140,26 +140,27 @@ impl Table<'_> {
     /// The payload of a row in the protocol of the table.
     #[must_use]
     pub fn row(&self, cells: &Cells) -> Vec<u8> {
-        if !self.binary {
-            let mut out = Vec::new();
-            for cell in cells {
-                match cell {
-                    Some(cell) => put(&mut out, cell),
-                    None => out.push(0xFB),
-                }
-            }
-            return out;
-        }
-        let mut out = vec![0; 1 + null_bytes(cells.len())];
-        for (at, (field, cell)) in self.fields.iter().zip(cells).enumerate() {
-            match cell {
-                None => out[1 + (at + 2) / 8] |= 1 << ((at + 2) % 8),
-                Some(cell) if field.fixed_len().is_some() => out.extend(cell),
-                Some(cell) => put(&mut out, cell),
-            }
-        }
-        out
+        row(self.binary, cells, |at| self.fields[at].fixed_len().is_some())
     }
+}
+
+/// The payload of a row. A cell of a type with a fixed size has no length in the binary protocol,
+/// which starts a row with a 0 and a bitmap of the NULLs.
+pub fn row<T: AsRef<[u8]>>(
+    binary: bool,
+    cells: &[Option<T>],
+    is_fixed: impl Fn(usize) -> bool,
+) -> Vec<u8> {
+    let mut out = if binary { vec![0; 1 + null_bytes(cells.len())] } else { Vec::new() };
+    for (at, cell) in cells.iter().enumerate() {
+        match cell {
+            None if binary => out[1 + (at + 2) / 8] |= 1 << ((at + 2) % 8),
+            None => out.push(0xFB),
+            Some(cell) if binary && is_fixed(at) => out.extend(cell.as_ref()),
+            Some(cell) => put(&mut out, cell.as_ref()),
+        }
+    }
+    out
 }
 
 #[must_use]
@@ -205,12 +206,13 @@ fn lenenc_bytes<'a>(b: &mut Bytes<'a>) -> Option<&'a [u8]> {
     b.take(len)
 }
 
-fn put(out: &mut Vec<u8>, bytes: &[u8]) {
+/// Adds `bytes` after their length.
+pub fn put(out: &mut Vec<u8>, bytes: &[u8]) {
     put_number(out, bytes.len() as u64);
     out.extend(bytes);
 }
 
-fn put_number(out: &mut Vec<u8>, n: u64) {
+pub fn put_number(out: &mut Vec<u8>, n: u64) {
     let bytes = n.to_le_bytes();
     let (mark, len): (&[u8], _) = match n {
         0..=0xFA => (&[], 1),
@@ -306,6 +308,18 @@ fn binary_row(fields: &[Field], payload: &[u8]) -> Option<Cells> {
     b.0.is_empty().then_some(row)
 }
 
+/// The length of a binary cell of a type with a fixed size.
+#[must_use]
+pub fn fixed_len(kind: u8) -> Option<usize> {
+    match kind {
+        0x01 => Some(1),
+        0x02 | 0x0D => Some(2),
+        0x03 | 0x04 | 0x09 => Some(4),
+        0x05 | 0x08 => Some(8),
+        _ => None,
+    }
+}
+
 impl Field {
     #[must_use]
     pub fn class(&self) -> Class {
@@ -317,15 +331,8 @@ impl Field {
         }
     }
 
-    /// The length of a binary cell of a fixed size.
     fn fixed_len(&self) -> Option<usize> {
-        match self.kind {
-            0x01 => Some(1),
-            0x02 | 0x0D => Some(2),
-            0x03 | 0x04 | 0x09 => Some(4),
-            0x05 | 0x08 => Some(8),
-            _ => None,
-        }
+        fixed_len(self.kind)
     }
 
     fn value(&self, binary: bool, cell: &[u8]) -> Value {
