@@ -69,6 +69,18 @@ ignore_response_fields = ["$.created_at"]
 
 On bug captures, `--diff` shows the diff without failing. Cloud posts a notice when a success capture reports a regression after a pass, or as its first result.
 
+## Masked values and the verdict
+
+Record replaces secrets with placeholders. A placeholder can change what your app does, so a replay of a fix can look different from production. To get a verdict that you can trust:
+
+1. Replay the capture on the code without the fix. It gives `still_fails`. This proves that the masked values do not stop the failure.
+2. Apply the fix and replay again.
+3. Run `reproit keep <id>`. The check carries the proof, so CI gives the same verdict.
+
+The proof covers the old failure, not new code. If your fix adds a branch that reads a masked value, replay can take that branch and give `fixed` with no warning. Test such a branch with a real value, or set `[redact] inbound = false` and record again.
+
+Without step 1, a `fixed` result has a warning, and a fix that answers a new 3xx or 4xx gets no verdict. A check from an earlier version has no proof. To add it, run `reproit keep <id>` again, after one replay on the code without the fix. See [the rules](protocol.md#proof-of-a-masked-capture).
+
 ## Feature flags (`--value`)
 
 ```sh
@@ -83,6 +95,7 @@ Every `recordValue` read of that name returns the override, recorded or not. Fau
 - The override covers 256 reads of a name, or the recorded count when that is higher.
 - All override copies together are at most 4 MiB.
 - `check --value` never reports to Cloud.
+- `keep --value` stores the values in the check, as it stores answers. `check` then needs no flags.
 
 ## CI
 

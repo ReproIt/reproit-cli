@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use reproit_engine::Hider;
+use reproit_engine::{Hider, has_unreadable, message_strings};
 use reproit_proxy::{Route, header};
 use reproit_record::{Answer, Call, CallKey, Capture, Effect, Kind, TraceId, clean_name, label};
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use crate::config::SinkKind;
 use crate::output;
 use crate::portclash::{is_addr_in_use, port_taken};
 use crate::project::Project;
-use crate::replay::{Report, Run, Service, Verdict, secrets};
+use crate::replay::{Report, Run, Service, Verdict, save_proof, secrets};
 use crate::system::ServiceSpec;
 
 /// The most captures that `trace` reads from one sink to find the trace.
@@ -40,6 +40,8 @@ pub struct TraceRun {
     /// The text after `trace <trace_id>: `: the verdict, then one line per service.
     pub summary: String,
     pub upstream_sockets: u64,
+    /// For each member, the fingerprint of its proof when it has one.
+    pub proofs: Vec<Option<String>>,
 }
 
 impl TraceRun {
@@ -239,7 +241,12 @@ pub async fn replay(
     // A secret of one service can reach the output of another one.
     let known: BTreeSet<_> =
         members.iter().zip(&captures).flat_map(|(m, c)| secrets(&m.project, c)).collect();
-    let hider = |member: &Member| Arc::new(Hider::new(&member.project.redactor(), &known));
+    let blind = captures.iter().any(has_unreadable);
+    let printed = captures.iter().flat_map(message_strings).collect();
+    let hider = |member: &Member| {
+        let hider = Hider::new(&member.project.redactor(), &known);
+        Arc::new(hider.printing_none_of(&printed).blind(blind))
+    };
     let runs: Vec<_> =
         captures.into_iter().zip(members).map(|(c, m)| (c, answers.clone(), hider(m))).collect();
     for _ in 1..PORT_ATTEMPTS {
@@ -343,6 +350,7 @@ async fn replay_once(trace: &TraceId, members: &[Member], runs: &[Run]) -> Resul
         if report.kind == Kind::Success && answered && report.error.is_none() && changed {
             report.result = Verdict::Fixed;
         }
+        save_proof(&members[reports.len()].project, &report);
         reports.push(report);
     }
     Ok(summary(trace, members, &reports, caller))
@@ -398,7 +406,11 @@ fn summary<'a>(
     let json = json!({"result": verdict, "trace_id": trace, "upstream_sockets": sockets,
         "services": services});
     let (trace, summary) = (trace.clone(), lines.join("\n"));
-    TraceRun { trace, verdict, json, summary, upstream_sockets: sockets }
+    let proofs = reports
+        .iter()
+        .map(|r| (r.reproduced || r.proof.proven).then(|| r.proof.fingerprint.clone()));
+    let proofs = proofs.collect();
+    TraceRun { trace, verdict, json, summary, upstream_sockets: sockets, proofs }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use reproit_record::{Body, Capture, Effect, HttpRequest, JOB_METHOD, Reply};
 use serde_json::Value;
 
+use super::compressed::{Decoded, MAX_CAPTURE_DECODED_BYTES, decode, messages};
 use super::cookie::{blocked_header, cookie_field, is_cookie_field};
 use super::encoded::encodings;
 use super::fields::{blocked_fields, is_blocked_field};
@@ -13,8 +14,9 @@ use super::known::Known;
 use super::pairs::{BodyKind, body_kind, mask_pairs, percent_decode};
 use super::parts::{call_headers, strings_mut};
 use super::placeholder::placeholder;
+use super::spread::MIN_SPREAD;
 use super::text::is_secret_name;
-use super::{MASK, Redactor};
+use super::{FIELDS, MASK, Redactor};
 
 /// One redaction of one capture: the key, the secrets found so far, and those to spread.
 pub(super) struct Pass<'a> {
@@ -31,6 +33,8 @@ pub(super) struct Pass<'a> {
     /// so a rewrite would break replay. Only the texts that leave the sealed bytes lose them.
     pub(super) inner: BTreeSet<String>,
     pub(super) known: Known,
+    /// A compressed body could not be read, so some of its secrets are not known.
+    pub(super) unreadable: bool,
 }
 
 impl<'a> Pass<'a> {
@@ -44,6 +48,7 @@ impl<'a> Pass<'a> {
             alias: BTreeMap::new(),
             inner: BTreeSet::new(),
             known: Known::default(),
+            unreadable: false,
         }
     }
 }
@@ -58,8 +63,8 @@ impl Pass<'_> {
         self.free(&mut req.target);
     }
 
-    /// The response, and what replay gives the app besides the request: HTTP replies, recorded
-    /// values, and auth claims.
+    /// The response, and what replay gives the app besides the request: HTTP replies and
+    /// recorded values.
     pub(super) fn received(&mut self, capture: &mut Capture) {
         if let Some(response) = &mut capture.outcome.response {
             self.http(&mut response.headers, &mut response.body);
@@ -71,8 +76,51 @@ impl Pass<'_> {
                 self.headers(trailers);
             }
         }
-        let values = capture.ticks.values.values_mut().flatten();
-        values.chain(&mut capture.ticks.auth).for_each(|value| self.value(value));
+        capture.ticks.values.values_mut().flatten().for_each(|value| self.value(value));
+    }
+
+    /// The claims that `verify_auth` returned. The app compares them, and a name such as
+    /// `authTokenType` does not say that its value is a secret, so a value under a blocked name
+    /// stays in the claims. It still leaves every other part of the capture and every output.
+    /// A secret pattern, and a field that the user configured, are replaced in the claims too.
+    pub(super) fn claims(&mut self, claims: &mut [Value]) {
+        let redactor = self.redactor;
+        let users = &redactor.fields[FIELDS.len()..];
+        for claim in claims {
+            blocked_fields(users, claim, &mut |secret| self.token(secret));
+            strings_mut(claim, &mut |text| self.free(text));
+            if self.collecting {
+                self.json(&mut claim.clone());
+            }
+        }
+    }
+
+    /// The secrets to spread, without `left`.
+    pub(super) fn known_without(&mut self, left: &BTreeSet<String>) -> Known {
+        let found = self.found.difference(left).filter(|s| s.len() >= MIN_SPREAD);
+        let forms = self.with_encodings(found.cloned().collect());
+        Known::new(self.tokens(forms))
+    }
+
+    /// Finds the secrets inside compressed bodies. The bytes stay as they are, so these secrets
+    /// are `inner` ones: only the texts that leave the sealed bytes lose them.
+    pub(super) fn compressed(&mut self, capture: &Capture) {
+        let mut budget = MAX_CAPTURE_DECODED_BYTES;
+        for (headers, body) in messages(capture) {
+            let kind = body_kind(headers);
+            match decode(headers, body, &mut budget) {
+                Decoded::Bytes(bytes) if kind != BodyKind::Opaque => {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    let mut reader = Pass::new(self.redactor, self.key, self.issued.clone());
+                    reader.body(&mut Body::Text(text), kind == BodyKind::Form);
+                    self.inner.append(&mut reader.found);
+                    self.inner.append(&mut reader.inner);
+                    self.alias.append(&mut reader.alias);
+                }
+                Decoded::Unreadable => self.unreadable = true,
+                Decoded::Bytes(_) | Decoded::Plain => {}
+            }
+        }
     }
 
     pub(super) fn token(&mut self, secret: &str) -> String {

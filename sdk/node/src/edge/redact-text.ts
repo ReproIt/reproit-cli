@@ -164,3 +164,17 @@ export function maskText(text: string): string {
   });
   return DRIVER.reduce((all, re) => maskNamed(all, re, named), out);
 }
+
+/** The other forms of a secret: in JSON, in JSON inside JSON, and percent encoded. An app that got
+ *  it in one form can send it in another. */
+export function encodings(secret: string): string[] {
+  // Half of a surrogate pair has no percent encoding.
+  if (/^[A-Za-z0-9_.~-]*$/.test(secret) || /[\uD800-\uDFFF]/u.test(secret)) return [];
+  const json = (text: string): string => JSON.stringify(text).slice(1, -1);
+  const script = encodeURIComponent(secret);
+  const strict = script.replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const percent = [...new Set([strict, script, strict.replaceAll('%2F', '/')])]
+    .flatMap((t) => [t, t.replace(/%../g, (pair) => pair.toLowerCase())])
+    .flatMap((t) => [t, t.replaceAll('%20', '+')]);
+  return [...new Set([json(secret), json(json(secret)), ...percent])].filter((t) => t !== secret);
+}

@@ -11,14 +11,18 @@ import os
 import re
 import time
 from collections.abc import Callable, Iterable
+from collections.abc import Set as AbstractSet
 from typing import Any
-from urllib.parse import quote, unquote_plus
+from urllib.parse import unquote_plus
 
 from ._capture import call_key, dumps
+from ._redact_claims import claims
+from ._redact_compressed import UNREADABLE, read_compressed
 from ._redact_json import Edit, edit_json
 from ._redact_text import (
     FIELDS,
     MASK,
+    encodings,
     field_form,
     is_blocked,
     is_count,
@@ -26,6 +30,7 @@ from ._redact_text import (
     mask,
     mask_hex,
     replace,
+    strings,
 )
 
 __all__ = ["Redactor", "mask"]
@@ -85,32 +90,6 @@ def _body_kind(headers: Headers) -> str:
     if mime.startswith("application/grpc") or mime.endswith("+proto") or protobuf:
         return "opaque"
     return "other"
-
-
-def _encodings(secret: str) -> set[str]:
-    """The other forms of a secret: in JSON, in JSON inside JSON, and percent encoded. An app that
-    got it in one form can send it in another."""
-    if re.fullmatch(r"[A-Za-z0-9_.~-]*", secret):
-        return set()
-
-    def in_json(text: str) -> str:
-        return json.dumps(text, ensure_ascii=False)[1:-1]
-
-    forms = {in_json(secret), in_json(in_json(secret))}
-    for upper in {quote(secret, safe=kept, errors="replace") for kept in ("", "!'()*", "/")}:
-        for form in (upper, re.sub("%..", lambda pair: pair[0].lower(), upper)):
-            forms |= {form, form.replace("%20", "+")}
-    return forms - {secret}
-
-
-def _strings(value: Any, change: Callable[[str], str]) -> Any:
-    if isinstance(value, str):
-        return change(value)
-    if isinstance(value, list):
-        return [_strings(v, change) for v in value]
-    if isinstance(value, dict):
-        return {k: _strings(v, change) for k, v in value.items()}
-    return value
 
 
 class Redactor:
@@ -220,8 +199,9 @@ class Redactor:
 
         return edit
 
-    def _blocked(self, value: Any) -> bool:
+    def _blocked(self, value: Any, fields: list[str] | None = None) -> bool:
         """Replace blocked JSON fields in place. True when one changed."""
+        fields = self._fields if fields is None else fields
         changed = False
         items = value.items() if isinstance(value, dict) else enumerate(value)
         for key, item in list(items):
@@ -229,13 +209,13 @@ class Redactor:
                 clean = self._cookie_field(field_form(key), item, self._token)
                 changed |= clean != item
                 value[key] = clean
-            elif isinstance(key, str) and is_blocked(self._fields, key):
-                if item is not None and item != "" and not is_count(self._fields, key, item):
+            elif isinstance(key, str) and is_blocked(fields, key):
+                if item is not None and item != "" and not is_count(fields, key, item):
                     self._list_secrets(item)
                     value[key] = self._token(item if isinstance(item, str) else dumps(item))
                     changed = True
             elif isinstance(item, (dict, list)):
-                changed |= self._blocked(item)
+                changed |= self._blocked(item, fields)
         return changed
 
     def _list_secrets(self, value: Any) -> None:
@@ -282,7 +262,7 @@ class Redactor:
             return self._blocked_header(header, value, swap) if "=" in value else swap(value)
         if isinstance(value, list):
             return [self._cookie_field(form, item, swap) for item in value]
-        return _strings(value, lambda text: swap(text) if text else text)
+        return strings(value, lambda text: swap(text) if text else text)
 
     def _cookie(self, pair: str, swap: Callable[[str], str]) -> str:
         name, mark, value = pair.partition("=")
@@ -359,13 +339,13 @@ class Redactor:
         for header in headers:
             header[1] = self._spread(header[1])
 
-    def _collect(self, outcome: bool = False) -> None:
+    def _collect(self, outcome: bool = False, left: AbstractSet[str] = frozenset()) -> None:
         """Set the secrets to spread, longest first, so that a secret that holds another goes
         whole."""
         # The forms of an encoded secret come from its decoded form.
         for secret in [s for s in self._found if s not in self._alias and s not in self._encoded]:
             self._encoded.add(secret)
-            for form in _encodings(secret):
+            for form in encodings(secret):
                 if form not in self._found:
                     self._alias[form] = secret
                     self._found[form] = self._found[secret]
@@ -375,7 +355,9 @@ class Redactor:
         long = (
             s
             for s in self._found
-            if _can_spread(s) and (outcome or _can_spread(self._alias.get(s, s)))
+            if _can_spread(s)
+            and (outcome or _can_spread(self._alias.get(s, s)))
+            and self._alias.get(s, s) not in left
         )
         self._spread_list = sorted(long, key=len, reverse=True)
         self._spread_heads = {}
@@ -454,9 +436,20 @@ class Redactor:
                 self._header_list(reply["headers"])
                 self._body(reply["body"], headers=reply["headers"])
         ticks = capture["ticks"]
-        for each in [*ticks.get("values", {}).values(), ticks["auth"]]:
+        for each in ticks.get("values", {}).values():
             self._blocked(each)
-            each[:] = _strings(each, self._free)
+            each[:] = strings(each, self._free)
+
+    def _compressed(self, capture: dict[str, Any]) -> bool:
+        """Find the secrets inside compressed bodies. The bytes stay as they are, so these are
+        `_inner` secrets. False when a body cannot be read."""
+        texts, readable = read_compressed(capture, self._until)
+        for headers, text in texts:
+            reader = Redactor(self._headers, self._fields, self._until)
+            reader._body({"text": text}, headers=headers)
+            self._inner |= {*reader._found, *reader._inner}
+            self._alias.update(reader._alias)
+        return readable
 
     def redact(self, capture: dict[str, Any]) -> None:
         """Replace the secrets of `capture` with placeholders and compute the call keys."""
@@ -464,6 +457,10 @@ class Redactor:
         # the app got and sent on is the same in both places, also when two secrets overlap.
         self._collecting = True
         self._received(copy.deepcopy(capture))
+        others = set(self._found)
+        claims(self, copy.deepcopy(capture["ticks"]["auth"]))
+        # Secrets that only a claim name gave away stay in the claims.
+        claim_only = set(self._found) - others
         self._collecting = False
         self._collect()
         request, job, ticks = capture["request"], capture.get("job"), capture["ticks"]
@@ -474,9 +471,14 @@ class Redactor:
         request["target"] = self._spread(request["target"])
         for effect in [*capture["effects"], *capture["boot"], *capture["support"]]:
             self._effect(effect)
-        for each in [*ticks.get("values", {}).values(), ticks["auth"]]:
+        for each in ticks.get("values", {}).values():
             each[:] = self._spread_value(each)
+        self._collect(left=claim_only)
+        ticks["auth"][:] = self._spread_value(ticks["auth"])
+        self._collect()
         self._received(capture)
+        claims(self, ticks["auth"])
+        readable = self._compressed(capture)
         # The error text and the assert reason reach Cloud and notices in clear.
         for secret in self._inner:
             self._token(secret)
@@ -489,3 +491,8 @@ class Redactor:
                 error["frame"] = self._free(self._spread(error["frame"]))
         if "capture_reason" in outcome:
             outcome["capture_reason"] = self._outcome_text(outcome["capture_reason"])
+        if not readable:
+            if error:
+                error["message"] = UNREADABLE
+            if "capture_reason" in outcome:
+                outcome["capture_reason"] = UNREADABLE

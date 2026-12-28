@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Result, bail};
-use reproit_engine::{Hider, KeyedCall, is_redacted};
+use reproit_engine::{Decoded, Hider, KeyedCall, is_redacted, unpack};
 use reproit_record::{Body, Call, Capture, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -119,11 +119,24 @@ pub fn diff(
     }
     // Without a response on either side (an old capture or an old shim) there is nothing to compare.
     if let (Some(rec), Some(live)) = (&capture.outcome.response, &outcome.response) {
-        let (rec, live) = (masked(hider, &rec.body), masked(hider, &live.body));
+        // Compressed bytes differ between two runs of the same answer, so the text is compared.
+        // One that cannot be read is compared as it is, and `sized` prints none of its bytes.
+        let text = |headers: &[(String, String)], body: &Body| match unpack(headers, body) {
+            Decoded::Bytes(bytes) => Some(Body::from_bytes(&bytes)),
+            Decoded::Plain => Some(body.clone()),
+            Decoded::Unreadable => None,
+        };
+        let both = text(&rec.headers, &rec.body).zip(text(&live.headers, &live.body));
+        let packed = both.is_none();
+        let (rec, live) = both.map_or_else(
+            || (rec.body.clone(), live.body.clone()),
+            |(rec, live)| (masked(hider, &rec), masked(hider, &live)),
+        );
         match (json(&rec), json(&live)) {
             (Some(a), Some(b)) => walk(&mut behavior.fields, "$", Some(&a), Some(&b), ignore),
             _ if rec != live && !rec.as_text().is_some_and(is_redacted) => {
-                behavior.body = Some(BodyDiff { recorded: shown(&rec), replayed: shown(&live) });
+                let print = if packed { sized } else { shown };
+                behavior.body = Some(BodyDiff { recorded: print(&rec), replayed: print(&live) });
             }
             _ => {}
         }
@@ -160,6 +173,10 @@ fn shown(body: &Body) -> String {
         Body::Text(text) => cut(text, MAX_SHOWN_CHARS),
         Body::B64(b64) => format!("<{} bytes, base64 {}>", body.len(), cut(b64, 24)),
     }
+}
+
+fn sized(body: &Body) -> String {
+    format!("<{} bytes, compressed>", body.len())
 }
 
 fn ignored(path: &str, ignore: &[String]) -> bool {

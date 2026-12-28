@@ -100,12 +100,17 @@ Each service of a trace makes its own placeholders. `reproit trace` finds the pa
 
 An app that verifies a token in process rejects the placeholder. Use the [`verifyAuth` hook](sdks.md#hooks), which records only the claims.
 
+### Masked values and the verdict
+
+A placeholder is not the value that production had. A replay of the capture that reproduces the failure shows that the placeholders do not stop it. Without that replay, `reproit` does not call a changed result a sure fix: it gives a warning, or no verdict. The proof that a kept check carries is a hash of the capture and holds no value. See [the rules](protocol.md#proof-of-a-masked-capture).
+
 ### What stays exact inside the encrypted capture
 
 | Data | Reason |
 |---|---|
 | A secret that your app sends in an outbound call from its own config | Only blocked headers, and secrets found in the inbound request, HTTP replies, or recorded values, are replaced in outbound calls |
 | Reply bytes of databases, caches, and brokers | Wire data is never changed |
+| A value under a secret name in the claims that `verify_auth` returned | The app compares the claims, and a name such as `authTokenType` does not say that its value is a secret. It is replaced in every other part, it leaves the error message and the assert reason, and `show` and replay mask it. A secret pattern, and a field in `[redact] fields`, are replaced in the claims too |
 | gRPC and protobuf bodies, and binary bodies | They are not searched. gRPC headers are redacted. The strings and numbers of a MongoDB command are searched for the secrets of the request |
 | Environment values read with the `env(name)` hook | They are not searched. Do not read a secret through this hook. Read it from the environment directly |
 | Random bytes that the SDK records, such as those of `secrets.token_hex` or `crypto.getRandomValues` | Replay must give the same ID again. A token that your app makes from them can be rebuilt from the capture. `reproit show` leaves them out |
@@ -116,6 +121,22 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 - The proxy never records the login exchange of NATS, AMQP, and Kafka, or a MongoDB login.
 - A lookup by a hash of a redacted token diverges in replay.
 - `[redact] inbound = false` keeps the inbound request exact, still encrypted. See the [tradeoff](config.md#redact).
+
+### Compressed bodies
+
+Redaction decodes `gzip`, `deflate`, `br`, and `zstd` HTTP bodies and broker messages, also stacked ones, to find their secrets. The stored bytes stay exact, so the app gets the same bytes in replay. The secrets leave the error message, the assert reason, and the output of each command. A compressed call in a divergence shows only its size. gRPC and protobuf messages have no field names, so redaction cannot tell which of their strings is a secret. No error message, assert reason, or printed app line repeats a string of 8 bytes or more from such a message, compressed or not. A shorter one can show there.
+
+A body is unreadable when its encoding is unknown, its bytes are broken, it has more than 4 encodings, it decodes to more than 8 MiB, or the compressed bodies of one capture decode to more than 32 MiB. Then the error message and the assert reason become `[REDACTED] (a compressed body cannot be read, so its secrets are not known)`, and replay and `show` mask each text of the capture.
+
+Versions up to 0.4.8 of the CLI and of the Node and Python SDKs did not decode compressed bodies. This version also masks their captures when it reads them. It cannot change the metadata that Cloud already has, or a notice that was sent.
+
+The recorders for serverless and edge apps use the same rules, and stop after 2 seconds. Some runtimes cannot decode each encoding. A body in such an encoding is unreadable:
+
+| Recorder | Unreadable |
+|---|---|
+| Node.js on Lambda and Vercel | `zstd`, when `node:zlib` of the Node.js version does not have it |
+| Workers and Vercel Edge | `zstd` and `br`, when `DecompressionStream` of the runtime does not have them. A `gzip` body with more than one member |
+| Python on Lambda | `br`. `zstd` before Python 3.14 |
 
 ## Exported files
 
@@ -133,15 +154,20 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 
 In a URL and a form, each part that stays keeps its percent encoding byte for byte. A placeholder gets the encoding that the signs of the old value had, so that your app sends the same bytes for it.
 
+If the file does not reproduce the result, `export` first names what the replay points to: a field of the response that differs, or a value that the SQL holds too. Then it lists all columns and fields with replaced values (at most 200 in the text), so that you can choose what to keep with `--keep-column` or `--keep-value`. It does not suggest a name when keeping it would put a private value into the file. `export` also warns, by column or field name, when a kept value can be a password hash, a key, or other private data.
+
 **These stay, so look for them:**
 
 - Numbers, dates, and booleans under other names. An amount, an age, or an integer ID is exact.
+- The names of recorded values, because replay looks each value up by its name. An ID inside a name, such as `quota:<user id>`, changes as it changes in the data. A name that holds a secret or an email address is replaced, and `export` warns.
 - Table and column names, names of JSON, form, and Redis hash fields, and lowercase words in a URL path. A name that looks like an ID, or that has a dot, becomes a placeholder. A key such as `{"alice": 3}` does not.
 - In the replies to the type lookups of a Postgres driver: names that every server has, such as `pg_catalog`, `public`, and `int4`, one-letter type codes, and names that the SQL or a column of the file shows already. The catalogs name every object of the database, so each other table, column, type, or enum label becomes a placeholder, the same one as in your data. If your driver maps a type or a label by its name, keep it with `--keep-value <name>`. A statement that also reads a user table or a table of another schema is a user query, and its replies keep no such names.
 - The capture ID, which holds the time of the failure, and the recorded clock and `Math.random` values.
 - Each value that you keep. `--keep-column <name>` keeps the values of a column or a field, and `--keep-value <literal>` keeps one value. You can repeat both.
 
-**The export fails closed.** It writes no file for a protocol other than HTTP, Postgres, MySQL, and Redis, or for a body or reply that it cannot decode, such as an image or protobuf. A database value of an unknown binary type also stops it. `--no-verify` skips only the replay.
+The export writes a compressed body of the request, of an HTTP reply, or of the response decoded and without `content-encoding`, so that its values can be replaced.
+
+**The export fails closed.** It writes no file for a protocol other than HTTP, Postgres, MySQL, and Redis, or for a body or reply that it cannot decode, such as an image or protobuf, also compressed. A compressed body with an unknown encoding, broken bytes, or more than 4 MiB of decoded text stops it. The message names the call: its phase, its number, its method, and its URL without the query. No option raises this limit. A database value of an unknown binary type also stops it. A private value that is still in the file also stops it, and the message names its column or field, never the value. `--no-verify` skips only the replay.
 
 **A file from a stranger is data only.** Replay never takes a command or an environment variable from it, also after someone edits it. The command comes from your `.reproit/config.toml`, or from `-- <cmd>`. The file does not say which backend variables your app needs, so set them in your shell or in `.env`, as to run the app. Replay points each one at a local proxy and never at your server ([protocol.md](protocol.md#backends-in-replay)). The recorded timezone is not in the file, so set `TZ` yourself for a timezone bug. `reproit` refuses a file with no `portable` and `scrubbed` marks. These marks are not a signature: they do not show who made the file, or that it is clean.
 
@@ -187,6 +213,7 @@ Your app still runs on input from the file. To check a file from a public issue,
 | Client | Problem | Fix |
 |---|---|---|
 | .NET on macOS | It ignores `SSL_CERT_FILE`, and HTTPS fails with `PartialChain` | Trust the CA with the commands below. .NET on Linux needs nothing |
+| Go on macOS and Windows, with less than `go 1.27` in `go.mod` | It ignores `SSL_CERT_FILE`, and HTTPS fails | Add `godebug x509sslcertoverrideplatform=1` to `go.mod`. Go on Linux needs nothing |
 | Rust `reqwest` | The default TLS backend can ignore `SSL_CERT_FILE` (502) | Use a backend that reads the system roots, or `ClientBuilder::add_root_certificate` with `.reproit/ca.pem` |
 
 ```bash
@@ -210,5 +237,7 @@ The app talks to the proxy on loopback. The proxy opens its own TLS connection t
 - When the app uses TLS to the proxy and the proxy does not check the server, `reproit proxy` prints a warning.
 - SCRAM channel binding cannot pass through a proxy. The proxy removes `SCRAM-SHA-256-PLUS` from the offer of the server, and the client uses `SCRAM-SHA-256`.
 - The proxy sets `channel_binding=disable` in the URL of the app. A client that requires channel binding in code cannot connect.
+
+For [host and port variables](config.md#host-and-port-variables), the certificate check uses the host name of your variable. The app gets the TLS settings beside the pair turned off, because its connection ends at the proxy on loopback. A capture holds the names of these variables and no host, port, or password, and no warning prints a value. Replay takes these names from the capture, so a later change of `[env]` cannot leave one of them on the real server ([protocol.md](protocol.md#backends-in-replay)).
 
 The exact mode rules are in [Postgres TLS](config.md#postgres-tls). SQL Server rules are in [SQL Server values](config.md#sql-server-values).

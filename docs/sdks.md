@@ -10,10 +10,12 @@ Start in local dev or staging. Production capture is optional.
 
 | Language | Package | Inbound | Outbound header | Deterministic values |
 |---|---|---|---|---|
-| Node.js 24+ | `@reproit/node` | Express, Fastify, `withReproit` (Next.js, Hono) | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.randomInt`, `env()` |
+| Node.js 24+ | `@reproit/node` | Express, Fastify, Koa, `withReproit` (Next.js, Hono) | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.randomInt`, `env()` |
 | Python 3.12+ | `reproit` | ASGI (FastAPI, Starlette), WSGI (Django) | `httpx`, `urllib`, `http.client` | `time`, `datetime`, `random`, `secrets`, `uuid4`, `uuid7` (Python 3.14), `env()` |
 | Rust | `reproit` | Tower layer (Axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` |
 | .NET 8 | `Reproit` | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` |
+| Go 1.24+ | `github.com/ReproIt/reproit-cli/sdk/go` | `net/http` middleware (chi, gin) | `Transport` | `Now`, `Float64`, `NewUUID`, `Env` |
+| Java 17+ | `com.reproit:reproit` | Servlet filter (Spring Boot 3 and 4) | `ReproitHttpClient` | `now`, `currentTimeMillis`, `clock`, `random`, `nextDouble`, `newUuid`, `env` |
 
 [Setup](#setup), [Startup and migrations](#startup-and-migrations), [Attribution](#attribution), [Background jobs](#background-jobs), [Hooks](#hooks), [Clock and random values](#clock-and-random-values), [Lambda and Vercel](#aws-lambda-and-vercel-functions), [Workers and Edge](#cloudflare-workers-and-vercel-edge)
 
@@ -24,7 +26,10 @@ npm install @reproit/node      # Node.js
 uv add --python 3.12 reproit   # Python 3.12 or later
 cargo add reproit              # Rust
 dotnet add package Reproit     # .NET
+go get github.com/ReproIt/reproit-cli/sdk/go   # Go
 ```
+
+For Java, add the Maven dependency in [Java](#java).
 
 If `uv add` cannot resolve `reproit`, set `requires-python = ">=3.12"` in your `pyproject.toml`.
 
@@ -130,6 +135,57 @@ await app.listen({ port: Number(process.env.PORT || 3000) });
 The plugin applies to every route of the app. It needs Fastify 5 or later.
 
 It starts the operation in an `onRequest` hook, and Fastify runs hooks in the order in which you add them. Register `fastifyPlugin` before every plugin or hook that queries a database or calls a service in `onRequest`. The plugin reads the request body (up to 4 MiB) before later hooks run, also for a request that a later hook refuses.
+
+### Koa
+
+```bash
+npm install @reproit/node koa pg
+```
+
+```js
+import Koa from 'koa';
+import pg from 'pg';
+import { instrumentPg, koaMiddleware, koaErrors } from '@reproit/node';
+
+instrumentPg(pg);
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+
+const app = new Koa();
+app.use(koaMiddleware()); // first, before error middleware and body parsers
+app.use(async (ctx, next) => {
+  try {
+    await next();
+  } catch (error) {
+    ctx.status = error.status ?? 500;
+    ctx.body = { error: 'failed' };
+  }
+});
+app.use(koaErrors()); // directly after your own error middleware
+app.use(async (ctx) => {
+  const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1', [ctx.query.id]);
+  ctx.body = rows[0] ?? null;
+});
+app.listen(process.env.PORT || 3000);
+```
+
+`koaMiddleware` records each request. It works with Koa 2 and Koa 3, with `import` and with `require`. It records the error that reaches it, also when your app has its own `ctx.onerror`. It changes no response and no `error` event.
+
+**Errors that your middleware catches.** If an error middleware does not throw the error again, mount `koaErrors()` directly after it. Without it, the capture of a 5xx has no error name, unless the middleware calls `ctx.app.emit('error', error, ctx)`. A 4xx, for example `ctx.throw(404)`, is not a failure.
+
+**Order.** Middleware that you add before `koaMiddleware()` runs outside the operation. The middleware reads the request body (up to 4 MiB) before later middleware runs.
+
+**Limits.**
+
+- Code that runs after the middleware chain runs outside the operation. Examples are a `toJSON` method and the `read` method of a lazy body stream.
+- On Koa 3, a body stream that fails before the response head resets the connection. The capture holds status 500 and the error.
+
+### Koa with Sequelize
+
+`instrumentPg(pg)` tags the queries of Sequelize. Sequelize 6 makes `DataTypes.UUIDV4` values from a pool of random bytes that replay cannot repeat. Replay then stops as `diverged` at the insert. Use `crypto.randomUUID` instead:
+
+```js
+id: { type: DataTypes.UUID, primaryKey: true, defaultValue: () => crypto.randomUUID() }
+```
 
 ### Hono
 
@@ -540,6 +596,142 @@ Set `[env] mssql` to the variable that holds the ADO.NET string or `sqlserver://
 - A working app with `SqlClient` and EF Core is in [examples/mssql-dotnet](../examples/mssql-dotnet).
 - See the [SQL Server limits](development.md#limits).
 
+### Go
+
+```bash
+go get github.com/ReproIt/reproit-cli/sdk/go github.com/ReproIt/reproit-cli/sdk/go/reproitpgx
+```
+
+```go
+config, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
+reproitpgx.ConfigurePool(config)
+pool, err := pgxpool.NewWithConfig(ctx, config)
+db := reproitpgx.Wrap(pool) // tags each query with the operation
+
+client := &http.Client{Transport: reproit.Transport(nil)} // outbound HTTP
+
+mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
+	var total int
+	err := db.QueryRow(r.Context(), "SELECT total_cents FROM orders WHERE id = $1", r.PathValue("id")).Scan(&total)
+	// ...
+})
+http.ListenAndServe(addr, reproit.Middleware(mux))
+```
+
+Pass the context of the request to each call. For `database/sql`, open the database with `reproit.Open` or `reproit.OpenDB` (Postgres, MySQL, SQL Server). For go-redis, call `reproitredis.Instrument(client)`. For gRPC, add the `reproitgrpc` interceptors and call `reproitgrpc.Replay(ctx, server)` before `Serve`. A unary call is recorded as a job with the name of the method. chi and gin setup: [sdk/go](../sdk/go/README.md#http-servers).
+
+A background job is `reproit.NewJob(name, handler)`. Call `job.Replay(ctx)` once before the consumer starts, and `job.Run(ctx, payload, meta)` for each message.
+
+#### Go limits
+
+- Only `reproit.Now`, `reproit.Float64`, and `reproit.NewUUID` replay. `time.Now`, `math/rand`, `crypto/rand`, and ID libraries do not.
+- A recorded value with a channel, a function, a cycle, NaN, or a non-zero unexported or `json:"-"` field is left out.
+- A concurrent write to a map during its record stops the process, as any concurrent map read and write does in Go.
+- Streaming gRPC calls, go-redis `MULTI` and blocking commands, `ClusterClient`, `Ring`, compressed Kafka batches, and SQL `BEGIN`, `COMMIT`, and `COPY` are not tagged or not captured.
+- On macOS and Windows, an app whose `go.mod` says less than `go 1.27` needs `godebug x509sslcertoverrideplatform=1` for HTTPS interception.
+
+### Java
+
+```xml
+<dependency>
+  <groupId>com.reproit</groupId>
+  <artifactId>reproit</artifactId>
+  <version>0.5.0</version>
+</dependency>
+```
+
+The SDK needs Java 17 or later and has no required dependency. Without `REPROIT_CONTROL` it does nothing.
+
+```java
+import com.reproit.jdbc.ReproitDataSource;
+import com.reproit.servlet.ReproitFilter;
+
+@Bean
+static FilterRegistrationBean<ReproitFilter> reproit() {
+    var filter = new FilterRegistrationBean<>(new ReproitFilter());
+    filter.setDispatcherTypes(DispatcherType.REQUEST, DispatcherType.ASYNC);
+    filter.setOrder(Ordered.HIGHEST_PRECEDENCE); // first, before other filters
+    return filter;
+}
+
+@Bean
+static DataSource dataSource() {
+    HikariConfig config = new HikariConfig();
+    // Needed only when DATABASE_URL holds a postgres:// URL and no JDBC URL.
+    config.setJdbcUrl(ReproitDataSource.jdbcUrl(System.getenv("DATABASE_URL")));
+    return new ReproitDataSource(new HikariDataSource(config));   // around the pool
+}
+```
+
+A working app is in [examples/java](../examples/java).
+
+An app that holds a JDBC URL gets a JDBC URL in record and in replay. `reproit` takes `jdbc:postgresql:`, `jdbc:mysql:`, `jdbc:mariadb:`, and `jdbc:sqlserver:`. A Spring app names its variable in `.reproit/config.toml`:
+
+```toml
+[env]
+database = "SPRING_DATASOURCE_URL"   # or mysql = ..., or mssql = ...
+```
+
+The URL of a replay holds no login, so give the user and the password apart from the URL, as `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD` do. An older `reproit` does not open a capture with a JDBC URL and says `invalid backend_env`.
+
+- **Containers.** The filter is a `jakarta.servlet.Filter` for Tomcat 10.1 and 11, Jetty 12, Undertow, and Spring Boot 3 and 4. Outside Spring, register it for `REQUEST` and `ASYNC`, with async support. Old `javax.servlet` apps (Spring Boot 2, Tomcat 9) are not supported.
+- **Spring errors.** The filter reads the exception that Spring Boot puts in the request. For an `@ExceptionHandler` that makes its own response, call `request.setAttribute(ReproitFilter.ERROR_ATTRIBUTE, e)`.
+- **JDBC.** Wrap the `DataSource` that your code uses, outside the pool. The SDK tags each statement for the operation that runs it, also a prepared statement that another operation made. Hibernate, jOOQ, and `JdbcTemplate` need no change.
+
+#### Threads
+
+The operation belongs to the thread of the request. For another thread, wrap the task or the executor:
+
+```java
+CompletableFuture.supplyAsync(Reproit.wrapSupplier(() -> load(id)), pool);
+ExecutorService tasks = Reproit.executorService(pool); // also wrap, wrapCallable, wrapFunction
+```
+
+For Spring `@Async`, set the `TaskDecorator` of the executor to `Reproit::wrap`. The common `ForkJoinPool`, parallel streams, and reactive code (WebFlux, Reactor) do not carry the operation. Virtual threads work on Java 21 and later.
+
+#### Outbound calls
+
+```java
+HttpClient http = ReproitHttpClient.wrap(ReproitHttp.newBuilder().build());
+```
+
+- `ReproitHttp.newBuilder` sets the proxy of `HTTP_PROXY` and trusts `SSL_CERT_FILE`, because the JDK reads neither. `ReproitHttpClient.wrap` adds the operation headers. Use both. With Spring, give the client to `new JdkClientHttpRequestFactory(http)`.
+- Another HTTP client must add the headers of `Reproit.outboundHeaders(uri)` and use the proxy.
+- The wrapped client does not forward `close` of Java 21. Close the inner client.
+
+| Library | Use |
+|---|---|
+| Jedis | `ReproitJedis.connection(server, config)`, or `ReproitJedis.factory(server, config)` for `JedisPooled` |
+| Lettuce | `ReproitRedisClient.create(uri)`, for the sync and async APIs |
+| gRPC | `ReproitClientInterceptor`, `ReproitServerInterceptor`, `ReproitGrpc.register(services)`, `ReproitGrpc.proxyDetector()` |
+| Kafka | `interceptor.classes=com.reproit.kafka.ReproitProducerInterceptor` |
+| RabbitMQ | `channel.basicPublish(x, key, ReproitRabbit.tag(properties), body)` |
+
+#### Jobs and hooks
+
+```java
+var charge = Reproit.job("charge", Order.class, (order, metadata) -> pay(order));
+charge.replay();               // or Reproit.replayJobs(), before the consumer starts
+charge.run(order, Map.of("id", id));
+```
+
+`Reproit.recordValue(name, Flags.class, () -> loadFlags())`, `Reproit.verifyAuth(token, Claims.class, t -> verify(t))`, `Reproit.assertCondition(ok, reason)`, `Reproit.unreachable(reason)`, `Reproit.captureNow(reason)`, and `Reproit.runOp` work as in the other SDKs. Use `TypeRef` for a generic type. A record is copied through its accessors, and a plain class through its fields.
+
+#### Clock and random values
+
+Only these are recorded and replayed: `Reproit.now()`, `Reproit.currentTimeMillis()`, `Reproit.clock()`, `Reproit.newUuid()`, `Reproit.nextDouble()`, `Reproit.random()`, and `Reproit.env(name)`. There is no bytecode agent. `Instant.now()`, `System.currentTimeMillis()`, `UUID.randomUUID()`, `Math.random()`, `new Random()`, and timestamps that a library makes stay real. Give `Reproit.clock()` to code that takes a `java.time.Clock`.
+
+#### Java limits
+
+- **Request bodies.** The filter takes up to 4 MiB before the handler. It takes only the bytes that are there, and it stops after 250 ms with nothing new or 2 s in all. The request then runs, and it has no capture. Multipart bodies and larger bodies have no capture either. A request with `Expect: 100-continue` has no capture, so the handler can still refuse it.
+- **Chunked bodies on old Tomcat.** Tomcat before 10.1.35 and 11.0.3 can fail a good chunked upload after a read with no wait. On these versions a request with no `Content-Length` has no capture.
+- **SQL Server URLs.** A missing `encrypt` counts as off, as in an ADO.NET string, although the JDBC driver turns it on by default. Write `encrypt=true` for a server that needs TLS.
+- **SQL Server.** `sp_prepare`, cursor calls, and several calls in one message are not recorded, and `reproit proxy` prints a warning. The exact batch `SELECT 1` counts as the check of a connection pool: a fix that only adds or removes it does not diverge.
+- **JDBC.** `ResultSet.getStatement()` returns the statement of the driver, so a run through it has no new tag.
+- **gRPC.** Only unary server calls are recorded. Streaming calls pass through.
+- **Lettuce.** Pub/sub, cluster, and sentinel connections are not tagged.
+- **Not tested with the proxy.** Kafka and RabbitMQ (only their headers), gRPC, HTTPS upstreams, and Lettuce (only its wire form). The Redis proxy was tested with Jedis.
+
 ### Limits
 
 - HTTPS through the proxy needs the dev CA.
@@ -595,6 +787,8 @@ instrumentRedis(redis); // with ioredis: instrumentRedis(Redis)
 | Python | `PgConnection`, `PgAsyncConnection`, `AsyncpgConnection` | `reproit.instrument_redis()` |
 | .NET | `ReproitCommandInterceptor` (EF Core) | `AddReproitLease` (StackExchange.Redis) |
 | Rust | `tag_sql` | Manual only |
+| Go | `reproit.Open`, `reproitpgx.Wrap` | `reproitredis.Instrument` |
+| Java | `ReproitDataSource` | `ReproitJedis`, `ReproitRedisClient` (Lettuce) |
 
 | Tagger | Covers |
 |---|---|
@@ -804,7 +998,7 @@ Record gives your app the real clock and real random bytes, and keeps a copy. Re
 
 | Runtime | Packages |
 |---|---|
-| Node.js | `pg`, `pg-pool`, `pg-protocol`, `pg-cursor`, `pg-query-stream`, `postgres`, `mysql`, `mysql2`, `mongodb`, `redis`, `@redis/*`, `ioredis`, `tedious`, `mssql`, `tarn`, `kafkajs`, `pino`, `winston`, `logform`, `bunyan`, `log4js`, `debug`, `morgan`, and Node.js itself |
+| Node.js | `pg`, `pg-pool`, `pg-protocol`, `pg-cursor`, `pg-query-stream`, `postgres`, `mysql`, `mysql2`, `mongodb`, `redis`, `@redis/*`, `ioredis`, `tedious`, `mssql`, `tarn`, `sequelize-pool`, `kafkajs`, `pino`, `winston`, `logform`, `bunyan`, `log4js`, `debug`, `morgan`, and Node.js itself |
 | Python | `logging`, `sqlalchemy.pool`, `sqlalchemy.dialects`, `asyncpg`, `psycopg`, `psycopg_pool`, `pymysql`, `pymongo`, `redis` |
 
 A capture of SDK 0.4.8 or earlier holds the clock reads of these packages, and replay still gives them back.

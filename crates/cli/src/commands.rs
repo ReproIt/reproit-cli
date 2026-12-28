@@ -13,6 +13,7 @@ use crate::answers::{self, AnswerArgs};
 use crate::config::SinkKind;
 use crate::output::{self, BugRow};
 use crate::project::{Project, dir_entries};
+use crate::proof::{self, Proof};
 use crate::replay::{self, Report, Verdict};
 use crate::system::ServiceSpec;
 use crate::values::{self, Overrides};
@@ -114,7 +115,7 @@ pub async fn replay_id(
 ) -> Result<Done> {
     let answers = answers::load_answers(answers)?;
     let mut capture = project.load_capture(id).await?;
-    values::apply(&mut capture.ticks, values)?;
+    values::apply(&mut capture, values)?;
     let report = replay::replay(project, capture, answers, diff).await?;
     Ok(done(&report))
 }
@@ -137,7 +138,8 @@ pub enum KeepMode {
 }
 
 /// Replays the capture with `answers` and keeps it as a check only when the replay is `fixed`
-/// (or `pass`). The kept check stores the answers, so `reproit check` needs no flags. A `name`
+/// (or `pass`). The kept check stores the answers and the `--value` overrides, so `reproit check`
+/// needs no flags. A `name`
 /// (empty clears it) is set on the kept check and, with the cloud sink, in Cloud.
 ///
 /// # Errors
@@ -148,6 +150,7 @@ pub async fn keep(
     id: &CaptureId,
     name: Option<&str>,
     answers: &AnswerArgs,
+    values: &Overrides,
     mode: KeepMode,
 ) -> Result<Done> {
     let name = name.map(clean_name).transpose()?;
@@ -162,6 +165,8 @@ pub async fn keep(
         capture.name.clone_from(name);
     }
     capture.answers.extend(answers);
+    // The check stores the values, as it stores the answers, so `check` needs no flags.
+    values::apply(&mut capture, values)?;
     let mut report = replay::replay(project, capture.clone(), BTreeMap::new(), false).await?;
     if mode == KeepMode::Update {
         report.answer_into_kept_check();
@@ -177,6 +182,9 @@ pub async fn keep(
         done.text = format!("{}\n{what}: {why}", done.text);
         return Ok(done);
     }
+    // The check carries the proof, so that `check` on another machine gives the same verdict.
+    let proven = report.reproduced || Proof::of(project, &capture, true).proven;
+    proof::keep_in(&mut capture, proven);
     let path = project.write_check(&capture)?;
     let shown = project.shown(&path);
     let verb = if mode == KeepMode::Update { "updated" } else { "kept" };
@@ -243,7 +251,7 @@ pub(crate) fn with_values(
     values: &Overrides,
 ) -> Result<Vec<trace::Member>> {
     for member in &mut members {
-        values::apply(&mut member.capture.ticks, values)?;
+        values::apply(&mut member.capture, values)?;
     }
     Ok(members)
 }
@@ -262,14 +270,19 @@ pub async fn keep_trace(trace: &TraceId, services: &[String], name: Option<&str>
     let members = trace::find(&system, trace).await?;
     let run = trace::replay(trace, &members, &BTreeMap::new()).await?;
     let fixed = run.verdict == Verdict::Fixed;
+    let proofs = run.proofs.clone();
     let mut done = Done::from(run);
     if !fixed {
         done.text.push_str("\nnot kept: only a fixed trace becomes a check");
         return Ok(done);
     }
     let dir = trace::kept_dir(&project, trace);
-    for member in &members {
-        member.project.write_sealed(&dir.join(format!("{}.cap", member.name)), &member.capture)?;
+    for (member, proven) in members.iter().zip(proofs) {
+        let mut capture = member.capture.clone();
+        if let Some(fingerprint) = proven {
+            proof::carry(&mut capture, fingerprint);
+        }
+        member.project.write_sealed(&dir.join(format!("{}.cap", member.name)), &capture)?;
     }
     name.map(|name| trace::set_kept_name(&dir, name.as_deref())).transpose()?;
     let shown = project.shown(&dir);

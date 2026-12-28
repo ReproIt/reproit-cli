@@ -8,7 +8,11 @@ mod redact;
 
 pub use cipher::{Cipher, CipherError};
 pub use metadata::metadata;
-pub use redact::{Hider, Known, Redactor, is_redacted, link, masked_inbound, placeholder_ranges};
+pub use redact::{
+    Decoded, Hider, Known, Redactor, UNREADABLE, has_compressed, has_unreadable, is_compressed,
+    is_redacted, link, masked_beyond_credentials, masked_fields, masked_inbound, message_strings,
+    placeholder_ranges, unpack,
+};
 
 /// Fills `buf` from the OS random source. `None` when it fails, so a caller that must not
 /// panic, such as the edge recorder inside a Worker, can drop the capture instead.

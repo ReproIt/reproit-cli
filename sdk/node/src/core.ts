@@ -4,8 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Control, type Frame, type Mode } from './control.ts';
 import { CLIENT_GONE, type Identity, attempt, identify, settledValues, shared } from './hooks.ts';
-import { kafkajs } from './caller.ts';
-import { CLOCK_MARKER, KAFKAJS_MARKER, hookOutbound, newCtx, patchGlobals, type OpCtx, type Ticks } from './context.ts';
+import { lateSeen } from './caller.ts';
+import { CLOCK_MARKER, hookOutbound, lateMarker, newCtx, patchGlobals, type OpCtx, type Ticks } from './context.ts';
 
 const RECORD_WAIT_MS = 2_000;
 const REPLAY_WAIT_MS = 60_000;
@@ -222,6 +222,9 @@ export function addChunk(ctx: OpCtx, chunk: Uint8Array): void {
 /** Copies what a Node response writes, without changing it. Call it only when capturing. */
 function tapResponse(ctx: OpCtx, res: ServerResponse): void {
   const take = (c: unknown, enc: unknown): void => {
+    // Node sends no body for HEAD, 204, and 304, and none after `end`, so the client got none.
+    const { statusCode: status, writableEnded } = res;
+    if (writableEnded || res.req?.method === 'HEAD' || status === 204 || status === 304) return;
     if (typeof c === 'string') addChunk(ctx, Buffer.from(c, typeof enc === 'string' ? (enc as BufferEncoding) : 'utf8'));
     else if (c instanceof Uint8Array) addChunk(ctx, c);
   };
@@ -321,7 +324,7 @@ export function finish(ctx: OpCtx, status: number, err: unknown,
     const { values: recorded, ...rest } = ctx.rec;
     const values = settledValues(recorded);
     if (rest.clock.length) values[CLOCK_MARKER] = ['app'];
-    if (kafkajs.seen) values[KAFKAJS_MARKER] = ['real'];
+    for (const name of lateSeen) values[lateMarker(name)] = ['real'];
     const ticks = ctx.src ? {} : Object.keys(values).length ? { ...rest, values } : rest;
     return shim.control?.call({ t: 'end', op: ctx.op, outcome, ticks }, RECORD_WAIT_MS);
   } catch {

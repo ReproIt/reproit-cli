@@ -192,3 +192,22 @@ def test_numbers_that_count_tokens_stay_and_one_time_codes_do_not() -> None:
         '{"access_token":"tok_*","max_tokens":100,"password":"tok_*","token":"tok_*",'
         '"token_count":3,"token_version":1.5}'
     )
+
+
+def test_a_claim_keeps_a_value_that_only_its_name_marks() -> None:
+    for body, claim, secret, want in CASES["claims"]:
+        failed = capture("/", typed("application/json"), body)
+        failed["ticks"]["auth"] = [json.loads(claim)]
+        arg = {"text": secret}
+        call, reply = {"redis": {"args": [arg]}}, {"redis": {"wire": {"text": ""}}}
+        failed["effects"].append({"call": call, "reply": reply})
+        Redactor().redact(failed)
+        assert norm(json.dumps(failed["ticks"]["auth"][0])) == json.dumps(json.loads(want)), claim
+        assert norm(failed["effects"][0]["call"]["redis"]["args"][0]["text"]) == "tok_*", claim
+
+
+def test_a_field_that_the_user_configured_is_replaced_in_the_claims() -> None:
+    failed = capture("/", [], "")
+    failed["ticks"]["auth"] = [{"tenantCode": "acme-tenant-77"}]
+    Redactor(fields=["tenantCode"]).redact(failed)
+    assert norm(json.dumps(failed["ticks"]["auth"])) == '[{"tenantCode": "tok_*"}]'

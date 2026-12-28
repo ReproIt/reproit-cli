@@ -143,12 +143,14 @@ fn api_versions_are_capped_in_place() {
         };
         assert_eq!([0, 1, 3, 22].map(|k| max_of(&body, k)), [8, 13, 8, 1]);
     }
-    // An unsupported-version reply and a short body pass or fail without a change.
+    // A reply that refuses the version has the v0 layout, whatever the request version was.
     let mut refused = api_versions_reply(0, 7, 9, 13);
     refused[4..6].copy_from_slice(&35i16.to_be_bytes());
-    let before = refused.clone();
     cap_api_versions(&mut refused, 3).unwrap();
-    assert_eq!(refused, before);
+    let maxima: Vec<i16> =
+        (0..4).map(|n| i16::from_be_bytes([refused[14 + n * 6], refused[15 + n * 6]])).collect();
+    assert_eq!(maxima, [8, 13, 8, 1]);
+    // A short body fails.
     assert!(cap_api_versions(&mut api_versions_reply(2, 7, 9, 13)[..20].to_vec(), 2).is_err());
 }
 

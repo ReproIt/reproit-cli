@@ -2,7 +2,7 @@
 
 ## Release checklist
 
-A full release ships the CLI and the four SDKs.
+A full release ships the CLI and the six SDKs.
 
 1. Set the version:
 
@@ -44,7 +44,9 @@ A full release ships the CLI and the four SDKs.
    gh workflow run publish-sdks.yml -f sdk=all
    ```
 
-For a CLI-only patch, run `scripts/bump-version.sh --cli X.Y.Z` in step 1. Run `cargo update --workspace` in step 2, and skip step 7.
+8. Release the Go modules and the Java package. The workflow does not do it: see [Go and Java](#go-and-java).
+
+For a CLI-only patch, run `scripts/bump-version.sh --cli X.Y.Z` in step 1. Run `cargo update --workspace` in step 2, and skip steps 7 and 8.
 
 ## What the version script sets
 
@@ -60,6 +62,10 @@ For a CLI-only patch, run `scripts/bump-version.sh --cli X.Y.Z` in step 1. Run `
 | `sdk/node/src/control.ts` | Version in the control hello |
 | `sdk/python/src/reproit/_client.py` | Version in the control hello |
 | `sdk/dotnet/Reproit/Control.cs` | Version in the control hello |
+| `sdk/go/version.go` | Version in the control hello |
+| `go.mod` of each module in `sdk/go` | Version of the main Go module |
+| `sdk/java/pom.xml`, `examples/java/pom.xml` | Package version |
+| `sdk/java/src/main/java/com/reproit/internal/Control.java` | Version in the control hello |
 
 ## CLI release
 
@@ -90,6 +96,23 @@ The `publish-sdks` workflow tests each SDK, then publishes it. Its `verify` job 
 - The NuGet push uses `--skip-duplicate`, so a rerun after a partial failure is safe for NuGet.
 - npm, PyPI, and crates.io refuse a version that is already published.
 
+### Go and Java
+
+Go takes a module from a tag of this repository. Push the tag of the main module first, because the other three need it:
+
+```bash
+git tag sdk/go/vX.Y.Z
+git push origin sdk/go/vX.Y.Z
+for module in reproitpgx reproitredis reproitgrpc; do
+  git tag "sdk/go/$module/vX.Y.Z"
+  git push origin "sdk/go/$module/vX.Y.Z"
+done
+```
+
+A Go version cannot be replaced after the module proxy has it. These tags do not start the CLI build.
+
+The Java package goes to Maven Central as `com.reproit:reproit`. This needs the namespace `com.reproit`, verified with a DNS TXT record on `reproit.com`, a token of the Central Portal, and a GPG key. No workflow publishes it yet.
+
 ## Registry setup
 
 Every registry trusts the workflow through GitHub OIDC (Trusted Publishing). The repository holds no registry tokens. Each trusted publisher names owner `ReproIt`, repository `reproit-cli`, and workflow `publish-sdks.yml`.
@@ -114,7 +137,7 @@ Repro It follows SemVer.
 | 1.0.0 | Freezes the stable interface after production adoption |
 
 - The CLI and the SDKs share `MAJOR.MINOR`.
-- The four SDKs, `reproit-record`, and `reproit-capsule` always have the same version, the `[workspace.package]` version.
+- The six SDKs, `reproit-record`, and `reproit-capsule` always have the same version, the `[workspace.package]` version.
 - The CLI (`crates/cli/Cargo.toml`) has its own version. `scripts/check-versions.sh` requires the same `MAJOR.MINOR` as the SDKs and a patch that is not lower.
 - A minor or major release, or any SDK change, bumps everything in lockstep.
 - A CLI-only patch needs no SDK release. The release tag always matches the CLI version.

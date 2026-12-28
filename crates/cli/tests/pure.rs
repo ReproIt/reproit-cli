@@ -190,6 +190,7 @@ fn keep_command(id: &str, name: Option<&str>, answer: &[&str], update: bool) -> 
         name: name.map(Into::into),
         services: vec![],
         answer: AnswerFlags { answer: groups, answer_maps: vec![] },
+        values: vec![],
         update,
     }
 }

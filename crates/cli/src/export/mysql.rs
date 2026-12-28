@@ -208,7 +208,7 @@ fn cell(s: &mut Scrubber, source: &Source, field: &Field, private: bool, cell: &
         return s.opaque(&format!("{cell:02x?}")).into_bytes();
     };
     if kept {
-        s.keep_value(text);
+        s.keep_value(name, text);
         return cell.to_vec();
     }
     let new = if is_number(field) {
@@ -292,7 +292,7 @@ fn fixed(s: &mut Scrubber, field: &Field, private: bool, old: &[u8]) -> Vec<u8> 
     wide[..old.len()].copy_from_slice(old);
     let text = u64::from_le_bytes(wide).to_string();
     if kept {
-        s.keep_value(&text);
+        s.keep_value(&field.column.name, &text);
         return old.to_vec();
     }
     let new = s.number(&text, private, true).and_then(|new| new.parse::<u64>().ok());

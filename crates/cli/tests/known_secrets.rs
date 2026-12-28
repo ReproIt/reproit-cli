@@ -3,10 +3,11 @@
 
 use std::path::Path;
 
+use reproit_capsule::metadata;
 use reproit_cli::export::{Keep, file, scrub};
 use reproit_cli::project::Project;
 use reproit_engine::Redactor;
-use reproit_record::{Body, Capture, Effect};
+use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, Reply};
 use serde_json::json;
 
 #[allow(dead_code)]
@@ -82,7 +83,7 @@ fn an_exported_file_has_no_map_of_secrets() {
     assert!(clean.kept_secrets.is_empty());
     let wires: Vec<u8> = (clean.effects.iter())
         .flat_map(|Effect { reply, .. }| match reply {
-            reproit_record::Reply::Postgres { wire } => wire.to_bytes().unwrap(),
+            Reply::Postgres { wire } => wire.to_bytes().unwrap(),
             _ => unreachable!(),
         })
         .collect();
@@ -103,4 +104,106 @@ fn app() {
         let error = json!({"kind": "Error", "message": leak});
         (500, Some(json!({"status": 500, "error": error, "response": null})), String::new())
     });
+}
+
+/// An earlier version did not read compressed replies, so it left their secrets in the error.
+#[tokio::test]
+async fn a_capture_of_an_earlier_version_shows_no_secret_of_a_compressed_reply() {
+    // `{"password": "Planted-br-zstd-9f3a", "items": []}`, compressed with brotli.
+    const REPLY: &str = "ixaAeyJwYXNzd29yZCI6IlBsYW50ZWQtYnItenN0ZC05ZjNhIiwiaXRlbXMiOltdfQM=";
+    const SECRET: &str = "Planted-br-zstd-9f3a";
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(reproit(dir, &[], &["init", "--", "true"]).status.success());
+    let mut capture = common::failed_capture(1_797_166_490_000, None);
+    capture.outcome.error = Some(ErrorIdentity {
+        kind: "Error".to_owned(),
+        message: format!("login failed for {SECRET}"),
+        frame: None,
+    });
+    let headers = vec![("content-encoding".to_owned(), "br".to_owned())];
+    let call = Call::Http {
+        method: "GET".to_owned(),
+        url: "https://api.example.com/x".to_owned(),
+        headers: Vec::new(),
+        body: Body::default(),
+    };
+    let reply =
+        Reply::Http { status: 200, headers, body: Body::B64(REPLY.into()), trailers: vec![] };
+    capture.effects = vec![Effect { key: call.key(), call, reply }];
+    let id = capture.id.to_string();
+    let project = Project::at(dir.to_path_buf()).unwrap();
+    project.store.save(&capture).await.unwrap();
+    for args in [&["list"][..], &["list", "--json"], &["show", &id], &["show", &id, "--json"]] {
+        let shown = text(&reproit(dir, &[], args));
+        assert!(!shown.contains(SECRET), "{args:?}: {shown}");
+        assert!(shown.contains("login failed for tok_"), "{args:?}: {shown}");
+    }
+}
+
+/// A claim name that holds `token` says nothing about its value, and the app compares it. A
+/// Lambda recorder keeps no map of secrets, so its captures are tried too.
+#[tokio::test]
+async fn a_verify_auth_claim_stays_exact_and_no_output_shows_it() {
+    const KIND: &str = "identity-access-token";
+    const ID: &str = "7f3a1c9e-2b4d-4e8a-9c1f-5a6b7c8d9e0f";
+    const VAULT: &str = "vault-secret-4411";
+    for lambda in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        let args = ["init", "--", &exe, "--exact", "app", "--nocapture", "--", "--port", "8000"];
+        assert!(reproit(dir, &[], &args).status.success());
+        let mut capture = common::failed_capture(1_797_166_490_000, Some("t-known"));
+        capture.ticks.auth = vec![json!({"authTokenType": KIND, "identityAccessTokenId": ID,
+            "secret_id": VAULT, "sub": "u1"})];
+        let exact = capture.ticks.auth.clone();
+        let leak = format!("no identity {ID} of {KIND} with {VAULT}");
+        let error = ErrorIdentity { kind: "Error".to_owned(), message: leak.clone(), frame: None };
+        capture.outcome.error = Some(error);
+        Redactor::new(&[], &[]).redact(&mut capture);
+        assert_eq!(capture.ticks.auth, exact);
+        if lambda {
+            capture.kept_secrets.clear();
+        }
+        let project = Project::at(dir.to_path_buf()).unwrap();
+        project.store.save(&capture).await.unwrap();
+        project.write_check(&capture).unwrap();
+        let id = capture.id.to_string();
+        // Notices take the same texts as the Cloud metadata.
+        let mut shown = vec![metadata(&Redactor::new(&[], &[]), &capture).to_string()];
+        let runs: [&[&str]; 11] = [
+            &["list"],
+            &["list", "--json"],
+            &["show", &id],
+            &["show", &id, "--json"],
+            &["bugreport", &id],
+            &[&id],
+            &[&id, "--json"],
+            &["check", "--json"],
+            &["trace", "t-known", "--service", "a=."],
+            &["trace", "t-known", "--service", "a=.", "--json"],
+            &["export", &id, "--out", "bug.cap", "--no-verify"],
+        ];
+        for args in runs {
+            shown.push(text(&reproit(dir, &[(APP_ENV, &leak)], args)));
+        }
+        shown.push(std::fs::read_to_string(dir.join("bug.cap")).unwrap());
+        for output in &shown {
+            for secret in [KIND, ID, VAULT] {
+                assert!(!output.contains(secret), "lambda {lambda}, {secret}: {output}");
+            }
+        }
+    }
+}
+
+/// A field that the user configured is replaced in the claims too.
+#[test]
+fn a_configured_field_of_a_claim_is_replaced() {
+    let mut capture = common::failed_capture(1, None);
+    capture.ticks.auth = vec![json!({"email": "person@example.com", "sessionToken": "abc"})];
+    Redactor::new(&[], &["email".to_owned()]).redact(&mut capture);
+    let claims = &capture.ticks.auth[0];
+    assert_ne!(claims["email"], "person@example.com");
+    assert_eq!(claims["sessionToken"], "abc");
 }

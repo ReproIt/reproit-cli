@@ -7,7 +7,7 @@ import { Redactor, maskText } from '../src/edge/redact.ts';
 // The same table as crates/capsule/tests/redaction.rs.
 const CASES = JSON.parse(fs.readFileSync(
   new URL('../../../crates/capsule/tests/redaction_cases.json', import.meta.url), 'utf8')) as
-  { text: [string, string][]; vendor: [string, string][]; form: [string, string][]; short: [string, string, string][]; echo: [string, string][]; inner: [string, string, string][]; opaque_types: string[]; rewritten_types: string[] };
+  { text: [string, string][]; vendor: [string, string][]; form: [string, string][]; short: [string, string, string][]; echo: [string, string][]; inner: [string, string, string][]; claims: [string, string, string, string][]; opaque_types: string[]; rewritten_types: string[] };
 
 const norm = (text: string): string => text.replace(/tok_[0-9a-f]{16}/g, 'tok_*');
 const typed = (type: string): Headers => [['Content-Type', type]];
@@ -177,4 +177,23 @@ test('a token count stays a number, unless an extra field names it', () => {
   assert.deepEqual(redact(['token_count']), { ...want, token_count: secret });
   const all = { token_count: secret, token_version: secret, max_tokens: secret };
   assert.deepEqual(redact(['token']), { ...want, ...all });
+});
+
+test('a claim keeps a value that only its name marks', () => {
+  for (const [body, claim, secret, want] of CASES.claims) {
+    const c = capture('/', typed('application/json'), body);
+    c.ticks.auth = [JSON.parse(claim)];
+    const args = [{ text: 'GET' }, { text: secret }];
+    c.effects.push({ key: '', call: { redis: { args } }, reply: { redis: { wire: { text: '' } } } });
+    new Redactor().redact(c);
+    assert.equal(norm(JSON.stringify(c.ticks.auth[0])), JSON.stringify(JSON.parse(want)), claim);
+    assert.equal(norm(args[1]!.text), 'tok_*', claim);
+  }
+});
+
+test('a field that the user configured is replaced in the claims', () => {
+  const c = capture('/', [], '');
+  c.ticks.auth = [{ tenantCode: 'acme-tenant-77' }];
+  new Redactor({ fields: ['tenantCode'] }).redact(c);
+  assert.equal(norm(JSON.stringify(c.ticks.auth)), '[{"tenantCode":"tok_*"}]');
 });

@@ -13,7 +13,8 @@ use crate::mssql_codec::{
     ATTENTION, DEFAULT_PACKET, LOGIN7, Login7, PRELOGIN, Prelogin, RESPONSE, RPC, SQL_BATCH,
     TRANSACTION_MANAGER, encode_message, mssql_message,
 };
-use crate::mssql_request::parse_request;
+use crate::mssql_prepared::{Handles, Statement, add_handle, unprepared};
+use crate::mssql_request::{Prepared, Request, parse_request};
 use crate::mssql_tokens::{
     DONE_ATTN, DONE_ERROR, DONE_FINAL, done, error, login_reply, recorded_login,
 };
@@ -36,6 +37,8 @@ pub(crate) async fn replay(
         packet_len: DEFAULT_PACKET,
         txn: 0,
         column_encryption: false,
+        handles: Handles::default(),
+        last_handle: 0,
     };
     pump_replay(client, &mut replayer).await
 }
@@ -57,6 +60,9 @@ struct Replayer {
     txn: u64,
     /// Set when the recorded login acknowledged column encryption, which changes `COLMETADATA`.
     column_encryption: bool,
+    /// The statements that this replay process prepared.
+    handles: Handles,
+    last_handle: i32,
 }
 
 impl Direction for Replayer {
@@ -88,7 +94,7 @@ impl Direction for Replayer {
             }
             (Stage::Ready, SQL_BATCH | RPC | TRANSACTION_MANAGER) => {
                 let request = parse_request(message.kind, &message.payload).inspect_err(refuse)?;
-                match self.reply(&request.call) {
+                match self.answer(request) {
                     Ok(tokens) => out.extend(encode_message(RESPONSE, &tokens, self.packet_len, 0)),
                     Err(after_ms) => return Ok(Step::Hangup { after_ms }),
                 }
@@ -100,6 +106,11 @@ impl Direction for Replayer {
         }
         Ok(Step::Consumed(used))
     }
+}
+
+/// The reply to a request that the capture cannot answer.
+fn diverged() -> Vec<u8> {
+    [error(USER_ERROR, DIVERGED), done(DONE_ERROR | DONE_FINAL, 0, 0)].concat()
 }
 
 fn refuse(err: &ProxyError) {
@@ -126,6 +137,33 @@ impl Replayer {
         let packet = u32::try_from(self.packet_len).unwrap_or(4096);
         let tokens = login_reply(&login.database, packet, login.tds_version);
         encode_message(RESPONSE, &tokens, self.packet_len, 0)
+    }
+
+    /// The tokens for `request`, or the milliseconds to wait before a fault.
+    fn answer(&mut self, mut request: Request) -> Result<Vec<u8>, u64> {
+        if let Some(handles) = unprepared(&request) {
+            for handle in handles {
+                self.handles.remove(handle);
+            }
+            return Ok(done(DONE_FINAL, 0, 0));
+        }
+        if let Err(err) = self.handles.resolve(&mut request) {
+            refuse(&err);
+            self.stats.add_divergent();
+            return Ok(diverged());
+        }
+        let mut tokens = self.reply(&request.call)?;
+        if let Some(Prepared::Prepare { old }) = request.prepared {
+            self.handles.remove(old);
+            self.last_handle += 1;
+            let kept = Statement::of(&request)
+                .map_or(Ok(()), |statement| self.handles.insert(self.last_handle, statement));
+            match kept {
+                Ok(()) => add_handle(&mut tokens, self.last_handle),
+                Err(err) => refuse(&err),
+            }
+        }
+        Ok(tokens)
     }
 
     /// The tokens for `call`, or the milliseconds to wait before a fault closes the connection.
@@ -157,7 +195,7 @@ impl Replayer {
         };
         Ok(tokens.unwrap_or_else(|| {
             self.stats.add_divergent();
-            [error(USER_ERROR, DIVERGED), done(DONE_ERROR | DONE_FINAL, 0, 0)].concat()
+            diverged()
         }))
     }
 }

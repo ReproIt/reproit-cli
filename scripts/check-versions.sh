@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Verify the release versions.
-# The SDKs (reproit-record, reproit-capsule, sdk/rust, sdk/node, sdk/python, sdk/dotnet) all use
-# the [workspace.package] version. The CLI (crates/cli) has its own version: same MAJOR.MINOR as
+# The SDKs (reproit-record, reproit-capsule, sdk/rust, sdk/node, sdk/python, sdk/dotnet,
+# sdk/go, sdk/java) all use the [workspace.package] version. The CLI (crates/cli) has its own version: same MAJOR.MINOR as
 # the SDKs and a patch that is not lower, so a CLI-only patch release needs no SDK release.
 # Usage: scripts/check-versions.sh [--sdk-only] [--tag vX.Y.Z]
 # --tag checks that the git release tag matches the CLI version.
@@ -44,6 +44,18 @@ hello_check() { # file, grep flags, text
 hello_check sdk/node/src/control.ts xF "const SDK_VERSION = '$want';"
 hello_check sdk/python/src/reproit/_client.py xF "VERSION = \"$want\""
 hello_check sdk/dotnet/Reproit/Control.cs F "SdkVersion = \"$want\";"
+hello_check sdk/go/version.go xF "const Version = \"$want\""
+hello_check sdk/java/src/main/java/com/reproit/internal/Control.java F "SDK_VERSION = \"$want\";"
+
+# The first <version> of the SDK POM is its own. In the example it is the one after <groupId>.
+java_ver="$(sed -n 's/.*<version>\([^<]*\)<\/version>.*/\1/p' sdk/java/pom.xml | head -1)"
+[ "$java_ver" = "$want" ] || fail "sdk/java/pom.xml has $java_ver, expected $want"
+java_dep="$(grep -A2 '<groupId>com.reproit</groupId>' examples/java/pom.xml | sed -n 's/.*<version>\([^<]*\)<.*/\1/p')"
+[ "$java_dep" = "$want" ] || fail "examples/java/pom.xml uses the SDK $java_dep, expected $want"
+
+# Each Go module of this repository must require the others at the same version.
+go_stale="$(grep -rnE 'reproit-cli/sdk/go[^ ]* v' sdk/go examples/go --include=go.mod | grep -vF " v$want" || true)"
+[ -z "$go_stale" ] || fail "go.mod must require the SDK modules at v$want: $go_stale"
 
 override="$(grep -rn '<Version>' sdk/dotnet --include='*.csproj' || true)"
 [ -z "$override" ] || fail "individual .csproj must not override Directory.Build.props <Version>: $override"

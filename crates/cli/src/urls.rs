@@ -8,16 +8,16 @@ use std::net::SocketAddr;
 use anyhow::{Context, Result, bail, ensure};
 use reproit_record::{Capture, Protocol};
 
-use crate::ado::Ado;
+use crate::ado::{self, Ado};
 
 /// Reads the value of a backend variable: a URL, or for Kafka a bootstrap `host:port`, or for
-/// SQL Server also an ADO.NET connection string.
+/// SQL Server also an ADO.NET connection string or a `jdbc:sqlserver://` URL.
 ///
 /// # Errors
 /// As [`DepUrl::parse`]. A Kafka value with a list of brokers is refused, because the proxy
 /// relays to one broker.
 pub fn parse_dep(protocol: Protocol, value: &str) -> Result<DepUrl> {
-    if protocol == Protocol::Mssql && !value.contains("://") {
+    if protocol == Protocol::Mssql && (ado::is_jdbc(value) || !value.contains("://")) {
         let (ado, host, port) = Ado::parse(value).context("SQL Server connection string")?;
         let (head, tail) = (String::new(), String::new());
         return Ok(DepUrl { head, host, port, tail, ado: Some(ado) });
@@ -40,7 +40,8 @@ pub struct DepUrl {
     port: u16,
     /// The path, query, and fragment, as they were.
     tail: String,
-    /// Set for an ADO.NET connection string. Then only this field is used.
+    /// Set for an ADO.NET connection string or a `jdbc:sqlserver:` URL. Then only this field
+    /// is used.
     ado: Option<Ado>,
 }
 
@@ -99,6 +100,11 @@ impl DepUrl {
         &self.host
     }
 
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// The real server needs TLS: `rediss://`, `amqps://`, MongoDB `tls=true` or `ssl=true`, a Postgres
     /// `sslmode` of `require`, `verify-ca`, or `verify-full`, or a MySQL `ssl-mode` of
     /// `REQUIRED`, `VERIFY_CA`, or `VERIFY_IDENTITY` (also `sslmode=require`, `ssl=true`, a JSON
@@ -122,6 +128,15 @@ impl DepUrl {
                     .is_some_and(|(_, v)| {
                         ["true", "yes", "mandatory", "strict"].contains(&&*v.to_ascii_lowercase())
                     })
+            }
+            "mysql" | "mariadb" if self.is_jdbc() => {
+                // Connector/J needs TLS only for these. `useSSL=true` alone means "prefer".
+                let pairs =
+                    query_pairs(&self.tail).filter(|(k, _)| ["sslMode", "requireSSL"].contains(k));
+                pairs.last().is_some_and(|(_, v)| {
+                    let v = v.to_ascii_lowercase();
+                    TLS_VALUES.contains(&&*v) || v == "trust"
+                })
             }
             scheme => {
                 let mode = query_pairs(&self.tail)
@@ -147,7 +162,8 @@ impl DepUrl {
             return self.mongo_url(addr);
         }
         // The Postgres proxy settles TLS with the server by itself, also for `prefer`.
-        if !self.wants_tls() && !self.is_postgres() {
+        let preferred = self.is_jdbc() && query_pairs(&self.tail).any(|p| p == ("useSSL", "true"));
+        if !self.wants_tls() && !self.is_postgres() && !preferred {
             return self.with_addr(addr);
         }
         let scheme = self.scheme();
@@ -174,9 +190,15 @@ impl DepUrl {
         format!("{head}{addr}{tail}")
     }
 
-    /// The scheme without a `SQLAlchemy` driver: `postgresql` for `postgresql+psycopg2://`.
+    /// The database of the scheme: `postgresql` for `postgresql+psycopg2://` and for
+    /// `jdbc:postgresql://`.
     fn scheme(&self) -> &str {
-        self.head.split(['+', ':']).next().unwrap_or_default()
+        let head = self.head.strip_prefix("jdbc:").unwrap_or(&self.head);
+        head.split(['+', ':']).next().unwrap_or_default()
+    }
+
+    fn is_jdbc(&self) -> bool {
+        self.head.starts_with("jdbc:")
     }
 
     fn is_postgres(&self) -> bool {
@@ -265,7 +287,10 @@ impl DepUrl {
     #[must_use]
     pub fn shape(&self) -> String {
         let (scheme, path) = match (&self.ado, self.head.split_once("://")) {
-            (Some(_), _) => ("mssql", self.mssql_database().unwrap_or_default()),
+            (Some(ado), _) => {
+                let scheme = if ado.is_jdbc_url() { "jdbc:sqlserver" } else { "mssql" };
+                (scheme, self.mssql_database().unwrap_or_default())
+            }
             (None, Some((scheme, _))) => {
                 let path = self.tail.split(['?', '#']).next().unwrap_or_default();
                 (scheme, path.trim_start_matches('/').to_owned())
@@ -286,16 +311,27 @@ impl DepUrl {
     #[must_use]
     pub fn with_shape(mut self, shape: &str) -> Self {
         let Some((scheme, path)) = Capture::backend_shape(shape) else { return self };
+        // A `;` would add keys, such as a server of the capture's choice.
+        let unsafe_name = path.contains([';', '{', '}', '=']);
+        if scheme == "jdbc:sqlserver" && !self.ado.as_ref().is_some_and(Ado::is_jdbc_url) {
+            let database = Some(path).filter(|p| !p.is_empty() && !unsafe_name);
+            let server = (self.host.as_str(), self.port);
+            return match parse_dep(Protocol::Mssql, &ado::jdbc_url(server, database)) {
+                Ok(url) => url,
+                Err(_) => self,
+            };
+        }
         if self.ado.is_some() {
             let with_db = self.with_mssql_database(path);
-            // A `;` would add keys, such as a server of the capture's choice.
-            let skip = path.is_empty() || path.contains(';');
+            let skip = path.is_empty() || unsafe_name;
             return match (skip, parse_dep(Protocol::Mssql, &with_db)) {
                 (false, Ok(url)) => url,
                 _ => self,
             };
         }
+        // A JDBC driver takes no login before the host. The app gives its own to the driver.
         let user = self.head.split_once("://").map_or("", |(_, user)| user);
+        let user = if scheme.starts_with("jdbc:") { "" } else { user };
         self.head = format!("{scheme}://{user}");
         let rest = self.tail.find(['?', '#']).map_or("", |at| &self.tail[at..]);
         self.tail = if path.is_empty() { rest.to_owned() } else { format!("/{path}{rest}") };
@@ -337,8 +373,14 @@ fn plaintext_pair(scheme: &str, key: &str) -> Option<&'static str> {
     match (scheme, key) {
         ("postgres" | "postgresql" | "mysql", "sslmode") => Some("sslmode=disable"),
         ("mysql", "ssl-mode") => Some("ssl-mode=DISABLED"),
+        // Connector/J spells these so, and MariaDB takes its own word for off.
+        ("mysql", "sslMode") => Some("sslMode=DISABLED"),
+        ("mariadb", "sslMode") => Some("sslMode=disable"),
+        ("mysql" | "mariadb", "useSSL") => Some("useSSL=false"),
         ("mysql", "ssl") => Some("ssl=false"),
-        ("postgres" | "postgresql", "ssl") | ("mysql", "sslaccept") => Some(""),
+        ("postgres" | "postgresql", "ssl")
+        | ("mysql", "sslaccept")
+        | ("mysql" | "mariadb", "requireSSL") => Some(""),
         _ => None,
     }
 }
@@ -393,7 +435,7 @@ fn bracket(host: &str) -> String {
     if host.contains(':') { format!("[{host}]") } else { host.to_owned() }
 }
 
-fn split_host_port(hostport: &str) -> Result<(&str, Option<u16>)> {
+pub(crate) fn split_host_port(hostport: &str) -> Result<(&str, Option<u16>)> {
     let (host, port) = if let Some(inner) = hostport.strip_prefix('[') {
         let (host, after) = inner.split_once(']').context("unclosed [ in the host")?;
         match after {
@@ -419,10 +461,11 @@ fn split_host_port(hostport: &str) -> Result<(&str, Option<u16>)> {
 }
 
 fn default_port(scheme: &str) -> Option<u16> {
+    let scheme = scheme.strip_prefix("jdbc:").unwrap_or(scheme);
     match scheme.split('+').next().unwrap_or_default() {
         "postgres" | "postgresql" => Some(5432),
         "redis" | "rediss" => Some(6379),
-        "mysql" => Some(3306),
+        "mysql" | "mariadb" => Some(3306),
         "mongodb" => Some(27017),
         "nats" => Some(4222),
         "amqp" => Some(5672),

@@ -6,7 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
-use reproit_engine::{Redactor, is_redacted};
+use reproit_engine::{Hider, Redactor, has_unreadable, is_redacted};
 use reproit_proxy::{ServerFrame, mssql_tokens::recorded_login, parse_server};
 use reproit_record::{
     Body, Call, CallKey, Capture, CaptureId, Effect, MssqlKind, PgStep, Reply, collapse_sql,
@@ -73,6 +73,7 @@ fn masked_view(mut capture: Capture, redactor: &Redactor, full: bool) -> (Value,
         .chain(&capture.effects)
         .map(|e| (e.key.clone(), described.of(e).cloned()))
         .collect();
+    let unreadable = has_unreadable(&capture);
     let masker = Masker::new(redactor, redactor.redact_shown(&mut capture));
     let by_token = serde_json::to_string(&capture).is_ok_and(|text| is_redacted(&text));
     let shown = Shown { masker: &masker, encrypted, by_token, full };
@@ -131,10 +132,28 @@ fn masked_view(mut capture: Capture, redactor: &Redactor, full: bool) -> (Value,
         out["answers"] = Value::Object(answers.collect::<Map<_, _>>());
     }
     masker.echoes(&mut out);
+    if unreadable {
+        mask_unreadable(&mut out, redactor);
+    }
     if !full {
         cut_texts(&mut out);
     }
     (out, masker.into_found())
+}
+
+/// A secret of a body that cannot be read can show in any other text of the capture. The
+/// number, the key, and the phase of a call come from no body.
+fn mask_unreadable(view: &mut Value, redactor: &Redactor) {
+    let hider = Hider::new(redactor, &BTreeSet::new()).blind(true);
+    for part in ["request", "outcome", "verify_auth", "recorded_values", "answers"] {
+        if let Some(part) = view.get_mut(part) {
+            hider.value(part);
+        }
+    }
+    for call in view["calls"].as_array_mut().into_iter().flatten() {
+        hider.value(&mut call["call"]);
+        hider.value(&mut call["reply"]);
+    }
 }
 
 fn is_encrypted_login(effect: &Effect) -> bool {

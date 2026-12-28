@@ -298,7 +298,8 @@ async fn list_scopes_alias_and_ambiguity_warning() {
     let warning = "WARNING: 3 failed requests were dropped: untagged concurrent postgres and redis \
         traffic made them ambiguous. Use instrumentPg(pg) or \
         instrumentRedis(Redis) in Node, PgConnection or instrument_redis() in Python, \
-        ReproitCommandInterceptor (EF Core) or Reproit.TagSql in .NET. For StackExchange.Redis \
+        ReproitCommandInterceptor (EF Core) or Reproit.TagSql in .NET, reproit.Open or \
+        reproit.TagSQL in Go, ReproitDataSource in Java. For StackExchange.Redis \
         use AddReproitLease. See docs/sdks.md#attribution.";
     let json = json_of(dir, &["list", "--json"]);
     assert_eq!(json["warnings"], json!([warning]));

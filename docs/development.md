@@ -31,7 +31,7 @@ dotnet add reference ../reproit-cli/sdk/dotnet/Reproit.EfCore/Reproit.EfCore.csp
 | `crates/capsule` | Redaction, sealing (XChaCha20-Poly1305), and Cloud metadata |
 | `crates/engine` | Control server, capture assembly, tail buffer, matcher, sinks, notices |
 | `crates/cli` | The `reproit` binary and MCP server |
-| `sdk/` | Node.js, Python, Rust, .NET SDKs with unit and live end-to-end tests |
+| `sdk/` | Node.js, Python, Rust, .NET, Go, and Java SDKs with unit and live end-to-end tests |
 | `examples/` | Starter apps and the multi-service golden test |
 
 ## Checks
@@ -40,7 +40,7 @@ dotnet add reference ../reproit-cli/sdk/dotnet/Reproit.EfCore/Reproit.EfCore.csp
 ./scripts/ci.sh
 ```
 
-It stops at the first failure. It needs rustup, Node.js 24 or later with npm, uv, the .NET 8 SDK, Postgres (`initdb`, `pg_ctl`), `redis-server`, and Docker.
+It stops at the first failure. `./scripts/ci.sh core`, `go`, or `java` runs one part. It needs rustup, Node.js 24 or later with npm, uv, the .NET 8 SDK, Go, Java 17 or later with Maven, Postgres (`initdb`, `pg_ctl`), `redis-server`, and Docker.
 
 On Windows, run:
 

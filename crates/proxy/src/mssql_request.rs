@@ -1,7 +1,7 @@
-//! The client requests that the proxy records: `SQLBatch`, RPC to `sp_executesql` or a named
-//! procedure, and transaction manager requests. Each becomes a call without the parts that
-//! change in every process (the `ALL_HEADERS` block with the transaction descriptor) and without
-//! the op tag.
+//! The client requests that the proxy records: `SQLBatch`, RPC to `sp_executesql`, `sp_prepexec`,
+//! `sp_execute`, or a named procedure, and transaction manager requests. Each becomes a call
+//! without the parts that change in every process (the `ALL_HEADERS` block with the transaction
+//! descriptor) and without the op tag.
 
 use reproit_record::{Body, Call, MssqlKind, MssqlParam, OpId};
 
@@ -12,6 +12,8 @@ use crate::pg_codec::strip_comment;
 const MAX_PARAMS: usize = 4096;
 /// The well-known procedure ID of `sp_executesql`.
 const SP_EXECUTESQL: u16 = 10;
+const SP_EXECUTE: u16 = 12;
+const SP_PREPEXEC: u16 = 13;
 const NVARCHAR: u8 = 0xE7;
 const NCHAR: u8 = 0xEF;
 const PLP_UNKNOWN: u64 = 0xFFFF_FFFF_FFFF_FFFE;
@@ -24,10 +26,21 @@ pub struct Request {
     pub tag: Option<OpId>,
     /// The payload of the message without the tag, when the SQL had one.
     pub rewritten: Option<Vec<u8>>,
+    /// Set for a call through a prepared statement handle.
+    pub prepared: Option<Prepared>,
+}
+
+/// How a request uses a prepared statement handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prepared {
+    /// `sp_prepexec`, which also frees the handle `old` when it is not zero.
+    Prepare { old: i32 },
+    /// `sp_execute`. The call has no SQL until the handle is looked up.
+    Execute { handle: i32 },
 }
 
 /// # Errors
-/// The request is malformed, or it is one that the proxy does not follow (prepared statement
+/// The request is malformed, or it is one that the proxy does not follow (`sp_prepare` and cursor
 /// RPCs, several RPCs in one message, table-valued parameters, other transaction requests).
 pub fn parse_request(kind: u8, payload: &[u8]) -> Result<Request, ProxyError> {
     let total = payload
@@ -54,7 +67,7 @@ fn batch(payload: &[u8], at: usize) -> Result<Request, ProxyError> {
         declared: String::new(),
         params: vec![],
     };
-    Ok(Request { call, tag, rewritten })
+    Ok(Request { call, tag, rewritten, prepared: None })
 }
 
 fn transaction(payload: &[u8], at: usize) -> Result<Request, ProxyError> {
@@ -84,7 +97,7 @@ fn transaction(payload: &[u8], at: usize) -> Result<Request, ProxyError> {
     let sql = sql.trim().to_owned();
     let call =
         Call::Mssql { kind: MssqlKind::Transaction, sql, declared: String::new(), params: vec![] };
-    Ok(Request { call, tag: None, rewritten: None })
+    Ok(Request { call, tag: None, rewritten: None, prepared: None })
 }
 
 /// One RPC parameter with its place in the message.
@@ -116,29 +129,28 @@ fn rpc(payload: &[u8], at: usize) -> Result<Request, ProxyError> {
         raw.push(cur.param()?);
     }
     match procedure {
-        Err(SP_EXECUTESQL) => executesql(payload, raw),
+        Err(SP_EXECUTESQL) => executesql(payload, raw, 0),
+        Err(SP_PREPEXEC) => prepexec(payload, raw),
+        Err(SP_EXECUTE) => execute(raw),
         Err(_) => Err(ProxyError::Unsupported("mssql prepared statement RPC")),
         Ok(name) => {
             let params = raw.into_iter().map(param).collect();
             let call =
                 Call::Mssql { kind: MssqlKind::Rpc, sql: name, declared: String::new(), params };
-            Ok(Request { call, tag: None, rewritten: None })
+            Ok(Request { call, tag: None, rewritten: None, prepared: None })
         }
     }
 }
 
-fn executesql(payload: &[u8], mut raw: Vec<Raw>) -> Result<Request, ProxyError> {
-    let stmt = raw.first().and_then(|p| p.text.clone());
-    let stmt = stmt.ok_or(ProxyError::Malformed("mssql sp_executesql without a statement"))?;
-    let declared_at = |p: &Raw| p.text.is_some() && matches!(p.name.as_str(), "" | "@params");
-    let declared = raw.get(1).filter(|p| declared_at(p)).and_then(|p| p.text.clone());
+/// The statement is the parameter `at`. `sp_executesql` has the declaration after it.
+fn executesql(payload: &[u8], mut raw: Vec<Raw>, at: usize) -> Result<Request, ProxyError> {
+    let stmt = raw.get(at).and_then(|p| p.text.clone());
+    let stmt = stmt.ok_or(ProxyError::Malformed("mssql RPC without a statement"))?;
+    let declared_at = |p: &&Raw| p.text.is_some() && matches!(p.name.as_str(), "" | "@params");
+    let declared = raw.get(1).filter(declared_at).and_then(|p| p.text.clone());
     let skip = if declared.is_some() { 2 } else { 1 };
     let (tag, sql) = strip_mssql_tag(&stmt);
-    let rewritten = tag.as_ref().map(|_| {
-        let (start, end) = raw[0].span;
-        let value = value_bytes(raw[0].plp, &utf16_bytes(&sql));
-        [&payload[..start], &value[..], &payload[end..]].concat()
-    });
+    let rewritten = tag.as_ref().map(|_| replaced(payload, &raw[at], &sql));
     let params = raw.drain(skip..).map(param).collect();
     let call = Call::Mssql {
         kind: MssqlKind::Executesql,
@@ -146,7 +158,50 @@ fn executesql(payload: &[u8], mut raw: Vec<Raw>) -> Result<Request, ProxyError> 
         declared: declared.unwrap_or_default(),
         params,
     };
-    Ok(Request { call, tag, rewritten })
+    Ok(Request { call, tag, rewritten, prepared: None })
+}
+
+/// The `int` of a handle parameter. A NULL handle is zero.
+fn handle(raw: Option<&Raw>) -> Result<i32, ProxyError> {
+    let raw = raw.ok_or(ProxyError::Malformed("mssql RPC without a handle"))?;
+    let Some(value) = &raw.value else { return Ok(0) };
+    let bytes = <[u8; 4]>::try_from(value.as_slice());
+    bytes.map(i32::from_le_bytes).map_err(|_| ProxyError::Malformed("mssql statement handle"))
+}
+
+/// `sp_prepexec @handle OUTPUT, @params, @stmt, values...`. The declaration is before the
+/// statement, and NULL without parameters.
+fn prepexec(payload: &[u8], mut raw: Vec<Raw>) -> Result<Request, ProxyError> {
+    let old = handle(raw.first())?;
+    let stmt = raw.get(2).and_then(|p| p.text.clone());
+    let stmt = stmt.ok_or(ProxyError::Malformed("mssql sp_prepexec without a statement"))?;
+    let declared = raw[1].text.clone().unwrap_or_default();
+    let (tag, sql) = strip_mssql_tag(&stmt);
+    let rewritten = tag.as_ref().map(|_| replaced(payload, &raw[2], &sql));
+    let params = raw.drain(3..).map(param).collect();
+    let call = Call::Mssql { kind: MssqlKind::Executesql, sql, declared, params };
+    Ok(Request { call, tag, rewritten, prepared: Some(Prepared::Prepare { old }) })
+}
+
+/// `sp_execute @handle, values...`.
+fn execute(mut raw: Vec<Raw>) -> Result<Request, ProxyError> {
+    let handle = handle(raw.first())?;
+    let params = raw.drain(1..).map(param).collect();
+    let call = Call::Mssql {
+        kind: MssqlKind::Executesql,
+        sql: String::new(),
+        declared: String::new(),
+        params,
+    };
+    let prepared = Some(Prepared::Execute { handle });
+    Ok(Request { call, tag: None, rewritten: None, prepared })
+}
+
+/// The payload with `sql` as the value of the statement parameter.
+fn replaced(payload: &[u8], statement: &Raw, sql: &str) -> Vec<u8> {
+    let (start, end) = statement.span;
+    let value = value_bytes(statement.plp, &utf16_bytes(sql));
+    [&payload[..start], &value[..], &payload[end..]].concat()
 }
 
 fn param(raw: Raw) -> MssqlParam {

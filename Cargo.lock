@@ -42,6 +42,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "2.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
+dependencies = [
+ "alloc-no-stdlib",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -541,6 +556,16 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "5.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
 ]
 
 [[package]]
@@ -1260,6 +1285,7 @@ checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
  "crc32fast",
  "miniz_oxide",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -3018,7 +3044,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "reproit"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "axum",
  "axum-core",
@@ -3049,15 +3075,18 @@ dependencies = [
 
 [[package]]
 name = "reproit-capsule"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
+ "brotli-decompressor",
  "chacha20poly1305",
+ "flate2",
  "getrandom 0.2.17",
  "hex",
  "hmac 0.12.1",
  "regex",
  "reproit-record",
+ "ruzstd",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
@@ -3065,20 +3094,23 @@ dependencies = [
 
 [[package]]
 name = "reproit-cli"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "bson",
  "clap",
+ "flate2",
  "futures-util",
  "hickory-resolver",
  "iana-time-zone",
  "nix",
+ "reproit-capsule",
  "reproit-engine",
  "reproit-proxy",
  "reproit-record",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "time",
  "tokio",
@@ -3089,7 +3121,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-engine"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "hex",
  "hmac 0.12.1",
@@ -3108,7 +3140,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-proxy"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "async-nats",
  "bson",
@@ -3139,7 +3171,7 @@ dependencies = [
 
 [[package]]
 name = "reproit-record"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -3412,6 +3444,15 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ruzstd"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "ryu"
@@ -5149,6 +5190,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "zlib-rs"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"

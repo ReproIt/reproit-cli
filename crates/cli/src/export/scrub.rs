@@ -12,8 +12,10 @@ use reproit_record::{
 use serde_json::Value;
 
 use super::catalog::is_catalog;
+use super::notes::{Notes, PrivateLeft};
 use super::pg::{Source, plain_text};
 use super::scrubber::{Keep, PRIVATE, Scrubber, is_digits};
+use super::unpack::{fit_length, unpacked};
 use super::{mysql, pg, redis};
 use crate::show::Described;
 use crate::show::pg::Field;
@@ -80,6 +82,19 @@ pub fn scrub(
     headers: &[String],
     keep: &Keep,
 ) -> Result<Capture> {
+    scrub_with_notes(capture, fields, headers, keep).map(|(out, _)| out)
+}
+
+/// The capture with synthetic values and the notes about them.
+///
+/// # Errors
+/// As for [`scrub`].
+pub fn scrub_with_notes(
+    capture: &Capture,
+    fields: &[String],
+    headers: &[String],
+    keep: &Keep,
+) -> Result<(Capture, Notes)> {
     ensure!(
         capture.answers.is_empty(),
         "this check has stored answers, which an export cannot hold. Export the capture before \
@@ -87,6 +102,8 @@ pub fn scrub(
     );
     let fields: Vec<String> =
         fields.iter().cloned().chain(PRIVATE.iter().map(|name| (*name).to_owned())).collect();
+    // The file holds each body that replay serves decoded, so its values can be replaced.
+    let capture = &unpacked(capture)?;
     let mut s = Scrubber::new(Redactor::new(headers, &fields), keep);
     s.known = Known::long_of(capture);
     // A later value can say that an earlier number is private, so the first pass runs twice.
@@ -95,7 +112,7 @@ pub fn scrub(
     s.rewrite();
     let out = s.capture(capture)?;
     s.check(&out, &capture.kept_secrets)?;
-    Ok(out)
+    Ok((out, s.notes))
 }
 
 impl Scrubber {
@@ -123,6 +140,7 @@ impl Scrubber {
             let headers = response.headers.clone();
             response.body = self.body(&headers, &response.body, From::Inbound)?;
             self.headers(&mut response.headers, From::Backend);
+            fit_length(&mut response.headers, &response.body);
         }
         out.outcome.capture_reason = out.outcome.capture_reason.map(|text| self.opaque(&text));
         out.outcome.error = out.outcome.error.map(|error| self.error(&error));
@@ -134,7 +152,7 @@ impl Scrubber {
         }
         let values = std::mem::take(&mut out.ticks.values);
         for (name, mut list) in values {
-            let shown = if name.starts_with("reproit:") { name } else { self.name(&name) };
+            let shown = if name.starts_with("reproit:") { name } else { self.value_name(&name) };
             for value in &mut list {
                 *value = self.any(&shown, value);
             }
@@ -172,6 +190,7 @@ impl Scrubber {
     fn request(&mut self, request: &mut HttpRequest) -> Result<()> {
         request.body = self.body(&request.headers, &request.body, From::Inbound)?;
         self.headers(&mut request.headers, From::Inbound);
+        fit_length(&mut request.headers, &request.body);
         request.target = if request.method == "JOB" {
             format!("/{}", self.name(request.target.trim_start_matches('/')))
         } else {
@@ -262,6 +281,7 @@ impl Scrubber {
                 headers.retain(|(name, _)| name.eq_ignore_ascii_case("content-type"));
                 self.headers(headers, From::App);
                 self.headers(sent, From::Backend);
+                fit_length(sent, reply);
                 self.headers(trailers, From::Backend);
             }
             (Call::Postgres { steps }, Reply::Postgres { wire }) => {
@@ -348,11 +368,16 @@ impl Scrubber {
         }
         let secrets = secrets.keys().filter(|secret| !self.is_kept(secret));
         let private = self.replaced().iter().chain(secrets);
-        let left = private.map(|value| value.to_lowercase()).any(|value| {
-            let certain = value.contains(|c: char| c.is_ascii_digit() || c == '@');
-            value.len() >= MIN_LEAK && certain && text.contains(&value)
-        });
-        ensure!(!left, "a private value is still in the export, so no file was written");
+        let left: Vec<&String> = private
+            .filter(|value| {
+                let value = value.to_lowercase();
+                let certain = value.contains(|c: char| c.is_ascii_digit() || c == '@');
+                value.len() >= MIN_LEAK && certain && text.contains(&value)
+            })
+            .collect();
+        if !left.is_empty() {
+            return Err(PrivateLeft { places: self.notes.places(left.into_iter()) }.into());
+        }
         Ok(())
     }
 }

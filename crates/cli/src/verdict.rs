@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::behavior::Behavior;
 use crate::caveat::DifferentFailure;
 use crate::last_replay::LastReplay;
+use crate::proof::Proof;
 use crate::queues::QueueNote;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +85,12 @@ pub struct Report {
     /// What `reproit bugreport` may show of this replay.
     #[serde(skip)]
     pub structure: LastReplay,
+    /// What the run knew about the proof of its capture.
+    #[serde(skip)]
+    pub proof: Proof,
+    /// The run reproduced the recorded result of a masked capture, so it is a proof.
+    #[serde(skip)]
+    pub reproduced: bool,
 }
 
 impl Report {

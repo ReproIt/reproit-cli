@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Bump release versions.
-# scripts/bump-version.sh X.Y.Z        sets the CLI and all four SDKs to X.Y.Z (lockstep).
+# scripts/bump-version.sh X.Y.Z        sets the CLI and all SDKs to X.Y.Z (lockstep).
 # scripts/bump-version.sh --cli X.Y.Z  sets only the CLI (crates/cli), for a CLI-only patch.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -52,6 +52,18 @@ replace_first sdk/dotnet/Directory.Build.props "<Version>$old</Version>" "<Versi
 replace_first sdk/node/src/control.ts "const SDK_VERSION = '$old';" "const SDK_VERSION = '$new';"
 replace_first sdk/python/src/reproit/_client.py "VERSION = \"$old\"" "VERSION = \"$new\""
 replace_first sdk/dotnet/Reproit/Control.cs "SdkVersion = \"$old\";" "SdkVersion = \"$new\";"
+replace_first sdk/go/version.go "const Version = \"$old\"" "const Version = \"$new\""
+java_control=sdk/java/src/main/java/com/reproit/internal/Control.java
+replace_first "$java_control" "SDK_VERSION = \"$old\";" "SDK_VERSION = \"$new\";"
+replace_first sdk/java/pom.xml "<version>$old</version>" "<version>$new</version>"
+replace_first examples/java/pom.xml "<version>$old</version>" "<version>$new</version>"
+replace_first docs/sdks.md "<version>$old</version>" "<version>$new</version>"
+for mod in sdk/go/*/go.mod examples/go/go.mod; do
+  # Only the lines of the SDK modules, which share this version.
+  awk -v old=" v$old" -v new=" v$new" '
+    /reproit-cli\/sdk\/go[^ ]* v/ { sub(old "$", new) } { print }
+  ' "$mod" > "$mod.tmp" && mv "$mod.tmp" "$mod"
+done
 
 scripts/check-versions.sh
 echo "bumped CLI $old_cli -> $new and SDKs $old -> $new (refresh lockfiles before committing)"

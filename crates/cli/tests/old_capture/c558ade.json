@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "id": "f-1798471796172-523fddd4",
+  "recorded_at_ms": 1798471796172,
+  "op_id": "one",
+  "status": "failed",
+  "request": {
+    "method": "GET",
+    "target": "/x",
+    "headers": [],
+    "body": {
+      "text": ""
+    }
+  },
+  "outcome": {
+    "status": 500,
+    "error": null
+  },
+  "effects": [
+    {
+      "key": "redis:get:d72ad6b2a23a",
+      "call": {
+        "redis": {
+          "args": [
+            {
+              "text": "GET"
+            },
+            {
+              "text": "greeting"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "redis": {
+          "wire": {
+            "text": "$-1\r\n"
+          }
+        }
+      }
+    }
+  ],
+  "boot": [],
+  "support": [],
+  "ticks": {
+    "clock": [],
+    "rand": [],
+    "uuid": [],
+    "env": {}
+  },
+  "service": ".tmpM69c4x",
+  "backend_env": {
+    "PLANE_DB": "postgres:///shop",
+    "REDIS_URL": "redis:///"
+  },
+  "timezone": "UTC",
+  "python_hash_seed": 2789710837
+}

@@ -82,14 +82,15 @@ test('a 500 is sealed as RPIT1, redacted, and uploaded with its ticks, values, a
   assert.deepEqual(cap.ticks.values.flags, [{ beta: true }]);
   const [claims] = cap.ticks.auth;
   assert.equal(claims.sub, 'user-1');
-  assert.match(claims.refresh_token, /^tok_[0-9a-f]{16}$/);
+  // The app compares its claims, so a value that only its name marks stays there.
+  assert.equal(claims.refresh_token, 'edge-claim-secret-0005');
   assert.match(claims.note, /^key tok_[0-9a-f]{16}$/);
   assert.equal(cap.effects.length, 1);
   assert.match(cap.effects[0].key, /^http:get:[0-9a-f]{12}$/);
   assert.match(cap.effects[0].call.http.url, /^http:\/\/127\.0\.0\.1:\d+\/rates\?token=tok_[0-9a-f]{16}$/);
   const d1Name = Object.keys(cap.ticks.values).find((n) => n.startsWith('d1:DB:all:select:'));
   assert.ok(d1Name, 'the D1 query is a recorded value');
-  const text = JSON.stringify(cap);
+  const text = JSON.stringify({ ...cap, ticks: { ...cap.ticks, auth: [] } });
   for (const secret of SECRETS) assert.ok(!text.includes(secret), `leaked ${secret}`);
   assert.ok(!JSON.stringify(metas).includes('edge-'));
   assert.deepEqual(metas.map((m) => [m.id, m.http_status, m.route, m.service, m.kind]), [[cap.id, 500, 'POST /checkout', 'shop', 'failure']]);

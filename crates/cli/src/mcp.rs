@@ -120,14 +120,16 @@ fn tools() -> Value {
             regression for a success check). pass means unchanged from the recording, not \
             correct: read note. diverged.hint names a likely cause. behavior lists the response and write differences. \
             Read warning when it is set: the replay failed for another reason than the recorded \
-            one (different_failure), or the fix answers 4xx.",
+            one (different_failure), the fix answers 4xx, or a masked value can be the reason \
+            for a fixed result. A fixed result with that warning is not proof of a fix: replay \
+            the capture on the code without the fix, and then the fix again.",
          "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id,
              "answers": answers, "values": values, "diff": diff}}},
         {"name": "keep", "description":
             "Replay a capture and keep it as a check if fixed (or a passing success check). The \
-            check stores the answers. update: add the answers to the existing kept check.",
+            check stores the answers and values. update: add them to the existing kept check.",
          "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": id,
-             "answers": answers, "update": {"type": "boolean"},
+             "answers": answers, "values": values, "update": {"type": "boolean"},
              "name": {"type": "string", "description": "display name of the kept check"}}}},
         {"name": "check", "description": "Replay every kept check. A success check that answers \
             or writes differently has result regression and a behavior diff. A pass of one only \
@@ -193,7 +195,8 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
             let (id, answers) = (id()?, answer_args(&args["answers"])?);
             let mode = if flag("update") { KeepMode::Update } else { KeepMode::New };
             let name = args["name"].as_str();
-            commands::keep(&Project::open()?, &id, name, &answers, mode).await
+            let values = value_args(&args["values"])?;
+            commands::keep(&Project::open()?, &id, name, &answers, &values, mode).await
         }
         "show" => show::show(&Project::open()?, &id()?, flag("full")).await,
         "replay" => {

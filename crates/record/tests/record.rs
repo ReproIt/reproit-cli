@@ -329,7 +329,20 @@ fn backend_env_refuses_logins_and_hosts() {
     capture.backend_env = Some(map);
     let json = capture.to_json().unwrap();
     assert_eq!(Capture::from_json(&json).unwrap(), capture);
-    for bad in ["postgres://u:secret@db/shop", "postgres:///shop?password=x", "redis://cache"] {
+    for good in ["jdbc:postgresql:///shop", "jdbc:mariadb:///", "jdbc:sqlserver:///shop"] {
+        capture.backend_env = Some([("DATABASE_URL".to_owned(), good.to_owned())].into());
+        assert!(capture.validate(Limits::DEFAULT).is_ok(), "{good}");
+    }
+    for bad in [
+        "postgres://u:secret@db/shop",
+        "postgres:///shop?password=x",
+        "redis://cache",
+        "jdbc:postgresql://db/shop",
+        "jdbc:sqlserver://db;user=sa",
+        "jdbc:h2:///shop",
+        "jdbc::///shop",
+        "file:postgresql:///shop",
+    ] {
         let entry = [("DATABASE_URL".to_owned(), bad.to_owned())].into();
         capture.backend_env = Some(entry);
         assert!(capture.validate(Limits::DEFAULT).is_err(), "{bad}");

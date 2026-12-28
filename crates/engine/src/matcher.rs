@@ -4,8 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reproit_capsule::Known;
-use reproit_proxy::{Replayed, TxStatement, schema_answer, session_set};
-use reproit_record::{Answer, Body, Call, CallKey, Capture, Effect, Reply, call_template};
+use reproit_proxy::{MSSQL_JDBC_PING, Replayed, TxStatement, schema_answer, session_set};
+use reproit_record::{
+    Answer, Body, Call, CallKey, Capture, Effect, MssqlCell, MssqlKind, MssqlType, Reply,
+    call_template,
+};
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 
@@ -195,6 +198,15 @@ impl Matcher {
                 self.schema = set.schema.or(self.schema.take());
                 return Lookup::Hit(Replayed::Answer(set.answer));
             }
+        }
+        // A pool checks a connection at moments that depend on time, so record can miss it.
+        if matches!(call, Call::Mssql { kind: MssqlKind::Batch, sql, .. } if sql == MSSQL_JDBC_PING)
+        {
+            return Lookup::Hit(Replayed::Answer(Answer::MssqlRows {
+                columns: vec![String::new()],
+                types: vec![MssqlType::Int],
+                rows: vec![vec![MssqlCell::Int(1)]],
+            }));
         }
         if let Some(answer) = self.schema.as_deref().and_then(|name| schema_answer(call, name)) {
             return Lookup::Hit(Replayed::Answer(answer));

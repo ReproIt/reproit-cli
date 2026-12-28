@@ -4,10 +4,11 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use reproit_engine::{Hider, QueueHub, Replayer, masked_inbound};
+use reproit_engine::{Hider, QueueHub, Replayer, masked_beyond_credentials, masked_fields};
 use reproit_record::{Capture, CaptureStatus, ErrorIdentity, Kind, Outcome};
 
 use crate::last_replay::LastReplay;
+use crate::proof::Proof;
 use crate::queues::{self, QueueNote};
 use crate::verdict::{Report, Verdict, pass_note};
 use crate::{behavior, caveat, startup, timezone};
@@ -27,6 +28,7 @@ pub struct Judge {
     pub queue_vars: Vec<String>,
     /// Hides what `reproit show` hides, in every output of the replay.
     pub hider: Arc<Hider>,
+    pub proof: Proof,
 }
 
 impl Judge {
@@ -117,14 +119,31 @@ impl Judge {
             (None, None) => Verdict::NotCalled,
         };
         let status = outcome.as_ref().map(|o| o.status);
+        let masked = masked_names(&masked_fields(&self.capture), &self.hider);
+        refuse_masked(&self.capture, masked.as_deref(), result, status, self.proof.proven)?;
         let mask = |error| caveat::mask_error(&self.hider, error);
         let different_failure = outcome
             .as_ref()
             .filter(|_| result == Verdict::StillFails)
             .and_then(|o| caveat::different_failure(&self.capture, o, mask));
+        let same_failure = result == Verdict::StillFails && different_failure.is_none();
+        let reproduced =
+            self.proof.pristine && masked.is_some() && (same_failure || result == Verdict::Pass);
         let recorded = self.capture.outcome.status;
         let refused = status.filter(|s| caveat::is_new_client_error(result, recorded, Some(*s)));
-        let warning = caveat::warning(different_failure.as_ref(), refused);
+        let crashed = result == Verdict::Regression && status.is_some_and(|s| s >= 500);
+        let redirected = status.filter(|s| {
+            let changed = result == Verdict::Fixed && masked.is_some() && *s != recorded;
+            changed && (300..400).contains(s)
+        });
+        let unproven = (result == Verdict::Fixed && !self.proof.proven)
+            .then(|| masked_beyond_credentials(&self.capture))
+            .and_then(|names| masked_names(&names, &self.hider))
+            .map(|names| caveat::unproven(&names, self.capture.op_id.to_string() == "export"));
+        let warning = caveat::warning(different_failure.as_ref(), refused)
+            .or_else(|| masked.filter(|_| crashed).map(|names| caveat::masked_input(&names)))
+            .or_else(|| redirected.map(caveat::redirected))
+            .or(unproven);
         let note = pass_note(result, diffed).filter(|_| warning.is_none());
         let messages = self.queue.messages();
         let queue = (messages > 0).then_some(QueueNote { messages, variables: self.queue_vars });
@@ -147,6 +166,8 @@ impl Judge {
             guessed_unbound,
             unmatched_answers,
             structure: LastReplay::new(self.capture.id, result, divergence.as_ref()),
+            proof: self.proof,
+            reproduced,
         })
     }
 }
@@ -161,14 +182,6 @@ fn refuse_unjudged(
 ) -> Result<()> {
     let id = &capture.id;
     let status = outcome.status;
-    // A request without its secrets that the app refuses proves nothing about the fix.
-    if matches!(status, 401 | 403) && masked_inbound(capture) {
-        bail!(
-            "{id}: the app answered {status} to the replayed request, whose secrets were \
-             redacted at record time, so replay cannot judge the fix. Wrap the token check in \
-             the shim verify-auth hook, or record with `[redact] inbound = false`"
-        );
-    }
     // A fix that skips some recorded calls on purpose still used others. Only an app that
     // made none of them answered before it reached the code that failed. An answer counts as
     // a served call, and a success check is judged by its own diff.
@@ -178,13 +191,90 @@ fn refuse_unjudged(
         bail!(
             "{id}: the app answered {status} without making any of the {recorded} recorded \
              calls, so the replayed request probably never reached the failing code and \
-             replay cannot judge the fix. Redacted inbound data (a cookie or a token) or \
-             state from an earlier request (a session or an OAuth state held in memory) can \
-             cause this. Record with `[redact] inbound = false`, or seed the state in the \
-             app when `REPROIT_MODE` is `replay`"
+             replay cannot judge the fix. {}",
+            way_out(
+                capture,
+                "Redacted inbound data (a cookie or a token) or state from an earlier request (a \
+                 session or an OAuth state held in memory) can cause this. Record with `[redact] \
+                 inbound = false`, or seed the state in the app when `REPROIT_MODE` is `replay`"
+            )
         );
     }
     Ok(())
+}
+
+/// What the user can do about a refusal. An exported file cannot be recorded again, so its way
+/// out is another export.
+fn way_out<'a>(capture: &Capture, recorded: &'a str) -> &'a str {
+    if capture.op_id.to_string() != "export" {
+        return recorded;
+    }
+    "The file holds synthetic values. Export again, and keep a value that the app needs with \
+     `--keep-column NAME` or `--keep-value VALUE`"
+}
+
+/// `names` of masked values, for a message. `None` when there is none.
+fn masked_names(names: &[String], hider: &Hider) -> Option<String> {
+    const SHOWN: usize = 8;
+    if names.is_empty() {
+        return None;
+    }
+    let mut text = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    hider.known(&mut text);
+    let more = names.len().saturating_sub(SHOWN);
+    Some(if more > 0 { format!("{text}, and {more} more") } else { text })
+}
+
+/// Refuses `fixed` and `regression` when the app refused or redirected a request that redaction
+/// changed, since a masked value can be the cause. A status that production answered too is not
+/// new, except `401` and `403`, which prove nothing about a request without its secrets. A capture
+/// whose failure replay reproduced before is judged: its masked values do not stop that failure.
+fn refuse_masked(
+    capture: &Capture,
+    masked: Option<&str>,
+    result: Verdict,
+    status: Option<u16>,
+    proven: bool,
+) -> Result<()> {
+    let (Some(masked), Some(status)) = (masked, status) else { return Ok(()) };
+    let recorded = capture.outcome.status;
+    let auth = matches!(status, 401 | 403);
+    let new = status != recorded || auth;
+    if !matches!(result, Verdict::Fixed | Verdict::Regression) || !new {
+        return Ok(());
+    }
+    if !(300..500).contains(&status) || (proven && !auth) {
+        return Ok(());
+    }
+    bail!(
+        "{}: the app answered {status} to the replayed request, and production answered \
+         {recorded}. Redaction changed values that the app got ({masked}), so replay cannot tell \
+         whether the code or a masked value is the cause, and gives no verdict. {}",
+        capture.id,
+        way_out(capture, &advice(capture, masked, auth))
+    )
+}
+
+/// What gives a verdict after a refusal of a masked request.
+fn advice(capture: &Capture, masked: &str, auth: bool) -> String {
+    let exact = "set `[redact] inbound = false` and record again";
+    if !auth {
+        let (code, result) = match capture.kind {
+            Kind::Success => ("the code without the change", "pass"),
+            Kind::Failure => ("the code without the fix", "still_fails"),
+        };
+        return format!(
+            "Replay this capture once on {code}. If it gives {result}, the masked values do not \
+             stop the recorded result, and the next replay gives a verdict. If it does not, \
+             {exact}, or give the real reply of a call with `--answer`"
+        );
+    }
+    let mut text = format!("A {} proves nothing without the secrets, so {exact}", "401 or 403");
+    // The hook gives replay the recorded claims, which helps only an app that does not use it yet.
+    if capture.ticks.auth.is_empty() && masked.contains("header `") {
+        text.push_str(", or wrap the token check in the shim verify-auth hook");
+    }
+    text
 }
 
 /// Refuses a fix that can come from a value that replay read live and production did not have. A
