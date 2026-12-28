@@ -179,6 +179,13 @@ async fn a_queue_variable_with_an_override_loader_stays_offline() {
     live_connections("QUEUE_URL", "redis", false, OVERRIDE).await;
 }
 
+/// pydantic-settings takes a name in any case.
+#[tokio::test]
+async fn a_lowercase_name_stays_offline() {
+    live_connections("database_url", "postgresql", false, PLAIN).await;
+    live_connections("database_url", "postgresql", true, OVERRIDE).await;
+}
+
 /// Comments, quotes, a value over two lines, a BOM, and CRLF must reach the app as written.
 #[tokio::test]
 async fn the_other_lines_of_the_file_reach_the_app_unchanged() {

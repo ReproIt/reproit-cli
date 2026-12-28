@@ -216,7 +216,9 @@ pub fn cover_files(
     let defaults = EnvNames::default();
     for dep in deps(names, &defaults, addrs) {
         let Some(addr) = dep.addr else { continue };
-        let found = files.iter().find(|(name, value)| name == dep.name && server(value));
+        // pydantic-settings takes a name in any case.
+        let found =
+            files.iter().find(|(name, value)| name.eq_ignore_ascii_case(dep.name) && server(value));
         let Some((_, value)) = found else { continue };
         if env.set.iter().any(|(name, _)| name == dep.name) {
             continue;

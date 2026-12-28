@@ -331,7 +331,14 @@ fn replay_environment(
     let proxies = (&running.addrs, &cfg.env);
     cover_files(&mut env, &mode, proxies, &files, &inherited, bundle.is_some())?;
     let controlled = env.set.iter().filter(|(k, _)| cfg.env.contains(k) || queued.contains(k));
-    let controlled = controlled.cloned().collect();
+    let mut controlled: BTreeMap<String, String> = controlled.cloned().collect();
+    // The guard compares names exactly, so it also gets each name as the file spells it.
+    for (name, _) in &files {
+        let same = controlled.iter().find(|(known, _)| known.eq_ignore_ascii_case(name));
+        if let Some(value) = same.map(|(_, value)| value.clone()) {
+            controlled.insert(name.clone(), value);
+        }
+    }
     env.set.extend(envfile::guard(project, &files, &controlled)?);
     let stand_in = running.stand_ins.map(|to| to.redis);
     env.set.push(redis_proxy_env([running.addrs.redis, stand_in]));
