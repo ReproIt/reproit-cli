@@ -15,12 +15,12 @@ use reproit_proxy::{Route, header};
 use reproit_record::{Answer, Call, CallKey, Capture, Effect, Kind, TraceId, clean_name, label};
 use serde_json::{Value, json};
 
+use crate::app_ports::{AppPort, lease_ports};
 use crate::config::SinkKind;
 use crate::output;
 use crate::portclash::{is_addr_in_use, port_taken};
 use crate::project::Project;
 use crate::replay::{Report, Run, Service, Verdict, secrets};
-use crate::servers::free_ports;
 use crate::system::ServiceSpec;
 
 /// The most captures that `trace` reads from one sink to find the trace.
@@ -282,7 +282,9 @@ async fn replay_once(trace: &TraceId, members: &[Member], runs: &[Run]) -> Resul
         let op = m.capture.parent_op_id.as_ref();
         members.iter().find(|p| Some(&p.capture.op_id) == op)
     };
-    let ports = free_ports(members.len())?;
+    // Held until every app has ended.
+    let leases = lease_ports(members.len())?;
+    let ports: Vec<u16> = leases.iter().map(AppPort::number).collect();
     let routes: Arc<[Route]> = members
         .iter()
         .zip(&ports)

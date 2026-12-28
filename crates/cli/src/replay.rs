@@ -13,6 +13,7 @@ use reproit_proxy::{HttpMode, Mode, Route};
 use reproit_record::{Answer, CallKey, Capture, CaptureStatus, Outcome, Protocol};
 
 use crate::app::{App, Output};
+use crate::app_ports::lease_ports;
 use crate::appenv::{
     AppEnv, EnvMode, app_env, cover_files, mongo_db, redis_proxy_env, replay_argv, trace_env,
     used_protocols,
@@ -51,7 +52,9 @@ pub async fn replay(
     warn_unsaved(last_replay::forget(project));
     let hider = Arc::new(Hider::new(&project.redactor(), &secrets(project, &capture)));
     for attempt in 1..=PORT_ATTEMPTS {
-        let port = servers::free_ports(1)?[0];
+        // Held until the app of this attempt has ended.
+        let lease = lease_ports(1)?.remove(0);
+        let port = lease.number();
         let run = (capture.clone(), answers.clone(), Arc::clone(&hider));
         let mut service = Service::start(project, run, Arc::new([]), port).await?;
         service.judge.diff = diff;

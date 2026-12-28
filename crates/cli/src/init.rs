@@ -12,9 +12,9 @@ use reproit_proxy::Ca;
 use serde::Deserialize;
 use toml::Spanned;
 
+use crate::app_ports::{AppPort, lease_ports};
 use crate::config::{CLOUD_KEY_ENV, Config, DIR, FILE};
 use crate::key;
-use crate::servers::free_ports;
 
 pub const CA_CERT: &str = "ca.pem";
 pub const CA_KEY: &str = "ca.key";
@@ -72,7 +72,7 @@ fields = []
 /// No loopback port is free.
 pub fn config_text(argv: &[String]) -> Result<String> {
     let mut text = TEMPLATE.replace("__COMMAND__", &command_toml(argv));
-    for port in free_ports(TEMPLATE.matches("__PORT__").count())? {
+    for port in lease_ports(TEMPLATE.matches("__PORT__").count())?.iter().map(AppPort::number) {
         text = text.replacen("__PORT__", &port.to_string(), 1);
     }
     Ok(text)

@@ -4,6 +4,7 @@
 mod ado;
 pub mod answers;
 pub mod app;
+pub mod app_ports;
 pub mod appenv;
 pub mod behavior;
 pub mod bugreport;
