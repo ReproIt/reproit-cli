@@ -505,7 +505,7 @@ A replay that gives `still_fails` with the recorded status and error shows that 
 - `replay`, `check`, `trace`, and MCP store it as an empty file in `.reproit/cache/proofs/`. The folder holds at most 1000 files, and the oldest go first.
 - `keep` writes it into the check, under the reserved recorded value `reproit:proof`, so that `check` on another machine gives the same verdict. `reproit` 0.4.x opens such a check and ignores the proof.
 
-With a proof, a new 3xx or 4xx other than 401 and 403 is `fixed` (or `regression` for a success check) with a warning.
+With a proof, a new 3xx or 4xx other than 401 and 403 is `fixed` (or `regression` for a success check) with a warning. A proof says nothing about a branch that the fix adds. When that branch reads a masked value, `fixed` can be false and has no warning.
 
 A success check with a recorded response is diffed. `--diff` reports the diff for bug captures without failing them:
 

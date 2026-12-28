@@ -77,6 +77,8 @@ Record replaces secrets with placeholders. A placeholder can change what your ap
 2. Apply the fix and replay again.
 3. Run `reproit keep <id>`. The check carries the proof, so CI gives the same verdict.
 
+The proof covers the old failure, not new code. If your fix adds a branch that reads a masked value, replay can take that branch and give `fixed` with no warning. Test such a branch with a real value, or set `[redact] inbound = false` and record again.
+
 Without step 1, a `fixed` result has a warning, and a fix that answers a new 3xx or 4xx gets no verdict. A check from an earlier version has no proof. To add it, run `reproit keep <id>` again, after one replay on the code without the fix. See [the rules](protocol.md#proof-of-a-masked-capture).
 
 ## Feature flags (`--value`)
