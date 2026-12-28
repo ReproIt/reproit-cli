@@ -4,8 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Control, type Frame, type Mode } from './control.ts';
 import { CLIENT_GONE, type Identity, attempt, identify, settledValues, shared } from './hooks.ts';
-import { kafkajs } from './caller.ts';
-import { CLOCK_MARKER, KAFKAJS_MARKER, hookOutbound, newCtx, patchGlobals, type OpCtx, type Ticks } from './context.ts';
+import { lateSeen } from './caller.ts';
+import { CLOCK_MARKER, hookOutbound, lateMarker, newCtx, patchGlobals, type OpCtx, type Ticks } from './context.ts';
 
 const RECORD_WAIT_MS = 2_000;
 const REPLAY_WAIT_MS = 60_000;
@@ -324,7 +324,7 @@ export function finish(ctx: OpCtx, status: number, err: unknown,
     const { values: recorded, ...rest } = ctx.rec;
     const values = settledValues(recorded);
     if (rest.clock.length) values[CLOCK_MARKER] = ['app'];
-    if (kafkajs.seen) values[KAFKAJS_MARKER] = ['real'];
+    for (const name of lateSeen) values[lateMarker(name)] = ['real'];
     const ticks = ctx.src ? {} : Object.keys(values).length ? { ...rest, values } : rest;
     return shim.control?.call({ t: 'end', op: ctx.op, outcome, ticks }, RECORD_WAIT_MS);
   } catch {

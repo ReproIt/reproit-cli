@@ -3,15 +3,15 @@ import nodeCrypto from 'node:crypto';
 import type http from 'node:http';
 import dc from 'node:diagnostics_channel';
 import { syncBuiltinESMExports } from 'node:module';
-import { callerKind, type Caller } from './caller.ts';
+import { callerKind, type Caller, type Late } from './caller.ts';
 import { type Recording, cutReason, guards, isReservedName, recordAuth,
   recordRead, shared } from './hooks.ts';
 
 const MAX_TICKS = 100_000;
 /** Marks a clock tape that has no reads of loggers and drivers. Older captures hold them. */
 export const CLOCK_MARKER = 'reproit:clock';
-/** Says that KafkaJS made its clock and random reads outside the tape of this capture. */
-export const KAFKAJS_MARKER = 'reproit:real-kafkajs';
+/** Says that `name` made its clock and random reads outside the tape of this capture. */
+export const lateMarker = (name: Late): string => `reproit:real-${name}`;
 // A larger request is not an ID or a token, and it would make the capture large.
 const MAX_RANDOM_BYTES = 4_096;
 // The random bytes of one op. The engine refuses a frame over 8 MiB, and hex takes two characters.
@@ -41,8 +41,6 @@ export interface OpCtx {
   valueCursor: Map<string, number>;
   /** False in the replay of an older capture, where loggers and drivers took clock ticks. */
   ownClock: boolean;
-  /** True in the replay of an older capture, where KafkaJS took clock ticks and random bytes. */
-  taped: boolean;
   /** One generator for each random queue, so that a spent queue does not shift another one. */
   spent: Map<string, () => number>;
   /** Below zero, no more random bytes are recorded, so that no queue gets a gap. */
@@ -73,7 +71,6 @@ export function newCtx(op: string, trace: string, src?: Ticks): OpCtx {
       values: Object.create(null) as Required<Ticks>['values'] },
     count: 0, cursor: { clock: 0, rand: 0, uuid: 0, auth: 0 }, valueCursor: new Map(), lastClock: undefined, rng: seeded(op),
     ownClock: !src?.clock?.length || Object.hasOwn(src.values ?? {}, CLOCK_MARKER),
-    taped: src !== undefined && !Object.hasOwn(src.values ?? {}, KAFKAJS_MARKER),
     spent: new Map(), randomLeft: MAX_OP_RANDOM_BYTES,
     resp: undefined,
   };
@@ -118,14 +115,16 @@ function tickClock(c: OpCtx): number {
 
 /** The time that `caller` gets inside the operation `c`. */
 function timeFor(c: OpCtx, caller: Caller): number {
-  if (caller === 'kafkajs') {
-    // The tick that this read took at record time goes, so that the reads of the app keep their
-    // place. KafkaJS still gets the real time, which its timeout check compares with.
-    if (c.taped) tickClock(c);
-    return realNow();
-  }
-  return caller === 'real' && c.ownClock ? realNow() : tickClock(c);
+  if (caller === 'app' || (caller === 'real' && !c.ownClock)) return tickClock(c);
+  // The tick that this read took at record time goes, so that the reads of the app keep their
+  // place. The package still gets the real time, which its timers compare with.
+  if (caller !== 'real' && taped(c, caller)) tickClock(c);
+  return realNow();
 }
+
+/** True in the replay of an older capture, where `name` took clock ticks and random bytes. */
+const taped = (c: OpCtx, name: Late): boolean =>
+  c.src !== undefined && !Object.hasOwn(c.src.values ?? {}, lateMarker(name));
 
 function clockNow(): number {
   const c = als.getStore();
@@ -205,7 +204,7 @@ function intSlot(c: OpCtx, min: number, max: number): (real: number) => number {
 }
 
 const tapes = (c: OpCtx, caller: Caller): boolean =>
-  caller === 'app' || (caller === 'kafkajs' && c.taped);
+  caller === 'app' || (caller !== 'real' && taped(c, caller));
 
 // The real function runs first, so its checks and errors stay, and the app gets its array.
 function randomValues(this: unknown, _array: unknown): unknown {
