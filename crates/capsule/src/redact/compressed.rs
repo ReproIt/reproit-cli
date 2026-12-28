@@ -24,7 +24,7 @@ pub const UNREADABLE: &str = "[REDACTED] (a compressed body cannot be read, so i
 pub(super) enum Decoded {
     /// Not compressed, or the client that recorded it decoded it already.
     Plain,
-    Text(String),
+    Bytes(Vec<u8>),
     /// An unknown encoding, broken bytes, or more bytes than the limits allow.
     Unreadable,
 }
@@ -92,7 +92,7 @@ pub(super) fn decode(headers: &[(String, String)], body: &Body, budget: &mut usi
     match decode_layers(&layers, body, (*budget).min(MAX_DECODED_BYTES)) {
         Some(bytes) => {
             *budget -= bytes.len();
-            Decoded::Text(String::from_utf8_lossy(&bytes).into_owned())
+            Decoded::Bytes(bytes)
         }
         // A compressed stream is not valid text, so text under an encoding header was decoded.
         None if matches!(body, Body::Text(_)) => Decoded::Plain,

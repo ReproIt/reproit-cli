@@ -86,7 +86,8 @@ impl Pass<'_> {
         for (headers, body) in messages(capture) {
             let kind = body_kind(headers);
             match decode(headers, body, &mut budget) {
-                Decoded::Text(text) if kind != BodyKind::Opaque => {
+                Decoded::Bytes(bytes) if kind != BodyKind::Opaque => {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
                     let mut reader = Pass::new(self.redactor, self.key, self.issued.clone());
                     reader.body(&mut Body::Text(text), kind == BodyKind::Form);
                     self.inner.append(&mut reader.found);
@@ -94,7 +95,7 @@ impl Pass<'_> {
                     self.alias.append(&mut reader.alias);
                 }
                 Decoded::Unreadable => self.unreadable = true,
-                Decoded::Text(_) | Decoded::Plain => {}
+                Decoded::Bytes(_) | Decoded::Plain => {}
             }
         }
     }

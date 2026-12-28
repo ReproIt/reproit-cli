@@ -30,7 +30,7 @@ pub use recorder::{RecordStats, Recorder};
 pub use replayer::{Divergence, Replayer};
 pub use reproit_capsule::{
     Cipher, CipherError, Hider, Known, Redactor, has_unreadable, is_compressed, is_redacted, link,
-    masked_fields, masked_inbound, placeholder_ranges,
+    masked_fields, masked_inbound, message_strings, placeholder_ranges,
 };
 pub use s3::{S3Config, S3Sink, SigningInput, sigv4_authorization};
 pub use sink::Sink;

@@ -115,7 +115,7 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 
 ### Compressed bodies
 
-Redaction decodes `gzip`, `deflate`, `br`, and `zstd` HTTP bodies and broker messages, also stacked ones, to find their secrets. The stored bytes stay exact, so the app gets the same bytes in replay. The secrets leave the error message, the assert reason, and the output of each command. A compressed call in a divergence shows only its size. gRPC and protobuf messages are not searched, compressed or not.
+Redaction decodes `gzip`, `deflate`, `br`, and `zstd` HTTP bodies and broker messages, also stacked ones, to find their secrets. The stored bytes stay exact, so the app gets the same bytes in replay. The secrets leave the error message, the assert reason, and the output of each command. A compressed call in a divergence shows only its size. gRPC and protobuf messages have no field names, so redaction cannot tell which of their strings is a secret. No error message, assert reason, or printed app line repeats a string of 8 bytes or more from such a message, compressed or not. A shorter one can show there.
 
 A body is unreadable when its encoding is unknown, its bytes are broken, it has more than 4 encodings, it decodes to more than 8 MiB, or the compressed bodies of one capture decode to more than 32 MiB. Then the error message and the assert reason become `[REDACTED] (a compressed body cannot be read, so its secrets are not known)`, and replay and `show` mask each text of the capture.
 

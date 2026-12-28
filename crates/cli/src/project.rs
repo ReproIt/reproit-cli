@@ -241,7 +241,7 @@ impl Project {
         let mut capture = Capture::from_json(&plain)
             .with_context(|| format!("invalid capture in {}", path.display()))?;
         // An earlier version did not read compressed bodies, so it left their secrets in clear.
-        self.redactor().mask_compressed(&mut capture);
+        self.redactor().mask_unsearched(&mut capture);
         Ok(capture)
     }
 
@@ -325,7 +325,7 @@ impl Project {
             err => anyhow!("cannot load capture {id}: {err}"),
         });
         loaded.map(|mut capture| {
-            self.redactor().mask_compressed(&mut capture);
+            self.redactor().mask_unsearched(&mut capture);
             capture
         })
     }

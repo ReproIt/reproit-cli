@@ -41,6 +41,7 @@ mod parts;
 mod pass;
 mod placeholder;
 mod portable;
+mod protobuf;
 mod shown;
 mod spread;
 mod text;
@@ -56,6 +57,12 @@ use pass::Pass;
 pub(crate) use placeholder::stable_hash;
 pub use placeholder::{is_redacted, masked_inbound};
 pub use portable::placeholder_ranges;
+
+/// The strings of the gRPC and protobuf messages of `capture`, which no printed text may repeat.
+#[must_use]
+pub fn message_strings(capture: &Capture) -> BTreeSet<String> {
+    protobuf::strings(capture).found
+}
 use spread::{MIN_SPREAD, mask_short};
 use text::Patterns;
 
@@ -189,7 +196,13 @@ impl Redactor {
     /// The error text and the assert reason reach Cloud and notices in clear.
     fn leaving_text(&self, pass: &mut Pass, capture: &mut Capture) {
         pass.found.append(&mut pass.inner);
-        pass.spread_all(pass.found.clone());
+        // Strings of protobuf messages leave only these texts, so a replay still compares with
+        // the values that it got.
+        let messages = protobuf::strings(capture);
+        pass.unreadable |= messages.unreadable;
+        let mut spread = messages.found;
+        spread.extend(pass.found.iter().cloned());
+        pass.spread_all(spread);
         let (error, reason) = (capture.outcome.error.as_mut(), &mut capture.outcome.capture_reason);
         let error = error.into_iter().flat_map(|e| [Some(&mut e.message), e.frame.as_mut()]);
         for text in error.flatten().chain(reason.as_mut()) {
@@ -210,10 +223,10 @@ impl Redactor {
         }
     }
 
-    /// Masks, in the error and the assert reason, the secrets of the compressed bodies of a
-    /// capture that an earlier version recorded without reading them. It changes nothing else.
-    pub fn mask_compressed(&self, capture: &mut Capture) {
-        if !has_compressed(capture) {
+    /// Masks, in the error and the assert reason, the secrets of the compressed and protobuf
+    /// bodies of a capture that an earlier version recorded without reading them. It changes nothing else.
+    pub fn mask_unsearched(&self, capture: &mut Capture) {
+        if !has_compressed(capture) && !protobuf::has_messages(capture) {
             return;
         }
         // With no random key no placeholder can be made, so the texts go whole.

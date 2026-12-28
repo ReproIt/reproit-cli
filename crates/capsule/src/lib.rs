@@ -10,7 +10,7 @@ pub use cipher::{Cipher, CipherError};
 pub use metadata::metadata;
 pub use redact::{
     Hider, Known, Redactor, UNREADABLE, has_compressed, has_unreadable, is_compressed, is_redacted,
-    link, masked_fields, masked_inbound, placeholder_ranges,
+    link, masked_fields, masked_inbound, message_strings, placeholder_ranges,
 };
 
 /// Fills `buf` from the OS random source. `None` when it fails, so a caller that must not
