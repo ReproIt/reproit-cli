@@ -60,6 +60,13 @@
   </properties>
 
   <dependencies>
+    <!-- Spring Boot 3 needs SLF4J 2, and some client libraries ask for SLF4J 1. -->
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+      <version>2.0.16</version>
+      <scope>test</scope>
+    </dependency>
     <!-- Each one is optional: an app has it already when it uses the integration. -->
     <dependency>
       <groupId>jakarta.servlet</groupId>
