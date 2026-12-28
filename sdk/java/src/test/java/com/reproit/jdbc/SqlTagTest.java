@@ -42,6 +42,18 @@ class SqlTagTest {
     }
 
     @Test
+    void aDatabaseUrlGetsItsJdbcForm() {
+        assertEquals("jdbc:postgresql://h:5/shop?user=app&password=a%40b%2Bc",
+                ReproitDataSource.jdbcUrl("postgres://app:a@b+c@h:5/shop"));
+        assertEquals("jdbc:mysql://h/app?ssl=no&user=u",
+                ReproitDataSource.jdbcUrl("jdbc:mysql://u@h/app?ssl=no"));
+        for (String same : java.util.Arrays.asList("jdbc:postgresql://h/db?user=a", null,
+                "Server=h;Database=d", "jdbc:sqlserver://h;user=a")) {
+            assertEquals(same, ReproitDataSource.jdbcUrl(same));
+        }
+    }
+
+    @Test
     void outsideAnOpTheSqlIsUnchanged() {
         assertEquals("SELECT 1", SqlTag.apply("SELECT 1", null, Dialect.OTHER));
         assertEquals(null, SqlTag.apply(null, "op", Dialect.OTHER));
