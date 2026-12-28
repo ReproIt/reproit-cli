@@ -2,7 +2,7 @@
   "about": [
     "The secrets of free text, for the CLI, the Node.js and Python SDKs, and Cloud. See docs/redaction-architecture.md.",
     "A match of `head`, then of `tail` right after it, is a secret: the group `secret`, or else all of it.",
-    "A match with the group `no` is none.",
+    "A match with the group `no` is none. It skips text that no later start can match, so a scan takes linear time.",
     "`start`: `any` place, the start of a `word`, or a `part` of a name, which can also follow a `_`.",
     "`escapes`: `keep` reads the text as it is, because an escaped `&` is a part of its value.",
     "`only`: the rule of one product, `cli` (with the SDKs) or `cloud`."
@@ -12,7 +12,7 @@
     {"id": "signed-url", "start": "any", "escapes": "keep", "ignore_case": true, "head": "[?&](?:x-amz-[a-z0-9-]+|signature|expires|awsaccesskeyid|sig|token|access_token)=", "tail": "(?<secret>[^&\\s\"']+)"},
     {"id": "url-login", "start": "any", "escapes": "keep", "head": "://", "tail": "(?<secret>[^/\\s@\"']+)@"},
     {"id": "reproit", "start": "any", "head": "reproit_live_", "tail": "[A-Za-z0-9_-]+"},
-    {"id": "private-key", "start": "any", "head": "-----BEGIN [A-Z ]*PRIVATE KEY-----", "tail": "[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"},
+    {"id": "private-key", "start": "any", "head": "-----BEGIN [A-Z ]*PRIVATE KEY-----", "tail": "(?:[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----|(?<no>[\\s\\S]*))"},
     {"id": "private-key-cut", "why": "Cloud cuts a long text, also inside a key.", "only": "cloud", "start": "any", "head": "-----BEGIN [A-Z ]*PRIVATE KEY-----", "tail": "[\\s\\S]*"},
     {"id": "bearer", "start": "word", "ignore_case": true, "head": "bearer", "tail": "\\s+(?<secret>[A-Za-z0-9._~+/=-]+)"},
     {"id": "jwt", "start": "word", "head": "eyJ", "tail": "[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*|(?<no>))"},

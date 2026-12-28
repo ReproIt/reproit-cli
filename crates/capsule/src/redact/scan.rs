@@ -209,22 +209,24 @@ pub fn replace(
     if found.is_empty() {
         return;
     }
-    let mut all: Vec<Range<usize>> = Vec::new();
-    for secret in &found {
-        with(&text[secret.clone()]);
-    }
-    found.sort_by_key(|secret| secret.start);
-    for secret in found {
-        match all.last_mut() {
-            Some(last) if secret.start < last.end => last.end = last.end.max(secret.end),
-            _ => all.push(secret),
-        }
-    }
+    found.sort_by_key(|secret| (secret.start, secret.end));
+    found.dedup();
     let (mut out, mut copied) = (String::with_capacity(text.len()), 0);
-    for secret in all {
-        out += &text[copied..secret.start];
-        out += &with(&text[secret.clone()]);
-        copied = secret.end;
+    let mut rest = found.as_slice();
+    while let Some(first) = rest.first() {
+        let mut whole = first.clone();
+        let mut count = 0;
+        while let Some(next) = rest.get(count).filter(|n| count == 0 || n.start < whole.end) {
+            whole.end = whole.end.max(next.end);
+            count += 1;
+        }
+        let (parts, after) = rest.split_at(count);
+        for part in parts.iter().filter(|part| **part != whole) {
+            with(&text[part.clone()]);
+        }
+        out += &text[copied..whole.start];
+        out += &with(&text[whole.clone()]);
+        (copied, rest) = (whole.end, after);
     }
     out += &text[copied..];
     *text = out;

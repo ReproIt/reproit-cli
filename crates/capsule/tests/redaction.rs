@@ -10,6 +10,9 @@ use reproit_record::{
 use serde_json::{Value, json};
 
 const CASES: &str = include_str!("redaction_cases.json");
+/// `[text, masked, masked by Cloud]`. The Node.js, Python, and Cloud suites run these cases too, so
+/// that all four scanners agree. A `~` cuts each fake token.
+const SECRETS: &str = include_str!("secret_cases.json");
 
 fn cases(name: &str) -> Vec<(String, String)> {
     let all: Value = serde_json::from_str(CASES).unwrap();
@@ -271,25 +274,52 @@ fn many_secrets_with_the_same_start_take_linear_time() {
     let items: Vec<Value> =
         (0..20_000).map(|n| json!({"token": format!("token-value-{n:06}")})).collect();
     let form_type = typed("application/x-www-form-urlencoded");
-    for (headers, body) in [(form_type, form.join("&")), (Vec::new(), json!(items).to_string())] {
-        let mut cap = capture("/", headers, &body);
-        let start = std::time::Instant::now();
-        redact(&mut cap);
-        assert!(!cap.request.body.as_text().unwrap().contains("token-value-"));
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
-    }
+    std::thread::scope(|scope| {
+        for (headers, body) in [(form_type, form.join("&")), (Vec::new(), json!(items).to_string())]
+        {
+            scope.spawn(move || {
+                let mut cap = capture("/", headers, &body);
+                let start = std::time::Instant::now();
+                redact(&mut cap);
+                assert!(!cap.request.body.as_text().unwrap().contains("token-value-"));
+                assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+            });
+        }
+    });
 }
 
 #[test]
 fn adversarial_text_is_scanned_in_linear_time() {
     let redactor = Redactor::new(&[], &[]);
-    let units = ["\"", "'", "\\", "password=", "password=\"", "a:\\\\\\", "-eyJ", "token: '\\"];
-    for unit in units {
-        let mut text = unit.repeat((1 << 20) / unit.len());
-        let start = std::time::Instant::now();
-        redactor.text(&mut text);
-        assert!(start.elapsed().as_secs() < 5, "{unit}: {:?}", start.elapsed());
-    }
+    let units = [
+        "\"",
+        "'",
+        "\\",
+        "password=",
+        "password=\"",
+        "a:\\\\\\",
+        "-eyJ",
+        "token: '\\",
+        "sk-a-",
+        "%0A",
+        "bearer ",
+        "://",
+        "\u{1b}[",
+        concat!("-----BEGIN ", "PRIVATE KEY-----"),
+        "cookie:",
+        "?x-amz-",
+    ];
+    std::thread::scope(|scope| {
+        for unit in units {
+            let redactor = &redactor;
+            scope.spawn(move || {
+                let mut text = unit.repeat((1 << 20) / unit.len());
+                let start = std::time::Instant::now();
+                redactor.text(&mut text);
+                assert!(start.elapsed().as_secs() < 5, "{unit}: {:?}", start.elapsed());
+            });
+        }
+    });
 }
 
 /// The prefixes, lengths, and boundaries of the Cloud (`src/scrub.rs` there). A `~` cuts each fake
@@ -324,5 +354,16 @@ fn a_claim_keeps_a_value_that_only_its_name_marks() {
         assert_eq!(norm(&cap.ticks.auth[0].to_string()), want.to_string(), "{claim}");
         let Call::Redis { args } = &cap.effects[0].call else { unreachable!() };
         assert_eq!(norm(args[1].as_text().unwrap()), "tok_*", "{claim}");
+    }
+}
+
+#[test]
+fn the_scanner_agrees_with_the_shared_cases() {
+    let redactor = Redactor::new(&[], &[]);
+    let cases: Vec<Vec<String>> = serde_json::from_str(SECRETS).unwrap();
+    for case in cases {
+        let mut text = case[0].replace('~', "");
+        redactor.text(&mut text);
+        assert_eq!(text, case[1].replace('~', ""), "{:?}", case[0]);
     }
 }
