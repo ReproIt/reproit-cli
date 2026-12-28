@@ -36,6 +36,8 @@ use reproit_record::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+use crate::snapshot;
+
 pub use upload::Transport;
 
 const MAX_EFFECTS: usize = Limits::DEFAULT.max_effects;
@@ -199,14 +201,24 @@ impl EdgeOp {
     }
 
     /// Records the claims that an auth check returned (`null` when it failed), never a token.
+    /// Claims nested deeper than 100 levels are recorded as `null`.
     pub fn record_auth(&mut self, claims: Value) {
+        let claims = snapshot::bounded(claims).unwrap_or_else(|why| {
+            snapshot::warn("the auth claims", &why);
+            Value::Null
+        });
         self.tick(|t| t.auth.push(claims));
     }
 
     /// Records what the app read from in-memory state under `name`. A name that is empty, over
-    /// 256 bytes, or holds a control character is never recorded.
+    /// 256 bytes, or holds a control character is never recorded. A value nested deeper than 100
+    /// levels is not recorded, and the capture says so.
     pub fn record_value(&mut self, name: &str, value: Value) {
         let valid = is_value_name(name);
+        let value = snapshot::bounded(value).unwrap_or_else(|why| {
+            snapshot::warn(&format!("the value {name:?}"), &why);
+            snapshot::marker(&why)
+        });
         if valid && value.to_string().len() <= MAX_BODY_BYTES {
             self.tick(|t| t.values.entry(name.to_owned()).or_default().push(value));
         } else if valid {

@@ -74,7 +74,7 @@ Skip only startup work this way. If request code reads `REPROIT_MODE`, replay do
 
 - Repeats of the same failure within 60 s are captured once. Change this with `[record] cooldown_secs`. Set it to 0 for load tests.
 - When the proxy exits, it prints its health counters as one JSON line on stderr.
-- The counters include `captures`, `ops_started`, `suppressed_duplicates`, `dropped_ambiguous`, `dropped_unattributed`, `dropped_too_large`, `dropped_incomplete`, and `sink_errors`.
+- The counters include `captures`, `ops_started`, `suppressed_duplicates`, `dropped_ambiguous`, `dropped_unattributed`, `dropped_too_large`, `dropped_incomplete`, `sink_errors`, and `bad_frames`.
 
 ### Express and pg
 
@@ -776,6 +776,8 @@ captureNow('stale price served');                           // captures even on 
 - **Auth claims:** return plain JSON data. Claims with no exact JSON form (a cycle, or a `datetime` or a custom object in Python) are recorded as `null`, and replay then treats the check as failed. The live request is not affected.
 - **Async in .NET:** the function can return `Task<T>`. A `ValueTask<T>` is recorded as `null`, because it can be read only once.
 - **Value:** override a recorded value with [`--value`](verification.md#feature-flags---value).
+- **Value limits:** a value or claims nested deeper than 100 levels are not recorded.
+- **Values in Rust:** the SDK runs your `Serialize` to copy a value. If it fails or panics, or the value is too deep, your app gets the value unchanged, the SDK prints a warning (at most one in 10 seconds), and the capture marks that read. Replay then calls `f` for it, prints why, and adds a `capture_reason`, so that the replay cannot report `fixed`. Give the value with `--value` to replay without this. A panic still goes to your panic hook. With `panic = "abort"` no panic can be caught, so a `Serialize` that panics ends the process.
 - **Forced capture:** call it before the response ends or the job returns, because the outcome is sent then.
 
 ## Clock and random values
@@ -801,7 +803,7 @@ Record gives your app the real clock and real random bytes, and keeps a copy. Re
 
 | Runtime | Packages |
 |---|---|
-| Node.js | `pg`, `pg-pool`, `pg-protocol`, `pg-cursor`, `pg-query-stream`, `postgres`, `mysql`, `mysql2`, `mongodb`, `redis`, `@redis/*`, `ioredis`, `tedious`, `mssql`, `tarn`, `pino`, `winston`, `logform`, `bunyan`, `log4js`, `debug`, `morgan`, and Node.js itself |
+| Node.js | `pg`, `pg-pool`, `pg-protocol`, `pg-cursor`, `pg-query-stream`, `postgres`, `mysql`, `mysql2`, `mongodb`, `redis`, `@redis/*`, `ioredis`, `tedious`, `mssql`, `tarn`, `kafkajs`, `pino`, `winston`, `logform`, `bunyan`, `log4js`, `debug`, `morgan`, and Node.js itself |
 | Python | `logging`, `sqlalchemy.pool`, `sqlalchemy.dialects`, `asyncpg`, `psycopg`, `psycopg_pool`, `pymysql`, `pymongo`, `redis` |
 
 A capture of SDK 0.4.8 or earlier holds the clock reads of these packages, and replay still gives them back.

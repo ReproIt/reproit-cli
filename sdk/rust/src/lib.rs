@@ -16,6 +16,8 @@ mod op;
 mod request_body;
 #[cfg(not(target_arch = "wasm32"))]
 mod response_body;
+#[cfg(any(not(target_arch = "wasm32"), feature = "edge"))]
+mod snapshot;
 
 #[cfg(feature = "edge")]
 pub mod edge;
@@ -103,12 +105,16 @@ pub fn verify_auth<T: serde::Serialize + serde::de::DeserializeOwned, E>(
     verify: impl FnOnce(&str) -> Result<T, E>,
 ) -> Result<T, AuthError<E>> {
     if let Some(Some(claims)) = Op::with(|op| op.state().replay_auth()) {
-        let replayed =
-            Some(claims).filter(|c| !c.is_null()).and_then(|c| serde_json::from_value(c).ok());
+        let replayed = Some(claims)
+            .filter(|c| !c.is_null())
+            .and_then(|c| snapshot::guarded(|| serde_json::from_value(c).ok()).flatten());
         return replayed.ok_or(AuthError::Replay("the recorded auth verification failed".into()));
     }
     let result = verify(token).map_err(AuthError::Verify);
-    let claims = result.as_ref().ok().and_then(|c| serde_json::to_value(c).ok());
+    // A null record makes replay fail closed.
+    let claims = result.as_ref().ok().and_then(|claims| {
+        snapshot::snapshot(claims).map_err(|why| snapshot::warn("the auth claims", &why)).ok()
+    });
     Op::with(|op| op.state().seen.auth.push_back(claims.unwrap_or_default()));
     result
 }
@@ -122,6 +128,10 @@ const MAX_VALUE_NAME_BYTES: usize = 256;
 /// `name` without calling `f`. With no value left, or one that no longer fits `T`, it calls `f`,
 /// so a fix that adds a read still runs. Outside an op it only calls `f`. A name that is empty,
 /// over 256 bytes, or holds a control character is never recorded.
+///
+/// A value whose `Serialize` fails or panics, or that is nested deeper than 100 levels, is not
+/// recorded, and the app gets it unchanged. Replay then calls `f` for it and marks the replay, so
+/// that it cannot report a fix. With `panic = "abort"` a panic ends the process.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn record_value<T: serde::Serialize + serde::de::DeserializeOwned>(
     name: &str,
@@ -131,15 +141,30 @@ pub fn record_value<T: serde::Serialize + serde::de::DeserializeOwned>(
     let Some(replay) = Op::with(|op| op.state().is_replay()) else { return f() };
     if replay {
         let next = Op::with(|op| op.state().next_value(name)).flatten();
-        return next.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_else(f);
+        if let Some(why) = next.as_ref().and_then(snapshot::unrecorded) {
+            let why = format!(
+                "reproit: the value {name:?} was not recorded, because {why}. Replay read it \
+                 live, so this replay cannot show a fix. Give it with --value."
+            );
+            eprintln!("{why}");
+            Op::with(|op| {
+                op.state().unrecorded.get_or_insert(why);
+            });
+            return f();
+        }
+        let fits = |v| snapshot::guarded(|| serde_json::from_value(v).ok()).flatten();
+        return next.and_then(fits).unwrap_or_else(f);
     }
     let value = f();
     let valid = !name.is_empty()
         && name.len() <= MAX_VALUE_NAME_BYTES
         && !name.chars().any(char::is_control);
     if valid {
-        // A value that does not serialize records `null`, which keeps later reads in order.
-        let json = serde_json::to_value(&value).unwrap_or_default();
+        // The marker keeps the later reads of this name in order.
+        let json = snapshot::snapshot(&value).unwrap_or_else(|why| {
+            snapshot::warn(&format!("the value {name:?}"), &why);
+            snapshot::marker(&why)
+        });
         Op::with(|op| op.state().seen.values.entry(name.to_owned()).or_default().push_back(json));
     }
     value

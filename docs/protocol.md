@@ -196,6 +196,7 @@ A shim sends `skip` in place of `start` for a request or job that it cannot reco
 - **Client that goes away.** A request whose client leaves before it has the whole response is no success. In record the shim sends status 499 with no `response`, which writes no capture. It sends the real status when the app had already answered with 500 or more, and the error when the app failed for another reason. In replay the shim sends no `end`, so `reproit` reports that the app did not answer. Only an app failure (an uncaught error, a 5xx head that went out, or `captureNow`) still gets its `end`.
 - **WSGI limit.** A WSGI app cannot see a lost client before it returns its body, so there the shim sees only a body that the server closes early.
 - An `end` that is over 8 MiB or is not valid JSON costs the capture and never the request.
+- **Refused frames.** The engine answers a frame that it cannot read with `error`, counts it in `bad_frames`, and prints a warning. A frame nested deeper than 127 levels is such a frame. When it can still read that the frame is the `end` of an op, the op leaves the ops in flight at once and counts in `dropped_incomplete`.
 - On exit, the engine reads a closed connection to its end, also when its replies no longer reach the app. So no `end` that the app sent before it exited is lost.
 
 ### Connection close
@@ -229,6 +230,7 @@ Every field is optional.
 - Each value is at most 4 MiB as compact JSON.
 - Captures over a limit are dropped (`dropped_too_large`).
 - Values are redacted like HTTP bodies.
+- A shim records no value or claims nested deeper than 100 levels. Node.js and Python record `null` in that place. Rust records `{"reproit_unrecorded":"<why>"}` for a value, and `null` for claims.
 - Names that start with `reproit:` belong to the shim. `recordValue` calls `f` for such a name and records nothing.
 
 | Reserved name | Content |
@@ -236,6 +238,7 @@ Every field is optional.
 | `reproit:random/<n>` | Requests of `n` random bytes, as lowercase hex. Each size has its own list, so a request of another size shifts nothing |
 | `reproit:random-int/<min>/<max>` | Results of `crypto.randomInt` in Node.js |
 | `reproit:clock` | `["app"]` when `clock` leaves out the reads of loggers and database drivers. Replay leaves them out only for such a capture, or for one with an empty `clock` |
+| `reproit:real-kafkajs` | `["real"]` when Node.js kept the clock reads and random bytes of KafkaJS out of the tape. Without it, replay takes the ticks that KafkaJS recorded, and still gives KafkaJS the real time |
 
 ### Record filters
 

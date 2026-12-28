@@ -10,6 +10,7 @@ use reproit_record::{
     EngineFrame, EngineMsg, HttpRequest, Mode, OpId, Outcome, ShimFrame, ShimMsg, SkipReason,
     Ticks, TraceLink,
 };
+use serde::Deserialize;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -34,6 +35,9 @@ pub trait Control: Send + Sync + 'static {
         EngineMsg::Error { message: "replay takes no skip".to_owned() }
     }
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg;
+    /// The server could not read a frame and answered with an error. `ended` is the op of a
+    /// refused `end`, which gets no other `end`.
+    fn refused(&self, _ended: Option<OpId>, _why: &str) {}
     /// The shim connection closed with `open` ops started and not ended. A shim keeps its
     /// connection for the life of its process, so these requests ended with the process.
     /// Replay ignores this: the missing `end` already is its verdict. The control server awaits
@@ -132,7 +136,10 @@ async fn serve_lines(
     loop {
         let reply = match read_line(&mut reader, &mut buf).await? {
             Line::Eof => return Ok(()),
-            Line::TooLong => error_frame(0, "line is over 8 MiB"),
+            Line::TooLong => {
+                control.refused(None, "line is over 8 MiB");
+                error_frame(0, "line is over 8 MiB")
+            }
             Line::Full if buf.iter().all(u8::is_ascii_whitespace) => continue,
             Line::Full => handle_line(&buf, control, open),
         };
@@ -150,13 +157,15 @@ async fn serve_lines(
 fn handle_line(line: &[u8], control: &dyn Control, open: &mut HashSet<OpId>) -> EngineFrame {
     let frame: ShimFrame = match serde_json::from_slice(line) {
         Ok(frame) => frame,
-        Err(err) => return error_frame(frame_id(line), &err.to_string()),
+        Err(err) => return refuse(line, control, open, &err.to_string()),
     };
     let msg = match frame.msg {
         ShimMsg::Hello { .. } => EngineMsg::Hello { mode: control.mode() },
         // A request line never holds a control byte, and a NUL could cut the path in a log.
         ShimMsg::Start { req, .. } if req.target.contains(|c: char| c.is_ascii_control()) => {
-            return error_frame(frame.id, "start target has a control character");
+            let why = "start target has a control character";
+            control.refused(None, why);
+            return error_frame(frame.id, why);
         }
         ShimMsg::Start { op, req, link } => {
             track(open, &op);
@@ -180,9 +189,24 @@ fn track(open: &mut HashSet<OpId>, op: &OpId) {
     }
 }
 
-fn frame_id(line: &[u8]) -> u64 {
-    let frame: serde_json::Value = serde_json::from_slice(line).unwrap_or_default();
-    frame["id"].as_u64().unwrap_or(0)
+/// What the server can still read of a frame that it refuses. `serde_json` skips the other
+/// fields without recursion, so this also reads a frame that is nested too deep.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Head {
+    id: u64,
+    t: String,
+    op: Option<String>,
+}
+
+fn refuse(line: &[u8], control: &dyn Control, open: &mut HashSet<OpId>, why: &str) -> EngineFrame {
+    let head: Head = serde_json::from_slice(line).unwrap_or_default();
+    let ended = head.op.filter(|_| head.t == "end").and_then(|op| OpId::try_from(op).ok());
+    if let Some(op) = &ended {
+        open.remove(op);
+    }
+    control.refused(ended, why);
+    error_frame(head.id, why)
 }
 
 fn error_frame(id: u64, message: &str) -> EngineFrame {

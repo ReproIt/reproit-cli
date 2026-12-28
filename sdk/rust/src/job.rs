@@ -13,6 +13,12 @@ use serde_json::{Value, json};
 use crate::client::{Client, TOO_LARGE, UNREADABLE, skip_frame};
 use crate::layer::{MAX_BODY, NO_REPLAY_DATA, Open, begin, panic_identity};
 use crate::op::{Mode, OP, Op, new_id};
+use crate::snapshot::{self, Unrecorded};
+
+/// Replay reads the payload with `serde_json`, which stops at 127 levels.
+const MAX_PAYLOAD_DEPTH: usize = 127;
+/// Only the stack limits the depth of a result, which no reader parses as a tree.
+const MAX_RESULT_DEPTH: usize = 1_000;
 
 /// What the queue says about a message, such as its ID and attempt.
 pub type JobMeta = BTreeMap<String, String>;
@@ -33,7 +39,7 @@ where
     Fut: Future<Output = Result<R, E>>,
     E: std::fmt::Display,
 {
-    let text = serde_json::to_string(&payload).ok();
+    let text = snapshot::text(&payload, MAX_PAYLOAD_DEPTH);
     let run = open(name, text, &JobMeta::new()).await.unwrap_or_else(|why| fail(name, &why));
     let Some(run) = run else { return f(payload).await };
     let payload = match run.mode {
@@ -85,7 +91,7 @@ where
     ) -> Result<R, E> {
         let pairs = metadata.as_ref().iter();
         let meta: JobMeta = pairs.map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
-        let text = serde_json::to_string(&payload).ok();
+        let text = snapshot::text(&payload, MAX_PAYLOAD_DEPTH);
         let run = open(&self.name, text, &meta).await;
         let run = run.unwrap_or_else(|why| fail(&self.name, &why));
         let Some(run) = run else { return (self.handler)(payload, meta).await };
@@ -108,7 +114,7 @@ where
         if !replay || !is_replayed(&self.name) {
             return;
         }
-        let why = match open(&self.name, None, &JobMeta::new()).await {
+        let why = match open(&self.name, Err(Unrecorded::NotJson), &JobMeta::new()).await {
             // An earlier `run` of this job was the replay.
             Ok(None) => return,
             Ok(Some(run)) => match run.recorded() {
@@ -130,7 +136,9 @@ where
 
 /// A result that does not serialize, or is too large, is left out. The job does not fail.
 fn encode<R: Serialize>(result: &R) -> Option<String> {
-    serde_json::to_string(result).ok().filter(|text| text.len() <= MAX_BODY)
+    let text = snapshot::text(result, MAX_RESULT_DEPTH);
+    let text = text.map_err(|why| snapshot::warn("a job result", &why)).ok();
+    text.filter(|text| text.len() <= MAX_BODY)
 }
 
 /// Replay fails closed: a live payload would give a verdict about something else.
@@ -156,7 +164,11 @@ struct Run {
 
 /// Sends `start`. `Ok(None)` means that the handler runs without Repro It. `Err` says why the
 /// replayed job cannot run.
-async fn open(name: &str, text: Option<String>, meta: &JobMeta) -> Result<Option<Run>, String> {
+async fn open(
+    name: &str,
+    text: Result<String, Unrecorded>,
+    meta: &JobMeta,
+) -> Result<Option<Run>, String> {
     // Replay runs only the first call of the recorded job as the op.
     static CLAIMED: AtomicBool = AtomicBool::new(false);
     let Some(client) = active() else { return Ok(None) };
@@ -172,12 +184,15 @@ async fn open(name: &str, text: Option<String>, meta: &JobMeta) -> Result<Option
     let (id, frame) = match mode {
         Mode::Record => {
             let meta_bytes: usize = meta.iter().map(|(k, v)| k.len() + v.len()).sum();
+            if let Err(why) = &text {
+                snapshot::warn(&format!("the payload of job {name:?}"), why);
+            }
             let frame = match text {
-                Some(text) if text.len() + meta_bytes <= MAX_BODY => request(text),
+                Ok(text) if text.len() + meta_bytes <= MAX_BODY => request(text),
                 // The op around a job that cannot be recorded keeps its calls.
                 _ if link.is_some() => return Ok(None),
-                Some(_) => skip_frame(&target, TOO_LARGE),
-                None => skip_frame(&target, UNREADABLE),
+                Ok(_) => skip_frame(&target, TOO_LARGE),
+                Err(_) => skip_frame(&target, UNREADABLE),
             };
             (new_id(16), frame)
         }
@@ -235,7 +250,9 @@ impl Run {
             }
             Ok(Err(e)) => {
                 let kind = std::any::type_name::<E>();
-                (500, json!({"kind": kind, "message": e.to_string(), "frame": null}), None)
+                let message = snapshot::guarded(|| e.to_string())
+                    .unwrap_or_else(|| "the Display of the error panicked".to_owned());
+                (500, json!({"kind": kind, "message": message, "frame": null}), None)
             }
             Err(_) => (500, panic_identity(), None),
         };
