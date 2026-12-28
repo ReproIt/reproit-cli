@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use reproit_record::{Call, CallKey, Capture, Origin, Protocol};
 
 use crate::config::{EnvNames, Trace};
+use crate::pairs;
 use crate::urls::parse_dep;
 
 // `postgresql://`, because SQLAlchemy 2 refuses `postgres://` and every other driver takes both.
@@ -67,11 +68,18 @@ impl EnvMode<'_> {
         match self {
             Self::Record { .. } => value.is_some(),
             Self::Replay { used, recorded, exported, .. } => {
-                used.contains(&dep.protocol)
-                    || recorded.map_or_else(
+                // An app that recorded a host and port pair, and no URL, gets no URL.
+                let paired = recorded.is_some_and(|r| {
+                    let same = |s| pairs::read_shape(s).and_then(|(p, _)| p) == Some(dep.protocol);
+                    !r.contains_key(dep.name) && r.values().any(|shape| same(shape))
+                });
+                let given = || {
+                    recorded.map_or_else(
                         || dep.name != dep.default || *exported && value.is_some_and(is_server),
                         |r| r.contains_key(dep.name),
                     )
+                };
+                !paired && (used.contains(&dep.protocol) || given())
             }
         }
     }
@@ -241,10 +249,72 @@ pub fn cover_files(
         env.set.push((dep.name.to_owned(), proxy_url(mode, &dep, format, addr)?));
         env.unset.retain(|name| name != dep.name);
         if dep.protocol == Protocol::Postgres {
-            env.set.extend(postgres_env(inherited, has_ca));
+            // A pair may have turned `PGSSLMODE` off already.
+            let new = postgres_env(inherited, has_ca)
+                .filter(|(name, _)| !env.set.iter().any(|(set, _)| set == name));
+            let new: Vec<_> = new.collect();
+            env.set.extend(new);
         }
     }
     Ok(())
+}
+
+/// The capture names its backend variables, and `[env]` can change after the record. Points each
+/// one that has a value here and that nothing else took, so is not in `env`, at the proxy of its
+/// scheme. A `.env` loader would take the real server back if replay only removed it. Returns the
+/// variables that it set.
+///
+/// # Errors
+/// The capture does not say which proxy takes a variable, so the app must not start.
+pub fn cover_recorded(
+    env: &mut AppEnv,
+    mode: &EnvMode,
+    (addrs, names): (&Addrs, &EnvNames),
+    files: &[(String, String)],
+    inherited: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<String>> {
+    let EnvMode::Replay { recorded: Some(recorded), .. } = mode else { return Ok(Vec::new()) };
+    let defaults = EnvNames::default();
+    let mut set = Vec::new();
+    for (name, shape) in recorded.iter().filter(|(name, _)| *name != pairs::MARKER) {
+        let file = files.iter().find(|(n, v)| n.eq_ignore_ascii_case(name) && !v.is_empty());
+        let value = inherited(name).filter(|value| !value.is_empty());
+        let Some(value) = value.or_else(|| file.map(|(_, value)| value.clone())) else {
+            continue;
+        };
+        // A variable of `[env]` or of a pair is in `set` or `unset` when it needs to be.
+        let taken = env.set.iter().any(|(n, _)| n == name) || env.unset.contains(name);
+        if taken || names.contains(name) || !is_server(&value) {
+            continue;
+        }
+        let protocol = Capture::backend_shape(shape).and_then(|(scheme, _)| {
+            Some(match scheme.split('+').next()? {
+                "postgres" | "postgresql" => Protocol::Postgres,
+                "redis" | "rediss" => Protocol::Redis,
+                "mysql" => Protocol::Mysql,
+                "mssql" | "sqlserver" => Protocol::Mssql,
+                "mongodb" => Protocol::Mongo,
+                "nats" => Protocol::Nats,
+                "amqp" | "amqps" => Protocol::Amqp,
+                "kafka" => Protocol::Kafka,
+                _ => return None,
+            })
+        });
+        let dep = deps(names, &defaults, addrs).into_iter().find(|d| Some(d.protocol) == protocol);
+        let Some((dep, Some(addr))) = dep.map(|dep| (Dep { name, ..dep }, dep.addr)) else {
+            // Only a Kafka value has no scheme.
+            let key = if shape.is_empty() { "kafka" } else { "<backend>" };
+            bail!(
+                "replay does not start the app: the capture recorded ${name}, which [env] does \
+                 not name now, and it has a value here. Restore the line in .reproit/config.toml: \
+                 [env] {key} = \"{name}\""
+            );
+        };
+        let format = Some(value.as_str()).filter(|value| !value.contains('$'));
+        env.set.push((name.clone(), proxy_url(mode, &dep, format, addr)?));
+        set.push(name.clone());
+    }
+    Ok(set)
 }
 
 /// `REPROIT_REDIS_PROXY`: the address of every Redis listener that takes the `REPROIT.OP` tag. The
@@ -256,7 +326,7 @@ pub fn redis_proxy_env(proxies: [Option<SocketAddr>; 2]) -> (String, String) {
 }
 
 /// libpq variables that would break the leg from the app to the proxy.
-fn postgres_env(
+pub(crate) fn postgres_env(
     inherited: &dyn Fn(&str) -> Option<String>,
     has_ca: bool,
 ) -> impl Iterator<Item = (String, String)> {
@@ -267,7 +337,11 @@ fn postgres_env(
     // a second database that the app reaches directly, so it is only for a run with no CA.
     let mode = inherited("PGSSLMODE").filter(|mode| mode != "disable");
     let mode = mode.map(|_| ("PGSSLMODE", if has_ca { "prefer" } else { "disable" }));
-    binding.into_iter().chain(mode).map(|(name, value)| (name.to_owned(), value.to_owned()))
+    // libpq connects to `PGHOSTADDR`, whatever host the URL of the proxy names.
+    let hostaddr = inherited("PGHOSTADDR").filter(|addr| !addr.is_empty());
+    let hostaddr = hostaddr.map(|_| ("PGHOSTADDR", "127.0.0.1"));
+    let all = binding.into_iter().chain(mode).chain(hostaddr);
+    all.map(|(name, value)| (name.to_owned(), value.to_owned()))
 }
 
 /// The backend variables that record mode gives the app, as `Capture::backend_env` keeps them.
@@ -301,10 +375,17 @@ pub fn mongo_db(capture: &Capture) -> Option<String> {
 /// The protocols that a replay can call: those of the capture's calls and of every answer key,
 /// since a fix may add a call that only an answer supplies. An authored spec starts with no
 /// calls and no record run says which backends the app reads, so it gets them all.
+#[must_use]
 pub fn used_protocols(capture: &Capture, answers: &[CallKey]) -> Vec<Protocol> {
     if capture.origin == Origin::Authored {
         return Protocol::ALL.to_vec();
     }
+    calls_of(capture, answers)
+}
+
+/// The protocols of the capture's calls and of every answer key.
+#[must_use]
+pub fn calls_of(capture: &Capture, answers: &[CallKey]) -> Vec<Protocol> {
     let calls = capture.boot.iter().chain(&capture.effects).chain(&capture.support);
     let mut used: Vec<Protocol> = calls.map(|e| e.call.protocol()).collect();
     used.extend(answers.iter().chain(capture.answers.keys()).map(CallKey::protocol));

@@ -58,11 +58,18 @@ Each variable name comes from `[env]`. The value points at the matching proxy.
 | `AMQP_URL` | `amqps://` becomes `amqp://` |
 | `KAFKA_BROKERS` | One bootstrap `host:port`, replaced by the Kafka proxy address. A list is refused |
 
+An app can also name Postgres, MySQL, or Redis with a host variable and a port variable ([the pairs](config.md#host-and-port-variables)). The host variable gets `127.0.0.1` and the port variable gets the port of the proxy. `PGHOSTADDR`, when set, becomes `127.0.0.1`, also with a URL.
+
 A `mongodb+srv://` URL or a host list becomes one host, the primary at start. Replay also removes the MongoDB user and `auth*` options.
 
 ### Backends in replay
 
 - A backend variable is set when the recorded app got it, or when the capture or an answer calls that backend.
+- An app that recorded a host and port pair, and no URL variable, gets no URL variable for that server type.
+- The capture keeps both variable names of each pair and its server type (`pair+postgres:///PGPORT`), never the host, port, or password. So a replay in a clean shell sets the same pairs, also when `[env]` no longer names them. `backend_env` also holds `reproit:pairs`, which says that the CLI knows pairs.
+- **Older captures.** A capture without `reproit:pairs` cannot say which pairs the app had. A Postgres or MySQL pair in the shell or in `.env` then points at a proxy and is not removed, and a Redis pair goes to the queue stand-in.
+- **A recorded name that `[env]` no longer holds.** When it has a value in the shell or in `.env`, and no pair or queue rule takes it, it points at the proxy of its recorded scheme. A Kafka value has no scheme, so replay then stops with exit 2 before the app starts, and prints the `[env]` line to restore.
+- Each pair in the shell or in a `.env` file points at a proxy, also one that record did not take. A pair of an unknown type points at port 1. A pair that the recorded app did not have is removed. A Redis pair that record did not take goes to the [queue stand-in](#job-queues-in-replay). For a capture that names no variables, such as an exported file, a Redis pair goes to the proxy when the capture calls Redis and the Redis URL variable is not set.
 - A capture with no list of recorded variables also gets a variable that `[env]` renames.
 - An authored capture gets all backend variables.
 - An exported file holds no list of recorded variables. So its replay also sets each backend variable that the shell of `reproit` holds with a server in it, because the app can need it to start. The value points at the proxy, which has no recorded call for that backend, and a call to it diverges offline. The scheme, login, and database are those of the shell value. An empty value and a `sqlite`, `file:`, or `memory:` value stay as they are. A variable that is set nowhere is not made up.
@@ -83,7 +90,7 @@ A queue with its own variable, such as `CELERY_BROKER_URL` or `QUEUE_URL`, is no
 - The stand-in accepts messages from Celery and BullMQ. It delivers none and compares none. The output has a `QUEUE:` line, and `--json` has `queue` with `messages` and `variables`.
 - Any other command gets an error reply, because its true reply is not known. When the replayed code sends one, a result other than a failure is no verdict (exit 2).
 - `.env` and `.env.*` in the project root count too (at most 32 files of 1 MiB, no `.example`, `.sample`, `.template`, or `.dist`). Replay sets their queue variables. A variable in the shell wins. An `[env]` name that has no proxy in this replay, such as a `REDIS_URL` that only `.env` has, goes to the stand-in.
-- `<PREFIX>HOST` or `<PREFIX>HOSTNAME` with `<PREFIX>PORT` points at a stand-in when the prefix holds `REDIS`, `VALKEY`, `QUEUE`, `BULL`, `CELERY`, `BROKER`, `RABBIT`, or `AMQP`, or the port is 6379 or 5672. Well-known ports of web, mail, and SQL servers do not count.
+- Except for [the pairs that a proxy takes](config.md#host-and-port-variables), `<PREFIX>HOST` or `<PREFIX>HOSTNAME` with `<PREFIX>PORT` points at a stand-in when the prefix holds `REDIS`, `VALKEY`, `QUEUE`, `BULL`, `CELERY`, `BROKER`, `RABBIT`, or `AMQP`, or the port is 6379 or 5672. Well-known ports of web, mail, and SQL servers do not count.
 - Such a host with no port variable becomes a name that does not exist, and `reproit` prints the variable. The app can take the port from its code, and a real server can listen there.
 - **Limit:** replay cannot replace an address that is only in the code, in another config file, or in a `.env` file outside the project root. The app then reaches the real server, and `upstream_sockets` does not count it. For these apps, stop the server or block the network before a replay.
 
@@ -91,9 +98,10 @@ A queue with its own variable, such as `CELERY_BROKER_URL` or `QUEUE_URL`, is no
 
 The files are `.env` and `.env.*` in the project root, with the limits above. A loader in the app must not take a live server from them.
 
+- A pair with a host in one of these files points at a proxy, as above.
 - Each `[env]` name with a value in one of these files gets a replay URL. A queue URL goes to the stand-in, and each other one to its proxy. The scheme and database come from the shell, else from the file. A `sqlite`, `file:`, or `memory:` value names no server and stays.
 - A loader that keeps set variables needs no more. This covers the defaults of dotenv and pydantic-settings, and `node --env-file` and `process.loadEnvFile`.
-- An override loader needs a guard. Replay adds it only when a file has a value for a variable that replay controls (the `[env]` names that it sets, and the queue variables).
+- An override loader needs a guard. Replay adds it only when a file has a value for a variable that replay controls (the `[env]` names and pairs that it sets, and the queue variables).
 - With the guard, a read of a file named `.env` or `.env.*` returns the replay values for these variables. All other lines stay as they are, and the file on disk does not change.
 - Node gets the guard with `--require` in `NODE_OPTIONS`, after your options. It covers `fs.readFileSync`, `fs.readFile`, and `fs.promises.readFile`.
 - Python gets it as a `sitecustomize` first on `PYTHONPATH`, before your paths. It covers `open` and `io.open`, and it then runs your `sitecustomize`.
@@ -113,7 +121,7 @@ The files are `.env` and `.env.*` in the project root, with the limits above. A 
 
 Replay also puts the port in the app command: `$PORT`, `${PORT}`, and the number in `--port N`, `-p N`, `--bind host:N`, `-b host:N`, and `--urls http://host:N`.
 
-Record mode takes upstream URLs from its own environment and relays startup and auth bytes unchanged.
+Record mode takes upstream URLs and pairs from its own environment and relays startup and auth bytes unchanged.
 
 ### Timezone
 

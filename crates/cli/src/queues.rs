@@ -201,8 +201,8 @@ pub fn replay_env(
     own.retain(|name, _| !names.contains(name));
     let no_celery = !own.contains_key(CELERY) && !names.contains(CELERY);
     let mut vars = files;
-    vars.retain(|name, _| !proxied.iter().any(|(proxied, _)| proxied == name));
     vars.extend(own);
+    vars.retain(|name, _| !proxied.iter().any(|(proxied, _)| proxied == name));
     let mut env = QueueEnv::default();
     for (name, value) in &vars {
         let pair = || host_or_port(name, &vars, to).map(|value| (value, false));
