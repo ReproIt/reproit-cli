@@ -190,6 +190,9 @@ async fn the_ping_of_a_jdbc_pool_is_support() {
         run(&mut client, batch(sql), 0).await;
     }
     assert_eq!(hub.ambiguous.load(Ordering::SeqCst), 3);
+    // With a tag it is a query of that request.
+    run(&mut client, batch("/*reproit:opa*/ SELECT 1"), 0).await;
+    assert_eq!(calls(&hub, "opa").0, ["SELECT 1"]);
 }
 
 /// mssql-jdbc ends a transaction with its own guarded batch, and `HikariCP` turns autocommit
@@ -211,4 +214,11 @@ async fn the_transaction_batches_of_mssql_jdbc_stay_with_their_op() {
     assert_eq!(hub.ambiguous.load(Ordering::SeqCst), 0);
     assert_eq!(calls(&hub, "opa").0, ["SELECT @p0", "IF @@TRANCOUNT > 0 COMMIT TRAN"]);
     assert_eq!(calls(&hub, "opb").0, ["SELECT @p0"]);
+    // The same batches with a tag are calls of that request.
+    let tagged = |sql: &str| batch(&format!("/*reproit:opc*/ {sql}"));
+    let mut c = connection(&hub).await;
+    for sql in ["IF @@TRANCOUNT > 0 ROLLBACK TRAN", "IF @@TRANCOUNT > 0 COMMIT TRAN"] {
+        run(&mut c, tagged(sql), 0).await;
+    }
+    assert_eq!(calls(&hub, "opc").0.len(), 2);
 }

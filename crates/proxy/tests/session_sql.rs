@@ -45,6 +45,8 @@ fn connection_setup_of_the_drivers_is_support() {
     for sql in setup {
         assert!(is_session_sql(sql, false), "{sql}");
     }
+    // With the tag of a request, the application name stays a call of that request.
+    assert!(!is_session_sql("SET application_name = 'PostgreSQL JDBC Driver'", true));
 }
 
 #[test]

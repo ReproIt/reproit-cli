@@ -414,4 +414,11 @@ fn a_jdbc_pool_ping_that_record_did_not_see_is_answered() {
     }
     assert!(replayer.divergence().is_none());
     assert_eq!(replayer.replay(&batch("SELECT 2")), None);
+
+    // A `SELECT 1` that the request ran has its own recorded reply.
+    let reply = Reply::Mssql { wire: Body::Text("recorded".to_owned()) };
+    let effect = Effect::new(batch("SELECT 1"), reply.clone());
+    let replayer = Replayer::new(capture(vec![effect], vec![], vec![]), BTreeMap::new());
+    drop(replayer.start(op("op1"), request(), TraceLink::default()));
+    assert_eq!(replayer.replay(&batch("SELECT 1")), Some(Replayed::Recorded(reply)));
 }

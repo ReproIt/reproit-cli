@@ -30,10 +30,12 @@ pub struct TripCall {
 
 impl TripCall {
     /// True for a round trip without a statement, such as Close and Sync, or with only blank
-    /// ones. A pool pings an idle connection with a blank query (JDBC `isValid`, pgx `Ping`).
+    /// ones and no tag. A pool pings an idle connection with a blank query (JDBC `isValid`, pgx
+    /// `Ping`).
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        matches!(&self.call, Call::Postgres { steps } if steps.iter().all(|s| is_blank(&s.sql)))
+        let Call::Postgres { steps } = &self.call else { return false };
+        steps.is_empty() || self.tag.is_none() && steps.iter().all(|step| is_blank(&step.sql))
     }
 }
 

@@ -225,3 +225,20 @@ async fn a_ping_of_a_pool_is_no_call() {
     }
     assert_eq!(stats.snapshot().divergent_replies, 0);
 }
+
+/// The same blank query with the tag of a request is a statement of that request, so it is its
+/// call.
+#[tokio::test]
+async fn a_tagged_blank_query_of_a_request_is_recorded() {
+    let simple = |sql: &str| encode_msg(b'Q', format!("{sql}\0").as_bytes());
+    let empty = [encode_msg(b'I', b""), Backend::ready(b'I')].concat();
+    let steps = vec![(pg_startup_message(), session(7)), (simple("-- ping"), empty.clone())];
+    let (upstream, _server) = scripted(steps.clone()).await;
+    let hub = Arc::new(FakeHub::default());
+    let (addr, _) = start(PostgresProxy::new(Mode::Record { upstream, tls: None }), &hub).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    exchange(&mut client, &steps[0].0, &steps[0].1).await;
+    assert_eq!(exchange(&mut client, &simple("/*reproit:op1*/-- ping"), &empty).await, empty);
+    let sql: Vec<String> = calls(&hub).into_iter().map(|(sql, _)| sql).collect();
+    assert_eq!(sql, ["", "-- ping"], "the login and the query of op1");
+}
