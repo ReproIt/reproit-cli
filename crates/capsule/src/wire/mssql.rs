@@ -136,6 +136,20 @@ fn name(b: &mut Bytes) -> Option<String> {
 }
 
 #[must_use]
+pub fn utf16_bytes(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// A GUID in the other byte order: on the wire its first three groups are little-endian.
+#[must_use]
+pub fn swap_guid(mut guid: [u8; 16]) -> [u8; 16] {
+    guid[..4].reverse();
+    guid[4..6].reverse();
+    guid[6..8].reverse();
+    guid
+}
+
+#[must_use]
 pub fn utf16(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     String::from_utf16_lossy(&units)
@@ -248,13 +262,7 @@ fn cell(kind: Kind, bytes: &[u8]) -> Option<Value> {
             let millis = (u64::from(ticks) * 10 + 1) / 3;
             format!("{} {}", date(1900, i64::from(days))?, clock(millis * 1000)).into()
         }
-        (0x24, 16) => {
-            let mut guid = bytes.to_vec();
-            guid[..4].reverse();
-            guid[4..6].reverse();
-            guid[6..8].reverse();
-            uuid(&guid)?.into()
-        }
+        (0x24, 16) => uuid(&swap_guid(bytes.try_into().ok()?))?.into(),
         (0x6A | 0x6C, 2..=17) => {
             let (sign, mut wide) = (b.u8()?, [0u8; 16]);
             wide[..b.0.len()].copy_from_slice(b.0);

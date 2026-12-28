@@ -3,6 +3,7 @@
 //! without the parts that change in every process (the `ALL_HEADERS` block with the transaction
 //! descriptor) and without the op tag.
 
+use reproit_capsule::wire::mssql::utf16_bytes;
 use reproit_record::{Body, Call, MssqlKind, MssqlParam, OpId};
 
 use crate::ProxyError;
@@ -248,10 +249,6 @@ pub(crate) fn utf16(bytes: &[u8]) -> Result<String, ProxyError> {
     }
     let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     String::from_utf16(&units).map_err(|_| bad())
-}
-
-pub(crate) fn utf16_bytes(text: &str) -> Vec<u8> {
-    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
 /// The field types of an RPC.
