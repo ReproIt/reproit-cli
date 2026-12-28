@@ -117,7 +117,7 @@ func TestHostileValuesReachTheAppUnchanged(t *testing.T) {
 			if build == nil {
 				build = local[c.Name]
 			}
-			e := startEngine(t, Record, func(e *fakeEngine) { e.capture = true })
+			e := startEngine(t, Record, capture)
 			s := serve(t, func(w http.ResponseWriter, r *http.Request) {
 				if !hooks(r.Context(), build()) {
 					w.WriteHeader(418)
@@ -128,14 +128,14 @@ func TestHostileValuesReachTheAppUnchanged(t *testing.T) {
 				if status, body := send(t, s, "GET", "/", ""); status != 200 || body != "same" {
 					t.Fatal(status, body)
 				}
-				end := e.ends(t, i+1)[i]
+				end := e.Ends(t, i+1)[i]
 				auth, value := at(end, "ticks", "auth", 0), at(end, "ticks", "values", "v", 0)
 				if c.Recorded == "null" && (auth != nil || at(value, unrecordedKey) == nil) {
 					t.Fatal("recorded", auth, value)
 				}
 			}
 			// A bad value never costs the connection.
-			if len(e.of("hello")) != 1 {
+			if len(e.Of("hello")) != 1 {
 				t.Fatal("reconnected")
 			}
 		})
@@ -143,7 +143,7 @@ func TestHostileValuesReachTheAppUnchanged(t *testing.T) {
 }
 
 func TestHostileJobPayloadsAndResults(t *testing.T) {
-	e := startEngine(t, Record, func(e *fakeEngine) { e.capture = true })
+	e := startEngine(t, Record, capture)
 	i := 0
 	for name, build := range shared {
 		job := NewJob(name, func(_ context.Context, p any, _ JobMeta) (any, error) {
@@ -154,10 +154,10 @@ func TestHostileJobPayloadsAndResults(t *testing.T) {
 		if err != nil || reflect.TypeOf(got) != reflect.TypeOf(value) {
 			t.Fatal(name, got, err)
 		}
-		e.ends(t, i+1)
+		e.Ends(t, i+1)
 		i++
 	}
-	if len(e.of("skip")) == 0 || len(e.of("start")) == 0 {
+	if len(e.Of("skip")) == 0 || len(e.Of("start")) == 0 {
 		t.Fatal("some payloads are recorded, some are not")
 	}
 }
@@ -172,7 +172,7 @@ func TestRecordValueKeepsOrderAndRefusesBadNames(t *testing.T) {
 		RecordValue(r.Context(), "n", func() any { return 2 })
 	})
 	send(t, s, "GET", "/", "")
-	values := at(e.end(t), "ticks", "values").(obj)
+	values := at(e.Ends(t, 1)[0], "ticks", "values").(obj)
 	if len(values) != 1 || at(values, "n", 1) != 2.0 {
 		t.Fatal(values)
 	}
@@ -180,7 +180,7 @@ func TestRecordValueKeepsOrderAndRefusesBadNames(t *testing.T) {
 
 // The run of `go test -race` checks that the hooks of one op are safe on many goroutines.
 func TestConcurrentOpsAndHooks(t *testing.T) {
-	e := startEngine(t, Record, func(e *fakeEngine) { e.capture = true })
+	e := startEngine(t, Record, capture)
 	s := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		var wg sync.WaitGroup
@@ -211,14 +211,14 @@ func TestConcurrentOpsAndHooks(t *testing.T) {
 	}
 	wg.Wait()
 	ops := map[any]bool{}
-	for _, end := range e.ends(t, 40) {
+	for _, end := range e.Ends(t, 40) {
 		ops[end["op"]] = true
 		if at(end, "outcome", "response", "body", "text") != end["op"] ||
 			len(at(end, "ticks", "rand").([]any)) != 8 {
 			t.Fatal(end)
 		}
 	}
-	if len(ops) != 40 || len(e.of("hello")) != 1 {
+	if len(ops) != 40 || len(e.Of("hello")) != 1 {
 		t.Fatal(len(ops))
 	}
 }

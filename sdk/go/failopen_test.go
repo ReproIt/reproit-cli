@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ReproIt/reproit-cli/sdk/go/internal/fakeengine"
 )
 
 func echo(w http.ResponseWriter, r *http.Request) {
@@ -50,35 +52,33 @@ func TestAbsentEngineCostsNothing(t *testing.T) {
 }
 
 func TestHungEngineOpensTheBreaker(t *testing.T) {
-	e := startEngine(t, Record, func(e *fakeEngine) { e.silent["start"] = true })
+	e := startEngine(t, Record, func(e *fakeengine.Engine) { e.Silent["start"] = true })
 	s := serve(t, echo)
 	quick(t, s, 3*time.Second)
 	// The op whose start timed out still gets an end, so it does not stay open.
-	if end := e.end(t); at(end, "outcome", "status") != 499.0 {
+	if end := e.Ends(t, 1)[0]; at(end, "outcome", "status") != 499.0 {
 		t.Fatal(end)
 	}
 	for range 3 {
 		quick(t, s, 500*time.Millisecond)
 	}
-	if len(e.of("start")) != 1 {
-		t.Fatal("the breaker is open", e.of("start"))
+	if len(e.Of("start")) != 1 {
+		t.Fatal("the breaker is open", e.Of("start"))
 	}
 	// After the cooldown, one op probes the engine.
 	breaker := active().breaker
 	breaker.mu.Lock()
 	breaker.until = time.Now()
 	breaker.mu.Unlock()
-	e.mu.Lock()
-	e.silent["start"] = false
-	e.mu.Unlock()
+	e.Set(func(e *fakeengine.Engine) { e.Silent["start"] = false })
 	quick(t, s, time.Second)
-	if len(e.of("start")) != 2 || !breaker.isClosed() {
+	if len(e.Of("start")) != 2 || !breaker.isClosed() {
 		t.Fatal("the probe closes the breaker")
 	}
 }
 
 func TestStalledSocketNeverBlocksARequest(t *testing.T) {
-	startEngine(t, Record, func(e *fakeEngine) { e.noRead = true })
+	startEngine(t, Record, func(e *fakeengine.Engine) { e.NoRead = true })
 	s := serve(t, echo)
 	big := strings.Repeat("x", 3*1024*1024)
 	var wg sync.WaitGroup
@@ -128,14 +128,14 @@ func TestBreakerOnlyTheProbeChangesAnOpenBreaker(t *testing.T) {
 }
 
 func TestBodyOverTheLimitRunsAsASkippedOp(t *testing.T) {
-	e := startEngine(t, Record, func(e *fakeEngine) { e.capture = true })
+	e := startEngine(t, Record, capture)
 	s := serve(t, echo)
 	big := strings.Repeat("y", maxBody+1)
 	if status, body := send(t, s, "POST", "/u?q=1", big); status != 200 || body != big {
 		t.Fatal(status, len(body))
 	}
-	end := e.end(t)
-	skip := e.of("skip")[0]
+	end := e.Ends(t, 1)[0]
+	skip := e.Of("skip")[0]
 	if skip["reason"] != tooLarge || skip["target"] != "/u?q=1" || skip["op"] != end["op"] ||
 		at(end, "outcome", "response") != nil {
 		t.Fatal(skip, end)
@@ -168,9 +168,9 @@ func TestStreamedBodies(t *testing.T) {
 		if len(got) != c.size/2*2 {
 			t.Fatal(len(got))
 		}
-		e.ends(t, i+1)
-		if e.of("skip")[i]["reason"] != c.reason {
-			t.Fatal(e.of("skip")[i])
+		e.Ends(t, i+1)
+		if e.Of("skip")[i]["reason"] != c.reason {
+			t.Fatal(e.Of("skip")[i])
 		}
 	}
 }
@@ -195,7 +195,7 @@ type panicReader struct{}
 func (panicReader) Read([]byte) (int, error) { panic("read") }
 
 func TestClientThatGoesAwayIsNoFailure(t *testing.T) {
-	e := startEngine(t, Record, func(e *fakeEngine) { e.capture = true })
+	e := startEngine(t, Record, capture)
 	entered := make(chan struct{})
 	s := serve(t, func(_ http.ResponseWriter, r *http.Request) {
 		close(entered)
@@ -210,7 +210,7 @@ func TestClientThatGoesAwayIsNoFailure(t *testing.T) {
 	if _, err := http.DefaultClient.Do(req); err == nil {
 		t.Fatal("canceled")
 	}
-	end := e.end(t)
+	end := e.Ends(t, 1)[0]
 	if at(end, "outcome", "status") != 499.0 || at(end, "outcome", "response") != nil {
 		t.Fatal(end)
 	}
@@ -240,7 +240,7 @@ func TestOversizedEndStillEndsTheOp(t *testing.T) {
 		}
 	})
 	send(t, s, "GET", "/", "")
-	end := e.end(t)
+	end := e.Ends(t, 1)[0]
 	if reason, _ := at(end, "outcome", "capture_reason").(string); len(reason) != refusedReason ||
 		end["ticks"] != nil {
 		t.Fatal(end["ticks"])
