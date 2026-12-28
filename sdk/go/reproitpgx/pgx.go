@@ -7,6 +7,8 @@ import (
 	reproit "github.com/ReproIt/reproit-cli/sdk/go"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // Configure turns off the statement cache of pgx while `reproit` runs, because the tag makes a new
@@ -16,6 +18,26 @@ func Configure(config *pgx.ConnConfig) {
 	if reproit.Active() {
 		config.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
 	}
+}
+
+// ConfigurePool is Configure for a pgxpool. While `reproit` runs, it also turns off the health
+// check of idle connections: that ping has no tag, so it would make the operations that overlap
+// with it ambiguous, and they would make no capture.
+func ConfigurePool(config *pgxpool.Config) {
+	Configure(config.ConnConfig)
+	if reproit.Active() {
+		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+	}
+}
+
+// OpenOptions are the options of stdlib.OpenDB and stdlib.GetConnector that turn off the same
+// ping of database/sql connections while `reproit` runs.
+func OpenOptions() []stdlib.OptionOpenDB {
+	if !reproit.Active() {
+		return nil
+	}
+	return []stdlib.OptionOpenDB{stdlib.OptionShouldPing(
+		func(context.Context, stdlib.ShouldPingParams) bool { return false })}
 }
 
 // DBTX is what *pgxpool.Pool, *pgx.Conn, and pgx.Tx have in common.

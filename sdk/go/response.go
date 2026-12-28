@@ -76,7 +76,8 @@ func (w *recorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // CloseNotify keeps the deprecated interface that some frameworks assert without a check.
 func (w *recorder) CloseNotify() <-chan bool {
-	if n, ok := w.ResponseWriter.(http.CloseNotifier); ok { //nolint:staticcheck
+	//lint:ignore SA1019 Frameworks still assert it.
+	if n, ok := w.ResponseWriter.(http.CloseNotifier); ok {
 		return n.CloseNotify()
 	}
 	return nil

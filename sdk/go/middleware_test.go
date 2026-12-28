@@ -160,6 +160,7 @@ func TestSetErrorAndObservePanic(t *testing.T) {
 		}()
 		defer ObservePanic(r.Context())
 		var m map[string]int
+		//lint:ignore SA5000 The test needs a runtime panic.
 		m["x"] = 1
 	})
 	send(t, s, "GET", "/set", "")
