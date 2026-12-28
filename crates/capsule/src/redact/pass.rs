@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use reproit_record::{Body, Capture, Effect, HttpRequest, JOB_METHOD, Reply};
 use serde_json::Value;
 
+use super::compressed::{Decoded, MAX_CAPTURE_DECODED_BYTES, decode, messages};
 use super::cookie::{blocked_header, cookie_field, is_cookie_field};
 use super::encoded::encodings;
 use super::fields::{blocked_fields, is_blocked_field};
@@ -31,6 +32,8 @@ pub(super) struct Pass<'a> {
     /// so a rewrite would break replay. Only the texts that leave the sealed bytes lose them.
     pub(super) inner: BTreeSet<String>,
     pub(super) known: Known,
+    /// A compressed body could not be read, so some of its secrets are not known.
+    pub(super) unreadable: bool,
 }
 
 impl<'a> Pass<'a> {
@@ -44,6 +47,7 @@ impl<'a> Pass<'a> {
             alias: BTreeMap::new(),
             inner: BTreeSet::new(),
             known: Known::default(),
+            unreadable: false,
         }
     }
 }
@@ -73,6 +77,26 @@ impl Pass<'_> {
         }
         let values = capture.ticks.values.values_mut().flatten();
         values.chain(&mut capture.ticks.auth).for_each(|value| self.value(value));
+    }
+
+    /// Finds the secrets inside compressed bodies. The bytes stay as they are, so these secrets
+    /// are `inner` ones: only the texts that leave the sealed bytes lose them.
+    pub(super) fn compressed(&mut self, capture: &Capture) {
+        let mut budget = MAX_CAPTURE_DECODED_BYTES;
+        for (headers, body) in messages(capture) {
+            let kind = body_kind(headers);
+            match decode(headers, body, &mut budget) {
+                Decoded::Text(text) if kind != BodyKind::Opaque => {
+                    let mut reader = Pass::new(self.redactor, self.key, self.issued.clone());
+                    reader.body(&mut Body::Text(text), kind == BodyKind::Form);
+                    self.inner.append(&mut reader.found);
+                    self.inner.append(&mut reader.inner);
+                    self.alias.append(&mut reader.alias);
+                }
+                Decoded::Unreadable => self.unreadable = true,
+                Decoded::Text(_) | Decoded::Plain => {}
+            }
+        }
     }
 
     pub(super) fn token(&mut self, secret: &str) -> String {

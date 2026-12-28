@@ -6,7 +6,7 @@ use std::path::Path;
 use reproit_cli::export::{Keep, file, scrub};
 use reproit_cli::project::Project;
 use reproit_engine::Redactor;
-use reproit_record::{Body, Capture, Effect};
+use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, Reply};
 use serde_json::json;
 
 #[allow(dead_code)]
@@ -82,7 +82,7 @@ fn an_exported_file_has_no_map_of_secrets() {
     assert!(clean.kept_secrets.is_empty());
     let wires: Vec<u8> = (clean.effects.iter())
         .flat_map(|Effect { reply, .. }| match reply {
-            reproit_record::Reply::Postgres { wire } => wire.to_bytes().unwrap(),
+            Reply::Postgres { wire } => wire.to_bytes().unwrap(),
             _ => unreachable!(),
         })
         .collect();
@@ -103,4 +103,39 @@ fn app() {
         let error = json!({"kind": "Error", "message": leak});
         (500, Some(json!({"status": 500, "error": error, "response": null})), String::new())
     });
+}
+
+/// An earlier version did not read compressed replies, so it left their secrets in the error.
+#[tokio::test]
+async fn a_capture_of_an_earlier_version_shows_no_secret_of_a_compressed_reply() {
+    // `{"password": "Planted-br-zstd-9f3a", "items": []}`, compressed with brotli.
+    const REPLY: &str = "ixaAeyJwYXNzd29yZCI6IlBsYW50ZWQtYnItenN0ZC05ZjNhIiwiaXRlbXMiOltdfQM=";
+    const SECRET: &str = "Planted-br-zstd-9f3a";
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(reproit(dir, &[], &["init", "--", "true"]).status.success());
+    let mut capture = common::failed_capture(1_797_166_490_000, None);
+    capture.outcome.error = Some(ErrorIdentity {
+        kind: "Error".to_owned(),
+        message: format!("login failed for {SECRET}"),
+        frame: None,
+    });
+    let headers = vec![("content-encoding".to_owned(), "br".to_owned())];
+    let call = Call::Http {
+        method: "GET".to_owned(),
+        url: "https://api.example.com/x".to_owned(),
+        headers: Vec::new(),
+        body: Body::default(),
+    };
+    let reply =
+        Reply::Http { status: 200, headers, body: Body::B64(REPLY.into()), trailers: vec![] };
+    capture.effects = vec![Effect { key: call.key(), call, reply }];
+    let id = capture.id.to_string();
+    let project = Project::at(dir.to_path_buf()).unwrap();
+    project.store.save(&capture).await.unwrap();
+    for args in [&["list"][..], &["list", "--json"], &["show", &id], &["show", &id, "--json"]] {
+        let shown = text(&reproit(dir, &[], args));
+        assert!(!shown.contains(SECRET), "{args:?}: {shown}");
+        assert!(shown.contains("login failed for tok_"), "{args:?}: {shown}");
+    }
 }

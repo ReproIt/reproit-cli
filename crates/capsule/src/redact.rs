@@ -26,6 +26,7 @@ use std::collections::BTreeSet;
 use reproit_record::{Capture, HttpRequest};
 
 mod bson;
+mod compressed;
 mod cookie;
 mod encoded;
 mod fields;
@@ -43,6 +44,7 @@ mod shown;
 mod spread;
 mod text;
 
+pub use compressed::{UNREADABLE, has_compressed, has_unreadable, is_compressed};
 use fields::{blocked_fields, counts_tokens, describes_token, is_blocked_field};
 pub use hide::Hider;
 pub use known::Known;
@@ -154,6 +156,7 @@ impl Redactor {
         // Secrets of a kept request stay exact in effects, since replay sends them again.
         let kept = (!self.inbound).then(|| (inbound_text(&capture.request), pass.found.clone()));
         pass.received(&mut copy);
+        pass.compressed(capture);
         pass.collecting = false;
         let kept_out = |s: &str| kept.as_ref().is_some_and(|(t, f)| t.contains(s) || f.contains(s));
         // An app gets a short secret decoded, where it stays, so its longer encoded form stays too.
@@ -176,7 +179,13 @@ impl Redactor {
         values.for_each(|value| pass.known.value(value));
         pass.received(capture);
         capture.kept_secrets = pass.kept(capture);
-        // The error text and the assert reason reach Cloud and notices in clear.
+        self.leaving_text(&mut pass, capture);
+        capture.split_job();
+        pass.found
+    }
+
+    /// The error text and the assert reason reach Cloud and notices in clear.
+    fn leaving_text(&self, pass: &mut Pass, capture: &mut Capture) {
         pass.found.append(&mut pass.inner);
         pass.spread_all(pass.found.clone());
         let (error, reason) = (capture.outcome.error.as_mut(), &mut capture.outcome.capture_reason);
@@ -194,8 +203,27 @@ impl Redactor {
             self.patterns.mask_hex(&self.fields, text);
             mask_short(&found, text);
         });
-        capture.split_job();
-        pass.found
+        if pass.unreadable {
+            mask_outcome(capture);
+        }
+    }
+
+    /// Masks, in the error and the assert reason, the secrets of the compressed bodies of a
+    /// capture that an earlier version recorded without reading them. It changes nothing else.
+    pub fn mask_compressed(&self, capture: &mut Capture) {
+        if !has_compressed(capture) {
+            return;
+        }
+        // With no random key no placeholder can be made, so the texts go whole.
+        let Some(key) = crate::try_random() else {
+            mask_outcome(capture);
+            return;
+        };
+        let mut pass = Pass::new(self, key, BTreeSet::new());
+        pass.compressed(capture);
+        pass.collecting = false;
+        pass.spread_all(pass.inner.clone());
+        self.leaving_text(&mut pass, capture);
     }
 
     /// Masks the secrets of a free text that is only read, for example in a failure notice.
@@ -203,6 +231,14 @@ impl Redactor {
         self.patterns.replace(&self.fields, text, |_| MASK.to_owned());
         self.patterns.mask_read_only(&self.fields, text);
     }
+}
+
+/// Masks the error message and the assert reason whole.
+fn mask_outcome(capture: &mut Capture) {
+    let outcome = &mut capture.outcome;
+    let message = outcome.error.as_mut().map(|e| &mut e.message);
+    let texts = message.into_iter().chain(&mut outcome.capture_reason);
+    texts.for_each(|text| UNREADABLE.clone_into(text));
 }
 
 fn inbound_text(req: &HttpRequest) -> String {

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use reproit_engine::{Hider, QueueHub, Replayer};
+use reproit_engine::{Hider, QueueHub, Replayer, has_unreadable};
 use reproit_proxy::{HttpMode, Mode, Route};
 use reproit_record::{Answer, CallKey, Capture, CaptureStatus, Outcome, Protocol};
 
@@ -51,7 +51,8 @@ pub async fn replay(
 ) -> Result<Report> {
     const PORT_ATTEMPTS: usize = 3;
     warn_unsaved(last_replay::forget(project));
-    let hider = Arc::new(Hider::new(&project.redactor(), &secrets(project, &capture)));
+    let hidden = Hider::new(&project.redactor(), &secrets(project, &capture));
+    let hider = Arc::new(hidden.blind(has_unreadable(&capture)));
     for attempt in 1..=PORT_ATTEMPTS {
         // Held until the app of this attempt has ended.
         let lease = lease_ports(1)?.remove(0);
