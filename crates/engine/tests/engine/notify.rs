@@ -210,3 +210,25 @@ async fn notices_and_stored_captures_mask_each_free_text_secret_class() {
     assert!(!got.2.to_string().contains("CANARY"), "{}", got.2);
     assert!(!stored.contains("CANARY"), "{stored}");
 }
+
+/// A claim stays exact for replay, and the notice and the Cloud metadata still do not show it.
+#[tokio::test]
+async fn a_verify_auth_claim_reaches_no_notice() {
+    let (base, mut seen) = mock(false).await;
+    let store = local_store("claim-notice");
+    let recorder = recorder_over(&store);
+    let target = Target::Slack { webhook: format!("{base}/hook") };
+    let _notifier = Notifier::attach(&recorder, vec![target], DEFAULT_COOLDOWN).unwrap().unwrap();
+    recorder.start(op("a"), request(), TraceLink::default());
+    let id = "7f3a1c9e-2b4d-4e8a-9c1f-5a6b7c8d9e0f";
+    let message = format!("no identity {id}");
+    let error = ErrorIdentity { kind: "Error".to_owned(), message, frame: None };
+    let ticks = Ticks { auth: vec![json!({"identityAccessTokenId": id})], ..Ticks::default() };
+    recorder.end(op("a"), Outcome::new(500, Some(error)), ticks);
+    recorder.flush().await;
+    let got = tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.unwrap().unwrap();
+    let saved = store.load(&store.list().await.unwrap()[0]).await.unwrap();
+    assert_eq!(saved.ticks.auth[0]["identityAccessTokenId"], id);
+    assert!(got.2.to_string().contains("no identity tok_"), "{}", got.2);
+    assert!(!got.2.to_string().contains(id), "{}", got.2);
+}

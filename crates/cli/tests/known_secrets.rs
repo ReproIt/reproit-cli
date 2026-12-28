@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use reproit_capsule::metadata;
 use reproit_cli::export::{Keep, file, scrub};
 use reproit_cli::project::Project;
 use reproit_engine::Redactor;
@@ -140,44 +141,60 @@ async fn a_capture_of_an_earlier_version_shows_no_secret_of_a_compressed_reply()
     }
 }
 
-/// A claim name that holds `token` says nothing about its value, and the app compares it.
+/// A claim name that holds `token` says nothing about its value, and the app compares it. A
+/// Lambda recorder keeps no map of secrets, so its captures are tried too.
 #[tokio::test]
 async fn a_verify_auth_claim_stays_exact_and_no_output_shows_it() {
     const KIND: &str = "identity-access-token";
     const ID: &str = "7f3a1c9e-2b4d-4e8a-9c1f-5a6b7c8d9e0f";
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    assert!(reproit(dir, &[], &["init", "--", "true"]).status.success());
-    let mut capture = common::failed_capture(1_797_166_490_000, None);
-    capture.ticks.auth = vec![json!({"authTokenType": KIND, "identityAccessTokenId": ID,
-        "secret_id": "vault-secret-4411", "sub": "u1"})];
-    let exact = capture.ticks.auth.clone();
-    capture.outcome.error = Some(ErrorIdentity {
-        kind: "Error".to_owned(),
-        message: format!("no identity {ID} of {KIND} with vault-secret-4411"),
-        frame: None,
-    });
-    Redactor::new(&[], &[]).redact(&mut capture);
-    assert_eq!(capture.ticks.auth, exact);
-    // Cloud metadata and notices take their texts from here.
-    let sent = capture.outcome.error.clone().unwrap().message;
-    let id = capture.id.to_string();
-    let project = Project::at(dir.to_path_buf()).unwrap();
-    project.store.save(&capture).await.unwrap();
-    let mut shown = vec![sent];
-    for args in [&["list"][..], &["list", "--json"], &["show", &id], &["show", &id, "--json"]] {
-        shown.push(text(&reproit(dir, &[], args)));
-    }
-    shown.push(text(&reproit(dir, &[], &["bugreport", &id])));
-    for output in &shown {
-        for secret in [KIND, ID, "vault-secret-4411"] {
-            assert!(!output.contains(secret), "{secret}: {output}");
+    const VAULT: &str = "vault-secret-4411";
+    for lambda in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        let args = ["init", "--", &exe, "--exact", "app", "--nocapture", "--", "--port", "8000"];
+        assert!(reproit(dir, &[], &args).status.success());
+        let mut capture = common::failed_capture(1_797_166_490_000, Some("t-known"));
+        capture.ticks.auth = vec![json!({"authTokenType": KIND, "identityAccessTokenId": ID,
+            "secret_id": VAULT, "sub": "u1"})];
+        let exact = capture.ticks.auth.clone();
+        let leak = format!("no identity {ID} of {KIND} with {VAULT}");
+        let error = ErrorIdentity { kind: "Error".to_owned(), message: leak.clone(), frame: None };
+        capture.outcome.error = Some(error);
+        Redactor::new(&[], &[]).redact(&mut capture);
+        assert_eq!(capture.ticks.auth, exact);
+        if lambda {
+            capture.kept_secrets.clear();
+        }
+        let project = Project::at(dir.to_path_buf()).unwrap();
+        project.store.save(&capture).await.unwrap();
+        project.write_check(&capture).unwrap();
+        let id = capture.id.to_string();
+        // Notices take the same texts as the Cloud metadata.
+        let mut shown = vec![metadata(&Redactor::new(&[], &[]), &capture).to_string()];
+        let runs: [&[&str]; 11] = [
+            &["list"],
+            &["list", "--json"],
+            &["show", &id],
+            &["show", &id, "--json"],
+            &["bugreport", &id],
+            &[&id],
+            &[&id, "--json"],
+            &["check", "--json"],
+            &["trace", "t-known", "--service", "a=."],
+            &["trace", "t-known", "--service", "a=.", "--json"],
+            &["export", &id, "--out", "bug.cap", "--no-verify"],
+        ];
+        for args in runs {
+            shown.push(text(&reproit(dir, &[(APP_ENV, &leak)], args)));
+        }
+        shown.push(std::fs::read_to_string(dir.join("bug.cap")).unwrap());
+        for output in &shown {
+            for secret in [KIND, ID, VAULT] {
+                assert!(!output.contains(secret), "lambda {lambda}, {secret}: {output}");
+            }
         }
     }
-
-    let clean = scrub(&capture, &[], &[], &Keep::default()).unwrap();
-    let file = String::from_utf8_lossy(&file::encode(clean).unwrap()).into_owned();
-    assert!(!file.contains(ID) && !file.contains("vault-secret-4411"), "{file}");
 }
 
 /// A field that the user configured is replaced in the claims too.

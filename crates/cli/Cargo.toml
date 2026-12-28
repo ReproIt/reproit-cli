@@ -39,6 +39,7 @@ nix = { version = "0.30", features = ["signal", "process", "term"] }
 win32job = "2.1"
 
 [dev-dependencies]
+reproit-capsule.workspace = true
 flate2 = "1"
 tempfile = "3"
 
