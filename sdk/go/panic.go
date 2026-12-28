@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -15,9 +16,18 @@ import (
 )
 
 const (
-	sdkPackage      = "github.com/ReproIt/reproit-cli/sdk/go."
 	maxMessageBytes = 8 * 1024
 )
+
+// sdkDir is where the sources of this package are, as the runtime names them.
+var sdkDir = sync.OnceValue(func() string {
+	_, file, _, _ := runtime.Caller(0)
+	return path.Dir(filepath.ToSlash(file))
+})
+
+func ownFrame(file string) bool {
+	return path.Dir(filepath.ToSlash(file)) == sdkDir() && !strings.HasSuffix(file, "_test.go")
+}
 
 var workDir = sync.OnceValue(func() string {
 	dir, err := os.Getwd()
@@ -58,7 +68,7 @@ func appFrame() *string {
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 	for {
 		f, more := frames.Next()
-		if !strings.HasPrefix(f.Function, sdkPackage) && !strings.HasPrefix(f.Function, "runtime.") {
+		if !ownFrame(f.File) && !strings.HasPrefix(f.Function, "runtime.") {
 			if path := appPath(f.File); path != "" {
 				at := fmt.Sprintf("%s:%d", path, f.Line)
 				return &at
