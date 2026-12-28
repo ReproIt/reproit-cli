@@ -94,6 +94,9 @@ public final class E2eApp {
         HikariConfig config = new HikariConfig();
         config.setJdbcUrl(ReproitDataSource.jdbcUrl(System.getenv("DATABASE_URL")));
         config.setMaximumPoolSize(4);
+        config.setConnectionTestQuery("SHOW server_version");
+        // Else the driver sends an untagged SET on each new connection, also while requests run.
+        config.addDataSourceProperty("assumeMinServerVersion", "9.0");
         config.setInitializationFailTimeout(-1);
         database = new ReproitDataSource(new HikariDataSource(config));
         http = ReproitHttpClient.wrap(

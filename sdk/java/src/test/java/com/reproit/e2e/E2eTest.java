@@ -219,7 +219,8 @@ class E2eTest {
         offline.put("MOCK_URL", urls.get("MOCK_URL"));
         List<?> bugs = (List<?>) ((Map<?, ?>) Json.parse(
                 ok(project, offline, reproit, "bugs", "--json"))).get("bugs");
-        assertEquals(1, bugs.size(), bugs.toString());
+        assertEquals(1, bugs.size(), bugs + "\n"
+                + Files.readString(tmp.resolve("stderr"), StandardCharsets.ISO_8859_1));
         String id = (String) ((Map<?, ?>) bugs.get(0)).get("id");
         String failing = run(project, offline, reproit, id, "--json").out();
         Map<?, ?> replay = (Map<?, ?>) Json.parse(failing);
