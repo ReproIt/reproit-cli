@@ -1,11 +1,13 @@
 //! The cursor of every codec that the proxy parses while a message passes.
 
+use reproit_capsule::wire::bytes::Bytes;
+
 use crate::ProxyError;
 
-/// Reads from the front of a message. Each read fails with `Malformed(what)` at its end.
+/// The shared [`Bytes`], where a read past the end is the error `Malformed(what)`.
 pub struct Reader<'a> {
-    buf: &'a [u8],
-    pos: usize,
+    bytes: Bytes<'a>,
+    len: usize,
     what: &'static str,
 }
 
@@ -23,7 +25,7 @@ macro_rules! integers {
 impl<'a> Reader<'a> {
     #[must_use]
     pub fn new(buf: &'a [u8], what: &'static str) -> Self {
-        Self { buf, pos: 0, what }
+        Self { bytes: Bytes(buf), len: buf.len(), what }
     }
 
     integers! {
@@ -40,36 +42,34 @@ impl<'a> Reader<'a> {
 
     #[must_use]
     pub fn pos(&self) -> usize {
-        self.pos
+        self.len - self.bytes.0.len()
     }
 
     #[must_use]
     pub fn rest(&self) -> &'a [u8] {
-        &self.buf[self.pos..]
+        self.bytes.0
+    }
+
+    /// Reads with a function of the shared wire formats.
+    ///
+    /// # Errors
+    /// `with` cannot read the input.
+    pub fn read<T>(
+        &mut self,
+        with: impl FnOnce(&mut Bytes<'a>) -> Option<T>,
+    ) -> Result<T, ProxyError> {
+        with(&mut self.bytes).ok_or(ProxyError::Malformed(self.what))
     }
 
     /// # Errors
     /// Fewer than `len` bytes remain.
     pub fn take(&mut self, len: usize) -> Result<&'a [u8], ProxyError> {
-        let bytes = self.rest().get(..len).ok_or(ProxyError::Malformed(self.what))?;
-        self.pos += len;
-        Ok(bytes)
+        self.read(|bytes| bytes.take(len))
     }
 
     /// # Errors
     /// Fewer than `N` bytes remain.
     pub fn array<const N: usize>(&mut self) -> Result<[u8; N], ProxyError> {
-        self.take(N)?.try_into().map_err(|_| ProxyError::Malformed(self.what))
-    }
-
-    /// The bytes up to a NUL, which is read too.
-    ///
-    /// # Errors
-    /// There is no NUL.
-    pub fn until_nul(&mut self) -> Result<&'a [u8], ProxyError> {
-        let end = self.rest().iter().position(|b| *b == 0);
-        let bytes = self.take(end.ok_or(ProxyError::Malformed(self.what))?)?;
-        self.pos += 1;
-        Ok(bytes)
+        self.read(Bytes::array)
     }
 }

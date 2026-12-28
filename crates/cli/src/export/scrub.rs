@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail, ensure};
-use reproit_engine::wire::bytes::{parse_uuid, plain_text, uuid};
+use reproit_engine::wire::bytes::{plain_text, uuid};
 use reproit_engine::wire::http::{BodyKind, body_kind, mime};
 use reproit_engine::wire::pg::Field;
 use reproit_engine::{Known, Redactor};
 use reproit_proxy::is_session_sql;
 use reproit_record::{
-    Body, Call, Capture, Effect, ErrorIdentity, HttpRequest, OpId, PgStep, Reply,
+    Body, Call, Capture, Effect, ErrorIdentity, HttpRequest, OpId, PgStep, Protocol, Reply,
+    parse_uuid,
 };
 use serde_json::Value;
 
@@ -290,19 +291,19 @@ impl Scrubber {
                 let sql = ran.map(|step| step.sql.as_str()).collect::<Vec<_>>().join(";\n");
                 let catalog =
                     !steps.is_empty() && steps.iter().all(|s| is_session_sql(&s.sql, false));
-                let source = Source { sql: &sql, mysql: false, catalog };
+                let source = Source { sql: &sql, protocol: Protocol::Postgres, catalog };
                 *wire = Body::from_bytes(&pg::reply(self, &wire.to_bytes()?, &source, known)?);
                 for PgStep { sql, params, .. } in steps {
-                    let (new, private) = self.sql(sql, false);
+                    let (new, private) = self.sql(sql, Protocol::Postgres);
                     *sql = new;
                     self.params(params, private, false)?;
                 }
             }
             (Call::Mysql { sql, params, execute }, Reply::Mysql { wire }) => {
-                let source = Source { sql, mysql: true, catalog: is_catalog(sql) };
+                let source = Source { sql, protocol: Protocol::Mysql, catalog: is_catalog(sql) };
                 let new = mysql::reply(self, &wire.to_bytes()?, &source, *execute)?;
                 *wire = Body::from_bytes(&new);
-                let (new, private) = self.sql(sql, true);
+                let (new, private) = self.sql(sql, Protocol::Mysql);
                 *sql = new;
                 self.params(params, private, true)?;
             }

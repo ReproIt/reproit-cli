@@ -8,22 +8,12 @@ pub(crate) const MAX_PRECISION: u8 = 38;
 const TICKS_PER_SECOND: u64 = 10_000_000;
 const FRACTION_DIGITS: usize = 7;
 
-/// A GUID in text order. `8-4-4-4-12` hex digits, either case, no braces.
-pub(crate) fn parse_guid(text: &str) -> Option<[u8; 16]> {
-    let groups: Vec<&str> = text.split('-').collect();
-    let lens = [8, 4, 4, 4, 12];
-    if groups.len() != 5 || groups.iter().zip(lens).any(|(g, n)| g.len() != n) {
-        return None;
-    }
-    let hex: String = groups.concat();
-    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(out)
+/// The bytes of a UUID in text order. `8-4-4-4-12` hex digits, either case, no braces.
+#[must_use]
+pub fn parse_uuid(text: &str) -> Option<[u8; 16]> {
+    let dashes = [8, 13, 18, 23].iter().all(|at| text.as_bytes().get(*at) == Some(&b'-'));
+    let bytes = hex::decode(text.replace('-', "")).ok().filter(|_| dashes)?;
+    bytes.try_into().ok()
 }
 
 /// Splits `-12.50` into its sign, integer digits, and fraction digits. No exponent, no `+`.

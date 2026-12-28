@@ -74,6 +74,13 @@ fn a_disguised_column_is_masked() {
                 3,
             ),
         ),
+        // MySQL reads `--1` as two minus signs, so the rest of the line is SQL.
+        (
+            "two minus signs",
+            mysql_row("SELECT *, 5--1 + password AS p FROM u", "p", "CANARY", 0xFD),
+        ),
+        // In Postgres `[` starts no name.
+        ("array", two("SELECT *, (ARRAY['a]', password])[2] AS p FROM u", "p")),
         ("mssql alias", mssql("SELECT *, p = password FROM u", &answer)),
         (
             "object key",

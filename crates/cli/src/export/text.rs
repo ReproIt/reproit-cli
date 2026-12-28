@@ -4,11 +4,12 @@
 use reproit_engine::CUT;
 use reproit_engine::wire::http::{edit_pairs, escaped_byte, percent_decode};
 use reproit_engine::wire::json::{edit_values, requote};
+use reproit_record::Protocol;
 
 use super::scrubber::Scrubber;
 use crate::show::mask::Statement;
 use crate::show::masker::Masker;
-use crate::show::tokens::{Part, is_json_key, parts};
+use crate::show::tokens::{Part, inner, is_json_key, parts};
 
 impl Scrubber {
     /// The JSON object or list in `text` with synthetic values, or `None` when it is none.
@@ -102,13 +103,13 @@ impl Scrubber {
     }
 
     /// The statement with synthetic values, and whether its numbers can be private.
-    pub fn sql(&mut self, sql: &str, mysql: bool) -> (String, bool) {
+    pub fn sql(&mut self, sql: &str, protocol: Protocol) -> (String, bool) {
         let redactor = self.redactor.clone();
         let masker = Masker::new(&redactor, std::collections::BTreeSet::new());
-        let private = Statement::read(sql, mysql, &masker).writes_secret;
+        let private = Statement::read(sql, protocol, &masker).writes_secret;
         let mut out = String::new();
         let mut set = Set::Start;
-        for (part, from, to) in parts(sql, mysql) {
+        for (part, from, to) in parts(sql, protocol) {
             let raw = &sql[from..to];
             set.step(part, raw);
             match part {
@@ -132,15 +133,13 @@ impl Scrubber {
                     out.extend(mark.map_or(["/*", &text, "*/"], |mark| [mark, &text, ""]));
                 }
                 Part::Quoted => {
-                    let (open, close) =
-                        (&raw[..1], if raw.starts_with('[') { "]" } else { &raw[..1] });
-                    let Some(name) = raw[1..].strip_suffix(close) else {
-                        return (out + open + &self.opaque(raw) + CUT, private);
+                    let Some(name) = inner(raw) else {
+                        return (out + &raw[..1] + &self.opaque(raw) + CUT, private);
                     };
                     self.schema_name(name);
                     let plain = self.is_name(&name.replace(' ', "_"));
                     let shown = if plain { name.to_owned() } else { self.opaque(name) };
-                    out = out + open + &shown + close;
+                    out = out + &raw[..1] + &shown + &raw[raw.len() - 1..];
                 }
                 Part::Literal => {
                     let key = is_json_key(sql, from);
@@ -156,14 +155,13 @@ impl Scrubber {
 
     /// `None` when the end of the literal is not certain.
     fn literal(&mut self, raw: &str, is_key: bool) -> Option<String> {
-        if let Some(after) = raw.strip_prefix('$') {
-            let mark = &raw[..=after.find('$')? + 1];
-            let text = raw.strip_prefix(mark)?.strip_suffix(mark)?;
+        let inner = inner(raw)?;
+        if raw.starts_with('$') {
+            let mark = &raw[..(raw.len() - inner.len()) / 2];
             let named = mark == "$$" || self.is_name(mark.trim_matches('$'));
-            return named.then(|| format!("{mark}{}{mark}", self.opaque(text)));
+            return named.then(|| format!("{mark}{}{mark}", self.opaque(inner)));
         }
         let quote = &raw[..1];
-        let inner = raw[1..].strip_suffix(quote).filter(|text| !text.contains('\\'))?;
         let text = inner.replace(&quote.repeat(2), quote);
         let path = |text: &str| {
             let parts = text.trim_matches(['{', '}']).split(',').map(str::trim).collect::<Vec<_>>();

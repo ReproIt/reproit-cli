@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use reproit_capsule::wire::mysql::fixed_len;
+use reproit_capsule::wire::mysql::{fixed_len, lenenc};
 use reproit_record::{Body, Call, OpId};
 
 use crate::reader::Reader;
@@ -296,7 +296,7 @@ impl ReplyCut {
             }
             (State::Start, _, Some(0x00)) => self.more(ok_status(&mut rest)?),
             // A column count. LOAD DATA LOCAL (0xFB) fails here, and a huge count only grows.
-            (State::Start, ..) => !self.go(lenenc(&mut reader(payload))?.saturating_add(eof), true),
+            (State::Start, ..) => !self.go(reader(payload).read(lenenc)?.saturating_add(eof), true),
             // A row that starts with 0xFE would be 16 MiB or more, which the framing refuses.
             (State::Rows, _, Some(0xFE)) if self.deprecate_eof => self.more(ok_status(&mut rest)?),
             (State::Rows, _, Some(0xFE)) => self.more(rest.take(2).and_then(|_| rest.le_u16())?),
@@ -329,20 +329,10 @@ pub fn ok_packet(seq: u8) -> Vec<u8> {
     encode_packet(seq, &[0, 0, 0, 2, 0, 0, 0])
 }
 
-fn lenenc(cur: &mut Reader) -> Result<u64, ProxyError> {
-    match cur.u8()? {
-        first @ 0..=0xFA => Ok(u64::from(first)),
-        0xFC => cur.le_u16().map(u64::from),
-        0xFD => cur.array::<3>().map(|[a, b, c]| u64::from(u32::from_le_bytes([a, b, c, 0]))),
-        0xFE => cur.array().map(u64::from_le_bytes),
-        _ => Err(ProxyError::Malformed("mysql length")),
-    }
-}
-
 /// The status flags of an OK body, after the rows changed and the insert ID.
 fn ok_status(cur: &mut Reader) -> Result<u16, ProxyError> {
-    lenenc(cur)?;
-    lenenc(cur)?;
+    cur.read(lenenc)?;
+    cur.read(lenenc)?;
     cur.le_u16()
 }
 
@@ -352,7 +342,7 @@ fn value(cur: &mut Reader, kind: u8) -> Result<Body, ProxyError> {
         (Some(width), _) => width,
         (None, 0x06) => 0,                                    // NULL
         (None, 0x07 | 0x0A..=0x0C) => usize::from(cur.u8()?), // dates and times
-        _ => usize::try_from(lenenc(cur)?).map_err(|_| ProxyError::Malformed("length"))?,
+        _ => usize::try_from(cur.read(lenenc)?).map_err(|_| ProxyError::Malformed("length"))?,
     };
     Ok(Body::from_bytes(cur.take(width)?))
 }

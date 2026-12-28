@@ -1,6 +1,7 @@
 //! Postgres protocol v3 framing: the startup packet, typed messages, the client messages that
 //! make up a round trip, the SQL tag, and the backend messages that replay writes.
 
+use reproit_capsule::wire::bytes::Bytes;
 use reproit_record::{OpId, PgType};
 
 use crate::reader::Reader;
@@ -366,6 +367,6 @@ fn len_u16(len: usize) -> u16 {
 }
 
 fn text(cur: &mut Reader) -> Result<String, ProxyError> {
-    let text = std::str::from_utf8(cur.until_nul()?);
+    let text = std::str::from_utf8(cur.read(Bytes::until_nul)?);
     text.map(str::to_owned).map_err(|_| ProxyError::Malformed("string is not UTF-8"))
 }

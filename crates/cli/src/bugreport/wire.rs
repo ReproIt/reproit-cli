@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use reproit_engine::Redactor;
+use reproit_engine::wire::pg;
 use reproit_proxy::pg_frame;
 use reproit_record::{Call, Capture, Effect, PgStep, Protocol, Reply};
 use serde_json::{Value, json};
@@ -125,25 +126,12 @@ fn pg_reply(mut wire: &[u8]) -> (Vec<u8>, Vec<Vec<u32>>) {
     while let Ok(Some((frame, used))) = pg_frame(wire) {
         tags.push(frame.tag);
         if frame.tag == b'T' {
-            oids.extend(column_oids(&frame.body));
+            let fields = pg::fields(&frame.body, false);
+            oids.extend(fields.map(|all| all.iter().map(|field| field.oid).collect::<Vec<_>>()));
         }
         wire = &wire[used..];
     }
     (tags, oids)
-}
-
-/// Each column is its name with a zero byte, then 18 bytes: the table OID (4), the column number
-/// (2), the type OID (4), and the length, the modifier, and the format (8).
-fn column_oids(body: &[u8]) -> Option<Vec<u32>> {
-    let (count, mut rest) = body.split_first_chunk::<2>()?;
-    let mut oids = Vec::new();
-    for _ in 0..u16::from_be_bytes(*count) {
-        let end = rest.iter().position(|b| *b == 0)?;
-        let field = rest.get(end + 1..end + 19)?;
-        oids.push(u32::from_be_bytes(field[6..10].try_into().ok()?));
-        rest = &rest[end + 19..];
-    }
-    Some(oids)
 }
 
 /// The client messages of a step. A capture keeps them only for a round trip that runs nothing.

@@ -3,7 +3,9 @@
 
 use serde_json::Value;
 
-use super::bytes::{Bytes, hex, parse_uuid, plain_text, readable};
+use reproit_record::parse_uuid;
+
+use super::bytes::{Bytes, plain_text, readable};
 use super::{Cells, Class, Column, DbError, Decoded, ResultSet};
 use value::{fits_text, from_binary, from_text, holds_fields, is_array};
 
@@ -184,7 +186,8 @@ impl Table {
     }
 }
 
-fn fields(body: &[u8], statement: bool) -> Option<Vec<Field>> {
+#[must_use]
+pub fn fields(body: &[u8], statement: bool) -> Option<Vec<Field>> {
     let mut b = Bytes(body);
     let count = b.be_u16()?;
     let field = |_| {
@@ -297,7 +300,7 @@ impl Field {
             return Some(text.to_owned());
         }
         match self.oid {
-            BYTEA => Some(hex(cell)),
+            BYTEA => Some(hex::encode(cell)),
             JSONB => plain_text(cell.get(1..)?).map(str::to_owned),
             _ if self.class() == Class::Text => plain_text(cell).map(str::to_owned),
             oid => match from_binary(oid, cell)? {
@@ -311,7 +314,7 @@ impl Field {
     #[must_use]
     pub fn cell(&self, text: &str) -> Option<Vec<u8>> {
         if !self.is_binary() {
-            let hex = (self.oid == BYTEA).then(|| format!("\\x{}", hex(text.as_bytes())));
+            let hex = (self.oid == BYTEA).then(|| format!("\\x{}", hex::encode(text)));
             return Some(hex.unwrap_or_else(|| text.to_owned()).into_bytes());
         }
         Some(match self.oid {
@@ -326,7 +329,7 @@ impl Field {
             // Zero is 2000-01-01, which is the only date that a writer puts.
             1082 => vec![0; 4],
             1114 | 1184 => vec![0; 8],
-            UUID => parse_uuid(text)?,
+            UUID => parse_uuid(text)?.to_vec(),
             JSONB => [b"\x01", text.as_bytes()].concat(),
             _ => text.as_bytes().to_vec(),
         })

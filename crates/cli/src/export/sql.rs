@@ -6,11 +6,12 @@ use crate::show::mask::{Holds, Statement};
 use crate::show::masker::Masker;
 use crate::show::tokens::{Part, parts};
 use reproit_engine::wire::{Class, Column};
+use reproit_record::Protocol;
 
 /// What the statement of a reply says about its cells.
 pub struct Source<'a> {
     pub sql: &'a str,
-    pub mysql: bool,
+    pub protocol: Protocol,
     pub catalog: bool,
 }
 
@@ -18,7 +19,7 @@ impl Source<'_> {
     /// The name of a column in the reply. `MySQL` names a column with no alias after its text, so
     /// the name can be a value: `SELECT 'Ann'` has the column `Ann`.
     pub fn column(&self, s: &mut Scrubber, name: &str) -> String {
-        let all = parts(self.sql, self.mysql);
+        let all = parts(self.sql, self.protocol);
         let literal = |part: &Part| matches!(part, Part::Literal | Part::Comment);
         let value = all.iter().filter(|(part, ..)| literal(part)).any(|(_, from, to)| {
             let text = &self.sql[*from..*to];
@@ -42,13 +43,13 @@ impl Source<'_> {
             && all
                 .iter()
                 .any(|(part, from, _)| !literal(part) && self.sql[*from..].starts_with(name));
-        if code { s.sql(name, self.mysql).0 } else { s.opaque(name) }
+        if code { s.sql(name, self.protocol).0 } else { s.opaque(name) }
     }
 
     /// Whether each column can hold a private number, also behind an alias.
     pub fn private(&self, columns: &[Column], unnamed: bool, s: &Scrubber) -> Vec<bool> {
         let masker = Masker::new(&s.redactor, std::collections::BTreeSet::new());
-        let statement = Statement::read(self.sql, self.mysql, &masker);
+        let statement = Statement::read(self.sql, self.protocol, &masker);
         let holds = statement.secret_columns(columns, unnamed, &masker);
         let counts = |name: &str| s.redactor.blocks(name) && !s.is_private(name);
         holds.iter().zip(columns).map(|(h, c)| *h != Holds::Data && !counts(&c.name)).collect()
@@ -84,7 +85,7 @@ impl Scrubber {
             Class::Bytes => self.opaque(text),
             Class::Uuid => self.text(name, text),
             Class::Text | Class::Network if !source.catalog => self.value(name, text, *private),
-            _ if source.mysql => self.catalog_cell(text),
+            _ if source.protocol == Protocol::Mysql => self.catalog_cell(text),
             _ => self.pg_catalog_cell(name, text, *private),
         }
     }

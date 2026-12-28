@@ -9,7 +9,7 @@ use super::cookie::{blocked_header, cookie_field, is_cookie_field};
 use super::encoded::encodings;
 use super::fields::{blocked_fields, is_blocked_field, mask_pairs};
 use super::known::Known;
-use super::parts::{call_headers, messages, strings_mut};
+use super::parts::{call_headers, messages};
 use super::placeholder::placeholder;
 use super::scan::Reader;
 use super::spread::MIN_SPREAD;
@@ -17,7 +17,7 @@ use super::text::is_secret_name;
 use super::{FIELDS, MASK, Redactor};
 use crate::wire::compressed::{Decoded, MAX_CAPTURE_DECODED_BYTES, decode};
 use crate::wire::http::{BodyKind, body_kind, percent_decode};
-use crate::wire::json::{Raw, Scalar, edit_scalars, edit_values, requote};
+use crate::wire::json::{Raw, Scalar, edit_scalars, edit_values, requote, strings_mut};
 
 /// One redaction of one capture: the key, the secrets found so far, and those to spread.
 pub(super) struct Pass<'a> {

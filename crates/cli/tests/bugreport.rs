@@ -351,6 +351,8 @@ fn the_sql_skeleton_has_no_values() {
             "SET LOCAL app.user = CANARY, alice; SELECT 1",
             "SET LOCAL app.user ? ; SELECT ?",
         ),
+        (Postgres, "SELECT ARRAY['a]b', 'CANARY'], \"a\"\"CANARY\"", "SELECT ARRAY[?, ?], ?"),
+        (Mssql, "SELECT [a]]CANARY], [b]", "SELECT ?, [b]"),
         (Postgres, "UPDATE t SET a = b, c = true", "UPDATE t SET a = b, c = ?"),
         (Mysql, "SELECT `a`, \"CANARY\", 0xCAFE -- alice\n, x", "SELECT `a`, ?, ? , x"),
         (Mysql, "SELECT 5--1", "SELECT ?--?"),

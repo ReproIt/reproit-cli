@@ -2,7 +2,8 @@
 
 use serde_json::Value;
 
-use super::{field_form, strings_mut};
+use super::field_form;
+use crate::wire::json::strings_mut;
 
 /// Exact names, so that a setting such as `cookieConsent` stays.
 const COOKIE_FIELDS: &[&str] = &["cookie", "cookies", "setcookie"];

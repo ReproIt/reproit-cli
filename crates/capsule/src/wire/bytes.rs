@@ -53,11 +53,6 @@ impl<'a> Bytes<'a> {
     }
 }
 
-#[must_use]
-pub fn hex(bytes: &[u8]) -> String {
-    hex::encode(bytes)
-}
-
 /// `bytes` as text without control characters, which a binary value almost always has.
 #[must_use]
 pub fn plain_text(bytes: &[u8]) -> Option<&str> {
@@ -69,7 +64,7 @@ pub fn plain_text(bytes: &[u8]) -> Option<&str> {
 /// Bytes with no known type: text when it is printable, else hex.
 #[must_use]
 pub fn readable(bytes: &[u8]) -> Value {
-    plain_text(bytes).map_or_else(|| format!("0x{}", hex(bytes)).into(), Into::into)
+    plain_text(bytes).map_or_else(|| format!("0x{}", hex::encode(bytes)).into(), Into::into)
 }
 
 /// `text` as a JSON number, or as a string when JSON has no such number (`NaN`).
@@ -110,16 +105,10 @@ pub(super) fn decimal(negative: bool, magnitude: u128, scale: usize) -> String {
     if frac.is_empty() { format!("{sign}{int}") } else { format!("{sign}{int}.{frac}") }
 }
 
-#[must_use]
-pub fn parse_uuid(text: &str) -> Option<Vec<u8>> {
-    let hex = text.replace('-', "");
-    hex::decode(hex).ok().filter(|bytes| bytes.len() == 16)
-}
-
 /// A UUID from 16 bytes in text order.
 #[must_use]
 pub fn uuid(bytes: &[u8]) -> Option<String> {
-    let hex = hex(bytes);
+    let hex = hex::encode(bytes);
     let part = |from: usize, to: usize| hex.get(from..to);
     let parts = [part(0, 8)?, part(8, 12)?, part(12, 16)?, part(16, 20)?, part(20, 32)?];
     (bytes.len() == 16).then(|| parts.join("-"))

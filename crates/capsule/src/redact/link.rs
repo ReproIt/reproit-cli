@@ -15,6 +15,7 @@ use reproit_record::{Body, Call, Capture, HttpRequest, Reply};
 use serde_json::Value;
 
 use super::placeholder::PLACEHOLDERS;
+use crate::wire::http::path_of;
 
 /// Gives the secrets that `caller` sent to `callee`, and got from it, the placeholders of `caller`.
 /// Call it for the captures of a trace from the first caller on. The call keys stay as they are.
@@ -42,12 +43,6 @@ pub fn link(caller: &mut Capture, hop: &mut Capture) {
 struct Message<'a> {
     headers: &'a [(String, String)],
     body: &'a Body,
-}
-
-/// The path and the query of an absolute URL.
-fn path_of(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.find(['/', '?']).map_or("/", |at| &rest[at..])
 }
 
 fn is_same_request((method, url): (&str, &str), request: &HttpRequest) -> bool {

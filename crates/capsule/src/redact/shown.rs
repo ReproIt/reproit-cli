@@ -3,16 +3,17 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use regex::Regex;
 use reproit_record::{Body, Call, Capture};
 use serde_json::Value;
 
 use super::cookie::{blocked_header, is_cookie_field};
 use super::fields::mask_pairs;
 use super::parts::{call_headers, each_part, in_json_text};
+use super::placeholder::PLACEHOLDERS;
 use super::scan::Reader;
 use super::text::{is_pin, is_secret_name};
 use super::{MASK, Redactor, blocked_fields, describes_token, field_form};
+use crate::wire::json::scalars_mut;
 
 impl Redactor {
     /// Redacts `capture` with the present rules, also the inbound request that
@@ -25,9 +26,7 @@ impl Redactor {
     pub fn redact_shown(&self, capture: &mut Capture) -> BTreeSet<String> {
         let key = crate::try_random().expect("the OS random source failed");
         let text = serde_json::to_string(capture).unwrap_or_default();
-        let placeholder = Regex::new("tok_[0-9a-f]{16}").expect("fixed pattern");
-        let issued: BTreeSet<String> =
-            placeholder.find_iter(&text).map(|found| found.as_str().to_owned()).collect();
+        let issued = PLACEHOLDERS.find_iter(&text).map(|found| found.as_str().to_owned()).collect();
         let error = capture.outcome.error.as_mut().map(|error| &mut error.kind);
         error.into_iter().chain(&mut capture.name).for_each(|text| self.text(text));
         let found = Self { inbound: true, ..self.clone() }.run(capture, key, issued);
@@ -121,7 +120,7 @@ impl Redactor {
                         continue;
                     }
                     if self.blocks(name) || extra.contains(name) {
-                        mask_scalars(value, &mut |scalar| {
+                        scalars_mut(value, &mut |scalar| {
                             let text = scalar.as_str().map_or(scalar.to_string(), str::to_owned);
                             if (scalar.is_number() || scalar.is_string()) && !text.is_empty() {
                                 found.insert(text);
@@ -163,14 +162,5 @@ impl Redactor {
             }
             _ => {}
         }
-    }
-}
-
-/// Calls `with` on each value that holds no other value.
-fn mask_scalars(value: &mut Value, with: &mut impl FnMut(&mut Value)) {
-    match value {
-        Value::Array(items) => items.iter_mut().for_each(|item| mask_scalars(item, with)),
-        Value::Object(map) => map.values_mut().for_each(|item| mask_scalars(item, with)),
-        scalar => with(scalar),
     }
 }

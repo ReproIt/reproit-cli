@@ -3,6 +3,7 @@
 
 use reproit_record::{Answer, MssqlCell, MssqlType};
 
+use crate::mssql_request::{utf16_bytes, value_bytes};
 use crate::mssql_tokens::{
     CMD_SELECT, DEFAULT_COLLATION, DONE_COUNT, DONE_ERROR, DONE_FINAL, done, error, transaction_env,
 };
@@ -198,16 +199,5 @@ fn text(out: &mut Vec<u8>, cell: &MssqlCell, long: bool) {
         }
         return;
     };
-    let data: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    if long {
-        out.extend((data.len() as u64).to_le_bytes());
-        if !data.is_empty() {
-            out.extend(u32::try_from(data.len()).unwrap_or(0).to_le_bytes());
-            out.extend(&data);
-        }
-        out.extend(0u32.to_le_bytes());
-    } else {
-        out.extend(u16::try_from(data.len()).unwrap_or(0).to_le_bytes());
-        out.extend(data);
-    }
+    out.extend(value_bytes(long, &utf16_bytes(text)));
 }

@@ -5,6 +5,7 @@ use reproit_engine::wire::bytes::Bytes;
 use reproit_engine::wire::pg::{self, Field, Message};
 use reproit_engine::wire::{Class, Column};
 use reproit_proxy::{Backend, encode_msg};
+use reproit_record::Protocol;
 
 use super::scrubber::Scrubber;
 use super::sql::{Cell, Source};
@@ -115,7 +116,7 @@ fn error(s: &mut Scrubber, body: &[u8]) -> Option<Vec<u8>> {
         let new = match kind {
             b'C' | b'S' | b'V' | b'F' | b'L' | b'R' | b'P' | b'p' => text,
             b's' | b't' | b'c' | b'd' | b'n' => {
-                s.sql(&format!("\"{text}\""), false).0.replace('"', "")
+                s.sql(&format!("\"{text}\""), Protocol::Postgres).0.replace('"', "")
             }
             b'M' => s.server_message(&text, schema),
             _ => s.opaque(&text),

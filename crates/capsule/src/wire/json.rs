@@ -195,3 +195,21 @@ fn written(raw: &str) -> HashMap<char, &str> {
     }
     out
 }
+
+/// Calls `f` on each value in `value` that holds no other value.
+pub fn scalars_mut(value: &mut Value, f: &mut impl FnMut(&mut Value)) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|item| scalars_mut(item, f)),
+        Value::Object(map) => map.values_mut().for_each(|item| scalars_mut(item, f)),
+        scalar => f(scalar),
+    }
+}
+
+/// Calls `f` on each string in `value`, but not on object keys.
+pub fn strings_mut(value: &mut Value, f: &mut impl FnMut(&mut String)) {
+    scalars_mut(value, &mut |scalar| {
+        if let Value::String(text) = scalar {
+            f(text);
+        }
+    });
+}

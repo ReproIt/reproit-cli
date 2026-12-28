@@ -30,6 +30,7 @@ pub use error::RecordError;
 pub use job::{JOB_METHOD, JobTrigger};
 pub use mssql::{MssqlKind, MssqlParam};
 pub use mssql_answer::{MssqlCell, MssqlType};
+pub use mssql_value::parse_uuid;
 pub use pg_answer::{PgType, timestamp_micros, timestamp_text, timestamptz_micros};
 pub use ticks::{MAX_VALUE_NAME_BYTES, RESERVED_VALUE_PREFIX, Ticks, is_value_name};
 pub use timezone::{is_timezone, offset_only_change};

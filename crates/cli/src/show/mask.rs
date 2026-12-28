@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 
 use reproit_engine::wire::{Column, Decoded, ResultSet};
+use reproit_record::Protocol;
 use serde_json::Value;
 
 use super::masker::{MASK, Masker, mask_tokens, names_secret, words};
@@ -46,7 +47,6 @@ pub struct Statement {
     doubt: Doubt,
     /// The statement names sessions or tokens, whose IDs are secrets under any column name.
     token_table: bool,
-    mysql: bool,
 }
 
 /// One entry of a select list.
@@ -204,8 +204,8 @@ fn ends_list(word: &str) -> bool {
 
 impl Statement {
     #[must_use]
-    pub fn read(sql: &str, mysql: bool, masker: &Masker) -> Self {
-        let tokens = tokens(sql, mysql);
+    pub fn read(sql: &str, protocol: Protocol, masker: &Masker) -> Self {
+        let tokens = tokens(sql, protocol);
         let (items, ranges) = select_items(&tokens);
         let mut tainted = HashSet::new();
         for _ in 0..MAX_ALIAS_DEPTH {
@@ -254,17 +254,16 @@ impl Statement {
                 false => Doubt::None,
             },
             token_table,
-            mysql,
             tainted,
         }
     }
 
     /// `sql` for display. Its literals are masked when one of them can be a secret.
     #[must_use]
-    pub fn shown(&self, sql: &str, masker: &Masker) -> String {
+    pub fn shown(&self, sql: &str, protocol: Protocol, masker: &Masker) -> String {
         let mut out = String::new();
         let (mut copied, mut limit) = (0, false);
-        for token in tokens(sql, self.mysql).into_iter().filter(|_| self.writes_secret) {
+        for token in tokens(sql, protocol).into_iter().filter(|_| self.writes_secret) {
             let value = match token {
                 Token::Literal(from, to) => Some((from, to)),
                 Token::Number(from, to) if !limit => Some((from, to)),

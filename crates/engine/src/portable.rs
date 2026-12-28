@@ -5,7 +5,7 @@
 use std::cmp::Reverse;
 
 use reproit_capsule::placeholder_ranges;
-use reproit_capsule::wire::http::percent_decode;
+use reproit_capsule::wire::http::{BodyKind, body_kind, path_of, percent_decode};
 use reproit_record::{Body, Call, Effect, PgStep, Reply, collapse_sql};
 
 use crate::matcher::{PARSE_COMPLETE, eval_sha1, without_parse};
@@ -53,7 +53,7 @@ pub fn likeness(recorded: &Call, live: &Call) -> Option<usize> {
             Call::Http { method, url, headers, body },
             Call::Http { method: live_method, url: live_url, body: live_body, .. },
         ) if method.eq_ignore_ascii_case(live_method) => {
-            let form = is_form(headers);
+            let form = body_kind(headers) == BodyKind::Form;
             let body =
                 if form { forms(body, live_body) } else { bodies(Some(body), Some(live_body)) };
             Some(url_likeness(url, live_url)? + body?)
@@ -113,8 +113,7 @@ fn bodies(recorded: Option<&Body>, live: Option<&Body>) -> Option<usize> {
 
 /// The path and the query of `url`, with the query pairs in name order.
 fn split_url(url: &str) -> (Vec<&str>, Vec<&str>) {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let path = rest.find(['/', '?']).map_or("/", |at| &rest[at..]);
+    let path = path_of(url);
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let mut pairs: Vec<&str> = query.split('&').filter(|pair| !pair.is_empty()).collect();
     pairs.sort_by_key(|pair| pair.split('=').next());
@@ -124,13 +123,6 @@ fn split_url(url: &str) -> (Vec<&str>, Vec<&str>) {
 fn url_likeness(recorded: &str, live: &str) -> Option<usize> {
     let ((path, query), (live_path, live_query)) = (split_url(recorded), split_url(live));
     Some(parts(&path, &live_path, false)? + parts(&query, &live_query, true)?)
-}
-
-fn is_form(headers: &[(String, String)]) -> bool {
-    headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("content-type")
-            && value.to_ascii_lowercase().starts_with("application/x-www-form-urlencoded")
-    })
 }
 
 /// Two form bodies, pair by pair in their order.

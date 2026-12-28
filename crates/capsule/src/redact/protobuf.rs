@@ -11,7 +11,7 @@ use reproit_record::{Body, Capture};
 use super::parts::messages;
 use super::spread::MIN_SPREAD;
 use crate::wire::compressed::{Decoded, MAX_CAPTURE_DECODED_BYTES, decode};
-use crate::wire::http::{header, mime};
+use crate::wire::http::{BodyKind, body_kind, header, mime};
 use crate::wire::protobuf::fields;
 
 const MAX_STRINGS: usize = 10_000;
@@ -40,10 +40,7 @@ fn kind(headers: &[(String, String)]) -> Option<Kind> {
     if mime.starts_with("application/grpc") || mime.starts_with("application/connect+") {
         return Some(Kind::Frames { base64: false });
     }
-    let bare = ["application/proto", "application/protobuf", "application/x-protobuf"];
-    let bare = bare.contains(&mime.as_str())
-        || mime == "application/vnd.google.protobuf"
-        || mime.ends_with("+proto");
+    let bare = mime == "application/proto" || body_kind(headers) == BodyKind::Opaque;
     bare.then_some(Kind::Bare)
 }
 

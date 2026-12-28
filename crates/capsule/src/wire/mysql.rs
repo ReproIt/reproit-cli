@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::bytes::{Bytes, float, hex, json_or_text, number, plain_text, readable};
+use super::bytes::{Bytes, float, json_or_text, number, plain_text, readable};
 use super::{Cells, Class, Column, DbError, Decoded, ResultSet};
 
 const UNSIGNED: u16 = 0x0020;
@@ -186,7 +186,7 @@ pub fn error_message(payload: &[u8]) -> Option<(&[u8], &[u8])> {
     payload.split_at_checked(if payload.get(3) == Some(&b'#') { 9 } else { 3 })
 }
 
-fn lenenc(b: &mut Bytes) -> Option<u64> {
+pub fn lenenc(b: &mut Bytes) -> Option<u64> {
     let wide = |b: &mut Bytes, size: usize| {
         let mut bytes = [0u8; 8];
         bytes[..size].copy_from_slice(b.take(size)?);
@@ -379,7 +379,7 @@ impl Field {
             Some(value) => Some(value.to_string()),
             None => plain_text(cell).map(str::to_owned),
         };
-        text.unwrap_or_else(|| hex(cell))
+        text.unwrap_or_else(|| hex::encode(cell))
     }
 
     /// The cell for a `text` that a writer put in the place of an old one.

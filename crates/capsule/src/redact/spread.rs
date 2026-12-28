@@ -1,11 +1,14 @@
 //! The secrets of one capture that are replaced wherever they occur.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
 
 use super::MASK;
-use super::placeholder::PLACEHOLDERS;
-use super::placeholder::{PLACEHOLDER_LEN, has_placeholder};
+use super::placeholder::{PLACEHOLDER_LEN, PLACEHOLDERS, has_placeholder};
 
 /// A shorter secret is replaced only where it was found, never inside other text, where a short
 /// value such as the cookie `lang=en` would hit unrelated bytes.
@@ -34,18 +37,18 @@ const MIN_INSIDE: usize = 4;
 /// Masks the secrets that are too short to spread in a text that leaves the sealed bytes. They get
 /// one fixed mask, because the hash of an assert reason must not change with the key of a capture.
 pub(super) fn mask_short(found: &BTreeSet<String>, text: &mut String) {
-    let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    replace_short(
-        found,
-        text,
-        |_| MASK.to_owned(),
-        |before, word, after| {
-            let joined = |inner: Option<char>, outer| is_word(inner) && is_word(outer);
-            let whole = !joined(word.chars().next(), before.chars().next_back())
-                && !joined(word.chars().next_back(), after.chars().next());
-            whole || word.len() >= MIN_INSIDE
-        },
-    );
+    let accepts = |before: &str, word: &str, after: &str| {
+        word.len() >= MIN_INSIDE || is_whole_word(before, word, after)
+    };
+    replace_short(found, text, |_| MASK.to_owned(), accepts);
+}
+
+/// True when `word` is no part of a longer word between `before` and `after`.
+pub(super) fn is_whole_word(before: &str, word: &str, after: &str) -> bool {
+    let joined = |left: &str, right: &str| {
+        left.ends_with(char::is_alphanumeric) && right.starts_with(char::is_alphanumeric)
+    };
+    !joined(before, word) && !joined(word, after)
 }
 
 /// Replaces each short secret of `found` for which `accepts(text before, secret, text after)`. The
@@ -167,34 +170,13 @@ impl Spread {
 }
 
 /// `text` without the escapes that JSON allows but does not need.
-fn unescaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('\\') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let code = rest.strip_prefix("\\u").and_then(|hex| hex.get(..4));
-        let decoded = code.and_then(|hex| char::from_u32(u32::from_str_radix(hex, 16).ok()?));
-        let len = match (rest.as_bytes().get(1), decoded) {
-            (Some(b'u'), Some(c)) => {
-                out.push(c);
-                6
-            }
-            (Some(b'/'), _) => {
-                out.push('/');
-                2
-            }
-            // The byte after a backslash starts no escape of its own.
-            (Some(b'\\'), _) => {
-                out.push_str("\\\\");
-                2
-            }
-            _ => {
-                out.push('\\');
-                1
-            }
-        };
-        rest = &rest[len..];
-    }
-    out + rest
+fn unescaped(text: &str) -> Cow<'_, str> {
+    // The byte after a backslash starts no escape of its own, so two of them are a match that stays.
+    static ESCAPE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\(?:u([0-9A-Fa-f]{4})|(/)|\\)").expect("fixed pattern"));
+    ESCAPE.replace_all(text, |found: &Captures| {
+        let code = found.get(1).and_then(|hex| u32::from_str_radix(hex.as_str(), 16).ok());
+        let slash = found.get(2).map(|_| '/');
+        code.and_then(char::from_u32).or(slash).map_or(found[0].to_owned(), String::from)
+    })
 }

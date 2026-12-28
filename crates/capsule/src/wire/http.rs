@@ -33,6 +33,13 @@ pub fn body_kind(headers: &[(String, String)]) -> BodyKind {
     }
 }
 
+/// The path and the query of an absolute URL.
+#[must_use]
+pub fn path_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.find(['/', '?']).map_or("/", |at| &rest[at..])
+}
+
 /// Runs `edit` on the raw name and the raw value of each pair in a query or a form body, and joins
 /// the results. A part with no `=` has no value.
 pub fn edit_pairs(pairs: &str, mut edit: impl FnMut(&str, Option<&str>) -> String) -> String {

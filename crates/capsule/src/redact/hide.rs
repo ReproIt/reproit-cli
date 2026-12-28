@@ -10,11 +10,11 @@ use serde_json::Value;
 use super::compressed::UNREADABLE;
 use super::encoded::encodings;
 use super::parts::{call_headers, each_part};
-use super::spread::{MIN_SPREAD, Spread, replace_short};
+use super::spread::{MIN_SPREAD, Spread, is_whole_word, replace_short};
 use super::{MASK, Redactor, is_redacted};
 use crate::wire::bson::edit_bson;
 use crate::wire::compressed::is_compressed;
-use crate::wire::json::{Scalar, edit_scalars};
+use crate::wire::json::{Scalar, edit_scalars, scalars_mut};
 
 /// A shorter secret, such as `1` or `en`, is in most texts by chance.
 const MIN_SHOWN: usize = 3;
@@ -92,30 +92,18 @@ impl Hider {
             return;
         }
         self.long.apply(text, |_| MASK.to_owned());
-        let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-        replace_short(
-            &self.short,
-            text,
-            |_| MASK.to_owned(),
-            |before, word, after| {
-                let (first, last) = (word.chars().next(), word.chars().next_back());
-                !(is_word(first) && is_word(before.chars().next_back())
-                    || is_word(last) && is_word(after.chars().next()))
-            },
-        );
+        replace_short(&self.short, text, |_| MASK.to_owned(), is_whole_word);
     }
 
     /// Masks the secrets of the capture in each text of `value`, and a number that is one.
     pub fn value(&self, value: &mut Value) {
-        match value {
+        scalars_mut(value, &mut |scalar| match scalar {
             Value::String(text) => self.known(text),
-            Value::Array(items) => items.iter_mut().for_each(|item| self.value(item)),
-            Value::Object(map) => map.values_mut().for_each(|item| self.value(item)),
             Value::Number(number) if self.blind || self.long.has(&number.to_string()) => {
-                *value = MASK.into();
+                *scalar = MASK.into();
             }
             _ => {}
-        }
+        });
     }
 
     /// Masks a call that is shown, not replayed, such as a divergence.

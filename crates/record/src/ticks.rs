@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Limits, RecordError};
+use crate::{Limits, RecordError, parse_uuid};
 
 /// Values the app read from the clock, the random source, and the environment, in read order.
 /// `clock` is Unix time in milliseconds. `rand` values are in `[0, 1)`. `auth` holds the claims
@@ -65,7 +65,7 @@ impl Ticks {
         if let Some(bad) = self.rand.iter().find(|v| !(0.0..1.0).contains(*v)) {
             return Err(RecordError::invalid("ticks.rand", bad.to_string()));
         }
-        if let Some(bad) = self.uuid.iter().find(|u| !is_uuid(u)) {
+        if let Some(bad) = self.uuid.iter().find(|u| parse_uuid(u).is_none()) {
             return Err(RecordError::invalid("ticks.uuid", bad.clone()));
         }
         self.validate_values(limits)
@@ -84,12 +84,4 @@ impl Ticks {
         }
         Ok(())
     }
-}
-
-fn is_uuid(value: &str) -> bool {
-    value.len() == 36
-        && value.char_indices().all(|(i, c)| match i {
-            8 | 13 | 18 | 23 => c == '-',
-            _ => c.is_ascii_hexdigit(),
-        })
 }

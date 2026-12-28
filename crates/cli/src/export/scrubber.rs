@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 
 use reproit_engine::{Known, Redactor};
+use reproit_record::parse_uuid;
 
 use super::notes::Notes;
 
@@ -252,7 +253,7 @@ impl Scrubber {
 
     fn shaped(&mut self, name: &str, text: &str, private: bool) -> String {
         let hex = text.strip_prefix("0x").unwrap_or(text);
-        if is_uuid(text) {
+        if parse_uuid(text).is_some() {
             return self.give(Kind::Uuid, &text.to_lowercase());
         }
         if is_email(text) {
@@ -457,14 +458,6 @@ fn is_moment(text: &str) -> bool {
     let end = rest.get(6..).unwrap_or_default();
     let zone = end.bytes().all(|b| b.is_ascii_digit() || b":.+-Z".contains(&b));
     shape(date, "0000-00-00") && (rest.is_empty() || time && zone && end.len() <= 19)
-}
-
-pub fn is_uuid(text: &str) -> bool {
-    text.len() == 36
-        && text.bytes().enumerate().all(|(at, b)| match at {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
 }
 
 fn is_email(text: &str) -> bool {

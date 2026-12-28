@@ -61,16 +61,6 @@ pub(super) fn call_headers(call: &mut Call) -> Vec<&mut Vec<(String, String)>> {
     }
 }
 
-/// Calls `f` on every string in `value`, but not on object keys.
-pub(super) fn strings_mut(value: &mut Value, f: &mut impl FnMut(&mut String)) {
-    match value {
-        Value::String(text) => f(text),
-        Value::Array(items) => items.iter_mut().for_each(|v| strings_mut(v, f)),
-        Value::Object(map) => map.values_mut().for_each(|v| strings_mut(v, f)),
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
 /// Runs `change` on the object or list that `text` holds as JSON, as the body of a queue record
 /// does, and writes it back when `change` says that it changed.
 pub(super) fn in_json_text(text: &mut String, change: impl FnOnce(&mut Value) -> bool) -> bool {

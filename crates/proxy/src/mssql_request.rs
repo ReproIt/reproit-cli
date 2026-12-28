@@ -218,7 +218,7 @@ fn param(raw: Raw) -> MssqlParam {
 }
 
 /// The value of an `nvarchar` parameter with its length prefix, as a driver writes it.
-fn value_bytes(plp: bool, data: &[u8]) -> Vec<u8> {
+pub(crate) fn value_bytes(plp: bool, data: &[u8]) -> Vec<u8> {
     if !plp {
         return [&u16::try_from(data.len()).unwrap_or(u16::MAX).to_le_bytes()[..], data].concat();
     }
@@ -250,7 +250,7 @@ pub(crate) fn utf16(bytes: &[u8]) -> Result<String, ProxyError> {
     String::from_utf16(&units).map_err(|_| bad())
 }
 
-fn utf16_bytes(text: &str) -> Vec<u8> {
+pub(crate) fn utf16_bytes(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 

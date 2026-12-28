@@ -15,7 +15,8 @@ use super::placeholder::has_placeholder;
 use super::spread::Spread;
 use crate::wire::bson::edit_bson;
 use crate::wire::http::{BodyKind, body_kind};
-use crate::wire::json::{Scalar, edit_values, requote};
+use crate::wire::json::{Scalar, edit_values, requote, scalars_mut};
+use crate::wire::mssql::{is_wide, utf16};
 
 /// Replaces each known secret with its placeholder.
 #[derive(Clone, Debug, Default)]
@@ -110,20 +111,18 @@ impl Known {
     }
 
     pub(super) fn value(&self, value: &mut Value) {
-        match value {
-            Value::Array(items) => items.iter_mut().for_each(|item| self.value(item)),
-            Value::Object(map) => map.values_mut().for_each(|item| self.value(item)),
+        scalars_mut(value, &mut |scalar| match scalar {
             Value::String(text) => self.text(text),
             Value::Number(number) => {
                 let before = number.to_string();
                 let mut text = before.clone();
                 self.text(&mut text);
                 if text != before {
-                    *value = text.into();
+                    *scalar = text.into();
                 }
             }
-            Value::Null | Value::Bool(_) => {}
-        }
+            _ => {}
+        });
     }
 
     pub fn body(&self, body: &mut Body) {
@@ -235,23 +234,16 @@ impl Known {
         // SQL Server sends text as UTF-16, at an even or an odd place.
         if bytes.contains(&0) {
             for bytes in [&bytes[..], &bytes[1..]] {
-                let units = bytes.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair));
-                let units: Vec<u16> = units.collect();
-                self.spread.hits(&String::from_utf16_lossy(&units), hits);
+                self.spread.hits(&utf16(bytes), hits);
             }
         }
     }
 }
 
-/// `nvarchar` and `nchar`, whose values a capture holds as text.
-const WIDE_TYPES: [u8; 2] = [0xE7, 0xEF];
-
 /// True for a text parameter with a placeholder. A driver declares such a parameter with the length
 /// of its value, and a placeholder has another length than the secret.
 fn is_wide_placeholder(param: &MssqlParam) -> bool {
-    let info = param.type_info.to_bytes().unwrap_or_default();
-    info.get(1).is_some_and(|kind| WIDE_TYPES.contains(kind))
-        && param.value.as_ref().and_then(Body::as_text).is_some_and(has_placeholder)
+    is_wide(param) && param.value.as_ref().and_then(Body::as_text).is_some_and(has_placeholder)
 }
 
 /// Sets the largest length of the type to zero: two bytes after the flags and the type.

@@ -99,8 +99,9 @@ pub fn param(param: &MssqlParam) -> Value {
     kind.and_then(|kind| cell(kind, &bytes)).unwrap_or_else(|| readable(&bytes))
 }
 
-/// The proxy already turned `nchar` and `nvarchar` parameters into text.
-fn is_wide(param: &MssqlParam) -> bool {
+/// `nchar` and `nvarchar`, whose values a capture holds as text.
+#[must_use]
+pub fn is_wide(param: &MssqlParam) -> bool {
     let info = param.type_info.to_bytes().unwrap_or_default();
     matches!(info.get(1), Some(0xE7 | 0xEF))
 }
@@ -134,7 +135,8 @@ fn name(b: &mut Bytes) -> Option<String> {
     Some(utf16(b.take(units * 2)?))
 }
 
-fn utf16(bytes: &[u8]) -> String {
+#[must_use]
+pub fn utf16(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     String::from_utf16_lossy(&units)
 }
