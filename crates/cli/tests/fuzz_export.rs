@@ -1,0 +1,124 @@
+//! Zero planted values in an exported file and in `reproit show <file.cap>`. Each seed builds one
+//! capture whose calls hold names, emails, phone numbers, paths, hosts, and secrets where an app
+//! puts them. The file must also still serve every call that the app makes.
+
+use std::collections::BTreeMap;
+
+use reproit_cli::export::{Keep, file, scrub, show_file};
+use reproit_engine::{Replayer, likeness};
+use reproit_proxy::{Attribution, Hub, Replayed};
+use reproit_record::{Body, Capture, Effect, ErrorIdentity, Reply};
+use serde_json::{Value, json};
+
+#[allow(dead_code)]
+#[path = "show/build.rs"]
+mod build;
+mod common;
+#[path = "../../record/tests/dst/mod.rs"]
+mod dst;
+#[path = "fuzz_export/plant.rs"]
+mod plant;
+#[path = "../../capsule/tests/fuzz_redact/secret.rs"]
+mod secret;
+#[path = "fuzz_export/wire.rs"]
+mod wire;
+
+use plant::Person;
+use secret::assert_gone;
+
+const TEST: &str = "-p reproit-cli --test fuzz_export";
+
+#[test]
+fn no_planted_value_reaches_an_exported_file() {
+    dst::run(TEST, &[], |rng| {
+        let mut person = Person::new(rng);
+        let capture = capture(&mut person);
+        let mut gone = person.gone;
+        // A PIN can equal the fixed part of a placeholder UUID.
+        gone.retain(|secret| secret.text != "8000");
+        let (clean, _) = scrub(&capture, &[], &[], &Keep::default()).unwrap();
+        for (old, new) in calls(&capture).zip(calls(&clean)) {
+            assert!(likeness(&new.call, &old.call).is_some(), "{:?}\n{:?}", new.call, old.call);
+            wire::same_shape(&old.reply, &new.reply);
+        }
+        let bytes = file::encode(clean).unwrap();
+        let mut text = String::from_utf8(bytes.clone()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bug.cap");
+        file::write(&path, &bytes).unwrap();
+        let read = file::read(&path).unwrap();
+        for effect in calls(&read) {
+            text += &wire::decoded(&effect.reply);
+        }
+        assert_gone(&gone, "the file", &text);
+        let shown = show_file(&path, true).unwrap();
+        assert_gone(&gone, "show", &shown.text);
+        assert_gone(&gone, "show --json", &shown.json.to_string());
+        serves(read, &capture);
+    });
+}
+
+fn calls(capture: &Capture) -> impl Iterator<Item = &Effect> {
+    capture.support.iter().chain(&capture.boot).chain(&capture.effects)
+}
+
+/// The app sends its real constants, and replay must give each call the reply of its own record.
+fn serves(clean: Capture, original: &Capture) {
+    let replies: Vec<Reply> = clean.effects.iter().map(|e| e.reply.clone()).collect();
+    let op = clean.op_id.clone();
+    let request = clean.request.clone();
+    let replayer = Replayer::portable(clean, BTreeMap::new());
+    reproit_engine::Control::start(&*replayer, op, request, reproit_record::TraceLink::default());
+    assert_eq!(replayer.attribute(reproit_record::Protocol::Http, None), Attribution::Dropped);
+    for (effect, want) in original.effects.iter().zip(replies) {
+        let got = replayer.replay(&effect.call);
+        assert_eq!(got, Some(Replayed::Recorded(want)), "{:?}", effect.call);
+    }
+}
+
+fn capture(p: &mut Person) -> Capture {
+    let mut effects: Vec<Effect> = (0..p.rng.between(2, 6)).map(|at| wire::effect(p, at)).collect();
+    p.rng.shuffle(&mut effects);
+    let mut capture = build::capture(effects);
+    let (name, email, id) = (p.name(), p.email(), p.uuid());
+    let (token, phone, ip) = (p.token(), p.phone(), p.ip());
+    let request = &mut capture.request;
+    "POST".clone_into(&mut request.method);
+    request.target = format!(
+        "/users/{id}/orders?email={}&name={}&page=2",
+        secret::percent(&email),
+        secret::percent(&name)
+    );
+    request.headers = [
+        ("Authorization", format!("Bearer {token}")),
+        ("Cookie", format!("sid={}; theme=1", p.secret())),
+        ("X-Forwarded-For", ip.clone()),
+        ("Host", p.host()),
+        ("X-Tenant", p.name()),
+        ("content-type", "application/json".to_owned()),
+    ]
+    .map(|(name, value)| (name.to_owned(), value))
+    .to_vec();
+    let body = json!({"email": email, "name": name, "phone": phone, "qty": 3, "vip": true,
+        "note": p.sentence(), "password": p.secret(), "nested": {"home": p.path(), "n": null}});
+    request.body = Body::Text(body.to_string());
+    let error = format!("cannot bill {name} <{email}>");
+    let frame = Some(format!("bill ({}:22:9)", p.path() + "/server.js"));
+    capture.outcome.error =
+        Some(ErrorIdentity { kind: "TypeError".to_owned(), message: error, frame });
+    capture.outcome.capture_reason = Some(p.sentence());
+    capture.ticks.env =
+        [("API_KEY".to_owned(), Some(p.secret())), ("HOME".to_owned(), Some(p.path()))].into();
+    capture.ticks.uuid = vec![p.uuid()];
+    capture.ticks.auth = vec![json!({"sub": p.email(), "name": p.name(), "exp": 1_797_166_490})];
+    let random = p.hex(32);
+    capture.ticks.values = BTreeMap::from([
+        ("plan".to_owned(), vec![json!({"owner": p.name(), "seats": 4})]),
+        ("reproit:random/16".to_owned(), vec![Value::from(random)]),
+    ]);
+    capture.name = Some(format!("Bug of {}", p.first()));
+    capture.service = Some("billing".to_owned());
+    capture.backend_env =
+        Some([("DATABASE_URL".to_owned(), "postgres:///customer_db".to_owned())].into());
+    capture
+}

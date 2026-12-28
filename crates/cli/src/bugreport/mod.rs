@@ -6,12 +6,13 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use reproit_engine::EngineError;
-use reproit_record::CaptureId;
+use reproit_engine::{EngineError, Redactor};
+use reproit_record::{Capture, CaptureId};
 use serde_json::{Value, json};
 
 use crate::commands::Done;
 use crate::config::{self, Config, DIR, FILE, SinkKind};
+use crate::export::file;
 use crate::key;
 use crate::last_replay::LastReplay;
 use crate::project::{Project, parse_id};
@@ -29,9 +30,14 @@ pub use sql::skeleton;
 /// # Errors
 /// `id` is not a capture ID, or the report cannot be written.
 pub async fn run(id: Option<&str>, out: Option<&Path>) -> Result<Done> {
-    let id = id.map(parse_id).transpose()?;
+    let file = id.filter(|id| file::is_path(id)).map(|path| file::read(Path::new(path)));
+    let file = file.transpose()?;
+    let id = match &file {
+        Some(capture) => Some(capture.id.clone()),
+        None => id.map(parse_id).transpose()?,
+    };
     let cwd = std::env::current_dir().context("cannot read the current folder")?;
-    let json = report(&cwd, id.as_ref()).await;
+    let json = report(&cwd, id.as_ref(), file.as_ref()).await;
     let mut text = serde_json::to_string_pretty(&json)?;
     if let Some(path) = out {
         std::fs::write(path, text + "\n")
@@ -41,7 +47,7 @@ pub async fn run(id: Option<&str>, out: Option<&Path>) -> Result<Done> {
     Ok(Done { json, text, code: 0 })
 }
 
-async fn report(cwd: &Path, id: Option<&CaptureId>) -> Value {
+async fn report(cwd: &Path, id: Option<&CaptureId>, file: Option<&Capture>) -> Value {
     let root = config::find_root(cwd);
     let mut errors = Vec::new();
     let project = root.clone().and_then(|root| open(root, &mut errors));
@@ -57,7 +63,9 @@ async fn report(cwd: &Path, id: Option<&CaptureId>) -> Value {
         "config": settings,
         "health": health(project.as_ref(), &mut errors).await,
     });
-    if let Some(id) = id {
+    if let Some(file) = file {
+        report["capture"] = wire::capture(file, "exported file", &Redactor::new(&[], &[]));
+    } else if let Some(id) = id {
         report["capture"] = capture(project.as_ref(), id, &mut errors).await;
     }
     report["replay_verdict"] = json!(replay_verdict(project.as_ref(), id, &mut errors));

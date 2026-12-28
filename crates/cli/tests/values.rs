@@ -32,7 +32,7 @@ fn replay_check_and_trace_take_values() {
             let argv = Some(vec!["node".to_owned(), "s.js".to_owned()]);
             assert_eq!((values, answers.pairs.len(), debug), (want.clone(), 1, argv));
         }
-        other @ Invocation::Command(_) => panic!("{other:?}"),
+        other @ (Invocation::Command(_) | Invocation::File { .. }) => panic!("{other:?}"),
     }
     assert!(parse(&args(&[id, "--", "node", "s.js"])).is_err());
     for sub in [&["check"][..], &["trace", "t1"]] {

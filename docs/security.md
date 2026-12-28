@@ -111,6 +111,33 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 - A lookup by a hash of a redacted token diverges in replay.
 - `[redact] inbound = false` keeps the inbound request exact, still encrypted. See the [tradeoff](config.md#redact).
 
+## Exported files
+
+`reproit export <id> [--out <path>]` writes a file that is not encrypted, so that you can share a bug in public. It first replaces the values. Then it replays the file offline and checks that the same failure occurs. **Run `reproit show <path>` and read all of the output before you share the file.**
+
+| Data | In the file |
+|---|---|
+| Texts in bodies, queries, SQL literals and parameters, Redis commands, and replies | A placeholder of the same kind, such as `str_001`, `user_1@example.invalid`, or a UUID. One value has one placeholder, so IDs and joins agree |
+| Credentials | `tok_<16 hex>` in the inbound request. Removed from outbound calls and replies |
+| Forwarding, tracing, and internal headers, `Host`, and environment values | Removed |
+| Hosts, IP addresses, and paths | Placeholders. An error keeps only the base name of its file and the line |
+| Numbers and dates under a name such as `phone`, `pin`, `birth`, `zip`, or `passport`, and texts of 7 or more digits | Placeholders. A long number keeps its side of the 32, 53, and 64-bit limits |
+| Service name, trace ID, and display name | Removed |
+| Error message | A placeholder. If the replay raises the message on the synthetic values, the file gets that message |
+
+**These stay, so look for them:**
+
+- Numbers, dates, and booleans under other names. An amount, an age, or an integer ID is exact.
+- Table and column names, JSON names, and lowercase words in a URL path.
+- The capture ID, which holds the time of the failure, and the recorded clock and `Math.random` values.
+- Each value that you keep. `--keep-column <name>` keeps the values of a column or a field, and `--keep-value <literal>` keeps one value. You can repeat both.
+
+**The export fails closed.** It writes no file for a protocol other than HTTP, Postgres, MySQL, and Redis, or for a body or reply that it cannot decode, such as an image or protobuf. A database value of an unknown binary type also stops it. `--no-verify` skips only the replay.
+
+**A file from a stranger is data only.** Replay never takes a command or an environment variable from it, also after someone edits it. The command comes from your `.reproit/config.toml`, or from `-- <cmd>`. The recorded timezone is not in the file, so set `TZ` yourself for a timezone bug. `reproit` refuses a file with no `portable` and `scrubbed` marks. These marks are not a signature: they do not show who made the file, or that it is clean.
+
+Your app still runs on input from the file. To check a file from a public issue, use a container with no network, as in the [GitHub workflow example](../examples/github-verify-issue-cap).
+
 ## Bug reports
 
 `reproit bugreport [<id>] [--out <path>]` writes JSON that you can read in full and then share. It copies only the values in this table. It does not redact a full dump.

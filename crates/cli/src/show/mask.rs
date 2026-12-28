@@ -26,7 +26,7 @@ enum Doubt {
 
 /// What a result column holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Holds {
+pub enum Holds {
     Data,
     /// Perhaps a secret, so its value says nothing about an equal text elsewhere.
     Doubt,
@@ -42,7 +42,7 @@ pub struct Statement {
     /// any number of columns.
     list: Vec<bool>,
     /// The statement compares, sets, or inserts a secret column, so its values can be secrets.
-    writes_secret: bool,
+    pub writes_secret: bool,
     doubt: Doubt,
     /// The statement names sessions or tokens, whose IDs are secrets under any column name.
     token_table: bool,
@@ -290,7 +290,7 @@ impl Statement {
     }
 
     /// What each column holds.
-    fn secret_columns(&self, columns: &[Column], unnamed: bool, masker: &Masker) -> Vec<Holds> {
+    pub fn secret_columns(&self, columns: &[Column], unnamed: bool, masker: &Masker) -> Vec<Holds> {
         let complete = self.list.len() == columns.len();
         let holds = |(at, column): (usize, &Column)| {
             let name = column.name.to_lowercase();

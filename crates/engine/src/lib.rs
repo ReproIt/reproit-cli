@@ -8,6 +8,7 @@ mod dedup;
 mod error;
 mod matcher;
 mod notify;
+mod portable;
 mod queue;
 mod recorder;
 mod replayer;
@@ -22,10 +23,13 @@ pub use dedup::{Dedup, route_shape};
 pub use error::EngineError;
 pub use matcher::{KeyedCall, script_sha1};
 pub use notify::{DEFAULT_COOLDOWN, Notifier, Target};
+pub use portable::{CUT, is_placeholder, like, likeness};
 pub use queue::QueueHub;
 pub use recorder::{RecordStats, Recorder};
 pub use replayer::{Divergence, Replayer};
-pub use reproit_capsule::{Cipher, CipherError, Redactor, is_redacted, masked_inbound};
+pub use reproit_capsule::{
+    Cipher, CipherError, Redactor, is_redacted, masked_inbound, placeholder_ranges,
+};
 pub use s3::{S3Config, S3Sink, SigningInput, sigv4_authorization};
 pub use sink::Sink;
 pub use store::Store;

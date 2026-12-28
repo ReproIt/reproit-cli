@@ -75,6 +75,7 @@ These suites make random cases from a seed and check rules that must always hold
 | `reproit-proxy`, `fuzz_invariants` | No parser panics. Only a real op tag leaves the SQL. A cut reply is never a complete capture |
 | `reproit-capsule`, `fuzz_redact` | No planted secret reaches the Cloud metadata. A secret has one placeholder per capture |
 | `reproit-cli`, `fuzz_show_bugreport` | No planted secret reaches the output of `show` or `bugreport` |
+| `reproit-cli`, `fuzz_export` | No planted value reaches an exported file or its `show`. The file still answers each call of the app |
 | `reproit-engine`, `dst_invariants` | No call lands in the wrong op. A late reply is kept |
 | `reproit-cli`, `dst_replay` | A replay with no whole answer is never `fixed`. A refused key never exits 0 |
 

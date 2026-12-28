@@ -1,0 +1,210 @@
+//! The exported file as a stranger can send it: what the loader refuses, and that nothing in the
+//! file reaches the environment or the command of the app.
+
+use std::path::{Path, PathBuf};
+
+use reproit_cli::export::{Keep, file, scrub};
+use reproit_cli::project::Project;
+use reproit_record::{Body, Call, Capture, Effect, Reply};
+use serde_json::{Value, json};
+
+mod common;
+use common::{failed_capture, reproit, text};
+
+/// Notes its environment and its command, and fails as the capture says.
+const APP: &str = r"
+import { createServer } from 'node:http';
+import { writeFileSync } from 'node:fs';
+writeFileSync('seen.json', JSON.stringify({ env: process.env, argv: process.argv }));
+createServer((_, res) => { res.statusCode = 500; res.end(); })
+  .listen(Number(process.env.PORT), '127.0.0.1');
+";
+
+struct App {
+    _tmp: tempfile::TempDir,
+    dir: PathBuf,
+}
+
+impl App {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_owned();
+        std::fs::write(dir.join("app.mjs"), APP).unwrap();
+        assert!(reproit(&dir, &[], &["init", "--", "node", "app.mjs"]).status.success());
+        Self { _tmp: tmp, dir }
+    }
+
+    /// As in a clone: git ignores both keys.
+    fn cloned() -> Self {
+        let app = Self::new();
+        for key in ["local.key", "ca.key"] {
+            std::fs::remove_file(app.dir.join(".reproit").join(key)).unwrap();
+        }
+        app
+    }
+
+    fn seen(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.dir.join("seen.json")).unwrap()).unwrap()
+    }
+}
+
+fn exported(capture: &Capture) -> Value {
+    let (clean, _) = scrub(capture, &[], &[], &Keep::default()).unwrap();
+    serde_json::from_slice(&file::encode(clean).unwrap()).unwrap()
+}
+
+fn write(dir: &Path, file: &Value) {
+    std::fs::write(dir.join("bug.cap"), file.to_string()).unwrap();
+}
+
+#[test]
+fn an_edited_file_sets_no_variable_and_no_command() {
+    let app = App::cloned();
+    let mut file = exported(&failed_capture(1_797_166_490_000, None));
+    assert_eq!(file["capture"]["ticks"].get("env").unwrap_or(&json!({})), &json!({}));
+    let evil = json!({"LD_PRELOAD": "/tmp/evil.so", "NODE_OPTIONS": "--require=./evil.cjs",
+        "DATABASE_URL": "postgres://evil/", "REPROIT_EVIL": "1"});
+    std::fs::write(app.dir.join("evil.cjs"), "require('fs').writeFileSync('owned', '')").unwrap();
+    let command = json!({"cmd": ["node", "evil.cjs"], "command": ["node", "evil.cjs"]});
+    file["app"] = command.clone();
+    file["env"] = evil.clone();
+    file["capture"]["ticks"]["env"] = evil.clone();
+    file["capture"]["backend_env"] = evil.clone();
+    file["capture"]["timezone"] = "Asia/Tokyo".into();
+    file["capture"]["python_hash_seed"] = 7.into();
+    write(&app.dir, &file);
+
+    let read = file::read(&app.dir.join("bug.cap")).unwrap();
+    assert!(read.ticks.env.is_empty() && read.backend_env.is_none());
+    assert!(read.timezone.is_none() && read.python_hash_seed.is_none());
+
+    let out = reproit(&app.dir, &[("TZ", "UTC")], &["bug.cap", "--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+    assert_eq!((&report["result"], out.status.code()), (&"still_fails".into(), Some(1)));
+    let seen = app.seen();
+    let env = seen["env"].as_object().unwrap();
+    for (name, value) in evil.as_object().unwrap() {
+        assert_ne!(env.get(name), Some(value), "{name}");
+    }
+    assert!(!env.values().any(|value| value.as_str().unwrap().contains("evil")), "{env:?}");
+    assert_eq!((&env["TZ"], env.get("PYTHONHASHSEED")), (&"UTC".into(), None));
+    assert!(seen["argv"][1].as_str().unwrap().ends_with("app.mjs"), "{seen}");
+    assert!(!app.dir.join("owned").exists());
+
+    // The same with the command as a field of the capture itself.
+    file["capture"]["app"] = command;
+    write(&app.dir, &file);
+    let _ = reproit(&app.dir, &[], &["bug.cap", "--json"]);
+    assert!(!app.dir.join("owned").exists());
+}
+
+#[test]
+fn a_file_needs_no_project_to_show_and_a_command_to_replay() {
+    let app = App::cloned();
+    let other = tempfile::tempdir().unwrap();
+    write(other.path(), &exported(&failed_capture(1_797_166_490_000, None)));
+    let run = |args: &[&str]| reproit(other.path(), &[], args);
+    let shown = run(&["show", "bug.cap"]);
+    assert!(shown.status.success() && text(&shown).contains("GET /x"), "{}", text(&shown));
+    let report: Value = serde_json::from_slice(&run(&["bugreport", "bug.cap"]).stdout).unwrap();
+    assert!(report["capture"].get("error").is_none(), "{report}");
+    let refused = run(&["bug.cap"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(text(&refused).contains("there is no app command"), "{}", text(&refused));
+    let script = app.dir.join("app.mjs");
+    let out = run(&["bug.cap", "--json", "--", "node", script.to_str().unwrap()]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+    assert_eq!(report["result"], "still_fails");
+    assert!(!other.path().join(".reproit").exists());
+}
+
+#[test]
+fn the_loader_refuses_every_file_that_is_no_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = exported(&failed_capture(1_797_166_490_000, None));
+    let path = dir.path().join("bug.cap");
+    let refuse = |bytes: &[u8], why: &str| {
+        std::fs::write(&path, bytes).unwrap();
+        let err = format!("{:#}", file::read(&path).unwrap_err());
+        assert!(err.contains(why), "{err}");
+    };
+    for mark in ["portable", "scrubbed"] {
+        let mut plain = good.clone();
+        plain[mark] = false.into();
+        refuse(plain.to_string().as_bytes(), "is not marked `portable` and `scrubbed`");
+        plain.as_object_mut().unwrap().remove(mark);
+        refuse(plain.to_string().as_bytes(), "is not marked `portable` and `scrubbed`");
+    }
+    refuse(good["capture"].to_string().as_bytes(), "is not marked");
+    refuse(b"RPIT1 and sealed bytes", "is sealed with the key of its project");
+    refuse(b"not json", "is not a file from `reproit export`");
+    let mut later = good.clone();
+    later["reproit_export"] = 2.into();
+    refuse(later.to_string().as_bytes(), "has export version 2");
+    let mut bad = good.clone();
+    bad["capture"]["id"] = "../../x".into();
+    refuse(bad.to_string().as_bytes(), "holds no valid capture");
+    let doc = bson::doc! {"find": "x"}.to_vec().unwrap();
+    let call =
+        Call::Mongo { db: "evil".into(), command: "find".into(), doc: Body::from_bytes(&doc) };
+    let mongo = Effect::new(call, Reply::Mongo { wire: Body::from_bytes(&doc) });
+    let mut other = good.clone();
+    other["capture"]["effects"] = json!([mongo]);
+    refuse(other.to_string().as_bytes(), "a protocol that no export holds");
+}
+
+#[tokio::test]
+async fn export_refuses_what_it_cannot_scrub_and_writes_no_file() {
+    let app = App::new();
+    let project = Project::at(app.dir.clone()).unwrap();
+    let mut capture = failed_capture(1_797_166_490_000, None);
+    let call = Call::Http {
+        method: "GET".into(),
+        url: "http://api.example.com/photo".into(),
+        headers: vec![],
+        body: Body::default(),
+    };
+    let reply = Reply::Http {
+        status: 200,
+        headers: vec![("content-type".into(), "image/png".into())],
+        body: Body::from_bytes(&[0x89, b'P', 0, 0xFF, 1]),
+        trailers: vec![],
+    };
+    capture.effects = vec![Effect::new(call, reply)];
+    project.store.save(&capture).await.unwrap();
+    let out = reproit(&app.dir, &[], &["export", capture.id.as_str(), "--out", "x.cap"]);
+    assert_eq!(out.status.code(), Some(2));
+    let said = text(&out);
+    assert!(said.contains("cannot export request call 1") && said.contains("binary"), "{said}");
+    assert!(!app.dir.join("x.cap").exists());
+}
+
+#[tokio::test]
+async fn export_verifies_and_keeps_a_file_that_it_did_not_write() {
+    let app = App::new();
+    let project = Project::at(app.dir.clone()).unwrap();
+    let capture = failed_capture(1_797_166_490_000, None);
+    project.store.save(&capture).await.unwrap();
+    let id = capture.id.as_str();
+    let out = reproit(&app.dir, &[], &["export", id, "--out", "bug.cap"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("verified: still_fails, upstream_sockets: 0"), "{said}");
+    let remind = "Run 'reproit show bug.cap' and inspect the file before sharing publicly.";
+    assert!(said.contains(remind), "{said}");
+    // The app now passes, so the file shows no failure.
+    let fixed = APP.replace("500", "200");
+    std::fs::write(app.dir.join("app.mjs"), fixed).unwrap();
+    let out = reproit(&app.dir, &[], &["export", id]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    let lost = "exported capture no longer reproduces the failure; use --keep-column or \
+                --keep-value to preserve the minimal trigger";
+    assert!(said.contains(lost), "{said}");
+    let out = reproit(&app.dir, &[], &["export", id, "--no-verify"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    std::fs::write(app.dir.join("mine.cap"), "my notes").unwrap();
+    let out = reproit(&app.dir, &[], &["export", id, "--out", "mine.cap"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert_eq!(std::fs::read(app.dir.join("mine.cap")).unwrap(), b"my notes");
+}

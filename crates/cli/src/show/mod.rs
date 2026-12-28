@@ -16,16 +16,16 @@ use serde_json::{Map, Value, json};
 use crate::commands::Done;
 use crate::project::Project;
 
-mod bytes;
-mod mask;
-mod masker;
+pub(crate) mod bytes;
+pub(crate) mod mask;
+pub(crate) mod masker;
 mod mongo;
 mod mssql;
-mod mysql;
-mod pg;
+pub(crate) mod mysql;
+pub(crate) mod pg;
 mod redis;
 mod text;
-mod tokens;
+pub(crate) mod tokens;
 
 use bytes::{Column, Decoded, json_or_text, readable};
 use mask::Statement;
@@ -136,7 +136,7 @@ fn is_encrypted_login(effect: &Effect) -> bool {
 }
 
 /// The columns of a Postgres statement that another call described, for a reply without them.
-fn described<'a>(
+pub(crate) fn described<'a>(
     effect: &Effect,
     mut all: impl Iterator<Item = &'a Effect>,
 ) -> Option<Vec<pg::Field>> {

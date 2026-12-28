@@ -207,7 +207,7 @@ fn id_versus_subcommand_dispatch() {
             assert_eq!(answers, AnswerArgs { pairs: want, maps: vec![] });
             assert!(json);
         }
-        other @ Invocation::Command(_) => panic!("{other:?}"),
+        other @ (Invocation::Command(_) | Invocation::File { .. }) => panic!("{other:?}"),
     }
     let table: &[(&[&str], Command)] = &[
         (&["list"], Command::List { kept: false, all: false, success: false, json: false }),

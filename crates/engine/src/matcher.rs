@@ -8,6 +8,8 @@ use reproit_record::{Answer, Body, Call, CallKey, Capture, Effect, Reply, call_t
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 
+use crate::portable;
+
 /// Where replay is relative to the replayed request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -54,11 +56,13 @@ pub(crate) struct Matcher {
     answers_hit: BTreeSet<CallKey>,
     /// The schema of a `SET search_path` that replay answered without a recording.
     schema: Option<String>,
+    /// The capture was exported, so its calls hold placeholders.
+    portable: bool,
 }
 
 impl Matcher {
     #[must_use]
-    pub fn new(capture: Capture, answers: BTreeMap<CallKey, Answer>) -> Self {
+    pub fn new(capture: Capture, answers: BTreeMap<CallKey, Answer>, portable: bool) -> Self {
         // An `--answer` replaces an answer that the capture holds for the same key.
         let mut all = capture.parsed_answers();
         all.extend(answers);
@@ -67,6 +71,7 @@ impl Matcher {
             effects_used: vec![false; capture.effects.len()],
             answers_hit: BTreeSet::new(),
             schema: None,
+            portable,
             capture,
             answers: all,
         }
@@ -124,6 +129,11 @@ impl Matcher {
             used[index] = true;
             let wire = Body::from_bytes(&[PARSE_COMPLETE, &wire].concat());
             return Lookup::Hit(Replayed::Recorded(Reply::Postgres { wire }));
+        }
+        if self.portable
+            && let Some(reply) = portable::find(list, used, &self.capture.support, call)
+        {
+            return Lookup::Hit(Replayed::Recorded(reply));
         }
         // A fresh replay process can open and roll back a transaction that the warm recorded
         // connection did not (`SQLAlchemy` checks settings in one when it connects). A plain
@@ -202,16 +212,21 @@ impl Matcher {
     }
 }
 
-const PARSE_COMPLETE: &[u8] = b"1\0\0\0\x04";
+pub(crate) const PARSE_COMPLETE: &[u8] = b"1\0\0\0\x04";
 
 /// The key of a call that parses and runs a statement, without the parse: the form of a statement
 /// that the recorded connection had prepared before. A fresh replay process has none, and the
 /// Node.js tagger runs a named statement unnamed, which an older SDK and serverless do not.
 fn prepared_key(call: &Call) -> Option<CallKey> {
+    without_parse(call).map(|run| run.key())
+}
+
+/// The run of a call that parses and runs one statement.
+pub(crate) fn without_parse(call: &Call) -> Option<Call> {
     let Call::Postgres { steps } = call else { return None };
     let [parse, run] = steps.as_slice() else { return None };
     let same = !parse.execute && parse.params.is_empty() && run.execute && parse.sql == run.sql;
-    same.then(|| Call::Postgres { steps: vec![run.clone()] }.key())
+    same.then(|| Call::Postgres { steps: vec![run.clone()] })
 }
 
 /// The name of a Redis script in `EVALSHA`: its SHA-1.
@@ -221,7 +236,7 @@ pub fn script_sha1(text: &[u8]) -> String {
 }
 
 /// The SHA-1 of the script of an `EVAL` call.
-fn eval_sha1(call: &Call) -> Option<String> {
+pub(crate) fn eval_sha1(call: &Call) -> Option<String> {
     let Call::Redis { args } = call else { return None };
     let [name, script, ..] = args.as_slice() else { return None };
     let is_eval = name.to_bytes().ok()?.eq_ignore_ascii_case(b"EVAL");

@@ -25,6 +25,33 @@ pub struct Project {
     pub store: Arc<Store>,
     cipher: Cipher,
     temp_ca: Mutex<Option<TempCa>>,
+    /// The project replays an exported file, which needs no key and no sink.
+    pub portable: bool,
+    _scratch: Option<Scratch>,
+}
+
+/// The cache folder of a replay with no config, which is removed on drop. Only this user can read
+/// it, because the app loads files from it.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn make() -> Result<Self> {
+        let mut bytes = [0u8; 8];
+        reproit_engine::os_random(&mut bytes);
+        let name = format!("reproit-{:016x}", u64::from_le_bytes(bytes));
+        let path = std::env::temp_dir().join(name);
+        let mut dir = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+        dir.create(&path).with_context(|| format!("cannot make {}", path.display()))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// A CA made for one process, with its bundle file, which is removed on drop.
@@ -52,13 +79,36 @@ impl Project {
     /// See [`Project::open`].
     pub fn at(root: PathBuf) -> Result<Self> {
         let config = Config::load(&root)?;
-        reproit_proxy::set_idle_timeout_ms(config.proxy.idle_timeout_secs * 1000);
-        reproit_proxy::set_upstream_timeout_ms(config.record.upstream_timeout_secs * 1000);
+        set_timeouts(&config);
         let sink = sink(&root, &config, &redactor(&config))?;
         let cipher = key::cipher(&root)?;
         let store =
             Arc::new(Store::new(sink, cipher.clone()).with_max_bytes(config.store.max_bytes));
-        Ok(Self { root, config, store, cipher, temp_ca: Mutex::new(None) })
+        let temp_ca = Mutex::new(None);
+        Ok(Self { root, config, store, cipher, temp_ca, portable: false, _scratch: None })
+    }
+
+    /// The project at `root` (default: from the current folder) for the replay of an exported
+    /// file. It reads no key and no login of a sink, and it works with no config.
+    ///
+    /// # Errors
+    /// The config is not valid, or the cache folder cannot be made.
+    pub fn portable(root: Option<PathBuf>) -> Result<Self> {
+        let cwd = std::env::current_dir().context("cannot read the current folder")?;
+        let (root, config, scratch) = if let Some(root) = root.or_else(|| config::find_root(&cwd)) {
+            let config = Config::load(&root)?;
+            (root, config, None)
+        } else {
+            let (mut config, scratch) = (Config::default(), Scratch::make()?);
+            config.store.cache_dir = Some(scratch.0.to_string_lossy().into_owned());
+            (cwd, config, Some(scratch))
+        };
+        set_timeouts(&config);
+        let cipher = Cipher::generate();
+        let sink = Sink::Local { dir: cache_dir(&root, &config).join("unused") };
+        let store = Arc::new(Store::new(sink, cipher.clone()));
+        let temp_ca = Mutex::new(None);
+        Ok(Self { root, config, store, cipher, temp_ca, portable: true, _scratch: scratch })
     }
 
     /// For `reproit <id> --debug` (`Some`): a paused breakpoint must not end the replay, so no
@@ -121,7 +171,8 @@ impl Project {
             let bundle = self.dir().join(CA_BUNDLE);
             return Ok(Some((ca, bundle.is_file().then_some(bundle))));
         }
-        if !self.dir().join(CA_CERT).is_file() {
+        let lost_key = self.dir().join(CA_CERT).is_file();
+        if !lost_key && !self.portable {
             return Ok(None);
         }
         let mut temp = self.temp_ca.lock().map_err(|_| anyhow!("CA lock poisoned"))?;
@@ -132,11 +183,13 @@ impl Project {
             let cache = cache_dir(&self.root, &self.config);
             let bundle = cache.join(format!("ca-bundle-{}.pem", std::process::id()));
             write_new(&bundle, bundle_text(&made.cert_pem)?.as_bytes())?;
-            eprintln!(
-                "reproit: {DIR}/{CA_KEY} is missing (git ignores it), so HTTPS interception uses a \
-                 CA made for this run. The app trusts it through NODE_EXTRA_CA_CERTS, \
-                 SSL_CERT_FILE, and REQUESTS_CA_BUNDLE."
-            );
+            if lost_key {
+                eprintln!(
+                    "reproit: {DIR}/{CA_KEY} is missing (git ignores it), so HTTPS interception \
+                     uses a CA made for this run. The app trusts it through NODE_EXTRA_CA_CERTS, \
+                     SSL_CERT_FILE, and REQUESTS_CA_BUNDLE."
+                );
+            }
             *temp = Some(TempCa { ca: Arc::new(ca), bundle });
         }
         Ok(temp.as_ref().map(|t| (Arc::clone(&t.ca), Some(t.bundle.clone()))))
@@ -264,6 +317,11 @@ impl Project {
             err => anyhow!("cannot load capture {id}: {err}"),
         })
     }
+}
+
+fn set_timeouts(config: &Config) {
+    reproit_proxy::set_idle_timeout_ms(config.proxy.idle_timeout_secs * 1000);
+    reproit_proxy::set_upstream_timeout_ms(config.record.upstream_timeout_secs * 1000);
 }
 
 /// The entries of `dir`, or none when it does not exist.

@@ -106,7 +106,11 @@ impl Service {
     ) -> Result<Self> {
         let (ca, bundle) = project.interception()?.map_or((None, None), |(ca, b)| (Some(ca), b));
         let answers_keys: Vec<CallKey> = answers.keys().cloned().collect();
-        let replayer = Replayer::new(capture.clone(), answers);
+        let replayer = if project.portable {
+            Replayer::portable(capture.clone(), answers)
+        } else {
+            Replayer::new(capture.clone(), answers)
+        };
         let queue = QueueHub::new(replayer.clone());
         let other_services = !routes.is_empty();
         let any = || Some((ANY_PORT, Mode::Replay));

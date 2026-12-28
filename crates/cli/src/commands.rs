@@ -119,7 +119,7 @@ pub async fn replay_id(
     Ok(done(&report))
 }
 
-fn done(report: &Report) -> Done {
+pub(crate) fn done(report: &Report) -> Done {
     Done {
         json: serde_json::to_value(report).unwrap_or(Value::Null),
         text: output::report_text(report),

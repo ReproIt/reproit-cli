@@ -6,7 +6,7 @@ Start in local dev or staging. Production capture is optional.
 
 - **Record:** `reproit proxy` forwards traffic to your configured backends and records the supported I/O. It is in the request path. It is not a passive packet mirror.
 - **Replay:** `reproit <id>` answers from the recording and makes no upstream calls (`upstream_sockets: 0`).
-- **Redaction:** Repro It redacts known secret patterns. This is not general PII anonymization. Inspect captures before you share them.
+- **Redaction:** Repro It redacts known secret patterns in captures. To share one, use [`reproit export`](#share-a-bug), which replaces the values.
 
 ## Quickstart
 
@@ -60,6 +60,21 @@ if (process.env.REPROIT_MODE !== 'replay') await migrate();
 See [startup and migrations](docs/sdks.md#startup-and-migrations).
 
 On Windows, install the CLI in PowerShell with `irm https://reproit.com/install.ps1 | iex`.
+
+## Share a bug
+
+```bash
+reproit export <id> --out bug.cap     # synthetic values, then a replay that checks the file
+reproit show bug.cap                  # read all of it before you share it
+reproit bug.cap                       # anyone with the app: no key, no account, no database
+reproit bug.cap -- node server.js     # the same in a folder with no .reproit/config.toml
+```
+
+- **What it replaces:** every text in bodies, queries, SQL, and database and Redis replies, and also paths, hosts, IP addresses, and credentials. Equal values stay equal, and types, NULLs, and large numbers stay.
+- **What stays:** column names, short numbers, and dates. See [exported files](docs/security.md#exported-files).
+- **The bug needs a real value:** the export then exits 1. Keep only that value with `--keep-column discount_type` or `--keep-value PERCENT`. It becomes public.
+- **Protocols:** HTTP, Postgres, MySQL, and Redis. Any other protocol, and a binary body, stops the export.
+- **Maintainers:** the [GitHub workflow example](examples/github-verify-issue-cap) checks a file from an issue in a container with no network.
 
 ## Report a problem
 
@@ -145,7 +160,7 @@ Serverless functions and Workers record in process and need no proxy. They recor
 | [Real-world validation](docs/real-world-validation.md) | Results on bugs in open-source apps |
 | [Releasing](docs/releasing.md) | Release steps and version policy |
 
-Runnable examples: [Node.js](examples/node), [Python](examples/python), [Rust](examples/rust), [.NET](examples/dotnet), [SQL Server with .NET](examples/mssql-dotnet), and [multi-service](examples/multi-service).
+Runnable examples: [Node.js](examples/node), [Python](examples/python), [Rust](examples/rust), [.NET](examples/dotnet), [SQL Server with .NET](examples/mssql-dotnet), [multi-service](examples/multi-service), and [verify a capture from a GitHub issue](examples/github-verify-issue-cap).
 
 ## License
 

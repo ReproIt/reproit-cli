@@ -9,15 +9,15 @@ use super::bytes::{
 
 const MORE_RESULTS: u16 = 0x0008;
 const UNSIGNED: u16 = 0x0020;
-const JSON: u8 = 0xF5;
-const DECIMALS: &[u8] = &[0x00, 0xF6];
-const INTEGERS: &[u8] = &[0x01, 0x02, 0x03, 0x08, 0x09, 0x0D];
-const FLOATS: &[u8] = &[0x04, 0x05];
-const TIMES: &[u8] = &[0x07, 0x0A, 0x0B, 0x0C];
+pub const JSON: u8 = 0xF5;
+pub const DECIMALS: &[u8] = &[0x00, 0xF6];
+pub const INTEGERS: &[u8] = &[0x01, 0x02, 0x03, 0x08, 0x09, 0x0D];
+pub const FLOATS: &[u8] = &[0x04, 0x05];
+pub const TIMES: &[u8] = &[0x07, 0x0A, 0x0B, 0x0C];
 
-struct Field {
-    column: Column,
-    kind: u8,
+pub struct Field {
+    pub column: Column,
+    pub kind: u8,
     unsigned: bool,
 }
 
@@ -78,7 +78,7 @@ pub fn decode(mut wire: &[u8]) -> Option<Decoded> {
 }
 
 /// A row that starts with 0xFE would be 16 MiB or more, which the proxy never records.
-fn is_eof(packet: &[u8]) -> bool {
+pub fn is_eof(packet: &[u8]) -> bool {
     packet.first() == Some(&0xFE)
 }
 
@@ -99,7 +99,7 @@ fn error(packet: &[u8]) -> Option<DbError> {
     Some(DbError { code, message, detail: None })
 }
 
-fn lenenc(b: &mut Bytes) -> Option<u64> {
+pub fn lenenc(b: &mut Bytes) -> Option<u64> {
     let wide = |b: &mut Bytes, size: usize| {
         let mut bytes = [0u8; 8];
         bytes[..size].copy_from_slice(b.take(size)?);
@@ -114,12 +114,12 @@ fn lenenc(b: &mut Bytes) -> Option<u64> {
     }
 }
 
-fn lenenc_bytes<'a>(b: &mut Bytes<'a>) -> Option<&'a [u8]> {
+pub fn lenenc_bytes<'a>(b: &mut Bytes<'a>) -> Option<&'a [u8]> {
     let len = usize::try_from(lenenc(b)?).ok()?;
     b.take(len)
 }
 
-fn field(packet: &[u8]) -> Option<Field> {
+pub fn field(packet: &[u8]) -> Option<Field> {
     let mut b = Bytes(packet);
     let mut parts = [""; 6];
     for part in &mut parts {
@@ -162,7 +162,7 @@ fn text_row(fields: &[Field], packet: &[u8]) -> Option<Vec<Value>> {
     b.0.is_empty().then_some(row)
 }
 
-fn binary_row(fields: &[Field], packet: &[u8]) -> Option<Vec<Value>> {
+pub fn binary_row(fields: &[Field], packet: &[u8]) -> Option<Vec<Value>> {
     let mut b = Bytes(packet);
     if b.u8()? != 0 {
         return None;

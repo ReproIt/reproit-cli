@@ -20,16 +20,16 @@ const MAX_ARRAY_ITEMS: usize = 10_000;
 /// One column of a `RowDescription`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
-    name: String,
-    oid: u32,
+    pub name: String,
+    pub oid: u32,
     /// `None` when a statement was described, not a portal: the Bind picks the format later, and
     /// a capture does not hold it.
-    binary: Option<bool>,
+    pub binary: Option<bool>,
 }
 
-type Cells = Vec<Option<Vec<u8>>>;
+pub type Cells = Vec<Option<Vec<u8>>>;
 
-fn frames(mut wire: &[u8]) -> Option<Vec<PgFrame>> {
+pub fn frames(mut wire: &[u8]) -> Option<Vec<PgFrame>> {
     let mut out = Vec::new();
     while !wire.is_empty() {
         let (frame, used) = pg_frame(wire).ok()??;
@@ -39,7 +39,7 @@ fn frames(mut wire: &[u8]) -> Option<Vec<PgFrame>> {
     Some(out)
 }
 
-fn fields(body: &[u8], statement: bool) -> Option<Vec<Field>> {
+pub fn fields(body: &[u8], statement: bool) -> Option<Vec<Field>> {
     let mut b = Bytes(body);
     let count = b.be_u16()?;
     (0..count)
@@ -91,7 +91,7 @@ pub fn decode(wire: &[u8], known: Option<&[Field]>) -> Option<Decoded> {
     Some(out)
 }
 
-fn cells(body: &[u8]) -> Option<Cells> {
+pub fn cells(body: &[u8]) -> Option<Cells> {
     let mut b = Bytes(body);
     let count = b.be_u16()?;
     (0..count)
@@ -147,7 +147,7 @@ fn result(
 
 /// True when `cell` reads as the text form of its type. The binary forms of these types have a
 /// fixed length that the text form does not have, or bytes that are no digits.
-fn fits_text(oid: u32, cell: &[u8]) -> bool {
+pub fn fits_text(oid: u32, cell: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(cell) else { return false };
     match oid {
         16 => matches!(text, "t" | "f"),
@@ -185,7 +185,7 @@ fn from_text(oid: u32, cell: &[u8]) -> Value {
     }
 }
 
-fn from_binary(oid: u32, cell: &[u8]) -> Option<Value> {
+pub fn from_binary(oid: u32, cell: &[u8]) -> Option<Value> {
     let mut b = Bytes(cell);
     Some(match oid {
         16 => (b.u8()? != 0).into(),

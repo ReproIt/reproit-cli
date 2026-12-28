@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::answers::{AnswerArgs, AnswerFlags};
 use crate::commands::{self, Done, KeepMode, Scope};
+use crate::export::{self, file};
 use crate::project::{Project, parse_id};
 use crate::{bugreport, check, config, create, init, mcp, record, show, system, values};
 
@@ -24,6 +25,7 @@ pub const EXIT_ERROR: i32 = 2;
     version,
     about = "Record failed requests in production and replay them offline.",
     after_help = "Replay a capture: reproit <id> [--answer <call_key> <file.json>]... [--json]\n\
+                  Replay an exported file: reproit <file.cap> [--json] [-- <cmd>...]\n\
                   Answer inline: reproit <id> --answer '<call_key>=<json>'\n\
                   Answer inline, two arguments: reproit <id> --answer <call_key> '<json>'\n\
                   Many answers: reproit <id> --answers map.json (a {\"<call_key>\": <answer>} object)\n\
@@ -176,11 +178,27 @@ pub enum Command {
     },
     /// Print a report for a GitHub issue: versions, settings, and counters, without app data.
     Bugreport {
-        /// Add the shape of this capture: its messages and SQL, without values.
+        /// Add the shape of this capture or exported file: its messages and SQL, without values.
         capture_id: Option<String>,
         /// Write the report to this file.
         #[arg(long, value_name = "PATH")]
         out: Option<PathBuf>,
+    },
+    /// Write a capture as a file to share: no key, synthetic values, and verified by a replay.
+    Export {
+        id: String,
+        /// The file to write (default: <id>.cap). Its name must end with .cap.
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// Keep the values of this column or field (repeatable). They become public.
+        #[arg(long = "keep-column", value_name = "NAME")]
+        keep_columns: Vec<String>,
+        /// Keep this exact value (repeatable). It becomes public.
+        #[arg(long = "keep-value", value_name = "VALUE", allow_hyphen_values = true)]
+        keep_values: Vec<String>,
+        /// Do not replay the file to check that it still fails.
+        #[arg(long)]
+        no_verify: bool,
     },
     /// Serve the tools over MCP on stdio.
     Mcp,
@@ -190,6 +208,25 @@ pub enum Command {
 #[command(name = "reproit")]
 struct ReplayArgs {
     id: String,
+    #[command(flatten)]
+    flags: ReplayFlags,
+    #[arg(last = true, requires = "debug")]
+    argv: Vec<String>,
+}
+
+/// `reproit <file.cap>`. The file never names an app command, so the user can give one.
+#[derive(Debug, Parser)]
+#[command(name = "reproit")]
+struct FileArgs {
+    file: PathBuf,
+    #[command(flatten)]
+    flags: ReplayFlags,
+    #[arg(last = true)]
+    argv: Vec<String>,
+}
+
+#[derive(Debug, clap::Args)]
+struct ReplayFlags {
     #[command(flatten)]
     answer: AnswerFlags,
     /// Replay with this JSON as every `record_value` read of NAME (e.g. a flipped flag).
@@ -204,8 +241,6 @@ struct ReplayArgs {
     /// replaces `[app] command`.
     #[arg(long)]
     debug: bool,
-    #[arg(last = true, requires = "debug")]
-    argv: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -220,6 +255,16 @@ pub enum Invocation {
         /// `--debug`, with the command that replaces `[app] command` (empty: keep it).
         debug: Option<Vec<String>>,
     },
+    /// The replay of an exported file.
+    File {
+        path: PathBuf,
+        answers: AnswerArgs,
+        values: Vec<(String, Value)>,
+        json: bool,
+        diff: bool,
+        debug: bool,
+        argv: Vec<String>,
+    },
 }
 
 /// Parses the full argv, program name first.
@@ -229,16 +274,22 @@ pub enum Invocation {
 pub fn parse(args: &[String]) -> Result<Invocation, clap::Error> {
     let id = args.get(1).and_then(|a| CaptureId::try_from(a.clone()).ok());
     let Some(id) = id else {
+        if args.get(1).is_some_and(|arg| !arg.starts_with('-') && file::is_path(arg)) {
+            let FileArgs { file: path, flags, argv } = FileArgs::try_parse_from(args)?;
+            let answers = flags.answer.resolve().map_err(|e| usage_error(&e))?;
+            let ReplayFlags { values, json, diff, debug, .. } = flags;
+            return Ok(Invocation::File { path, answers, values, json, diff, debug, argv });
+        }
         let cli = Cli::try_parse_from(args)?;
         if let Some(flags) = cli.command.answer_flags() {
             flags.resolve().map_err(|e| usage_error(&e))?;
         }
         return Ok(Invocation::Command(cli.command));
     };
-    let parsed = ReplayArgs::try_parse_from(args)?;
-    let answers = parsed.answer.resolve().map_err(|e| usage_error(&e))?;
-    let debug = parsed.debug.then_some(parsed.argv);
-    let (values, json, diff) = (parsed.values, parsed.json, parsed.diff);
+    let ReplayArgs { flags, argv, .. } = ReplayArgs::try_parse_from(args)?;
+    let answers = flags.answer.resolve().map_err(|e| usage_error(&e))?;
+    let debug = flags.debug.then_some(argv);
+    let ReplayFlags { values, json, diff, .. } = flags;
     Ok(Invocation::Replay { id, answers, values, json, diff, debug })
 }
 
@@ -263,6 +314,7 @@ pub fn run(invocation: Invocation) -> i32 {
     let json = matches!(
         &invocation,
         Invocation::Replay { json: true, .. }
+            | Invocation::File { json: true, .. }
             | Invocation::Command(
                 Command::List { json: true, .. }
                     | Command::Show { json: true, .. }
@@ -311,6 +363,12 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
             let done = commands::replay_id(&project, &id, &answers, &values, diff).await?;
             return Ok(Outcome::Done(done));
         }
+        Invocation::File { path, answers, values, diff, debug, argv, .. } => {
+            let values = values::collect(values)?;
+            let app = (debug, argv);
+            let done = export::replay_file(&path, &answers, &values, diff, app).await?;
+            return Ok(Outcome::Done(done));
+        }
         Invocation::Command(command) => command,
     };
     let done = match command {
@@ -331,6 +389,14 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
         }
         Command::List { kept, all, success, .. } => {
             commands::list(&Project::open()?, Scope::from_flags(kept, all), success).await?
+        }
+        Command::Export { id, out, keep_columns, keep_values, no_verify } => {
+            let keep = export::Keep { columns: keep_columns, values: keep_values };
+            let options = export::Options { out, keep, verify: !no_verify };
+            export::export(&Project::open()?, &parse_id(&id)?, &options).await?
+        }
+        Command::Show { id, full, .. } if file::is_path(&id) => {
+            export::show_file(std::path::Path::new(&id), full)?
         }
         Command::Show { id, full, .. } => {
             show::show(&Project::open()?, &parse_id(&id)?, full).await?

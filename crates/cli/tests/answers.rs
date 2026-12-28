@@ -16,7 +16,7 @@ const REDIS: &str = "redis:get:0b1c2d3e4f5a";
 fn replay_answers(list: &[&str]) -> Result<AnswerArgs, clap::Error> {
     match parse(&args(&[&[ID][..], list].concat()))? {
         Invocation::Replay { answers, .. } => Ok(answers),
-        other @ Invocation::Command(_) => panic!("{other:?}"),
+        other @ (Invocation::Command(_) | Invocation::File { .. }) => panic!("{other:?}"),
     }
 }
 

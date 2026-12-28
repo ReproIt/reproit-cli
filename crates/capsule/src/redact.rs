@@ -33,6 +33,7 @@ mod job;
 mod pairs;
 mod parts;
 mod placeholder;
+mod portable;
 mod shown;
 mod spread;
 mod text;
@@ -45,6 +46,7 @@ use parts::{Scalar, call_headers, each_part, edit_json, strings_mut};
 use placeholder::placeholder;
 pub(crate) use placeholder::stable_hash;
 pub use placeholder::{is_redacted, masked_inbound};
+pub use portable::placeholder_ranges;
 use spread::{MIN_SPREAD, Spread, mask_short};
 use text::{Patterns, is_secret_name};
 

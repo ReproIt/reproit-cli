@@ -2,7 +2,7 @@
 //! and a failure can turn into a refused request. Both keep their result and exit code, and get a
 //! warning in every output, so that nobody takes them for the recorded bug or for a clean fix.
 
-use reproit_engine::Redactor;
+use reproit_engine::{Redactor, like};
 use reproit_record::{Capture, CaptureStatus, ErrorIdentity, Outcome};
 use serde::Serialize;
 
@@ -40,7 +40,10 @@ pub fn different_failure(
         was.status == now.status
             && was.error.as_ref().is_none_or(|was| {
                 let same = |now: &ErrorIdentity| {
-                    was.kind == now.kind && stable(&was.message) == stable(&now.message)
+                    // An exported capture has a placeholder for the message.
+                    let message = stable(&was.message) == stable(&now.message)
+                        || like(&was.message, &now.message).is_some();
+                    was.kind == now.kind && message
                 };
                 now.error.as_ref().is_some_and(same)
             })

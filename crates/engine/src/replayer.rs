@@ -65,13 +65,23 @@ pub struct Replayer {
 impl Replayer {
     #[must_use]
     pub fn new(capture: Capture, answers: BTreeMap<CallKey, Answer>) -> Arc<Self> {
+        Self::with(capture, answers, false)
+    }
+
+    /// Replays an exported capture: a placeholder in a recorded call stands for any text.
+    #[must_use]
+    pub fn portable(capture: Capture, answers: BTreeMap<CallKey, Answer>) -> Arc<Self> {
+        Self::with(capture, answers, true)
+    }
+
+    fn with(capture: Capture, answers: BTreeMap<CallKey, Answer>, portable: bool) -> Arc<Self> {
         Arc::new(Self {
             op_id: capture.op_id.clone(),
             ticks: capture.ticks.clone(),
             payload: capture.is_job().then(|| capture.inbound().1.clone()),
             metadata: capture.job.as_ref().map(|job| job.metadata.clone()).unwrap_or_default(),
             state: Mutex::new(State {
-                matcher: Matcher::new(capture, answers),
+                matcher: Matcher::new(capture, answers, portable),
                 phase: Phase::Boot,
                 divergence: None,
             }),
