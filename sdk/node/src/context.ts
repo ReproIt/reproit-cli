@@ -3,13 +3,15 @@ import nodeCrypto from 'node:crypto';
 import type http from 'node:http';
 import dc from 'node:diagnostics_channel';
 import { syncBuiltinESMExports } from 'node:module';
-import { callerKeepsReal } from './caller.ts';
+import { callerKind, type Caller } from './caller.ts';
 import { type Recording, cutReason, guards, isReservedName, recordAuth,
   recordRead, shared } from './hooks.ts';
 
 const MAX_TICKS = 100_000;
 /** Marks a clock tape that has no reads of loggers and drivers. Older captures hold them. */
 export const CLOCK_MARKER = 'reproit:clock';
+/** Says that KafkaJS made its clock and random reads outside the tape of this capture. */
+export const KAFKAJS_MARKER = 'reproit:real-kafkajs';
 // A larger request is not an ID or a token, and it would make the capture large.
 const MAX_RANDOM_BYTES = 4_096;
 // The random bytes of one op. The engine refuses a frame over 8 MiB, and hex takes two characters.
@@ -39,6 +41,8 @@ export interface OpCtx {
   valueCursor: Map<string, number>;
   /** False in the replay of an older capture, where loggers and drivers took clock ticks. */
   ownClock: boolean;
+  /** True in the replay of an older capture, where KafkaJS took clock ticks and random bytes. */
+  taped: boolean;
   /** One generator for each random queue, so that a spent queue does not shift another one. */
   spent: Map<string, () => number>;
   /** Below zero, no more random bytes are recorded, so that no queue gets a gap. */
@@ -69,6 +73,7 @@ export function newCtx(op: string, trace: string, src?: Ticks): OpCtx {
       values: Object.create(null) as Required<Ticks>['values'] },
     count: 0, cursor: { clock: 0, rand: 0, uuid: 0, auth: 0 }, valueCursor: new Map(), lastClock: undefined, rng: seeded(op),
     ownClock: !src?.clock?.length || Object.hasOwn(src.values ?? {}, CLOCK_MARKER),
+    taped: src !== undefined && !Object.hasOwn(src.values ?? {}, KAFKAJS_MARKER),
     spent: new Map(), randomLeft: MAX_OP_RANDOM_BYTES,
     resp: undefined,
   };
@@ -111,9 +116,20 @@ function tickClock(c: OpCtx): number {
   return v;
 }
 
+/** The time that `caller` gets inside the operation `c`. */
+function timeFor(c: OpCtx, caller: Caller): number {
+  if (caller === 'kafkajs') {
+    // The tick that this read took at record time goes, so that the reads of the app keep their
+    // place. KafkaJS still gets the real time, which its timeout check compares with.
+    if (c.taped) tickClock(c);
+    return realNow();
+  }
+  return caller === 'real' && c.ownClock ? realNow() : tickClock(c);
+}
+
 function clockNow(): number {
   const c = als.getStore();
-  return !c || (c.ownClock && callerKeepsReal()) ? realNow() : tickClock(c);
+  return c ? timeFor(c, callerKind()) : realNow();
 }
 
 function randomNext(): number {
@@ -188,12 +204,15 @@ function intSlot(c: OpCtx, min: number, max: number): (real: number) => number {
   };
 }
 
+const tapes = (c: OpCtx, caller: Caller): boolean =>
+  caller === 'app' || (caller === 'kafkajs' && c.taped);
+
 // The real function runs first, so its checks and errors stay, and the app gets its array.
 function randomValues(this: unknown, _array: unknown): unknown {
   const out = Reflect.apply(realValues, this, arguments) as NodeJS.TypedArray;
   const c = als.getStore();
   const size = out.byteLength;
-  if (c && size > 0 && size <= MAX_RANDOM_BYTES && !callerKeepsReal()) {
+  if (c && size > 0 && size <= MAX_RANDOM_BYTES && tapes(c, callerKind())) {
     tapeBytes(c, Buffer.from(out.buffer, out.byteOffset, size));
   }
   return out;
@@ -202,7 +221,7 @@ function randomValues(this: unknown, _array: unknown): unknown {
 function randomInteger(this: unknown, ...args: unknown[]): unknown {
   const call = (a: unknown[]): unknown => Reflect.apply(realInt, this, a);
   const c = als.getStore();
-  if (!c || callerKeepsReal()) return call(args);
+  if (!c || !tapes(c, callerKind())) return call(args);
   // The same test as in Node for `randomInt(max)` and `randomInt(max, callback)`.
   const short = typeof args[1] === 'undefined' || typeof args[1] === 'function';
   const [min, max] = (short ? [0, args[0]] : [args[0], args[1]]) as [number, number];
@@ -320,13 +339,12 @@ export function patchGlobals(): void {
   globalThis.Date = new Proxy(RealDate, {
     construct: (t, a, nt) => {
       const c = a.length ? undefined : als.getStore();
-      const real = !c || (c.ownClock && callerKeepsReal());
-      return Reflect.construct(t, real ? a : [tickClock(c)], nt);
+      return Reflect.construct(t, c ? [timeFor(c, callerKind())] : a, nt);
     },
     apply: (t) => {
       const c = als.getStore();
       // An older capture has no tick for `Date()`, so its replay must not take one.
-      if (!c || !c.ownClock || callerKeepsReal()) return Reflect.apply(t, undefined, []);
+      if (!c || !c.ownClock || callerKind() !== 'app') return Reflect.apply(t, undefined, []);
       return new RealDate(tickClock(c)).toString();
     },
   });

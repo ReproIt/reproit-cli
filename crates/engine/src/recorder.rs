@@ -60,6 +60,7 @@ struct Shared {
     idle: Notify,
     dedup: OnceLock<Dedup>,
     throttle: Mutex<Throttle>,
+    frame_throttle: Mutex<Throttle>,
     stopping: AtomicBool,
 }
 
@@ -87,6 +88,15 @@ impl Shared {
         let due = self.throttle.lock().unwrap_or_else(PoisonError::into_inner).check(now);
         if let Some(suppressed) = due {
             eprintln!("{}", warn::line(redactor, &id.to_string(), sink, err, suppressed));
+        }
+    }
+
+    fn warn_frame(&self, redactor: &Redactor, lost: bool, why: &str) {
+        let now = Instant::now();
+        let throttle = self.frame_throttle.lock();
+        let due = throttle.unwrap_or_else(PoisonError::into_inner).check(now);
+        if let Some(suppressed) = due {
+            eprintln!("{}", warn::frame_line(redactor, lost, why, suppressed));
         }
     }
 
