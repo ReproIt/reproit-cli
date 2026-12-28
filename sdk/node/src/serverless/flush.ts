@@ -1,8 +1,12 @@
 import { type Config, type Inbound, type Seen, capture, readConfig } from '../edge/capture.ts';
 import type { CaptureOptions, Sink } from '../edge/capture.ts';
 import type { Capture } from '../edge/capsule.ts';
+import { setInflate } from '../edge/compressed.ts';
 import type { Op } from '../edge/ops.ts';
 import { errorIdentity } from '../core.ts';
+import { nodeInflate } from './inflate.ts';
+
+setInflate(nodeInflate);
 
 /** Enough for a cold start on a 128 MB function, where the upload takes more than 2 s. */
 export const DEFAULT_TIMEOUT_SECS = 5;

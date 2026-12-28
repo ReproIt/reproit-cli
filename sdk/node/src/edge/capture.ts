@@ -2,6 +2,7 @@
 // the same three calls as the CLI. The edge and the serverless adapters share it.
 import { type Capture, TIMEZONE, fromHex, metadata, newCaptureId, randomHex, routeShape, sealCapsule, validCapture } from './capsule.ts';
 import { settledValues, strictJson } from '../hooks.ts';
+import { readCompressed } from './compressed.ts';
 import { type Op, initStorage, newOp, rawFetch, warn } from './ops.ts';
 import { NO_LIMIT, type RedactOptions, Redactor, maskText } from './redact.ts';
 
@@ -144,7 +145,8 @@ export async function capture(op: Op, sink: Sink, outcome: Capture['outcome'],
     const c = build(op, from, outcome, sink.opts);
     const [shape, secs, until] = [shapeOf(c), sink.opts.cooldownSecs ?? 60, sink.until ?? NO_LIMIT];
     if (cooling(sink.seen, shape, secs)) return;
-    new Redactor(sink.opts, until).redact(c);
+    const reading = await readCompressed(c, until);
+    new Redactor(sink.opts, until).redact(c, reading);
     if (!validCapture(c) || performance.now() >= until) return;
     remember(sink.seen, shape, secs);
     await upload(sink, c, sealCapsule(sink.config.key, new TextEncoder().encode(strictJson(c))));
