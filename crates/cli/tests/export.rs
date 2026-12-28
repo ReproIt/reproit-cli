@@ -427,3 +427,36 @@ fn a_runtime_error_type_stays_when_the_response_holds_its_name() {
     let clean = scrub(&capture, &[], &[], &Keep::default()).unwrap();
     assert_eq!(clean.outcome.error.unwrap().kind, "TypeError");
 }
+
+/// Replay looks a recorded value up by the name that the live app gives.
+#[test]
+fn the_name_of_a_recorded_value_stays_what_the_app_asks_for() {
+    let user = "4f0c8a1e-93b2-4d17-8a55-0c2f7e9b1d64";
+    let names = ["access-77a96642", "access", "flag:new-checkout", &format!("quota:{user}")];
+    let mut capture = json_reply(&json!({ "id": user }));
+    for name in names {
+        capture.ticks.values.insert(name.into(), vec![json!(true)]);
+    }
+    let (clean, notes) = scrub_with_notes(&capture, &[], &[], &Keep::default()).unwrap();
+    let Reply::Http { body, .. } = &clean.effects[0].reply else { unreachable!() };
+    let id = serde_json::from_str::<Value>(body.as_text().unwrap()).unwrap()["id"].clone();
+    let kept: Vec<_> = clean.ticks.values.keys().cloned().collect();
+    // The user ID inside a name changes as it changes in the data.
+    let quota = format!("quota:{}", id.as_str().unwrap());
+    assert_eq!(kept, ["access", "access-77a96642", "flag:new-checkout", quota.as_str()]);
+    assert_eq!(notes.warnings.len(), 1, "{:?}", notes.warnings);
+    assert!(!notes.warnings.iter().any(|w| w.contains(user)), "{:?}", notes.warnings);
+}
+
+#[test]
+fn a_secret_in_the_name_of_a_recorded_value_is_replaced_with_a_warning() {
+    let mut capture = failed_capture(1_797_166_490_000, None);
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    for name in [format!("token:{token}"), "plan of ann@corp.example".into()] {
+        capture.ticks.values.insert(name, vec![json!(true)]);
+    }
+    let (clean, notes) = scrub_with_notes(&capture, &[], &[], &Keep::default()).unwrap();
+    let text = format!("{:?} {:?}", clean.ticks.values, notes.warnings);
+    assert!(!text.contains(&token) && !text.contains("ann@corp"), "{text}");
+    assert_eq!(notes.warnings.len(), 2, "{text}");
+}

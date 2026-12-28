@@ -152,7 +152,7 @@ impl Scrubber {
         }
         let values = std::mem::take(&mut out.ticks.values);
         for (name, mut list) in values {
-            let shown = if name.starts_with("reproit:") { name } else { self.name(&name) };
+            let shown = if name.starts_with("reproit:") { name } else { self.value_name(&name) };
             for value in &mut list {
                 *value = self.any(&shown, value);
             }

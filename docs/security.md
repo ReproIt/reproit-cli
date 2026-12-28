@@ -147,6 +147,7 @@ If the file does not reproduce the result, `export` names the columns and fields
 **These stay, so look for them:**
 
 - Numbers, dates, and booleans under other names. An amount, an age, or an integer ID is exact.
+- The names of recorded values, because replay looks each value up by its name. An ID inside a name, such as `quota:<user id>`, changes as it changes in the data. A name that holds a secret or an email address is replaced, and `export` warns.
 - Table and column names, names of JSON, form, and Redis hash fields, and lowercase words in a URL path. A name that looks like an ID, or that has a dot, becomes a placeholder. A key such as `{"alice": 3}` does not.
 - In the replies to the type lookups of a Postgres driver: names that every server has, such as `pg_catalog`, `public`, and `int4`, one-letter type codes, and names that the SQL or a column of the file shows already. The catalogs name every object of the database, so each other table, column, type, or enum label becomes a placeholder, the same one as in your data. If your driver maps a type or a label by its name, keep it with `--keep-value <name>`. A statement that also reads a user table or a table of another schema is a user query, and its replies keep no such names.
 - The capture ID, which holds the time of the failure, and the recorded clock and `Math.random` values.

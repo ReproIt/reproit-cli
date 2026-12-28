@@ -115,4 +115,49 @@ impl Scrubber {
              Anyone with the file can read it"
         ));
     }
+
+    /// The name of a recorded value. Replay looks a value up by the name that the live app gives,
+    /// so a name stays, and only the data inside it changes as that data changes elsewhere.
+    pub(super) fn value_name(&mut self, name: &str) -> String {
+        if self.is_kept(name) {
+            self.note_kept("", name);
+            return name.to_owned();
+        }
+        let delimiter = |c: char| matches!(c, ':' | '/' | '|' | '=' | '#' | '?' | ',' | ' ');
+        let email = |part: &str| part.contains('@') && part.contains('.');
+        let secret = is_secret_shaped(self, name)
+            || self.recorded(name) != name
+            || name.split(delimiter).any(email);
+        let data = !name.contains(delimiter) && self.is_data(name);
+        let new = if secret || data {
+            self.opaque(name)
+        } else {
+            let mut new = String::new();
+            for (at, piece) in name.split_inclusive(delimiter).enumerate() {
+                let part = piece.trim_end_matches(delimiter);
+                if is_identifier(part) || at > 0 && self.is_data(part) {
+                    new += &self.text("", part);
+                } else {
+                    new += part;
+                }
+                new += &piece[part.len()..];
+            }
+            new
+        };
+        if new != name {
+            self.notes.warnings.insert(format!(
+                "the name of a recorded value holds a secret or data, so the file has `{new}`. \
+                 Replay finds it only when the app builds that name from the values of the file. \
+                 --keep-value NAME keeps it"
+            ));
+        }
+        new
+    }
+}
+
+/// An ID: a UUID, a long hex text, or a run of 7 digits or more.
+fn is_identifier(part: &str) -> bool {
+    let hex = part.len() >= 16 && part.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    let digits = part.split(|c: char| !c.is_ascii_digit()).any(|run| run.len() >= 7);
+    hex || digits
 }

@@ -210,6 +210,13 @@ impl Scrubber {
         self.value(name, text, private)
     }
 
+    /// True for a text that the capture also holds as a value, which is no name of the schema.
+    #[must_use]
+    pub(super) fn is_data(&self, text: &str) -> bool {
+        let low = text.to_lowercase();
+        self.texts.contains(&low) && !self.schema.contains(&low)
+    }
+
     /// Like [`Self::text`], where the caller knows if the value is private.
     pub fn value(&mut self, name: &str, text: &str, private: bool) -> String {
         let new = self.synthetic(name, text, private);
@@ -306,7 +313,7 @@ impl Scrubber {
 
     /// `text` as record time wrote it in the request and the response, so that one value gets one
     /// placeholder in the file.
-    fn recorded(&self, text: &str) -> String {
+    pub(super) fn recorded(&self, text: &str) -> String {
         let mut text = text.to_owned();
         self.known.text(&mut text);
         text
