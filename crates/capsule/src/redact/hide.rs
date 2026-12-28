@@ -27,6 +27,8 @@ pub struct Hider {
     /// Masked as whole words only.
     short: BTreeSet<String>,
     raw: Vec<Vec<u8>>,
+    /// Masked in free text only. A replay compares values, which these must not change.
+    printed: Spread,
     /// Some secrets are not known, so each text is masked whole.
     blind: bool,
 }
@@ -55,7 +57,15 @@ impl Hider {
         let raw = known.iter().filter(|secret| secret.len() >= MIN_SHOWN);
         let raw = raw.flat_map(|secret| [secret.as_bytes().to_vec(), utf16(secret)]).collect();
         let long = Spread::new(long.iter());
-        Self { redactor: redactor.clone(), long, short, raw, blind: false }
+        let printed = Spread::default();
+        Self { redactor: redactor.clone(), long, short, raw, printed, blind: false }
+    }
+
+    /// Also masks `strings` in each free text, such as an error or a line of the app.
+    #[must_use]
+    pub fn printing_none_of(mut self, strings: &BTreeSet<String>) -> Self {
+        self.printed = Spread::new(strings.iter());
+        self
     }
 
     /// For a capture with a compressed body that cannot be read: any text can hold its secrets.
@@ -68,6 +78,7 @@ impl Hider {
     /// Masks a text that a person or a log reads.
     pub fn text(&self, text: &mut String) {
         self.known(text);
+        self.printed.apply(text, |_| MASK.to_owned());
         self.redactor.text(text);
     }
 

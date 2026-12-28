@@ -106,6 +106,7 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 |---|---|
 | A secret that your app sends in an outbound call from its own config | Only blocked headers, and secrets found in the inbound request, HTTP replies, or recorded values, are replaced in outbound calls |
 | Reply bytes of databases, caches, and brokers | Wire data is never changed |
+| A value under a secret name in the claims that `verify_auth` returned | The app compares the claims, and a name such as `authTokenType` does not say that its value is a secret. It is replaced in every other part, it leaves the error message and the assert reason, and `show` and replay mask it. A secret pattern, and a field in `[redact] fields`, are replaced in the claims too |
 | gRPC and protobuf bodies, and binary bodies | They are not searched. gRPC headers are redacted. The strings and numbers of a MongoDB command are searched for the secrets of the request |
 | Environment values read with the `env(name)` hook | They are not searched. Do not read a secret through this hook. Read it from the environment directly |
 | Random bytes that the SDK records, such as those of `secrets.token_hex` or `crypto.getRandomValues` | Replay must give the same ID again. A token that your app makes from them can be rebuilt from the capture. `reproit show` leaves them out |
@@ -119,7 +120,7 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 
 ### Compressed bodies
 
-Redaction decodes `gzip`, `deflate`, `br`, and `zstd` HTTP bodies and broker messages, also stacked ones, to find their secrets. The stored bytes stay exact, so the app gets the same bytes in replay. The secrets leave the error message, the assert reason, and the output of each command. A compressed call in a divergence shows only its size. gRPC and protobuf messages are not searched, compressed or not.
+Redaction decodes `gzip`, `deflate`, `br`, and `zstd` HTTP bodies and broker messages, also stacked ones, to find their secrets. The stored bytes stay exact, so the app gets the same bytes in replay. The secrets leave the error message, the assert reason, and the output of each command. A compressed call in a divergence shows only its size. gRPC and protobuf messages have no field names, so redaction cannot tell which of their strings is a secret. No error message, assert reason, or printed app line repeats a string of 8 bytes or more from such a message, compressed or not. A shorter one can show there.
 
 A body is unreadable when its encoding is unknown, its bytes are broken, it has more than 4 encodings, it decodes to more than 8 MiB, or the compressed bodies of one capture decode to more than 32 MiB. Then the error message and the assert reason become `[REDACTED] (a compressed body cannot be read, so its secrets are not known)`, and replay and `show` mask each text of the capture.
 
@@ -149,15 +150,20 @@ The recorders for serverless and edge apps use the same rules, and stop after 2 
 
 In a URL and a form, each part that stays keeps its percent encoding byte for byte. A placeholder gets the encoding that the signs of the old value had, so that your app sends the same bytes for it.
 
+If the file does not reproduce the result, `export` names the columns and fields with replaced values, so that you can choose what to keep with `--keep-column` or `--keep-value`. A constant of your app in a response is such a value. `export` also warns, by column or field name, when a kept value can be a password hash, a key, or other private data.
+
 **These stay, so look for them:**
 
 - Numbers, dates, and booleans under other names. An amount, an age, or an integer ID is exact.
+- The names of recorded values, because replay looks each value up by its name. An ID inside a name, such as `quota:<user id>`, changes as it changes in the data. A name that holds a secret or an email address is replaced, and `export` warns.
 - Table and column names, names of JSON, form, and Redis hash fields, and lowercase words in a URL path. A name that looks like an ID, or that has a dot, becomes a placeholder. A key such as `{"alice": 3}` does not.
 - In the replies to the type lookups of a Postgres driver: names that every server has, such as `pg_catalog`, `public`, and `int4`, one-letter type codes, and names that the SQL or a column of the file shows already. The catalogs name every object of the database, so each other table, column, type, or enum label becomes a placeholder, the same one as in your data. If your driver maps a type or a label by its name, keep it with `--keep-value <name>`. A statement that also reads a user table or a table of another schema is a user query, and its replies keep no such names.
 - The capture ID, which holds the time of the failure, and the recorded clock and `Math.random` values.
 - Each value that you keep. `--keep-column <name>` keeps the values of a column or a field, and `--keep-value <literal>` keeps one value. You can repeat both.
 
-**The export fails closed.** It writes no file for a protocol other than HTTP, Postgres, MySQL, and Redis, or for a body or reply that it cannot decode, such as an image or protobuf. A database value of an unknown binary type also stops it. `--no-verify` skips only the replay.
+The export writes a compressed body of the request, of an HTTP reply, or of the response decoded and without `content-encoding`, so that its values can be replaced.
+
+**The export fails closed.** It writes no file for a protocol other than HTTP, Postgres, MySQL, and Redis, or for a body or reply that it cannot decode, such as an image or protobuf, also compressed. A compressed body with an unknown encoding, broken bytes, or more than 4 MiB of text stops it. A database value of an unknown binary type also stops it. `--no-verify` skips only the replay.
 
 **A file from a stranger is data only.** Replay never takes a command or an environment variable from it, also after someone edits it. The command comes from your `.reproit/config.toml`, or from `-- <cmd>`. The file does not say which backend variables your app needs, so set them in your shell or in `.env`, as to run the app. Replay points each one at a local proxy and never at your server ([protocol.md](protocol.md#backends-in-replay)). The recorded timezone is not in the file, so set `TZ` yourself for a timezone bug. `reproit` refuses a file with no `portable` and `scrubbed` marks. These marks are not a signature: they do not show who made the file, or that it is clean.
 

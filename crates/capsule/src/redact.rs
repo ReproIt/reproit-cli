@@ -35,25 +35,34 @@ mod job;
 mod json;
 mod known;
 mod link;
+mod masked;
 mod pairs;
 mod parts;
 mod pass;
 mod placeholder;
 mod portable;
+mod protobuf;
 mod shown;
 mod spread;
 mod text;
 
-pub use compressed::{UNREADABLE, has_compressed, has_unreadable, is_compressed};
+pub use compressed::{Decoded, UNREADABLE, has_compressed, has_unreadable, is_compressed, unpack};
 use fields::{blocked_fields, counts_tokens, describes_token, is_blocked_field};
 pub use hide::Hider;
 pub use known::Known;
 pub use link::link;
+pub use masked::masked_fields;
 use parts::strings_mut;
 use pass::Pass;
 pub(crate) use placeholder::stable_hash;
 pub use placeholder::{is_redacted, masked_inbound};
 pub use portable::placeholder_ranges;
+
+/// The strings of the gRPC and protobuf messages of `capture`, which no printed text may repeat.
+#[must_use]
+pub fn message_strings(capture: &Capture) -> BTreeSet<String> {
+    protobuf::strings(capture).found
+}
 use spread::{MIN_SPREAD, mask_short};
 use text::Patterns;
 
@@ -156,6 +165,10 @@ impl Redactor {
         // Secrets of a kept request stay exact in effects, since replay sends them again.
         let kept = (!self.inbound).then(|| (inbound_text(&capture.request), pass.found.clone()));
         pass.received(&mut copy);
+        let others = pass.found.clone();
+        pass.claims(&mut copy.ticks.auth);
+        // Secrets that only a claim name gave away stay in the claims.
+        let claim_only = pass.found.difference(&others).cloned().collect();
         pass.compressed(capture);
         pass.collecting = false;
         let kept_out = |s: &str| kept.as_ref().is_some_and(|(t, f)| t.contains(s) || f.contains(s));
@@ -175,9 +188,12 @@ impl Redactor {
         }
         let effects = capture.effects.iter_mut().chain(&mut capture.boot);
         effects.chain(&mut capture.support).for_each(|effect| pass.effect(effect));
-        let values = capture.ticks.values.values_mut().flatten().chain(&mut capture.ticks.auth);
+        let values = capture.ticks.values.values_mut().flatten();
         values.for_each(|value| pass.known.value(value));
+        let known = pass.known_without(&claim_only);
+        capture.ticks.auth.iter_mut().for_each(|value| known.value(value));
         pass.received(capture);
+        pass.claims(&mut capture.ticks.auth);
         capture.kept_secrets = pass.kept(capture);
         self.leaving_text(&mut pass, capture);
         capture.split_job();
@@ -187,7 +203,13 @@ impl Redactor {
     /// The error text and the assert reason reach Cloud and notices in clear.
     fn leaving_text(&self, pass: &mut Pass, capture: &mut Capture) {
         pass.found.append(&mut pass.inner);
-        pass.spread_all(pass.found.clone());
+        // Strings of protobuf messages leave only these texts, so a replay still compares with
+        // the values that it got.
+        let messages = protobuf::strings(capture);
+        pass.unreadable |= messages.unreadable;
+        let mut spread = messages.found;
+        spread.extend(pass.found.iter().cloned());
+        pass.spread_all(spread);
         let (error, reason) = (capture.outcome.error.as_mut(), &mut capture.outcome.capture_reason);
         let error = error.into_iter().flat_map(|e| [Some(&mut e.message), e.frame.as_mut()]);
         for text in error.flatten().chain(reason.as_mut()) {
@@ -208,10 +230,11 @@ impl Redactor {
         }
     }
 
-    /// Masks, in the error and the assert reason, the secrets of the compressed bodies of a
-    /// capture that an earlier version recorded without reading them. It changes nothing else.
-    pub fn mask_compressed(&self, capture: &mut Capture) {
-        if !has_compressed(capture) {
+    /// Masks, in the error and the assert reason, the secrets of the compressed and protobuf
+    /// bodies of a capture that an earlier version recorded without reading them. It changes nothing
+    /// else.
+    pub fn mask_unsearched(&self, capture: &mut Capture) {
+        if !has_compressed(capture) && !protobuf::has_messages(capture) {
             return;
         }
         // With no random key no placeholder can be made, so the texts go whole.

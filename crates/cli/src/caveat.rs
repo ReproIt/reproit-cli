@@ -89,6 +89,15 @@ pub fn is_new_client_error(verdict: Verdict, recorded: u16, replayed: Option<u16
     verdict == Verdict::Fixed && replayed.is_some_and(|s| (400..500).contains(&s) && s != recorded)
 }
 
+/// The `warning` of a success check that now fails with a `5xx` on a changed request.
+#[must_use]
+pub fn masked_input(masked: &str) -> String {
+    format!(
+        "redaction changed values that the app got ({masked}), so a masked value can be the \
+         cause of this failure"
+    )
+}
+
 /// The sentence for text output and the `warning` field of the JSON.
 #[must_use]
 pub fn warning(different: Option<&DifferentFailure>, client_error: Option<u16>) -> Option<String> {

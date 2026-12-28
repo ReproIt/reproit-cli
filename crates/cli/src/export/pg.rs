@@ -244,7 +244,7 @@ pub fn plain_text(cell: &[u8]) -> Option<&str> {
 fn text(s: &mut Scrubber, cx: &Cell, oid: u32, cell: &[u8]) -> Option<Vec<u8>> {
     let text = plain_text(cell)?;
     if s.keeps_column(cx.name) {
-        s.keep_value(text);
+        s.keep_value(cx.name, text);
         return Some(cell.to_vec());
     }
     let number = oid == NUMERIC || INTEGERS.contains(&oid) || FLOATS.contains(&oid);
@@ -322,7 +322,7 @@ fn binary(s: &mut Scrubber, cx: &Cell, oid: u32, cell: &[u8]) -> Option<Vec<u8>>
         let number = from_binary(oid, cell)?;
         let old = number.as_str().map_or_else(|| number.to_string(), str::to_owned);
         if kept {
-            s.keep_value(&old);
+            s.keep_value(cx.name, &old);
             return Some(cell.to_vec());
         }
         let new = s.number(&old, cx.private, true).unwrap_or_else(|| old.clone());
@@ -334,7 +334,7 @@ fn binary(s: &mut Scrubber, cx: &Cell, oid: u32, cell: &[u8]) -> Option<Vec<u8>>
     }
     if kept && !ARRAYS.iter().any(|(array, _)| *array == oid) {
         let text = if oid == UUID { uuid(cell) } else { plain_text(cell).map(str::to_owned) };
-        s.keep_value(&text.unwrap_or_default());
+        s.keep_value(cx.name, &text.unwrap_or_default());
         return Some(cell.to_vec());
     }
     match oid {

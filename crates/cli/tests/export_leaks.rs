@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use reproit_cli::export::{Keep, file, scrub, show_file};
+use reproit_cli::export::{Keep, file, scrub, scrub_with_notes, show_file};
 use reproit_engine::Redactor;
 use reproit_proxy::{Backend, encode_msg, error_response};
 use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, HttpResponse, Reply};
@@ -226,4 +226,17 @@ fn a_url_and_a_form_keep_their_percent_encoding() {
     }
     let body = clean(&request("/x", &form, "at=slowly%3a200&ok=%3A&n=")).request.body;
     assert_eq!(body, Body::Text("at=str_001%3a200&ok=%3A&n=".into()));
+}
+
+/// The exported bytes hold a kept column in base64, so the user does not see it there.
+#[test]
+fn a_kept_password_column_of_a_row_gives_a_warning() {
+    let hash = "pbkdf2_sha256$600000$c2FsdA$PlantedHashBytes";
+    let rows = pg_rows(&["password"], &[&[Some(hash)]]);
+    let recorded = capture(vec![pg("SELECT password FROM users", &[], &rows)]);
+    let keep = Keep { columns: vec!["password".into()], values: vec![] };
+    let (_, notes) = scrub_with_notes(&recorded, &[], &[], &keep).unwrap();
+    let warnings = notes.warnings.into_iter().collect::<Vec<_>>().join("\n");
+    assert!(warnings.contains("a value of `password`"), "{warnings}");
+    assert!(!warnings.contains("PlantedHash"), "{warnings}");
 }

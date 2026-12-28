@@ -119,6 +119,12 @@
     ["{\"z\" : 1,\"api_key\" : \"a \\\"b\\\" \\u00e9 c\",\"a\":\"\\/\"}", "{\"z\" : 1,\"api_key\" : \"tok_*\",\"a\":\"\\/\"}", "a \"b\" é c"],
     ["[{\"b\": \"say \\nsk_live_~CANARY0123 end\", \"a\": null}]", "[{\"b\": \"say \\ntok_* end\", \"a\": null}]", "sk_live_~CANARY0123"]
   ],
+  "claims": [
+    ["{}", "{\"authTokenType\":\"kind-bearer-1\",\"identityAccessTokenId\":\"tid-98765432\"}", "tid-98765432", "{\"authTokenType\":\"kind-bearer-1\",\"identityAccessTokenId\":\"tid-98765432\"}"],
+    ["{}", "{\"sub\":\"u1\",\"note\":\"password=hunter2hunter\"}", "hunter2hunter", "{\"sub\":\"u1\",\"note\":\"password=tok_*\"}"],
+    ["{}", "{\"raw\":\"eyJh.eyJz.c2ln\"}", "eyJh.eyJz.c2ln", "{\"raw\":\"tok_*\"}"],
+    ["{\"password\":\"shared-secret-1\"}", "{\"password\":\"shared-secret-1\"}", "shared-secret-1", "{\"password\":\"tok_*\"}"]
+  ],
   "opaque_types": [
     "application/grpc",
     "application/grpc+proto",

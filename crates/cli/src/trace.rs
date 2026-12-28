@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use reproit_engine::{Hider, has_unreadable};
+use reproit_engine::{Hider, has_unreadable, message_strings};
 use reproit_proxy::{Route, header};
 use reproit_record::{Answer, Call, CallKey, Capture, Effect, Kind, TraceId, clean_name, label};
 use serde_json::{Value, json};
@@ -240,8 +240,11 @@ pub async fn replay(
     let known: BTreeSet<_> =
         members.iter().zip(&captures).flat_map(|(m, c)| secrets(&m.project, c)).collect();
     let blind = captures.iter().any(has_unreadable);
-    let hider =
-        |member: &Member| Arc::new(Hider::new(&member.project.redactor(), &known).blind(blind));
+    let printed = captures.iter().flat_map(message_strings).collect();
+    let hider = |member: &Member| {
+        let hider = Hider::new(&member.project.redactor(), &known);
+        Arc::new(hider.printing_none_of(&printed).blind(blind))
+    };
     let runs: Vec<_> =
         captures.into_iter().zip(members).map(|(c, m)| (c, answers.clone(), hider(m))).collect();
     for _ in 1..PORT_ATTEMPTS {

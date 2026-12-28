@@ -98,6 +98,9 @@ pub enum Command {
         name: Option<String>,
         #[command(flatten)]
         answer: AnswerFlags,
+        /// Keep the check with this JSON as every `record_value` read of NAME.
+        #[arg(long = "value", value_name = "NAME=JSON", value_parser = values::parse)]
+        values: Vec<(String, Value)>,
         /// Add the answers to the kept check (not the sink capture). Same keys are replaced.
         #[arg(long)]
         update: bool,
@@ -355,6 +358,31 @@ enum Outcome {
     Done(Done),
 }
 
+struct KeepFlags {
+    name: Option<String>,
+    services: Vec<String>,
+    answer: AnswerFlags,
+    values: Vec<(String, Value)>,
+    update: bool,
+}
+
+/// `reproit keep` of a capture, or of a trace when `id` is a trace ID.
+async fn keep_command(id: String, flags: KeepFlags) -> Result<Done> {
+    let KeepFlags { name, services, answer, values, update } = flags;
+    match (parse_id(&id), TraceId::try_from(id.clone())) {
+        (Err(_), Ok(_)) if update || answer != AnswerFlags::default() || !values.is_empty() => {
+            bail!("--answer, --value, and --update are for a capture, not a trace")
+        }
+        (Err(_), Ok(trace)) => commands::keep_trace(&trace, &services, name.as_deref()).await,
+        (id, _) => {
+            let mode = if update { KeepMode::Update } else { KeepMode::New };
+            let (project, answers) = (Project::open()?, answer.resolve()?);
+            let values = values::collect(values)?;
+            commands::keep(&project, &id?, name.as_deref(), &answers, &values, mode).await
+        }
+    }
+}
+
 async fn dispatch(invocation: Invocation) -> Result<Outcome> {
     let command = match invocation {
         Invocation::Replay { id, answers, values, diff, debug, .. } => {
@@ -419,20 +447,9 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
             let (project, values) = (Project::open()?, values::collect(values)?);
             check::check(&project, &services, &values, &answer.resolve()?, opts).await?
         }
-        Command::Keep { id, name, services, answer, update } => {
-            match (parse_id(&id), TraceId::try_from(id.clone())) {
-                (Err(_), Ok(_)) if update || answer != AnswerFlags::default() => {
-                    bail!("--answer and --update are for a capture, not a trace")
-                }
-                (Err(_), Ok(trace)) => {
-                    commands::keep_trace(&trace, &services, name.as_deref()).await?
-                }
-                (id, _) => {
-                    let mode = if update { KeepMode::Update } else { KeepMode::New };
-                    let (project, answers) = (Project::open()?, answer.resolve()?);
-                    commands::keep(&project, &id?, name.as_deref(), &answers, mode).await?
-                }
-            }
+        Command::Keep { id, name, services, answer, values, update } => {
+            let flags = KeepFlags { name, services, answer, values, update };
+            keep_command(id, flags).await?
         }
         Command::Trace { id, services, answer, values, .. } => {
             let trace = TraceId::try_from(id).map_err(|e| anyhow::anyhow!("{e}"))?;

@@ -486,13 +486,14 @@ The result is:
 
 - A `process_crashed` capture is also `still_fails` on `app_exited` or `no_response` within `[app] request_timeout_ms`.
 - `still_fails` says that the replay failed, not that it failed for the recorded reason. When the status, the error kind, or the error message differs from the recorded one, the text output adds `WARNING: different failure: ...` and the JSON has `different_failure`. The result and the exit code stay. Digits, IDs, masked secrets, and the code location do not count as a difference.
-- `fixed` with a 4xx that production did not answer prints `fixed (status 422, client error)` and a warning. The app now refuses the request, which can be the right fix or a sign that it still does not work. The exit code stays 0.
+- With a request that redaction did not change, `fixed` with a 4xx that production did not answer prints `fixed (status 422, client error)` and a warning. The app now refuses the request, which can be the right fix or a sign that it still does not work. The exit code stays 0.
 - A divergence that makes the app exit, before or after it listens, is still `diverged`. The output keeps the call key and the `--answer` command.
 - No verdict: the app never started a job.
 - No verdict: the request got no whole answer (a timeout, or a connection that closed early), and the `end` of the shim names no failure. An `end` with status 200 does not count then. A `process_crashed` capture is `still_fails` instead. An interim response (`1xx`) is not the answer.
 - No verdict: in a trace replay, a service got its request and its shim sent no `end`. It is not `not_called`. The caller can answer without it, so replay gives it `[app] request_timeout_ms` more.
 - No verdict: the replayed code asked a [job queue](#job-queues-in-replay) for data, and the result is no failure.
-- No verdict: a failure capture gets a 401/403 to a request with masked inbound data.
+- No verdict: redaction changed a value that the app gets (in the inbound request, a `verify_auth` claim, a recorded value, or an HTTP reply), the result would be `fixed` or `regression`, and the app answers a 3xx or 4xx that production did not answer, or a 401/403. A masked value can be the cause. The message names each masked field, never its value. A 5xx of a success check stays `regression` with a warning.
+- A masked value can also make the app take another branch and answer 2xx. Replay detects that only when a recorded call changes (`diverged`) or a success check finds another response. A failure capture can then report `fixed`.
 - No verdict: a failure capture gets a 2xx/3xx before the app made any of the recorded calls (a login redirect for a masked cookie, or missing in-memory state). A capture with no recorded calls gets a verdict as usual.
 
 A success check with a recorded response is diffed. `--diff` reports the diff for bug captures without failing them:

@@ -137,7 +137,8 @@ pub enum KeepMode {
 }
 
 /// Replays the capture with `answers` and keeps it as a check only when the replay is `fixed`
-/// (or `pass`). The kept check stores the answers, so `reproit check` needs no flags. A `name`
+/// (or `pass`). The kept check stores the answers and the `--value` overrides, so `reproit check`
+/// needs no flags. A `name`
 /// (empty clears it) is set on the kept check and, with the cloud sink, in Cloud.
 ///
 /// # Errors
@@ -148,6 +149,7 @@ pub async fn keep(
     id: &CaptureId,
     name: Option<&str>,
     answers: &AnswerArgs,
+    values: &Overrides,
     mode: KeepMode,
 ) -> Result<Done> {
     let name = name.map(clean_name).transpose()?;
@@ -162,6 +164,8 @@ pub async fn keep(
         capture.name.clone_from(name);
     }
     capture.answers.extend(answers);
+    // The check stores the values, as it stores the answers, so `check` needs no flags.
+    values::apply(&mut capture.ticks, values)?;
     let mut report = replay::replay(project, capture.clone(), BTreeMap::new(), false).await?;
     if mode == KeepMode::Update {
         report.answer_into_kept_check();

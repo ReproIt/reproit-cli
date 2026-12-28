@@ -197,12 +197,12 @@ fn a_body_that_the_client_decoded_already_is_not_unreadable() {
 fn a_capture_of_an_earlier_version_is_masked_when_it_is_read() {
     let mut old = replied("gzip", packed(&gzip(json().as_bytes())));
     let effects = old.effects.clone();
-    Redactor::new(&[], &[]).mask_compressed(&mut old);
+    Redactor::new(&[], &[]).mask_unsearched(&mut old);
     assert!(!leaving_texts(&old).contains(SECRET));
     assert_eq!(old.effects, effects);
 
     let mut plain = capture();
-    Redactor::new(&[], &[]).mask_compressed(&mut plain);
+    Redactor::new(&[], &[]).mask_unsearched(&mut plain);
     assert_eq!(plain, capture(), "a capture with no compressed body does not change");
 }
 
@@ -212,4 +212,46 @@ fn a_shown_compressed_call_prints_none_of_its_bytes() {
     Hider::new(&Redactor::new(&[], &[]), &std::collections::BTreeSet::new()).call(&mut call);
     let Call::Http { body, .. } = &call else { unreachable!() };
     assert!(body.as_text().unwrap().starts_with("[REDACTED] (compressed body, "), "{body:?}");
+}
+
+/// Field 1 of a protobuf message holds `SECRET`, in one gRPC frame.
+fn grpc_reply(encoding: &str) -> Capture {
+    let mut message = vec![0x0a, u8::try_from(SECRET.len()).unwrap()];
+    message.extend(SECRET.bytes());
+    if encoding == "gzip" {
+        message = gzip(&message);
+    }
+    let mut frame = vec![u8::from(!encoding.is_empty())];
+    frame.extend(u32::try_from(message.len()).unwrap().to_be_bytes());
+    frame.extend(message);
+    let mut capture = replied("", packed(&frame));
+    let Reply::Http { headers, .. } = &mut capture.effects[0].reply else { unreachable!() };
+    *headers = vec![("content-type".to_owned(), "application/grpc".to_owned())];
+    if !encoding.is_empty() {
+        headers.push(("grpc-encoding".to_owned(), encoding.to_owned()));
+    }
+    capture
+}
+
+#[test]
+fn a_string_of_a_grpc_message_leaves_no_error() {
+    for encoding in ["", "gzip"] {
+        assert_masked(grpc_reply(encoding), encoding);
+
+        let mut old = grpc_reply(encoding);
+        Redactor::new(&[], &[]).mask_unsearched(&mut old);
+        assert!(!leaving_texts(&old).contains(SECRET), "{encoding}");
+
+        // The replayed app gets the exact message, and prints it again.
+        let printed = reproit_capsule::message_strings(&grpc_reply(encoding));
+        let none = std::collections::BTreeSet::new();
+        let hider = Hider::new(&Redactor::new(&[], &[]), &none).printing_none_of(&printed);
+        let mut line = format!("Error: login failed for {SECRET}");
+        hider.text(&mut line);
+        assert!(!line.contains(SECRET), "{line}");
+    }
+    // An encoding that cannot be read.
+    let mut unreadable = grpc_reply("snappy");
+    Redactor::new(&[], &[]).redact(&mut unreadable);
+    assert_eq!(unreadable.outcome.error.unwrap().message, UNREADABLE);
 }
