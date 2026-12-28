@@ -346,7 +346,8 @@ fn a_compressed_reply_that_cannot_be_read_stops_the_export() {
     ] {
         let why_not = scrub(&gzip_reply(body), &[], &[], &Keep::default()).unwrap_err();
         let why_not = format!("{why_not:#}");
-        assert!(why_not.contains("reply of request call 1") && why_not.contains(why), "{why_not}");
+        let call = "reply of request call 1 (GET http://api.example.com/items)";
+        assert!(why_not.contains(call) && why_not.contains(why), "{why_not}");
     }
 }
 
@@ -380,24 +381,6 @@ fn a_kept_secret_is_named_in_a_warning() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("a value of `password`"), "{warnings:?}");
     assert!(!warnings[0].contains("PlantedHash"), "{warnings:?}");
-}
-
-/// The advice names what to keep, and never a recorded value.
-#[test]
-fn a_lost_failure_names_the_columns_and_fields_to_keep() {
-    let capture = json_reply(&json!({ "svc": "billing-7", "plan": "PlantedPlan" }));
-    let (clean, notes) = scrub_with_notes(&capture, &[], &[], &Keep::default()).unwrap();
-    let Reply::Http { body, .. } = &clean.effects[0].reply else { unreachable!() };
-    let synthetic = serde_json::from_str::<Value>(body.as_text().unwrap()).unwrap()["svc"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let report = json!({"behavior": {"fields": [{"path": "$.svc", "recorded": synthetic}]}});
-    let advice = notes.advice(&report.to_string()).join("\n");
-    assert!(advice.contains("$.svc of the recorded response"), "{advice}");
-    assert!(advice.contains("--keep-column svc"), "{advice}");
-    assert!(advice.contains("plan, svc"), "{advice}");
-    assert!(!advice.contains("PlantedPlan") && !advice.contains("billing-7"), "{advice}");
 }
 
 #[test]

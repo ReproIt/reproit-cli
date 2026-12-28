@@ -221,7 +221,7 @@ impl Scrubber {
     pub fn value(&mut self, name: &str, text: &str, private: bool) -> String {
         let new = self.synthetic(name, text, private);
         if new != text {
-            self.note_replaced(name, &new);
+            self.note_replaced(name, text, &new);
         }
         new
     }

@@ -12,7 +12,7 @@ use reproit_record::{
 use serde_json::Value;
 
 use super::catalog::is_catalog;
-use super::notes::Notes;
+use super::notes::{Notes, PrivateLeft};
 use super::pg::{Source, plain_text};
 use super::scrubber::{Keep, PRIVATE, Scrubber, is_digits};
 use super::unpack::{fit_length, unpacked};
@@ -368,11 +368,16 @@ impl Scrubber {
         }
         let secrets = secrets.keys().filter(|secret| !self.is_kept(secret));
         let private = self.replaced().iter().chain(secrets);
-        let left = private.map(|value| value.to_lowercase()).any(|value| {
-            let certain = value.contains(|c: char| c.is_ascii_digit() || c == '@');
-            value.len() >= MIN_LEAK && certain && text.contains(&value)
-        });
-        ensure!(!left, "a private value is still in the export, so no file was written");
+        let left: Vec<&String> = private
+            .filter(|value| {
+                let value = value.to_lowercase();
+                let certain = value.contains(|c: char| c.is_ascii_digit() || c == '@');
+                value.len() >= MIN_LEAK && certain && text.contains(&value)
+            })
+            .collect();
+        if !left.is_empty() {
+            return Err(PrivateLeft { places: self.notes.places(left.into_iter()) }.into());
+        }
         Ok(())
     }
 }

@@ -29,6 +29,9 @@ mod text;
 mod unpack;
 
 pub use scrub::{scrub, scrub_with_notes};
+
+pub use notes::{Advice, Clues};
+use notes::{Notes, PrivateLeft};
 pub use scrubber::Keep;
 
 pub struct Options {
@@ -47,8 +50,10 @@ pub async fn export(project: &Project, id: &CaptureId, options: &Options) -> Res
         loaded => loaded?,
     };
     let redact = &project.config.redact;
+    let scrubbed = |keep: &Keep| scrub_with_notes(&capture, &redact.fields, &redact.headers, keep);
     let (clean, notes) =
-        scrub_with_notes(&capture, &redact.fields, &redact.headers, &options.keep)?;
+        scrubbed(&options.keep).map_err(|err| refusal(err, &options.keep, scrubbed))?;
+    let clues = Clues::of(&clean);
     let path = options.out.clone().unwrap_or_else(|| PathBuf::from(format!("{id}.cap")));
     ensure!(
         file::is_path(&path.to_string_lossy()),
@@ -60,6 +65,7 @@ pub async fn export(project: &Project, id: &CaptureId, options: &Options) -> Res
     lines.extend(notes.warnings.iter().map(|warning| format!("warning: {warning}")));
     let mut code = 0;
     let mut verified = None;
+    let mut advice = Advice::default();
     if !options.verify {
         lines.push("not verified: --no-verify".to_owned());
     } else if project.config.app.command.is_empty() {
@@ -76,13 +82,49 @@ pub async fn export(project: &Project, id: &CaptureId, options: &Options) -> Res
             Err((why, evidence)) => {
                 code = 1;
                 lines.push(format!("not verified: {why:#}"));
-                lines.extend(notes.advice(&evidence));
+                advice = notes.advice(&evidence, &clues, |name| {
+                    let mut keep = options.keep.clone();
+                    keep.columns.push(name.to_owned());
+                    scrubbed(&keep).is_ok()
+                });
+                lines.append(&mut advice.lines);
             }
         }
     }
     lines.push(format!("Run 'reproit show {shown}' and inspect the file before sharing publicly."));
-    let json = json!({"path": path, "verified": verified, "warnings": notes.warnings});
+    let json = json!({"path": path, "verified": verified, "warnings": notes.warnings,
+        "replaced": notes.replaced(), "suggested": advice.suggested,
+        "cannot_keep": advice.cannot_keep});
     Ok(Done { json, text: lines.join("\n"), code })
+}
+
+/// A refusal that also names the keep option that made export hold a private value.
+fn refusal(
+    err: anyhow::Error,
+    keep: &Keep,
+    scrubbed: impl Fn(&Keep) -> Result<(Capture, Notes)>,
+) -> anyhow::Error {
+    if err.downcast_ref::<PrivateLeft>().is_none() {
+        return err;
+    }
+    let without = |change: &dyn Fn(&mut Keep)| {
+        let mut less = keep.clone();
+        change(&mut less);
+        !matches!(scrubbed(&less), Err(err) if err.downcast_ref::<PrivateLeft>().is_some())
+    };
+    let columns = keep.columns.iter().enumerate();
+    let columns = columns.filter(|(at, _)| without(&|k| drop(k.columns.remove(*at))));
+    let mut options: Vec<String> = columns
+        .map(|(_, name)| {
+            format!("the column or field `{name}` holds it: drop --keep-column {name}")
+        })
+        .collect();
+    let values = (0..keep.values.len()).filter(|at| without(&|k| drop(k.values.remove(*at))));
+    options.extend(values.map(|at| format!("drop --keep-value number {}", at + 1)));
+    if options.is_empty() {
+        return err;
+    }
+    anyhow::anyhow!("{err}. Keeping it is the cause: {}", options.join(". "))
 }
 
 /// Replays the file as another person would, and compares the result with the recorded failure.
