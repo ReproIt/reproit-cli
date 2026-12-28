@@ -14,6 +14,7 @@ Start in local dev or staging. Production capture is optional.
 | Python 3.12+ | `reproit` | ASGI (FastAPI, Starlette), WSGI (Django) | `httpx`, `urllib`, `http.client` | `time`, `datetime`, `random`, `secrets`, `uuid4`, `uuid7` (Python 3.14), `env()` |
 | Rust | `reproit` | Tower layer (Axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` |
 | .NET 8 | `Reproit` | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` |
+| Go 1.24+ | `github.com/ReproIt/reproit-cli/sdk/go` | `net/http` middleware (chi, gin) | `Transport` | `Now`, `Float64`, `NewUUID`, `Env` |
 
 [Setup](#setup), [Startup and migrations](#startup-and-migrations), [Attribution](#attribution), [Background jobs](#background-jobs), [Hooks](#hooks), [Clock and random values](#clock-and-random-values), [Lambda and Vercel](#aws-lambda-and-vercel-functions), [Workers and Edge](#cloudflare-workers-and-vercel-edge)
 
@@ -24,6 +25,7 @@ npm install @reproit/node      # Node.js
 uv add --python 3.12 reproit   # Python 3.12 or later
 cargo add reproit              # Rust
 dotnet add package Reproit     # .NET
+go get github.com/ReproIt/reproit-cli/sdk/go   # Go
 ```
 
 If `uv add` cannot resolve `reproit`, set `requires-python = ">=3.12"` in your `pyproject.toml`.
@@ -591,6 +593,40 @@ Set `[env] mssql` to the variable that holds the ADO.NET string or `sqlserver://
 - A working app with `SqlClient` and EF Core is in [examples/mssql-dotnet](../examples/mssql-dotnet).
 - See the [SQL Server limits](development.md#limits).
 
+### Go
+
+```bash
+go get github.com/ReproIt/reproit-cli/sdk/go github.com/ReproIt/reproit-cli/sdk/go/reproitpgx
+```
+
+```go
+config, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
+reproitpgx.ConfigurePool(config)
+pool, err := pgxpool.NewWithConfig(ctx, config)
+db := reproitpgx.Wrap(pool) // tags each query with the operation
+
+client := &http.Client{Transport: reproit.Transport(nil)} // outbound HTTP
+
+mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
+	var total int
+	err := db.QueryRow(r.Context(), "SELECT total_cents FROM orders WHERE id = $1", r.PathValue("id")).Scan(&total)
+	// ...
+})
+http.ListenAndServe(addr, reproit.Middleware(mux))
+```
+
+Pass the context of the request to each call. For `database/sql`, open the database with `reproit.Open` or `reproit.OpenDB` (Postgres, MySQL, SQL Server). For go-redis, call `reproitredis.Instrument(client)`. For gRPC, add the `reproitgrpc` interceptors and call `reproitgrpc.Replay(ctx, server)` before `Serve`. A unary call is recorded as a job with the name of the method. chi and gin setup: [sdk/go](../sdk/go/README.md#http-servers).
+
+A background job is `reproit.NewJob(name, handler)`. Call `job.Replay(ctx)` once before the consumer starts, and `job.Run(ctx, payload, meta)` for each message.
+
+#### Go limits
+
+- Only `reproit.Now`, `reproit.Float64`, and `reproit.NewUUID` replay. `time.Now`, `math/rand`, `crypto/rand`, and ID libraries do not.
+- A recorded value with a channel, a function, a cycle, NaN, or a non-zero unexported or `json:"-"` field is left out.
+- A concurrent write to a map during its record stops the process, as any concurrent map read and write does in Go.
+- Streaming gRPC calls, go-redis `MULTI` and blocking commands, `ClusterClient`, `Ring`, compressed Kafka batches, and SQL `BEGIN`, `COMMIT`, and `COPY` are not tagged or not captured.
+- On macOS and Windows, an app whose `go.mod` says less than `go 1.27` needs `godebug x509sslcertoverrideplatform=1` for HTTPS interception.
+
 ### Limits
 
 - HTTPS through the proxy needs the dev CA.
@@ -646,6 +682,7 @@ instrumentRedis(redis); // with ioredis: instrumentRedis(Redis)
 | Python | `PgConnection`, `PgAsyncConnection`, `AsyncpgConnection` | `reproit.instrument_redis()` |
 | .NET | `ReproitCommandInterceptor` (EF Core) | `AddReproitLease` (StackExchange.Redis) |
 | Rust | `tag_sql` | Manual only |
+| Go | `reproit.Open`, `reproitpgx.Wrap` | `reproitredis.Instrument` |
 
 | Tagger | Covers |
 |---|---|

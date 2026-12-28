@@ -187,6 +187,7 @@ Your app still runs on input from the file. To check a file from a public issue,
 | Client | Problem | Fix |
 |---|---|---|
 | .NET on macOS | It ignores `SSL_CERT_FILE`, and HTTPS fails with `PartialChain` | Trust the CA with the commands below. .NET on Linux needs nothing |
+| Go on macOS and Windows, with less than `go 1.27` in `go.mod` | It ignores `SSL_CERT_FILE`, and HTTPS fails | Add `godebug x509sslcertoverrideplatform=1` to `go.mod`. Go on Linux needs nothing |
 | Rust `reqwest` | The default TLS backend can ignore `SSL_CERT_FILE` (502) | Use a backend that reads the system roots, or `ClientBuilder::add_root_certificate` with `.reproit/ca.pem` |
 
 ```bash

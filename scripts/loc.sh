@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Print the LOC table: physical lines (wc -l) of .rs, .ts, .py, and .cs files, production versus
-# tests, per component. Examples, fixtures, build output, and dependencies are not counted.
+# Print the LOC table: physical lines (wc -l) of .rs, .ts, .py, .cs, .go, and .java files,
+# production versus tests, per component. Examples, fixtures, build output, and dependencies are
+# not counted.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,6 +36,12 @@ for project in sdk/dotnet/Reproit sdk/dotnet/Reproit.EfCore; do
   dotnet_prod=$((dotnet_prod + $(count "$project" -name '*.cs')))
 done
 row "sdk/dotnet" "$dotnet_prod" "$(count sdk/dotnet/Reproit.Tests -name '*.cs')"
+go_all="$(count sdk/go -name '*.go')"
+# The tests, the fake engine that they share, and the end-to-end apps.
+go_tests=$(($(count sdk/go -name '*_test.go' -not -path 'sdk/go/e2e/*') +
+  $(count sdk/go/e2e -name '*.go') + $(count sdk/go/internal/fakeengine -name '*.go')))
+row "sdk/go" "$((go_all - go_tests))" "$go_tests"
+row "sdk/java" "$(count sdk/java/src/main -name '*.java')" "$(count sdk/java/src/test -name '*.java')"
 row "scripts" "$(count scripts -name '*.py' -o -name '*.rs' -o -name '*.ts')" 0
 echo "| **Total** | **$prod_total** | **$test_total** | **$((prod_total + test_total))** |"
 
@@ -54,5 +61,6 @@ while IFS= read -r -d '' file; do
   fi
 done < <(find crates sdk scripts \( -name node_modules -o -name dist -o -name target \
   -o -name .venv -o -name bin -o -name obj -o -name examples -o -name fixtures -o -name __pycache__ \) -prune \
-  -o -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.py' -o -name '*.cs' \) -print0)
+  -o -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.py' -o -name '*.cs' \
+  -o -name '*.go' -o -name '*.java' \) -print0)
 exit "$status"
