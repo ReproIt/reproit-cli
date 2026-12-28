@@ -402,7 +402,8 @@ fn a_lost_failure_names_the_columns_and_fields_to_keep() {
 
 #[test]
 fn the_type_of_an_error_stays() {
-    for kind in ["app.Work$Failure", "*errors.errorString", "runtime.boundsError"] {
+    let kinds = ["app.Work$Failure", "*errors.errorString", "runtime.boundsError"];
+    for kind in kinds.into_iter().chain(["org.postgresql.util.PSQLException"]) {
         let mut capture = failed_capture(1_797_166_490_000, None);
         capture.outcome.error =
             Some(ErrorIdentity { kind: kind.into(), message: "x".into(), frame: None });

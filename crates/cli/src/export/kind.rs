@@ -32,7 +32,12 @@ impl Scrubber {
         // Another error of another type is another failure, so the file keeps the type.
         let names: Vec<&str> =
             kind.trim_start_matches('*').split(['.', '+', '$']).filter(|p| !p.is_empty()).collect();
-        let code = !names.is_empty() && names.iter().all(|part| self.is_name(part));
+        // `PSQLException` has the capitals of an ID, and its ending says that it is a class.
+        let is_part = |at: usize, part: &str| {
+            let suffixed = class && at + 1 == names.len();
+            self.is_name(part) || suffixed && self.is_name(&part.to_ascii_lowercase())
+        };
+        let code = !names.is_empty() && names.iter().enumerate().all(|(at, p)| is_part(at, p));
         let typed = names.last().is_some_and(|p| p.bytes().any(|b| b.is_ascii_uppercase()));
         let dotted = names.len() > 1 && typed;
         // A value of the capture stays a value, whatever its shape.
