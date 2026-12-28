@@ -65,9 +65,10 @@ A `mongodb+srv://` URL or a host list becomes one host, the primary at start. Re
 - A backend variable is set when the recorded app got it, or when the capture or an answer calls that backend.
 - A capture with no list of recorded variables also gets a variable that `[env]` renames.
 - An authored capture gets all backend variables.
+- An exported file holds no list of recorded variables. So its replay also sets each backend variable that the shell of `reproit` holds with a server in it, because the app can need it to start. The value points at the proxy, which has no recorded call for that backend, and a call to it diverges offline. The scheme, login, and database are those of the shell value. An empty value and a `sqlite`, `file:`, or `memory:` value stay as they are. A variable that is set nowhere is not made up.
 - Otherwise replay removes the variable, also one in the shell of `reproit`, as in record.
 - A backend variable that a `.env` file holds is set in each replay, so a call to a backend that the capture does not use diverges offline. See [`.env` files in replay](#env-files-in-replay).
-- The URL scheme and database are the recorded ones. The capture keeps the scheme and path of each backend URL, never the user, password, host, or query.
+- The URL scheme and database are the recorded ones, when the capture has them. The capture keeps the scheme and path of each backend URL, never the user, password, host, or query.
 - With no recorded value, Postgres uses `postgresql://` and MongoDB the database of its recorded calls.
 - With no value in the shell, replay uses a fallback on port 1 (SQL logins `reproit:reproit`).
 

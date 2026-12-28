@@ -1,7 +1,7 @@
 //! Texts with a structure: JSON, URLs, form pairs, and SQL. Only the values change, and every other
 //! byte stays, so that the app and the matcher read the same structure.
 
-use reproit_engine::CUT;
+use reproit_engine::{CUT, escaped_byte, percent_decode};
 use serde_json::Value;
 
 use super::scrubber::Scrubber;
@@ -148,20 +148,27 @@ impl Scrubber {
             out = out + "?" + &self.pairs(query);
         }
         if let Some(fragment) = fragment {
-            out = out + "#" + &encode(&self.text("", &decode(fragment)));
+            let text = percent_decode(fragment, false);
+            out = out + "#" + &self.part(fragment, "", &text, false);
         }
         out
     }
 
     fn segment(&mut self, raw: &str) -> String {
         const PAGES: [&str; 5] = [".json", ".xml", ".html", ".php", ".csv"];
-        let text = decode(raw);
+        let text = percent_decode(raw, false);
         let word = PAGES.iter().find_map(|end| text.strip_suffix(end)).unwrap_or(&text);
         if self.is_route_word(word) {
             return raw.to_owned();
         }
-        let new = self.text("", &text);
-        if new == text { raw.to_owned() } else { encode(&new) }
+        self.part(raw, "", &text, false)
+    }
+
+    /// One part of a URL or a form, whose text is `text`. It keeps its bytes when nothing in it
+    /// changes.
+    fn part(&mut self, raw: &str, name: &str, text: &str, plus_is_space: bool) -> String {
+        let new = self.text(name, text);
+        if new == text { raw.to_owned() } else { encode_as(&new, raw, plus_is_space) }
     }
 
     /// `name=value` pairs joined by `&`, as in a query or a form.
@@ -169,16 +176,13 @@ impl Scrubber {
         let pair = |pair: &str| {
             // With no `=` it can be a name or a value, such as a token.
             let Some((raw_name, raw)) = pair.split_once('=') else {
-                let text = decode(pair);
-                let new = self.text("", &text);
-                return if new == text { pair.to_owned() } else { encode(&new) };
+                return self.part(pair, "", &percent_decode(pair, true), true);
             };
-            let name = decode(raw_name);
-            let shown = self.name(&name);
-            let shown = if shown == name { raw_name.to_owned() } else { encode(&shown) };
-            let text = decode(raw);
-            let new = self.text(&name, &text);
-            let value = if new == text { raw.to_owned() } else { encode(&new) };
+            let name = percent_decode(raw_name, true);
+            let new = self.name(&name);
+            let shown =
+                if new == name { raw_name.to_owned() } else { encode_as(&new, raw_name, true) };
+            let value = self.part(raw, &name, &percent_decode(raw, true), true);
             format!("{shown}={value}")
         };
         pairs.split('&').map(pair).collect::<Vec<_>>().join("&")
@@ -307,30 +311,45 @@ fn is_setting(word: &str) -> bool {
     WORDS.iter().any(|known| word.eq_ignore_ascii_case(known))
 }
 
-pub fn decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let (mut out, mut at) = (Vec::with_capacity(bytes.len()), 0);
+/// `new` written as the app wrote `raw`: each sign keeps the form that it had there, such as
+/// `%3A`, `%3a`, `+`, `%20`, or a bare `:`. The app then sends the same bytes for the new value.
+/// A letter or a digit is never escaped, so nothing of the old value is in the result.
+fn encode_as(new: &str, raw: &str, plus_is_space: bool) -> String {
+    let bytes = raw.as_bytes();
+    let mut forms: [Option<&str>; 128] = [None; 128];
+    let (mut lower, mut at) = (false, 0);
     while let Some(&byte) = bytes.get(at) {
-        let pair = bytes.get(at + 1..at + 3).filter(|_| byte == b'%');
-        let pair = pair.and_then(|pair| std::str::from_utf8(pair).ok());
-        if let Some(byte) = pair.and_then(|pair| u8::from_str_radix(pair, 16).ok()) {
-            out.push(byte);
-            at += 3;
+        let (sign, len) = match escaped_byte(&bytes[at..]) {
+            Some(escaped) => {
+                lower |= bytes[at + 1..at + 3].iter().any(u8::is_ascii_lowercase);
+                (escaped, 3)
+            }
+            None if byte == b'+' && plus_is_space => (b' ', 1),
+            None => (byte, 1),
+        };
+        if sign.is_ascii() && !sign.is_ascii_alphanumeric() {
+            forms[usize::from(sign)].get_or_insert(&raw[at..at + len]);
+        }
+        at += len;
+    }
+    // Bare text over ASCII stays bare.
+    let bare = !raw.is_ascii();
+    let mut out = String::new();
+    for sign in new.chars() {
+        let form = sign.is_ascii().then(|| forms[sign as usize % 128]).flatten();
+        if let Some(form) = form {
+            out += form;
+        } else if sign.is_ascii_alphanumeric()
+            || "-_.~@:".contains(sign)
+            || bare && !sign.is_ascii()
+        {
+            out.push(sign);
         } else {
-            out.push(if byte == b'+' { b' ' } else { byte });
-            at += 1;
+            for byte in sign.encode_utf8(&mut [0; 4]).bytes() {
+                let hex = format!("%{byte:02X}");
+                out += &if lower { hex.to_ascii_lowercase() } else { hex };
+            }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn encode(text: &str) -> String {
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.~@:".contains(&b);
-    text.bytes().fold(String::new(), |out, b| {
-        if plain(b) {
-            out + char::from(b).encode_utf8(&mut [0; 4])
-        } else {
-            format!("{out}%{b:02X}")
-        }
-    })
+    out
 }

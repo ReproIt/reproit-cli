@@ -49,10 +49,13 @@ pub(crate) fn find(
 pub fn likeness(recorded: &Call, live: &Call) -> Option<usize> {
     match (recorded, live) {
         (
-            Call::Http { method, url, body, .. },
+            Call::Http { method, url, headers, body },
             Call::Http { method: live_method, url: live_url, body: live_body, .. },
         ) if method.eq_ignore_ascii_case(live_method) => {
-            Some(url_likeness(url, live_url)? + bodies(Some(body), Some(live_body))?)
+            let form = is_form(headers);
+            let body =
+                if form { forms(body, live_body) } else { bodies(Some(body), Some(live_body)) };
+            Some(url_likeness(url, live_url)? + body?)
         }
         (Call::Postgres { steps }, Call::Postgres { steps: live }) if steps.len() == live.len() => {
             steps.iter().zip(live).map(|(a, b)| step(a, b)).sum()
@@ -119,9 +122,65 @@ fn split_url(url: &str) -> (Vec<&str>, Vec<&str>) {
 
 fn url_likeness(recorded: &str, live: &str) -> Option<usize> {
     let ((path, query), (live_path, live_query)) = (split_url(recorded), split_url(live));
-    let same = path.len() == live_path.len() && query.len() == live_query.len();
-    let mut pairs = path.iter().chain(&query).zip(live_path.iter().chain(&live_query));
-    same.then(|| pairs.try_fold(0, |sum, (a, b)| Some(sum + usize::from(like(a, b)?))))?
+    Some(parts(&path, &live_path, false)? + parts(&query, &live_query, true)?)
+}
+
+fn is_form(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-type")
+            && value.to_ascii_lowercase().starts_with("application/x-www-form-urlencoded")
+    })
+}
+
+/// Two form bodies, pair by pair in their order.
+fn forms(recorded: &Body, live: &Body) -> Option<usize> {
+    let (Some(a), Some(b)) = (recorded.as_text(), live.as_text()) else {
+        return bodies(Some(recorded), Some(live));
+    };
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split('&').collect(), b.split('&').collect());
+    let equal = parts(&a, &b, true)?;
+    Some(usize::from(equal == a.len()))
+}
+
+/// How many parts of a URL or a form are equal. An app can encode a value in another way than
+/// export wrote its placeholder, and the placeholder forms start at a word, which `%3A` hides.
+/// So a part with a placeholder is also compared decoded.
+fn parts(recorded: &[&str], live: &[&str], plus_is_space: bool) -> Option<usize> {
+    let one = |(a, b): (&&str, &&str)| {
+        like(a, b).or_else(|| {
+            let plain = percent_decode(a, plus_is_space);
+            placeholder_ranges(&plain).first()?;
+            like(&plain, &percent_decode(b, plus_is_space)).map(|_| false)
+        })
+    };
+    let mut pairs = recorded.iter().zip(live);
+    let same = recorded.len() == live.len();
+    same.then(|| pairs.try_fold(0, |sum, pair| Some(sum + usize::from(one(pair)?))))?
+}
+
+/// The text of one part of a URL or a form. A `+` is a space in a query and a form only.
+#[must_use]
+pub fn percent_decode(text: &str, plus_is_space: bool) -> String {
+    let bytes = text.as_bytes();
+    let (mut out, mut at) = (Vec::with_capacity(bytes.len()), 0);
+    while let Some(&byte) = bytes.get(at) {
+        if let Some(escaped) = escaped_byte(&bytes[at..]) {
+            out.push(escaped);
+            at += 3;
+        } else {
+            out.push(if byte == b'+' && plus_is_space { b' ' } else { byte });
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The byte of the `%XX` at the start of `bytes`.
+#[must_use]
+pub fn escaped_byte(bytes: &[u8]) -> Option<u8> {
+    let [b'%', high, low, ..] = *bytes else { return None };
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    u8::try_from(digit(high)? * 16 + digit(low)?).ok()
 }
 
 /// `Some(true)` for equal texts, and `Some(false)` when they differ only where `recorded` has a

@@ -50,6 +50,8 @@ pub enum EnvMode<'a> {
         recorded: Option<&'a BTreeMap<String, String>>,
         /// The database of the capture's MongoDB calls, for a capture with no `backend_env`.
         mongo_db: Option<&'a str>,
+        /// The capture is an exported file, which names no variable of the recorded app.
+        exported: bool,
     },
 }
 
@@ -59,12 +61,17 @@ impl EnvMode<'_> {
     /// the user chose counts as explicit. An app that records with no URL for a backend must
     /// replay with none too, because it may switch the backend on when the variable is set. An
     /// app that connected at record time left calls (such as Redis `HELLO`) in the capture.
-    fn wants(&self, dep: &Dep, inherited: bool) -> bool {
+    /// An exported file cannot say what the recorded app got, and that app may need a variable
+    /// to start. So each server that `value` of this machine names gets a proxy with no calls.
+    fn wants(&self, dep: &Dep, value: Option<&str>) -> bool {
         match self {
-            Self::Record { .. } => inherited,
-            Self::Replay { used, recorded, .. } => {
+            Self::Record { .. } => value.is_some(),
+            Self::Replay { used, recorded, exported, .. } => {
                 used.contains(&dep.protocol)
-                    || recorded.map_or(dep.name != dep.default, |r| r.contains_key(dep.name))
+                    || recorded.map_or_else(
+                        || dep.name != dep.default || *exported && value.is_some_and(is_server),
+                        |r| r.contains_key(dep.name),
+                    )
             }
         }
     }
@@ -164,8 +171,10 @@ pub fn app_env(
     for dep in deps(names, &defaults, addrs) {
         let Some(addr) = dep.addr else { continue };
         let value = inherited(dep.name);
-        if !mode.wants(&dep, value.is_some()) {
-            if replay && value.is_some() {
+        if !mode.wants(&dep, value.as_deref()) {
+            // For an exported file, what is left here names no server, so it stays.
+            let exported = matches!(mode, EnvMode::Replay { exported: true, .. });
+            if replay && !exported && value.is_some() {
                 out.unset.push(dep.name.to_owned());
             }
             continue;
@@ -195,6 +204,12 @@ fn proxy_url(mode: &EnvMode, dep: &Dep, value: Option<&str>, addr: SocketAddr) -
     Ok(url.app_url(addr))
 }
 
+/// False for an empty value, and for one that names a local file or memory, which the app needs
+/// as it is.
+fn is_server(value: &str) -> bool {
+    !value.is_empty() && !["sqlite", "file:", "memory:"].iter().any(|s| value.starts_with(s))
+}
+
 /// Gives a proxy URL to each backend variable that a `.env` file holds and that `env` does not
 /// set yet. A loader in the app would else take the live server from the file. `files` are the
 /// entries of the `.env` files.
@@ -209,16 +224,13 @@ pub fn cover_files(
     inherited: &dyn Fn(&str) -> Option<String>,
     has_ca: bool,
 ) -> Result<()> {
-    // These name a local file or memory, and the app needs them as they are.
-    let server = |value: &str| {
-        !value.is_empty() && !["sqlite", "file:", "memory:"].iter().any(|s| value.starts_with(s))
-    };
     let defaults = EnvNames::default();
     for dep in deps(names, &defaults, addrs) {
         let Some(addr) = dep.addr else { continue };
         // pydantic-settings takes a name in any case.
-        let found =
-            files.iter().find(|(name, value)| name.eq_ignore_ascii_case(dep.name) && server(value));
+        let found = files
+            .iter()
+            .find(|(name, value)| name.eq_ignore_ascii_case(dep.name) && is_server(value));
         let Some((_, value)) = found else { continue };
         if env.set.iter().any(|(name, _)| name == dep.name) {
             continue;

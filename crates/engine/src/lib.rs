@@ -23,7 +23,7 @@ pub use dedup::{Dedup, route_shape};
 pub use error::EngineError;
 pub use matcher::{KeyedCall, script_sha1};
 pub use notify::{DEFAULT_COOLDOWN, Notifier, Target};
-pub use portable::{CUT, is_placeholder, like, likeness};
+pub use portable::{CUT, escaped_byte, is_placeholder, like, likeness, percent_decode};
 pub use queue::QueueHub;
 pub use recorder::{RecordStats, Recorder};
 pub use replayer::{Divergence, Replayer};
