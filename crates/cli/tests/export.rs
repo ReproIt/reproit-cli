@@ -11,6 +11,20 @@ use serde_json::{Value, json};
 mod common;
 use common::{failed_capture, reproit, text};
 
+/// Reads a variable at startup, as an app with a settings object does.
+const NEEDS_REDIS: &str = r"
+import { createServer } from 'node:http';
+import { writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
+const url = new URL(process.env.REDIS_URL);
+connect(Number(url.port), url.hostname).on('connect', function () {
+  this.end();
+  writeFileSync('seen.json', JSON.stringify(process.env.REDIS_URL));
+  createServer((_, res) => { res.statusCode = 500; res.end(); })
+    .listen(Number(process.env.PORT), '127.0.0.1');
+});
+";
+
 /// Notes its environment and its command, and fails as the capture says.
 const APP: &str = r"
 import { createServer } from 'node:http';
@@ -230,4 +244,29 @@ async fn export_verifies_and_keeps_a_file_that_it_did_not_write() {
     let out = reproit(&app.dir, &[], &["export", id, "--out", "mine.cap"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
     assert_eq!(std::fs::read(app.dir.join("mine.cap")).unwrap(), b"my notes");
+}
+
+/// The capture calls no Redis, and the app needs `REDIS_URL` to start.
+#[tokio::test]
+async fn an_app_that_needs_an_unused_backend_verifies_and_never_reaches_it() {
+    let app = App::new();
+    std::fs::write(app.dir.join("app.mjs"), NEEDS_REDIS).unwrap();
+    let live = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    live.set_nonblocking(true).unwrap();
+    let url = format!("redis://u:s3cret@{}/2", live.local_addr().unwrap());
+    let env = [("REDIS_URL", url.as_str())];
+    let project = Project::at(app.dir.clone()).unwrap();
+    let capture = failed_capture(1_797_166_490_000, None);
+    project.store.save(&capture).await.unwrap();
+    let out = reproit(&app.dir, &env, &["export", capture.id.as_str(), "--out", "bug.cap"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("verified: still_fails, upstream_sockets: 0"), "{said}");
+    let file = std::fs::read_to_string(app.dir.join("bug.cap")).unwrap();
+    assert!(!file.contains("REDIS_URL") && !file.contains("s3cret"), "{file}");
+    let seen = app.seen();
+    let seen = seen.as_str().unwrap();
+    assert!(seen.starts_with("redis://u:s3cret@127.0.0.1:") && seen.ends_with("/2"), "{seen}");
+    assert!(!url.starts_with(seen));
+    assert_eq!(live.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
 }

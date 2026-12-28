@@ -2,12 +2,12 @@
 //! capture whose calls hold names, emails, phone numbers, paths, hosts, and secrets where an app
 //! puts them. The file must also still serve every call that the app makes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use reproit_cli::export::{Keep, file, scrub, show_file};
 use reproit_engine::{Replayer, likeness};
 use reproit_proxy::{Attribution, Hub, Replayed};
-use reproit_record::{Body, Capture, Effect, ErrorIdentity, Reply};
+use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, Reply};
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
@@ -18,8 +18,12 @@ mod common;
 mod dst;
 #[path = "fuzz_export/plant.rs"]
 mod plant;
+#[path = "fuzz_export/query.rs"]
+mod query;
 #[path = "../../capsule/tests/fuzz_redact/secret.rs"]
 mod secret;
+#[path = "fuzz_export/shell.rs"]
+mod shell;
 #[path = "fuzz_export/wire.rs"]
 mod wire;
 
@@ -32,8 +36,10 @@ const TEST: &str = "-p reproit-cli --test fuzz_export";
 fn no_planted_value_reaches_an_exported_file() {
     dst::run(TEST, &[], |rng| {
         let mut person = Person::new(rng);
-        let capture = capture(&mut person);
-        let mut gone = person.gone;
+        let mut capture = capture(&mut person);
+        let (style, at) = (query::Style::new(&mut person), query::value(&mut person));
+        ask_with(&mut capture, style, &at);
+        let mut gone = std::mem::take(&mut person.gone);
         // A PIN such as 7000 can equal a fixed part of a placeholder UUID.
         gone.retain(|secret| secret.text.len() != 4 || !secret.text.ends_with("000"));
         let clean = scrub(&capture, &[], &[], &Keep::default()).unwrap();
@@ -54,8 +60,40 @@ fn no_planted_value_reaches_an_exported_file() {
         let shown = show_file(&path, true).unwrap();
         assert_gone(&gone, "show", &shown.text);
         assert_gone(&gone, "show --json", &shown.json.to_string());
+        shell::needs_its_backends(&mut person, &read);
+        app_encodes_again(read.clone(), style, &at);
         serves(read, &capture);
     });
+}
+
+/// Puts `at` in the request, and a call of the app that sends it on.
+fn ask_with(capture: &mut Capture, style: query::Style, at: &str) {
+    let text = capture.request.body.as_text().unwrap();
+    let mut body: Value = serde_json::from_str(text).unwrap();
+    body["at"] = at.into();
+    capture.request.body = Body::Text(body.to_string());
+    capture.effects.push(query::effect(style, at));
+}
+
+/// The app reads the value of the exported request, and its call finds the recorded one.
+fn app_encodes_again(clean: Capture, style: query::Style, at: &str) {
+    let body: Value = serde_json::from_str(clean.request.body.as_text().unwrap()).unwrap();
+    let new = body["at"].as_str().unwrap();
+    // With no sign that the old value lacked, the recorded call has the bytes of the app.
+    let signs = |text: &str| {
+        text.chars().filter(|c| !c.is_ascii_alphanumeric() && !"-_.~".contains(*c)).collect()
+    };
+    let (now, before): (BTreeSet<char>, BTreeSet<char>) = (signs(new), signs(at));
+    if now.is_subset(&before) {
+        let Call::Http { url, .. } = &clean.effects.last().unwrap().call else { panic!() };
+        assert!(url.contains(&format!("at={}&", style.encode(new))), "{at:?} {new:?} {url}");
+    }
+    let call = query::call(style, new);
+    let want = clean.effects.last().unwrap().reply.clone();
+    let (op, request) = (clean.op_id.clone(), clean.request.clone());
+    let replayer = Replayer::portable(clean, BTreeMap::new());
+    reproit_engine::Control::start(&*replayer, op, request, reproit_record::TraceLink::default());
+    assert_eq!(replayer.replay(&call), Some(Replayed::Recorded(want)), "{call:?}");
 }
 
 fn calls(capture: &Capture) -> impl Iterator<Item = &Effect> {

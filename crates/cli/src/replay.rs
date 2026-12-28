@@ -330,6 +330,7 @@ fn replay_environment(
         used,
         recorded: capture.backend_env.as_ref(),
         mongo_db: mongo_db.as_deref(),
+        exported: project.portable,
     };
     let inherited = |name: &str| std::env::var(name).ok();
     let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle)?;
