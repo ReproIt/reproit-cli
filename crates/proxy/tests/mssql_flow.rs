@@ -5,63 +5,16 @@ mod common;
 mod mssql_wire;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use common::{FakeHub, start};
 use mssql_wire::*;
 use reproit_proxy::mssql_codec::{
-    ATTENTION, BULK_LOAD, LOGIN7, PRELOGIN, SQL_BATCH, encode_message, mssql_message,
+    ATTENTION, BULK_LOAD, PRELOGIN, SQL_BATCH, encode_message, mssql_message,
 };
 use reproit_proxy::mssql_tokens::{DONE_ATTN, done};
 use reproit_proxy::{Attribution, Mode, MssqlProxy, Replayed};
 use reproit_record::{Answer, Call, MssqlKind};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-
-struct Client {
-    stream: TcpStream,
-    buf: Vec<u8>,
-}
-
-impl Client {
-    async fn connect(addr: std::net::SocketAddr) -> Self {
-        Self { stream: TcpStream::connect(addr).await.unwrap(), buf: Vec::new() }
-    }
-
-    async fn send(&mut self, kind: u8, payload: &[u8]) {
-        self.stream.write_all(&encode_message(kind, payload, 4096, 0)).await.unwrap();
-    }
-
-    /// Reads one message, or `None` when the proxy closed the connection.
-    async fn next(&mut self) -> Option<Vec<u8>> {
-        loop {
-            if let Some((msg, used)) = mssql_message(&self.buf).unwrap() {
-                self.buf.drain(..used);
-                return Some(msg.payload);
-            }
-            let mut chunk = [0u8; 4096];
-            let read = tokio::time::timeout(Duration::from_secs(5), self.stream.read(&mut chunk));
-            match read.await.expect("the proxy answers") {
-                Ok(0) | Err(_) => return None,
-                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
-            }
-        }
-    }
-
-    async fn login(&mut self, user: &str, password: &str) {
-        self.send(PRELOGIN, &prelogin_payload()).await;
-        let pre = self.next().await.unwrap();
-        let pre = reproit_proxy::mssql_codec::Prelogin::parse(&pre).unwrap();
-        assert_eq!((pre.encryption(), pre.wants_mars()), (Some(2), false));
-        self.send(LOGIN7, &login7(user, password, "shop", |_| {})).await;
-        let reply = self.next().await.unwrap();
-        assert!(reply.contains(&0xAD), "LOGINACK");
-    }
-}
-
-fn prelogin_payload() -> Vec<u8> {
-    mssql_message(&prelogin(0, 0)).unwrap().unwrap().0.payload
-}
+use tokio::io::AsyncWriteExt;
 
 fn tokens_for(sql_marker: &str) -> Vec<u8> {
     [&sql_marker.as_bytes()[..1], &done(0x10, 0xC1, 1)].concat()

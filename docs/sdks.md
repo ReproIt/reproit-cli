@@ -536,6 +536,7 @@ Set `[env] mssql` to the variable that holds the ADO.NET string or `sqlserver://
 
 - The interceptor tags each command, so EF Core needs no other change.
 - A parameterized `SqlCommand` goes out as an `sp_executesql` RPC, and a plain one as a batch. Call `Reproit.TagSql` on the text of a raw `SqlCommand`.
+- `BeginTransaction`, `Commit`, and `Rollback` cannot have a tag. The proxy gives a commit to the operation of the last tagged statement in the transaction. Tag every command in a transaction.
 - A working app with `SqlClient` and EF Core is in [examples/mssql-dotnet](../examples/mssql-dotnet).
 - See the [SQL Server limits](development.md#limits).
 
