@@ -45,18 +45,16 @@ fn cap_for(api_key: i16) -> Option<i16> {
 
 /// Lowers, in place, the newest version of Produce, Metadata, and `InitProducerId` in an
 /// `ApiVersions` reply body (the bytes after the size prefix) to what the proxy parses. The
-/// edit is fixed-width, so the size does not change. The reply to a request version that the
-/// broker refuses (error 35) is left as is.
+/// edit is fixed-width, so the size does not change. A reply that refuses the request version
+/// (error 35) has the v0 layout, and clients such as franz-go take the versions from it.
 ///
 /// # Errors
 /// The body is not an `ApiVersions` reply of `version`.
 pub fn cap_api_versions(body: &mut [u8], version: i16) -> Result<(), ProxyError> {
     let mut r = Reader::new(body);
     r.i32()?; // correlation id
-    if r.i16()? == UNSUPPORTED_VERSION {
-        return Ok(());
-    }
-    let compact = version >= 3;
+    let refused = r.i16()? == UNSUPPORTED_VERSION;
+    let compact = !refused && version >= 3;
     let count = if compact {
         // A compact array stores its length plus one.
         usize::try_from(r.uvarint()?.saturating_sub(1)).map_err(|_| bad("array length"))?
