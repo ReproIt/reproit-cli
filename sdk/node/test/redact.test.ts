@@ -149,9 +149,10 @@ test('a short secret leaves the error message and the reason', () => {
 });
 
 test('adversarial input is redacted in linear time', () => {
-  const pem = '-----BEGIN PRIVATE KEY-----'; // private-scan: allow (fake test fixture)
+  const pem = ['-----BEGIN ', 'PRIVATE KEY-----'].join('');
   const units = ['-eyJ', pem, '-----BEGIN ', '"', "'", '\\', 'password=', 'password="', 'a:\\\\\\', "token: '\\", '-sk-', ' cookie:',
-    'ghp_', 'xoxb-', 'AIza', 'glpat-', 'glpat-.', 'npm_', 'whsec_'];
+    'ghp_', 'xoxb-', 'AIza', 'glpat-', 'glpat-.', 'npm_', 'whsec_',
+    'sk-a-', '%0A', 'bearer ', '://', '\u001b[', 'cookie:', '?x-amz-'];
   for (const [unit, size] of [['-eyJ', 1 << 18], ...units.map((u) => [u, 1 << 20])] as [string, number][]) {
     const input = unit.repeat(Math.floor(size / unit.length));
     const start = performance.now();

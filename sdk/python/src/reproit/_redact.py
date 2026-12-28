@@ -12,9 +12,11 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from collections.abc import Set as AbstractSet
+from functools import lru_cache, partial
 from typing import Any
 from urllib.parse import unquote_plus
 
+from . import _scan
 from ._capture import call_key, dumps
 from ._redact_claims import claims
 from ._redact_compressed import UNREADABLE, read_compressed
@@ -24,12 +26,12 @@ from ._redact_text import (
     MASK,
     encodings,
     field_form,
+    find,
     is_blocked,
     is_count,
     is_secret_name,
     mask,
     mask_hex,
-    replace,
     strings,
 )
 
@@ -105,6 +107,8 @@ class Redactor:
         self._until = until
         self._headers = {*HEADERS, *(h.lower() for h in headers)}
         self._fields = [*FIELDS, *(f for f in map(field_form, fields) if f)]
+        # The second pass sees most texts again.
+        self._find = lru_cache(maxsize=64)(partial(find, self._fields, "app"))
         self._key = os.urandom(32)
         self._found: dict[str, str] = {}
         # The placeholders given out, which a later rule must not take for a secret.
@@ -138,11 +142,6 @@ class Redactor:
             self._inner.add(secret)
         return secret
 
-    def _pair_token(self, raw: str) -> str:
-        """The placeholder of a query or form value. The app decodes it, so the decoded value is
-        the secret that later calls hold."""
-        return self._encoded_token(raw, unquote_plus(raw))
-
     def _encoded_token(self, raw: str, secret: str) -> str:
         if secret == raw or raw in self._issued:
             return self._token(raw)
@@ -155,11 +154,14 @@ class Redactor:
         return raw if self._collecting else token
 
     def _pairs(self, text: str) -> str:
-        return _mask_pairs(text, self._fields, self._pair_token)
+        # The app decodes each value, so the decoded value is the secret that later calls hold.
+        return _mask_pairs(
+            text, self._fields, lambda raw: self._encoded_token(raw, unquote_plus(raw))
+        )
 
     def _query(self, target: str) -> str:
         path, mark, query = target.partition("?")
-        return path + mark + self._pairs(query) if mark else target
+        return path + mark + self._pairs(query)
 
     def _check_time(self) -> None:
         if time.monotonic() >= self._until:
@@ -172,12 +174,12 @@ class Redactor:
         self._check_time()
         if (edited := edit_json(text, self._field_edit(nested))) is not None:
             return edited
+
         # In a URL, a `+` of a token stays or is encoded. It is never a space.
-        return replace(
-            text,
-            self._fields,
-            lambda raw: self._encoded_token(raw, unquote_plus(raw.replace("+", "%2B"))),
-        )
+        def swap(raw: str) -> str:
+            return self._encoded_token(raw, unquote_plus(raw.replace("+", "%2B")))
+
+        return _scan.replace(text, self._find(text), swap)
 
     def _field_edit(self, nested: bool) -> Edit:
         hide = self._token if nested else self._note
