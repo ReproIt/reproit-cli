@@ -6,10 +6,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use reproit_cli::behavior;
-use reproit_cli::export::{Keep, file, scrub};
+use reproit_cli::export::{Keep, file, scrub, scrub_with_notes};
 use reproit_cli::project::Project;
 use reproit_engine::{Hider, Redactor};
-use reproit_record::{Body, Call, Capture, Effect, HttpResponse, Outcome, Reply};
+use reproit_record::{Body, Call, Capture, Effect, ErrorIdentity, HttpResponse, Outcome, Reply};
 use serde_json::{Value, json};
 
 mod common;
@@ -368,4 +368,53 @@ fn a_compressed_answer_is_compared_by_its_text() {
         let diff = behavior::diff(&capture, &now, vec![], &[], &hider);
         assert_eq!(diff.is_none(), same, "{text}: {diff:?}");
     }
+}
+
+#[test]
+fn a_kept_secret_is_named_in_a_warning() {
+    let hash = "pbkdf2_sha256$600000$c2FsdA$PlantedHashBytes";
+    let capture = json_reply(&json!({ "password": hash, "nickname": "lee" }));
+    let keep = Keep { columns: vec![], values: vec![hash.into(), "lee".into()] };
+    let (_, notes) = scrub_with_notes(&capture, &[], &[], &keep).unwrap();
+    let warnings: Vec<_> = notes.warnings.iter().collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("a value of `password`"), "{warnings:?}");
+    assert!(!warnings[0].contains("PlantedHash"), "{warnings:?}");
+}
+
+/// The advice names what to keep, and never a recorded value.
+#[test]
+fn a_lost_failure_names_the_columns_and_fields_to_keep() {
+    let capture = json_reply(&json!({ "svc": "billing-7", "plan": "PlantedPlan" }));
+    let (clean, notes) = scrub_with_notes(&capture, &[], &[], &Keep::default()).unwrap();
+    let Reply::Http { body, .. } = &clean.effects[0].reply else { unreachable!() };
+    let synthetic = serde_json::from_str::<Value>(body.as_text().unwrap()).unwrap()["svc"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let report = json!({"behavior": {"fields": [{"path": "$.svc", "recorded": synthetic}]}});
+    let advice = notes.advice(&report.to_string()).join("\n");
+    assert!(advice.contains("$.svc of the recorded response"), "{advice}");
+    assert!(advice.contains("--keep-column svc"), "{advice}");
+    assert!(advice.contains("plan, svc"), "{advice}");
+    assert!(!advice.contains("PlantedPlan") && !advice.contains("billing-7"), "{advice}");
+}
+
+#[test]
+fn the_type_of_an_error_stays() {
+    for kind in ["app.Work$Failure", "*errors.errorString", "runtime.boundsError"] {
+        let mut capture = failed_capture(1_797_166_490_000, None);
+        capture.outcome.error =
+            Some(ErrorIdentity { kind: kind.into(), message: "x".into(), frame: None });
+        let clean = scrub(&capture, &[], &[], &Keep::default()).unwrap();
+        assert_eq!(clean.outcome.error.unwrap().kind, kind);
+    }
+}
+
+/// A capture whose call got `body` as JSON.
+fn json_reply(body: &Value) -> Capture {
+    let mut capture = gzip_reply(Body::Text(body.to_string()));
+    let Reply::Http { headers, .. } = &mut capture.effects[0].reply else { unreachable!() };
+    headers.retain(|(name, _)| name != "content-encoding");
+    capture
 }

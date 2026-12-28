@@ -174,13 +174,26 @@ fn refuse_unjudged(
         bail!(
             "{id}: the app answered {status} without making any of the {recorded} recorded \
              calls, so the replayed request probably never reached the failing code and \
-             replay cannot judge the fix. Redacted inbound data (a cookie or a token) or \
-             state from an earlier request (a session or an OAuth state held in memory) can \
-             cause this. Record with `[redact] inbound = false`, or seed the state in the \
-             app when `REPROIT_MODE` is `replay`"
+             replay cannot judge the fix. {}",
+            way_out(
+                capture,
+                "Redacted inbound data (a cookie or a token) or state from an earlier request (a \
+                 session or an OAuth state held in memory) can cause this. Record with `[redact] \
+                 inbound = false`, or seed the state in the app when `REPROIT_MODE` is `replay`"
+            )
         );
     }
     Ok(())
+}
+
+/// What the user can do about a refusal. An exported file cannot be recorded again, so its way
+/// out is another export.
+fn way_out<'a>(capture: &Capture, recorded: &'a str) -> &'a str {
+    if capture.op_id.to_string() != "export" {
+        return recorded;
+    }
+    "The file holds synthetic values. Export again, and keep a value that the app needs with \
+     `--keep-column NAME` or `--keep-value VALUE`"
 }
 
 /// The masked values that the app got, for a message. `None` when it got what production got.
@@ -218,10 +231,14 @@ fn refuse_masked(
     bail!(
         "{}: the app answered {status} to the replayed request, and production answered \
          {recorded}. Redaction changed values that the app got ({masked}), so replay cannot tell \
-         whether the code or a masked value is the cause, and gives no verdict. To keep the \
-         request exact, set `[redact] inbound = false` and record again. Wrap a token check in \
-         the shim verify-auth hook. Give the real reply of a call with `--answer`",
-        capture.id
+         whether the code or a masked value is the cause, and gives no verdict. {}",
+        capture.id,
+        way_out(
+            capture,
+            "To keep the request exact, set `[redact] inbound = false` and record again. Wrap a \
+             token check in the shim verify-auth hook. Give the real reply of a call with \
+             `--answer`"
+        )
     )
 }
 

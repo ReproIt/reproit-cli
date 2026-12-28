@@ -142,6 +142,8 @@ CLI versions up to 0.4.8 did not decode compressed bodies. This version also mas
 
 In a URL and a form, each part that stays keeps its percent encoding byte for byte. A placeholder gets the encoding that the signs of the old value had, so that your app sends the same bytes for it.
 
+If the file does not reproduce the result, `export` names the columns and fields with replaced values, so that you can choose what to keep with `--keep-column` or `--keep-value`. A constant of your app in a response is such a value. `export` also warns, by column or field name, when a kept value can be a password hash, a key, or other private data.
+
 **These stay, so look for them:**
 
 - Numbers, dates, and booleans under other names. An amount, an age, or an integer ID is exact.

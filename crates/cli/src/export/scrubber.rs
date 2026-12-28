@@ -9,6 +9,8 @@ use std::net::IpAddr;
 
 use reproit_engine::{Known, Redactor};
 
+use super::notes::Notes;
+
 /// Names of numbers and dates that identify a person. A number under another name stays exact.
 pub const PRIVATE: [&str; 18] = [
     "phone",
@@ -64,7 +66,7 @@ pub struct Scrubber {
     columns: HashSet<String>,
     kept: HashSet<String>,
     /// The first pass reads all values, and its output is dropped.
-    collecting: bool,
+    pub(super) collecting: bool,
     /// Every text value in lower case. A name that is also a value can be data.
     texts: HashSet<String>,
     /// Column names and the words of SQL, which are no data.
@@ -78,6 +80,7 @@ pub struct Scrubber {
     pub known: Known,
     /// What must not be in the file, for the last check.
     replaced: BTreeSet<String>,
+    pub notes: Notes,
 }
 
 impl Scrubber {
@@ -96,6 +99,7 @@ impl Scrubber {
             counts: HashMap::new(),
             known: Known::default(),
             replaced: BTreeSet::new(),
+            notes: Notes::default(),
         }
     }
 
@@ -105,6 +109,7 @@ impl Scrubber {
         self.given.clear();
         self.counts.clear();
         self.replaced.clear();
+        self.notes.restart();
     }
 
     /// The emails, tokens, and IDs that the second pass replaced.
@@ -119,7 +124,8 @@ impl Scrubber {
     }
 
     /// Notes the value of a kept column, which then stays wherever the capture holds it.
-    pub fn keep_value(&mut self, value: &str) {
+    pub fn keep_value(&mut self, name: &str, value: &str) {
+        self.note_kept(name, value);
         if self.collecting && !value.is_empty() {
             self.kept.insert(value.to_owned());
         }
@@ -133,10 +139,14 @@ impl Scrubber {
 
     fn keeps(&mut self, name: &str, value: &str) -> bool {
         if self.keeps_column(name) {
-            self.keep_value(value);
+            self.keep_value(name, value);
             return true;
         }
-        self.kept.contains(value)
+        let kept = self.kept.contains(value);
+        if kept {
+            self.note_kept(name, value);
+        }
+        kept
     }
 
     /// True when a value with this name is a secret, or identifies a person.
@@ -174,8 +184,15 @@ impl Scrubber {
     pub fn error_kind(&mut self, kind: &str) -> String {
         let parts: Vec<&str> = kind.split(['.', '+']).collect();
         let class = parts.last().is_some_and(|p| p.ends_with("Exception") || p.ends_with("Error"));
-        let code = parts.len() > 1 && class && parts.iter().all(|part| self.is_name(part));
-        if code && !self.texts.contains(&kind.to_lowercase()) {
+        // A type name comes from the code: `TypeError`, `app.Work$Failure`, `runtime.errorString`.
+        // Another error of another type is another failure, so the file keeps the type.
+        let names: Vec<&str> =
+            kind.trim_start_matches('*').split(['.', '+', '$']).filter(|p| !p.is_empty()).collect();
+        let code = !names.is_empty() && names.iter().all(|part| self.is_name(part));
+        let typed = names.last().is_some_and(|p| p.bytes().any(|b| b.is_ascii_uppercase()));
+        let dotted = names.len() > 1 && typed;
+        // A value of the capture stays a value, whatever its shape.
+        if code && (class || dotted) && !self.texts.contains(&kind.to_lowercase()) {
             return kind.to_owned();
         }
         self.name(kind)
@@ -214,6 +231,14 @@ impl Scrubber {
 
     /// Like [`Self::text`], where the caller knows if the value is private.
     pub fn value(&mut self, name: &str, text: &str, private: bool) -> String {
+        let new = self.synthetic(name, text, private);
+        if new != text {
+            self.note_replaced(name, &new);
+        }
+        new
+    }
+
+    fn synthetic(&mut self, name: &str, text: &str, private: bool) -> String {
         if text.trim().is_empty() || self.keeps(name, text) {
             return text.to_owned();
         }

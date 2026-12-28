@@ -102,7 +102,7 @@ impl Scrubber {
                 let raw = json.string().to_owned();
                 let text: String = serde_json::from_str(&raw).unwrap_or_default();
                 if under.kept {
-                    self.keep_value(&text);
+                    self.keep_value(under.name, &text);
                     json.out += &raw;
                 } else {
                     let new = self.value(under.name, &text, under.private);
@@ -115,7 +115,7 @@ impl Scrubber {
                 let raw = &rest[..end.unwrap_or(rest.len())];
                 json.at += raw.len();
                 if under.kept {
-                    self.keep_value(raw);
+                    self.keep_value(under.name, raw);
                     json.out += raw;
                 } else {
                     let new = self.number(raw, under.private, true);

@@ -12,6 +12,7 @@ use reproit_record::{
 use serde_json::Value;
 
 use super::catalog::is_catalog;
+use super::notes::Notes;
 use super::pg::{Source, plain_text};
 use super::scrubber::{Keep, PRIVATE, Scrubber, is_digits};
 use super::unpack::{fit_length, unpacked};
@@ -81,6 +82,19 @@ pub fn scrub(
     headers: &[String],
     keep: &Keep,
 ) -> Result<Capture> {
+    scrub_with_notes(capture, fields, headers, keep).map(|(out, _)| out)
+}
+
+/// The capture with synthetic values and the notes about them.
+///
+/// # Errors
+/// As for [`scrub`].
+pub fn scrub_with_notes(
+    capture: &Capture,
+    fields: &[String],
+    headers: &[String],
+    keep: &Keep,
+) -> Result<(Capture, Notes)> {
     ensure!(
         capture.answers.is_empty(),
         "this check has stored answers, which an export cannot hold. Export the capture before \
@@ -98,7 +112,7 @@ pub fn scrub(
     s.rewrite();
     let out = s.capture(capture)?;
     s.check(&out, &capture.kept_secrets)?;
-    Ok(out)
+    Ok((out, s.notes))
 }
 
 impl Scrubber {
