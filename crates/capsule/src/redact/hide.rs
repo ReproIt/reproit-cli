@@ -8,6 +8,7 @@ use reproit_record::{Body, Call};
 use serde_json::Value;
 
 use super::bson::edit_bson;
+use super::compressed::{UNREADABLE, is_compressed};
 use super::encoded::encodings;
 use super::json::{Scalar, edit_json};
 use super::parts::{call_headers, each_part};
@@ -26,6 +27,8 @@ pub struct Hider {
     /// Masked as whole words only.
     short: BTreeSet<String>,
     raw: Vec<Vec<u8>>,
+    /// Some secrets are not known, so each text is masked whole.
+    blind: bool,
 }
 
 impl Hider {
@@ -51,7 +54,15 @@ impl Hider {
         let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
         let raw = known.iter().filter(|secret| secret.len() >= MIN_SHOWN);
         let raw = raw.flat_map(|secret| [secret.as_bytes().to_vec(), utf16(secret)]).collect();
-        Self { redactor: redactor.clone(), long: Spread::new(long.iter()), short, raw }
+        let long = Spread::new(long.iter());
+        Self { redactor: redactor.clone(), long, short, raw, blind: false }
+    }
+
+    /// For a capture with a compressed body that cannot be read: any text can hold its secrets.
+    #[must_use]
+    pub fn blind(mut self, blind: bool) -> Self {
+        self.blind = blind;
+        self
     }
 
     /// Masks a text that a person or a log reads.
@@ -62,6 +73,12 @@ impl Hider {
 
     /// Masks only the secrets of the capture.
     pub fn known(&self, text: &mut String) {
+        if self.blind {
+            if !text.is_empty() {
+                UNREADABLE.clone_into(text);
+            }
+            return;
+        }
         self.long.apply(text, |_| MASK.to_owned());
         let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
         replace_short(
@@ -82,13 +99,23 @@ impl Hider {
             Value::String(text) => self.known(text),
             Value::Array(items) => items.iter_mut().for_each(|item| self.value(item)),
             Value::Object(map) => map.values_mut().for_each(|item| self.value(item)),
-            Value::Number(number) if self.long.has(&number.to_string()) => *value = MASK.into(),
+            Value::Number(number) if self.blind || self.long.has(&number.to_string()) => {
+                *value = MASK.into();
+            }
             _ => {}
         }
     }
 
     /// Masks a call that is shown, not replayed, such as a divergence.
     pub fn call(&self, call: &mut Call) {
+        // No rule reads compressed bytes, and base64 of them would print their secrets.
+        if let Call::Http { headers, body, .. }
+        | Call::Amqp { headers, body, .. }
+        | Call::Nats { headers, payload: body, .. } = call
+            && is_compressed(headers, body)
+        {
+            *body = Body::Text(format!("{MASK} (compressed body, {} bytes)", body.len()));
+        }
         // First, because the pattern rules can cut a secret, and its rest would then stay.
         for (_, value) in call_headers(call).into_iter().flatten() {
             self.known(value);

@@ -238,7 +238,11 @@ impl Project {
                 err @ CipherError::WrongKey(_) => anyhow!("{err}"),
                 err => anyhow!("cannot open {}: {err}", path.display()),
             })?;
-        Capture::from_json(&plain).with_context(|| format!("invalid capture in {}", path.display()))
+        let mut capture = Capture::from_json(&plain)
+            .with_context(|| format!("invalid capture in {}", path.display()))?;
+        // An earlier version did not read compressed bodies, so it left their secrets in clear.
+        self.redactor().mask_compressed(&mut capture);
+        Ok(capture)
     }
 
     /// Seals `capture` with this project's key into `path`, making its folder.
@@ -313,12 +317,16 @@ impl Project {
     /// # Errors
     /// The capture is not in the store or does not load.
     pub async fn load_capture(&self, id: &CaptureId) -> Result<Capture> {
-        self.store.load(id).await.map_err(|err| match err {
+        let loaded = self.store.load(id).await.map_err(|err| match err {
             // The sink error names its object file, which the user never typed.
             reproit_engine::EngineError::NotFound(_) => {
                 anyhow!("no capture {id} in the sink (see `reproit list`)")
             }
             err => anyhow!("cannot load capture {id}: {err}"),
+        });
+        loaded.map(|mut capture| {
+            self.redactor().mask_compressed(&mut capture);
+            capture
         })
     }
 }
