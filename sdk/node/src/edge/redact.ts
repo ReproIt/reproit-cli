@@ -5,6 +5,7 @@
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { callKey } from './calls.ts';
+import { type Reading, UNREADABLE, unread } from './compressed.ts';
 import { type Body, type Capture, type Effect, type Headers, hex } from './capsule.ts';
 import { editJson } from './redact-json.ts';
 import {
@@ -429,8 +430,20 @@ export class Redactor {
     }
   }
 
-  /** Replaces the secrets of `c` with placeholders. */
-  redact(c: Capture): void {
+  /** Finds the secrets inside compressed bodies. The bytes stay as they are, so these secrets
+   *  are `inner` ones: only the texts that leave the sealed bytes lose them. */
+  private compressed({ texts }: Reading): void {
+    for (const [headers, text] of texts) {
+      const reader = new Redactor({ headers: this.headers, fields: this.fields }, this.until);
+      reader.bodyText(headers, { text });
+      for (const secret of [...reader.found.keys(), ...reader.inner]) this.inner.add(secret);
+      for (const [raw, secret] of reader.alias) this.alias.set(raw, secret);
+    }
+  }
+
+  /** Replaces the secrets of `c` with placeholders. `reading` holds its decoded compressed bodies.
+   *  Without one, a compressed body counts as unreadable. */
+  redact(c: Capture, reading: Reading = unread(c)): void {
     // First only find the secrets. All texts then lose them in the same order, so a text that the
     // app got and sent on is the same in both places, also when two secrets overlap.
     this.collecting = true;
@@ -448,6 +461,7 @@ export class Redactor {
     }
     this.received(c);
     // The error text and the assert reason reach Cloud and notices in clear.
+    this.compressed(reading);
     for (const secret of this.inner) this.token(secret);
     this.collect(true);
     const { error } = c.outcome;
@@ -458,6 +472,10 @@ export class Redactor {
     }
     if (c.outcome.capture_reason !== undefined) {
       c.outcome.capture_reason = this.outcomeText(c.outcome.capture_reason);
+    }
+    if (reading.unreadable) {
+      if (error) error.message = UNREADABLE;
+      if (c.outcome.capture_reason !== undefined) c.outcome.capture_reason = UNREADABLE;
     }
   }
 }

@@ -10,6 +10,15 @@ use crate::pg_tx::TxStatement;
 /// before the first statement of that transaction.
 const EF_SAVEPOINT: &str = "__EFSavePoint";
 
+/// The batches that mssql-jdbc writes itself for `commit`, `rollback`, and `setAutoCommit(true)`.
+/// `HikariCP` calls the last one when a connection returns to its pool. That one is support, like
+/// a rollback: it mostly follows the commit of the app, when no transaction is open.
+const JDBC_BATCHES: &[(&str, TxStatement)] = &[
+    ("IF @@TRANCOUNT > 0 COMMIT TRAN", TxStatement::Commit),
+    ("IF @@TRANCOUNT > 0 ROLLBACK TRAN", TxStatement::Rollback),
+    ("set implicit_transactions off IF @@TRANCOUNT > 0 COMMIT TRAN", TxStatement::Rollback),
+];
+
 /// The transaction statement that `call` executes alone, and whether the call holds no value of
 /// a request. A transaction or savepoint name can hold one. `T-SQL` needs no `;` between
 /// statements, so a batch counts only when nothing but one name follows the keywords.
@@ -20,6 +29,9 @@ pub(crate) fn tx_statement(call: &Call) -> Option<(TxStatement, bool)> {
         return None;
     }
     let text = sql.trim().trim_end_matches(';');
+    if let Some((_, statement)) = JDBC_BATCHES.iter().find(|(batch, _)| *batch == text) {
+        return Some((*statement, true));
+    }
     let mut words = text.split_whitespace().peekable();
     let verb = words.next()?.to_ascii_lowercase();
     let keyword =

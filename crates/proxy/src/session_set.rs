@@ -30,6 +30,9 @@ const HARMLESS: &str = "client_encoding timezone datestyle intervalstyle extra_f
     deadlock_priority implicit_transactions language nocount numeric_roundabort \
     quoted_identifier rowcount textsize xact_abort";
 
+/// pgjdbc sets `application_name` on every new connection. Only its own fixed text is harmless.
+const JDBC_APPLICATION: &str = "PostgreSQL JDBC Driver";
+
 /// The settings that one `SET` or `set_config` names, and whether it holds no request value.
 #[derive(Debug, Default)]
 pub(crate) struct Set {
@@ -58,7 +61,8 @@ fn plain_params(params: &[Option<Body>]) -> bool {
 
 impl Set {
     fn new(name: &str, value: Option<String>, plain: bool) -> Self {
-        let harmless = plain && HARMLESS.split_whitespace().any(|known| known == name);
+        let driver = name == "application_name" && value.as_deref() == Some(JDBC_APPLICATION);
+        let harmless = plain && (driver || HARMLESS.split_whitespace().any(|known| known == name));
         Self { harmless, settings: vec![(name.to_owned(), value)] }
     }
 

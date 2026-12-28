@@ -130,5 +130,28 @@
     "application/vnd.google.protobuf",
     "application/connect+proto"
   ],
-  "rewritten_types": ["application/json", "text/plain", "application/proto-schema+json"]
+  "rewritten_types": ["application/json", "text/plain", "application/proto-schema+json"],
+  "compressed_secret": "Planted-br-zstd-9f3a",
+  "compressed": [
+    ["gzip",[["Content-Encoding","gzip"]],"H4sIAAAAAAAAE6tWKkgsLi7PL0pRslIKyEnMK0lN0U0q0q0qLknRtUwzTlTSUcosSc0tVrKKjq0FAMv106guAAAA"],
+    ["x-gzip",[["Content-Encoding","X-Gzip"]],"H4sIAAAAAAAAE6tWKkgsLi7PL0pRslIKyEnMK0lN0U0q0q0qLknRtUwzTlTSUcosSc0tVrKKjq0FAMv106guAAAA"],
+    ["gzip with no header",[],"H4sIAAAAAAAAE6tWKkgsLi7PL0pRslIKyEnMK0lN0U0q0q0qLknRtUwzTlTSUcosSc0tVrKKjq0FAMv106guAAAA"],
+    ["gzip in two members",[["Content-Encoding","gzip"]],"H4sIAAAAAAAAE6tWKkgsLi7PL0pRslIKyEnMK0lN0U0qAgDJFKdtFwAAAB+LCAAAAAAAABPTrSouSdG1TDNOVNJRyixJzS1WsoqOrQUAu2bYnRcAAAA="],
+    ["gzip as a transfer encoding",[["Transfer-Encoding","gzip, chunked"]],"H4sIAAAAAAAAE6tWKkgsLi7PL0pRslIKyEnMK0lN0U0q0q0qLknRtUwzTlTSUcosSc0tVrKKjq0FAMv106guAAAA"],
+    ["deflate, zlib form",[["Content-Encoding","deflate"]],"eJyrVipILC4uzy9KUbJSCshJzCtJTdFNKtKtKi5J0bVMM05U0lHKLEnNLVayio6tBQB9cA/N"],
+    ["deflate, bare",[["Content-Encoding","deflate"]],"q1YqSCwuLs8vSlGyUgrIScwrSU3RTSrSrSouSdG1TDNOVNJRyixJzS1WsoqOrQUA"],
+    ["br",[["Content-Encoding","br"]],"ixaAeyJwYXNzd29yZCI6IlBsYW50ZWQtYnItenN0ZC05ZjNhIiwiaXRlbXMiOltdfQM="],
+    ["zstd",[["Content-Encoding","zstd"]],"KLUv/SAucQEAeyJwYXNzd29yZCI6IlBsYW50ZWQtYnItenN0ZC05ZjNhIiwiaXRlbXMiOltdfQ=="],
+    ["zstd with no header",[],"KLUv/SAucQEAeyJwYXNzd29yZCI6IlBsYW50ZWQtYnItenN0ZC05ZjNhIiwiaXRlbXMiOltdfQ=="],
+    ["zstd in two frames",[["Content-Encoding","zstd"]],"KLUv/SAXuQAAeyJwYXNzd29yZCI6IlBsYW50ZWQtYnIotS/9IBe5AAAtenN0ZC05ZjNhIiwiaXRlbXMiOltdfQ=="],
+    ["gzip then br",[["Content-Encoding","gzip, br"]],"iyCAH4sIAAAAAAAAE6tWKkgsLi7PL0pRslIKyEnMK0lN0U0q0q0qLknRtUwzTlTSUcosSc0tVrKKjq0FAMv106guAAAAAw=="],
+    ["gzip twice",[["Content-Encoding","gzip, gzip"]],"H4sIAAAAAAAAE5Pv5mAAA+HVYVoeOnp65/W9AjcFcZ3wPKPt6XvRV+vSWi09z4tbfYz9Qi4FntLxPKsbtqmrby0rw+mvl1foATUCAPkqBbZCAAAA"]
+  ],
+  "unreadable_mask": "[REDACTED] (a compressed body cannot be read, so its secrets are not known)",
+  "unreadable": [
+    ["unknown encoding",[["Content-Encoding","compress"]],"H52Q/w=="],
+    ["broken br",[["Content-Encoding","br"]],"//////////////////////////////////////////8="],
+    ["truncated gzip",[["Content-Encoding","gzip"]],"H4sIAAAAAAAAE6tWKkgsLi7PL0o="],
+    ["five layers",[["Content-Encoding","gzip, gzip, gzip, gzip, gzip"]],"H4sIAAAAAAAAEwF8AIP/H4sIAAAAAAAAE5Pv5mAAA+HJ758lMDA/PPl+vqqBgf2eWRKq6aGhX/+8jlMrvnZop3yO2P7ayFrDP1+XasTe/nz34lbb+rlfIp7H/srYHFV1+9TVn7tutcevmy/3r+nilM6Hy8Vem6kvCGR4t9ZzXQjQdACqhWP3ZwAAAD1cMVh8AAAA"]
+  ]
 }

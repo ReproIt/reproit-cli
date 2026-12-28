@@ -12,13 +12,15 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from typing import Any
-from urllib.parse import quote, unquote_plus
+from urllib.parse import unquote_plus
 
 from ._capture import call_key, dumps
+from ._redact_compressed import UNREADABLE, read_compressed
 from ._redact_json import Edit, edit_json
 from ._redact_text import (
     FIELDS,
     MASK,
+    encodings,
     field_form,
     is_blocked,
     is_count,
@@ -85,22 +87,6 @@ def _body_kind(headers: Headers) -> str:
     if mime.startswith("application/grpc") or mime.endswith("+proto") or protobuf:
         return "opaque"
     return "other"
-
-
-def _encodings(secret: str) -> set[str]:
-    """The other forms of a secret: in JSON, in JSON inside JSON, and percent encoded. An app that
-    got it in one form can send it in another."""
-    if re.fullmatch(r"[A-Za-z0-9_.~-]*", secret):
-        return set()
-
-    def in_json(text: str) -> str:
-        return json.dumps(text, ensure_ascii=False)[1:-1]
-
-    forms = {in_json(secret), in_json(in_json(secret))}
-    for upper in {quote(secret, safe=kept, errors="replace") for kept in ("", "!'()*", "/")}:
-        for form in (upper, re.sub("%..", lambda pair: pair[0].lower(), upper)):
-            forms |= {form, form.replace("%20", "+")}
-    return forms - {secret}
 
 
 def _strings(value: Any, change: Callable[[str], str]) -> Any:
@@ -365,7 +351,7 @@ class Redactor:
         # The forms of an encoded secret come from its decoded form.
         for secret in [s for s in self._found if s not in self._alias and s not in self._encoded]:
             self._encoded.add(secret)
-            for form in _encodings(secret):
+            for form in encodings(secret):
                 if form not in self._found:
                     self._alias[form] = secret
                     self._found[form] = self._found[secret]
@@ -458,6 +444,17 @@ class Redactor:
             self._blocked(each)
             each[:] = _strings(each, self._free)
 
+    def _compressed(self, capture: dict[str, Any]) -> bool:
+        """Find the secrets inside compressed bodies. The bytes stay as they are, so these are
+        `_inner` secrets. False when a body cannot be read."""
+        texts, readable = read_compressed(capture, self._until)
+        for headers, text in texts:
+            reader = Redactor(self._headers, self._fields, self._until)
+            reader._body({"text": text}, headers=headers)
+            self._inner |= {*reader._found, *reader._inner}
+            self._alias.update(reader._alias)
+        return readable
+
     def redact(self, capture: dict[str, Any]) -> None:
         """Replace the secrets of `capture` with placeholders and compute the call keys."""
         # First only find the secrets. All texts then lose them in the same order, so a text that
@@ -477,6 +474,7 @@ class Redactor:
         for each in [*ticks.get("values", {}).values(), ticks["auth"]]:
             each[:] = self._spread_value(each)
         self._received(capture)
+        readable = self._compressed(capture)
         # The error text and the assert reason reach Cloud and notices in clear.
         for secret in self._inner:
             self._token(secret)
@@ -489,3 +487,8 @@ class Redactor:
                 error["frame"] = self._free(self._spread(error["frame"]))
         if "capture_reason" in outcome:
             outcome["capture_reason"] = self._outcome_text(outcome["capture_reason"])
+        if not readable:
+            if error:
+                error["message"] = UNREADABLE
+            if "capture_reason" in outcome:
+                outcome["capture_reason"] = UNREADABLE

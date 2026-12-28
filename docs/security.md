@@ -114,17 +114,25 @@ An app that verifies a token in process rejects the placeholder. Use the [`verif
 | A number, a list, or an object under a blocked name, or a cookie field, in a text that holds JSON, such as a queue message in an HTTP body | A new text would not match the call that your app makes from it. The other strings under a blocked name are replaced. The error message, the assert reason, and `reproit show` do not show these values. The Node and Python SDKs replace each value in the event of a job |
 | A secret with no known name or pattern | Redaction cannot find it |
 
+- The proxy never records the login exchange of NATS, AMQP, and Kafka, or a MongoDB login.
+- A lookup by a hash of a redacted token diverges in replay.
+- `[redact] inbound = false` keeps the inbound request exact, still encrypted. See the [tradeoff](config.md#redact).
+
 ### Compressed bodies
 
 Redaction decodes `gzip`, `deflate`, `br`, and `zstd` HTTP bodies and broker messages, also stacked ones, to find their secrets. The stored bytes stay exact, so the app gets the same bytes in replay. The secrets leave the error message, the assert reason, and the output of each command. A compressed call in a divergence shows only its size. gRPC and protobuf messages have no field names, so redaction cannot tell which of their strings is a secret. No error message, assert reason, or printed app line repeats a string of 8 bytes or more from such a message, compressed or not. A shorter one can show there.
 
 A body is unreadable when its encoding is unknown, its bytes are broken, it has more than 4 encodings, it decodes to more than 8 MiB, or the compressed bodies of one capture decode to more than 32 MiB. Then the error message and the assert reason become `[REDACTED] (a compressed body cannot be read, so its secrets are not known)`, and replay and `show` mask each text of the capture.
 
-CLI versions up to 0.4.8 did not decode compressed bodies. This version also masks their captures when it reads them. It cannot change the metadata that Cloud already has, or a notice that was sent.
+Versions up to 0.4.8 of the CLI and of the Node and Python SDKs did not decode compressed bodies. This version also masks their captures when it reads them. It cannot change the metadata that Cloud already has, or a notice that was sent.
 
-- The proxy never records the login exchange of NATS, AMQP, and Kafka, or a MongoDB login.
-- A lookup by a hash of a redacted token diverges in replay.
-- `[redact] inbound = false` keeps the inbound request exact, still encrypted. See the [tradeoff](config.md#redact).
+The recorders for serverless and edge apps use the same rules, and stop after 2 seconds. Some runtimes cannot decode each encoding. A body in such an encoding is unreadable:
+
+| Recorder | Unreadable |
+|---|---|
+| Node.js on Lambda and Vercel | `zstd`, when `node:zlib` of the Node.js version does not have it |
+| Workers and Vercel Edge | `zstd` and `br`, when `DecompressionStream` of the runtime does not have them. A `gzip` body with more than one member |
+| Python on Lambda | `br`. `zstd` before Python 3.14 |
 
 ## Exported files
 

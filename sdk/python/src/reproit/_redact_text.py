@@ -3,10 +3,12 @@ crates/capsule/src/redact/text.rs."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
+from urllib.parse import quote
 
 MASK = "[REDACTED]"
 FIELDS = [
@@ -228,3 +230,19 @@ def mask(text: str) -> str:
     for pattern in DRIVER:
         text = _mask_named(text, pattern, named)
     return text
+
+
+def encodings(secret: str) -> set[str]:
+    """The other forms of a secret: in JSON, in JSON inside JSON, and percent encoded. An app that
+    got it in one form can send it in another."""
+    if re.fullmatch(r"[A-Za-z0-9_.~-]*", secret):
+        return set()
+
+    def in_json(text: str) -> str:
+        return json.dumps(text, ensure_ascii=False)[1:-1]
+
+    forms = {in_json(secret), in_json(in_json(secret))}
+    for upper in {quote(secret, safe=kept, errors="replace") for kept in ("", "!'()*", "/")}:
+        for form in (upper, re.sub("%..", lambda pair: pair[0].lower(), upper)):
+            forms |= {form, form.replace("%20", "+")}
+    return forms - {secret}

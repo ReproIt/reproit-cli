@@ -287,6 +287,12 @@ impl Direction for Replies {
         check_size(self.wire.len() + used)?;
         if self.current.is_none() {
             let expect = lock(&self.shared.expect).pop_front();
+            // The server says why it closes (`wait_timeout`, a client that left without
+            // `COM_QUIT`). This `ERR` answers no command, so no call misses its record.
+            if expect.is_none() && packet.seq == 0 && packet.payload.first() == Some(&0xFF) {
+                out.extend_from_slice(&buf[..used]);
+                return Ok(Step::Consumed(used));
+            }
             let expect = expect.ok_or(ProxyError::Unsupported("mysql reply to nothing"))?;
             self.current = Some((ReplyCut::new(expect.is_some(), self.eof), expect));
         }
