@@ -274,18 +274,13 @@ fn many_secrets_with_the_same_start_take_linear_time() {
     let items: Vec<Value> =
         (0..20_000).map(|n| json!({"token": format!("token-value-{n:06}")})).collect();
     let form_type = typed("application/x-www-form-urlencoded");
-    std::thread::scope(|scope| {
-        for (headers, body) in [(form_type, form.join("&")), (Vec::new(), json!(items).to_string())]
-        {
-            scope.spawn(move || {
-                let mut cap = capture("/", headers, &body);
-                let start = std::time::Instant::now();
-                redact(&mut cap);
-                assert!(!cap.request.body.as_text().unwrap().contains("token-value-"));
-                assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
-            });
-        }
-    });
+    for (headers, body) in [(form_type, form.join("&")), (Vec::new(), json!(items).to_string())] {
+        let mut cap = capture("/", headers, &body);
+        let start = std::time::Instant::now();
+        redact(&mut cap);
+        assert!(!cap.request.body.as_text().unwrap().contains("token-value-"));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
 }
 
 #[test]
@@ -309,17 +304,12 @@ fn adversarial_text_is_scanned_in_linear_time() {
         "cookie:",
         "?x-amz-",
     ];
-    std::thread::scope(|scope| {
-        for unit in units {
-            let redactor = &redactor;
-            scope.spawn(move || {
-                let mut text = unit.repeat((1 << 20) / unit.len());
-                let start = std::time::Instant::now();
-                redactor.text(&mut text);
-                assert!(start.elapsed().as_secs() < 5, "{unit}: {:?}", start.elapsed());
-            });
-        }
-    });
+    for unit in units {
+        let mut text = unit.repeat((1 << 20) / unit.len());
+        let start = std::time::Instant::now();
+        redactor.text(&mut text);
+        assert!(start.elapsed().as_secs() < 5, "{unit}: {:?}", start.elapsed());
+    }
 }
 
 /// The prefixes, lengths, and boundaries of the Cloud (`src/scrub.rs` there). A `~` cuts each fake

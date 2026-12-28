@@ -30,3 +30,17 @@ warnings = "deny"
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
+
+# Redaction runs its patterns over each text and hashes each secret. The tests do that very often,
+# and an unoptimized build of these crates takes most of their time.
+[profile.dev.package.regex-automata]
+opt-level = 3
+
+[profile.dev.package.aho-corasick]
+opt-level = 3
+
+[profile.dev.package.memchr]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
