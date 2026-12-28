@@ -42,7 +42,7 @@ On Windows, a `command` such as `npm`, `npx`, `yarn`, or `pnpm` runs its `.cmd` 
 
 ## `[env]`
 
-Each value is the name of the environment variable that holds the URL, not the URL.
+Each value is the name of the environment variable that holds the URL, not the URL. For an app with separate host and port variables, see [Host and port variables](#host-and-port-variables).
 
 | Key | Default | Value of the variable |
 |---|---|---|
@@ -61,6 +61,65 @@ For example, for a RabbitMQ app that reads `RABBITMQ_URL`:
 [env]
 amqp = "RABBITMQ_URL"
 ```
+
+### Host and port variables
+
+Some apps have no URL. They name a server with a host variable and a port variable. `reproit` knows these pairs, with no config:
+
+| Host and port variables | Server |
+|---|---|
+| `PGHOST`, `PGPORT` (also `PGHOSTADDR`) | Postgres |
+| `POSTGRES_HOST`, `POSTGRES_PORT` | Postgres |
+| `DB_POSTGRESDB_HOST`, `DB_POSTGRESDB_PORT` (n8n) | Postgres |
+| `PAPERLESS_DBHOST`, `PAPERLESS_DBPORT` (Paperless-ngx) | `PAPERLESS_DBENGINE`: `mariadb` is MySQL, not set or `postgresql` is Postgres |
+| `MYSQL_HOST`, `MYSQL_PORT` | MySQL or MariaDB |
+| `REDIS_HOST`, `REDIS_PORT` | Redis or Valkey |
+| `DB_HOST`, `DB_PORT` | Postgres or MySQL, from evidence |
+| `DATABASE_HOST`, `DATABASE_PORT` | Postgres or MySQL, from evidence |
+
+For other names, or to settle a type, give `database`, `mysql`, or `redis` the two variable names with a `:` between them:
+
+```toml
+[env]
+database = "DB_HOST:DB_PORT"
+```
+
+The URL variable of that backend then has its default name.
+
+For `DB_HOST` and `DATABASE_HOST`, `reproit` takes the first evidence that exists:
+
+1. The pair in `[env]`.
+2. `DB_CONNECTION`, `DB_TYPE`, `DB_CLIENT`, `DB_ENGINE`, `DB_DRIVER`, `DB_DIALECT`, or `DB_ADAPTER` (with `DATABASE_` for `DATABASE_HOST`). The values must agree.
+3. Port `5432` (Postgres) or `3306` (MySQL).
+4. `DATABASE_URL` or `MYSQL_URL` that names the same host and port.
+
+If there is no clear answer, the app uses that server directly, and `reproit` prints the `[env]` line that solves it.
+
+| Rule | Detail |
+|---|---|
+| Both variables | `reproit` sets the host variable and the port variable. The app must read both |
+| No port variable | The default port of the server type |
+| Host that holds a port (`db:5432`) | Accepted. The app gets the same form |
+| IPv6 host | With or without brackets |
+| Unix socket, host list, URL in the host variable | Not recorded. Replay still points it at the proxy |
+| URL variable and pair of one server | Both point at the proxy |
+| URL variable and pair of two servers | The URL wins, unless `[env]` names the pair. `reproit` prints a warning |
+| Two pairs of one type and two servers | The first in the table wins, or the pair in `[env]` |
+
+Record mode reads the variables from its own environment, not from `.env` files. Export these variables, or start `reproit proxy` from the shell that has them.
+
+A replay in a clean shell sets the host and port variables of the capture. It does not set the other variables of your app, such as `DB_TYPE=postgresdb` for n8n. Keep those in `.env` or in the app command.
+
+**TLS settings beside a pair.** `<PREFIX>` is the host variable without `HOST`.
+
+| Variables | Connection to the server | The app gets |
+|---|---|---|
+| `<PREFIX>SSLMODE`, `<PREFIX>SSLROOTCERT` (Postgres) | As [Postgres TLS](#postgres-tls) | `<PREFIX>SSLMODE=disable` |
+| `<PREFIX>SSLMODE`, `<PREFIX>SSL_MODE` (MySQL) | As the MySQL `ssl-mode` | `DISABLED` |
+| `<PREFIX>TLS`, `<PREFIX>SSL` = `true` (Redis) | TLS | `false` |
+| `DB_POSTGRESDB_SSL_ENABLED`, `_CA`, `_REJECT_UNAUTHORIZED` (n8n) | TLS. The certificate is checked, unless `_REJECT_UNAUTHORIZED` is `false` | TLS off |
+
+The certificate check uses the host name of your variable, not `127.0.0.1`. For a private CA, set `[proxy] upstream_ca`, because the proxy does not read the CA text in `DB_POSTGRESDB_SSL_CA`. A client certificate of n8n cannot go through the proxy. `reproit` does not read `_FILE` variables or `PAPERLESS_DB_OPTIONS`.
 
 ### SQL Server values
 
