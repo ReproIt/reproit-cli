@@ -148,7 +148,8 @@ final class StatementHandler implements InvocationHandler {
             String text = (String) args[0];
             retagPlainBatch();
             String op = Reproit.currentOp();
-            Object result = Delegation.call(target, method, new Object[] {SqlTag.apply(text, op, dialect)});
+            Object[] tagged = {SqlTag.apply(text, op, dialect)};
+            Object result = Delegation.call(target, method, tagged);
             plainBatch.add(text);
             tag = op;
             return result;

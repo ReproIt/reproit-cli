@@ -162,7 +162,8 @@ class JdbcLiveTest {
                     String literal = "'/*reproit:x*/ $$ -- '' /*'";
                     try (Statement batch = db.createStatement()) {
                         batch.addBatch("INSERT INTO " + table + " VALUES (4, " + literal + ")");
-                        batch.addBatch("/* own */ INSERT INTO " + table + " VALUES (5, 'x') -- end");
+                        batch.addBatch(
+                                "/* own */ INSERT INTO " + table + " VALUES (5, 'x') -- end");
                         assertArrayEquals(new int[] {1, 1}, batch.executeBatch());
                     }
                     try (CallableStatement call = db.prepareCall("{call reproit_twice(?, ?)}")) {
