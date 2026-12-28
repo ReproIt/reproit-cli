@@ -437,7 +437,7 @@ impl Scrubber {
         let mut parts = text.split('"');
         let first = parts.next().unwrap_or_default();
         let words = first.chars().all(|c| c.is_ascii_alphabetic() || c == ' ');
-        if !schema || !words || text.matches('"').count() % 2 != 0 {
+        if !schema || !words || !text.matches('"').count().is_multiple_of(2) {
             return self.opaque(text);
         }
         let mut out = first.to_owned();
