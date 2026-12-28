@@ -17,6 +17,8 @@ com.reproit.http.ReproitHttpClient.wrap(com.reproit.http.ReproitHttp.newBuilder(
 
 An app that holds a JDBC URL, such as `SPRING_DATASOURCE_URL`, gets a JDBC URL from `reproit` too. Name the variable under `[env]` in `.reproit/config.toml`, for example `database = "SPRING_DATASOURCE_URL"`. The URL of a replay holds no login, so give the user and the password apart from the URL.
 
+At most 8 requests at a time wait for a body that is not all there, because a wait holds a request thread of the server. A request over that limit runs at once and has no capture.
+
 The full guide and the limits are in [docs/sdks.md](../../docs/sdks.md). A working app is in [examples/java](../../examples/java).
 
 ## Build and test

@@ -14,6 +14,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
@@ -316,32 +320,98 @@ class StallTest {
         });
     }
 
-    @ParameterizedTest
-    @EnumSource(Container.class)
-    void manyStalledRequestsAtOnceAllGetTheirAnswer(Container container) throws Exception {
-        with(container, (engine, port) -> {
+    // Fewer request threads than stalled requests, on a machine with any number of cores.
+    private static final int WORKERS = 16;
+
+    // How many of 100 stalled requests get their answer in 3 s. Tomcat and Undertow read the rest
+    // of a body after the answer, on the request thread, so there a stalled client holds one.
+    private static int answered(Container container, boolean filtered) throws Exception {
+        try (Container.Running server =
+                container.start(new TestServlet(), new Container.Setup(WORKERS, filtered))) {
             List<Client> clients = new ArrayList<>();
+            int answered = 0;
             try {
-                long start = System.nanoTime();
                 for (int i = 0; i < 100; i++) {
-                    clients.add(new Client(port)
+                    clients.add(new Client(server.port())
                             .post("/reject-status", "content-length: 10\r\n", "ab"));
                 }
+                long start = System.nanoTime();
                 for (Client client : clients) {
-                    assertTrue(client.response().startsWith("HTTP/1.1 401"));
+                    client.socket.setSoTimeout((int) Math.max(1, 3_000 - millis(start)));
+                    try {
+                        assertTrue(client.response().startsWith("HTTP/1.1 401"));
+                        answered++;
+                    } catch (SocketTimeoutException e) {
+                        // No answer. The caller compares the counts.
+                    }
                 }
-                assertTrue(millis(start) < 5000, "waited " + millis(start));
-                try (Client other = new Client(port)) {
-                    usedAgain(other);
-                }
-            } catch (SocketTimeoutException e) {
-                throw new AssertionError("a stalled request got no answer", e);
             } finally {
                 for (Client client : clients) {
                     client.close();
                 }
             }
-            engine.ends(101);
-        });
+            // With the clients gone, the server takes requests again.
+            try (Client other = new Client(server.port())) {
+                usedAgain(other);
+            }
+            return answered;
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Container.class)
+    void manyStalledRequestsGetAsManyAnswersAsWithoutTheSdk(Container container)
+            throws Exception {
+        try (FakeEngine engine = new FakeEngine()) {
+            int without = answered(container, false);
+            engine.use();
+            int with = answered(container, true);
+            assertTrue(without >= WORKERS, "only " + without + " without the SDK");
+            assertTrue(with >= without, with + " answers, and " + without + " without the SDK");
+        }
+    }
+
+    // Sends one byte of a body each 50 ms, so that no pause is long enough to end a wait.
+    private static void trickle(List<Client> clients) {
+        for (Client client : clients) {
+            try {
+                client.send("x");
+            } catch (IOException e) {
+                // The server closed this one.
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Container.class)
+    void aRequestOverTheLimitOfWaitsRunsAtOnce(Container container) throws Exception {
+        try (FakeEngine engine = new FakeEngine();
+                Container.Running server =
+                        container.start(new TestServlet(), new Container.Setup(WORKERS, true))) {
+            engine.use();
+            // Java 17 has no close() for it.
+            ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+            List<Client> clients = new CopyOnWriteArrayList<>();
+            try {
+                for (int i = 0; i < ReadAhead.MAX_WAITS; i++) {
+                    clients.add(new Client(server.port())
+                            .post("/reject-status", "content-length: 1000\r\n", ""));
+                }
+                timer.scheduleAtFixedRate(() -> trickle(clients), 0, 50, TimeUnit.MILLISECONDS);
+                Thread.sleep(300);
+                long start = System.nanoTime();
+                Client over = new Client(server.port())
+                        .post("/reject-status", "content-length: 1000\r\n", "");
+                clients.add(over);
+                assertTrue(over.response().startsWith("HTTP/1.1 401"));
+                // A request that waits gets its answer after 2 s.
+                assertTrue(millis(start) < 1_200, "waited " + millis(start));
+            } finally {
+                timer.shutdownNow();
+                for (Client client : clients) {
+                    client.close();
+                }
+            }
+        }
     }
 }
