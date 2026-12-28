@@ -474,3 +474,16 @@ async fn an_app_that_never_listens_names_the_settings() {
                 ready_timeout_ms.";
     assert!(text(&out).contains(want), "{}", text(&out));
 }
+
+#[tokio::test]
+async fn keep_with_value_stores_it_so_check_needs_no_flags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (project, id) = project(dir, &["/charge"]).await;
+    let out = reproit(dir, "/charge", &["keep", &id.to_string(), "--value", "hostile=null"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let kept = project.load_check(&id).unwrap();
+    assert_eq!(kept.ticks.values["hostile"][0], Value::Null);
+    let check = reproit(dir, "/charge", &["check"]);
+    assert_eq!(check.status.code(), Some(0), "{}", text(&check));
+}

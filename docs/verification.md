@@ -83,6 +83,7 @@ Every `recordValue` read of that name returns the override, recorded or not. Fau
 - The override covers 256 reads of a name, or the recorded count when that is higher.
 - All override copies together are at most 4 MiB.
 - `check --value` never reports to Cloud.
+- `keep --value` stores the values in the check, as it stores answers. `check` then needs no flags.
 
 ## CI
 
