@@ -4,7 +4,8 @@
 
 use crate::ProxyError;
 use crate::kafka_codec::{
-    API_API_VERSIONS, API_INIT_PRODUCER_ID, API_METADATA, API_PRODUCE, Put, Reader, with_size,
+    API_API_VERSIONS, API_FETCH, API_INIT_PRODUCER_ID, API_METADATA, API_PRODUCE, Put, Reader,
+    with_size,
 };
 
 /// The newest version of each API that the proxy parses.
@@ -20,9 +21,14 @@ const BROKER_ID: i32 = 1;
 const PRODUCER_ID: i64 = 1000;
 
 /// What replay offers: `(api key, min version, max version)`.
-const OFFERED_COUNT: u32 = 4;
+///
+/// Replay refuses every `Fetch`, but it must offer one. librdkafka (and so Confluent.Kafka)
+/// sends record batches only to a broker with `Produce` 3 or later and `Fetch` 4 or later
+/// (`MSGVER2` in its `rd_kafka_feature_map`). Without `Fetch` it falls back to `Produce` 0.
+const OFFERED_COUNT: u32 = 5;
 const OFFERED: [(i16, i16, i16); OFFERED_COUNT as usize] = [
     (API_PRODUCE, 3, MAX_PRODUCE),
+    (API_FETCH, 4, 4),
     (API_METADATA, 0, MAX_METADATA),
     (API_API_VERSIONS, 0, MAX_API_VERSIONS),
     (API_INIT_PRODUCER_ID, 0, MAX_INIT_PRODUCER_ID),

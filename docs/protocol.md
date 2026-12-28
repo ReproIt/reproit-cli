@@ -295,7 +295,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 | HTTP/2 | One stream and its trailers |
 | NATS | One `PUB` or `HPUB`, and the `MSG`/`HMSG` reply when it has a reply subject (JetStream publish, request) |
 | AMQP 0-9-1 | One `Basic.Publish` with its content, and its `Basic.Ack`/`Nack` in confirm mode |
-| Kafka | One `Produce` request (v3 to v8, uncompressed) and its response. `acks=0` has none |
+| Kafka | The records of one op in one `Produce` request (v3 to v8, uncompressed) and their results. `acks=0` has none |
 
 ### Postgres
 
@@ -359,9 +359,13 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 
 - `ApiVersions` replies are capped to the versions that the proxy reads.
 - `Metadata` replies point every broker at the proxy, so the client never bypasses it.
-- The record header `reproit-op` or `x-reproit-op` tags the produce.
+- The record header `reproit-op` or `x-reproit-op` tags a record.
+- A producer puts the records of concurrent requests in one `Produce` request. Record mode gives each op one call with its own records only. The reply of that call holds only the partitions of those records, and each base offset is the offset of the first record of the op. A request whose records all say the same stays one call with the reply of the broker.
+- Records with no tag in a request with tags follow the rule for untagged calls ([attribution](#attribution-in-record-mode)). With one op in flight they are part of its call. With two or more, those ops become ambiguous (`dropped_ambiguous`). With none, they count in `dropped_unattributed`.
+- A record whose headers name two or more ops goes to none of them, and their captures are dropped (`dropped_incomplete`). The same applies to an op when the reply of the broker does not name a partition of its records. The proxy prints a warning in each of these cases.
 - Consumer and SASL APIs (`Fetch`, `JoinGroup`, `SyncGroup`, `Heartbeat`, offsets, `SaslHandshake`), compressed batches, and other versions fail open.
-- Replay answers `ApiVersions` (v0 to v4, and error 35 with the offered versions for a newer one), `Metadata` (one partition per topic), and `InitProducerId` itself.
+- Replay answers `ApiVersions` (v0 to v4, and error 35 with the offered versions for a newer one), `Metadata` (one partition per topic), and `InitProducerId` itself. It also offers `Fetch` v4, which librdkafka (Confluent.Kafka) needs before it sends record batches, and it closes the connection on a `Fetch` request.
+- Replay matches a `Produce` by its records, because the app can group them in another way than it did live. A recorded call with the same records is first. Else each record takes the first recorded record with the same topic, key, and value that no call has taken. A record with none is a divergence. An error of a recorded partition reaches the app for that topic. After a gap that another op left in a partition, an offset can be lower than the live one.
 
 ### All proxies
 

@@ -4,6 +4,8 @@
 
 #![allow(dead_code)] // Each test binary uses a different part of this module.
 
+pub mod kafka;
+
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::process::Command;

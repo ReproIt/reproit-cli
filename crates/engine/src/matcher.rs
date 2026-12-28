@@ -8,7 +8,7 @@ use reproit_record::{Answer, Body, Call, CallKey, Capture, Effect, Reply, call_t
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 
-use crate::portable;
+use crate::{matcher_kafka, portable};
 
 /// Where replay is relative to the replayed request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +53,9 @@ pub(crate) struct Matcher {
     answers: BTreeMap<CallKey, Answer>,
     boot_used: Vec<bool>,
     effects_used: Vec<bool>,
+    /// The Kafka records that replay has matched, at startup and after it.
+    boot_records: matcher_kafka::Taken,
+    effect_records: matcher_kafka::Taken,
     answers_hit: BTreeSet<CallKey>,
     /// The schema of a `SET search_path` that replay answered without a recording.
     schema: Option<String>,
@@ -70,6 +73,8 @@ impl Matcher {
             boot_used: vec![false; capture.boot.len()],
             effects_used: vec![false; capture.effects.len()],
             answers_hit: BTreeSet::new(),
+            boot_records: matcher_kafka::Taken::new(),
+            effect_records: matcher_kafka::Taken::new(),
             schema: None,
             portable,
             capture,
@@ -86,10 +91,18 @@ impl Matcher {
             self.answers_hit.insert(key);
             return Lookup::Hit(Replayed::Answer(answer.clone()));
         }
-        let (list, used) = match phase {
-            Phase::Boot => (&self.capture.boot, &mut self.boot_used),
-            Phase::Op | Phase::Ended => (&self.capture.effects, &mut self.effects_used),
+        let (list, used, taken) = match phase {
+            Phase::Boot => (&self.capture.boot, &mut self.boot_used, &mut self.boot_records),
+            Phase::Op | Phase::Ended => {
+                (&self.capture.effects, &mut self.effects_used, &mut self.effect_records)
+            }
         };
+        if let Call::Kafka { records } = call {
+            return match matcher_kafka::lookup(list, used, taken, &key, records) {
+                Some(reply) => Lookup::Hit(reply),
+                None => self.miss(phase, call),
+            };
+        }
         // A Parse and a Bind of one statement have the same key, but each needs its own reply.
         let messages = call.messages();
         let same_messages = |e: &Effect| {
@@ -172,6 +185,15 @@ impl Matcher {
         if let Some(answer) = self.schema.as_deref().and_then(|name| schema_answer(call, name)) {
             return Lookup::Hit(Replayed::Answer(answer));
         }
+        self.miss(phase, call)
+    }
+
+    /// The miss for `call`, with the first unused effect of its protocol in the phase list.
+    fn miss(&self, phase: Phase, call: &Call) -> Lookup {
+        let (list, used) = match phase {
+            Phase::Boot => (&self.capture.boot, &self.boot_used),
+            Phase::Op | Phase::Ended => (&self.capture.effects, &self.effects_used),
+        };
         let protocol = call.protocol();
         let index = (0..list.len()).find(|&i| !used[i] && list[i].call.protocol() == protocol);
         let expected = index.map(|i| Box::new(KeyedCall::from(&list[i])));
@@ -182,14 +204,23 @@ impl Matcher {
     /// The recorded op-phase effects that replay never used, in recorded order.
     #[must_use]
     pub fn unused_effects(&self) -> Vec<KeyedCall> {
-        let pairs = self.capture.effects.iter().zip(&self.effects_used);
-        pairs.filter(|(_, used)| !**used).map(|(e, _)| KeyedCall::from(e)).collect()
+        let pairs = self.capture.effects.iter().zip(&self.effects_used).enumerate();
+        pairs
+            .filter(|(_, (_, used))| !**used)
+            .map(|(index, (e, _))| {
+                // A Kafka call that replay made in part is missing only its other records.
+                matcher_kafka::rest(e, index, &self.effect_records)
+                    .map_or_else(|| KeyedCall::from(e), |call| KeyedCall { key: call.key(), call })
+            })
+            .collect()
     }
 
     /// How many calls replay served from the capture's effects or from an answer.
     #[must_use]
     pub fn calls_served(&self) -> usize {
-        self.effects_used.iter().filter(|used| **used).count() + self.answers_hit.len()
+        let used = self.effects_used.iter().enumerate();
+        let started = |i| self.effect_records.range((i, 0)..=(i, usize::MAX)).next().is_some();
+        used.filter(|&(i, used)| *used || started(i)).count() + self.answers_hit.len()
     }
 
     /// The keys of answers that no call matched.

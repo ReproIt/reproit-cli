@@ -7,6 +7,7 @@ mod control;
 mod dedup;
 mod error;
 mod matcher;
+mod matcher_kafka;
 mod notify;
 mod portable;
 mod queue;
