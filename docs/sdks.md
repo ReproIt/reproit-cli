@@ -11,7 +11,7 @@ Start in local dev or staging. Production capture is optional.
 | Language | Package | Inbound | Outbound header | Deterministic values |
 |---|---|---|---|---|
 | Node.js 24+ | `@reproit/node` | Express, Fastify, Koa, `withReproit` (Next.js, Hono) | `fetch`, `http`, `https` | `Date`, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.randomInt`, `env()` |
-| Python 3.12+ | `reproit` | ASGI (FastAPI, Starlette), WSGI (Django) | `httpx`, `urllib`, `http.client` | `time`, `datetime`, `random`, `secrets`, `uuid4`, `uuid7` (Python 3.14), `env()` |
+| Python 3.12+ | `reproit` | ASGI (FastAPI, Starlette), WSGI (Django, Flask) | `httpx`, `requests`, `urllib3`, `urllib`, `http.client` | `time`, `datetime`, `random`, `secrets`, `uuid4`, `uuid7` (Python 3.14), `env()` |
 | Rust | `reproit` | Tower layer (Axum) | `OutboundLayer`, `op_header()` | `time::now`, `rand::f64`, `uuid::new_v4`, `env` |
 | .NET 8 | `Reproit` | ASP.NET Core middleware | `ReproitHandler` | `ReproitTimeProvider`, `NextDouble`, `NewGuid`, `Env` |
 | Go 1.24+ | `github.com/ReproIt/reproit-cli/sdk/go` | `net/http` middleware (chi, gin) | `Transport` | `Now`, `Float64`, `NewUUID`, `Env` |
@@ -279,6 +279,7 @@ await app.listen(process.env.PORT || 3000);
 ```
 
 - This setup is for the Express adapter.
+- With TypeORM, call `instrumentPg(pg)` in `main.ts` before `NestFactory.create()`.
 - If a filter of your own catches the error first, call `record(...)` in that filter too.
 
 With `@nestjs/bullmq`, register the job in a field of the processor. `NestFactory.create()` then registers it, and `listen()` starts the workers:
@@ -369,7 +370,7 @@ FastAPI apps: add `ReproItMiddleware` last, after all other `add_middleware` cal
 ```python
 # settings.py
 import os
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import reproit
 
@@ -384,6 +385,7 @@ DATABASES = {
         "PASSWORD": unquote(db.password or ""),
         "HOST": db.hostname,
         "PORT": db.port or 5432,
+        "OPTIONS": dict(parse_qsl(db.query)),  # sslmode and other settings of the URL
     }
 }
 ```
@@ -408,6 +410,32 @@ Serve the app with a threaded server, such as gunicorn `-k gthread`. Read the da
 - `OPTIONS["pool"]` works. The pool makes plain psycopg connections, so `BEGIN`, `COMMIT`, and `ROLLBACK` have no tag. A capture then has the `COMMIT` but no `BEGIN` or `ROLLBACK`.
 - psycopg2 does not work. The import fails with `ImproperlyConfigured`.
 - Checked with Django 6.1.4, psycopg 3.3.10, and gunicorn: 240 requests at 40 in flight gave 26 captures, each with only its own queries.
+
+### Flask, SQLAlchemy, and psycopg2
+
+```python
+import os
+
+import reproit
+
+reproit.install()  # before the app imports time, uuid4, or an HTTP client
+
+from flask import Flask
+from flask_sqlalchemy import SQLAlchemy
+
+app = Flask(__name__)
+app.config["SQLALCHEMY_DATABASE_URI"] = os.environ["DATABASE_URL"].replace("postgres://", "postgresql://", 1)
+app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+    "connect_args": {"connection_factory": reproit.Psycopg2Connection}  # tags each query
+}
+db = SQLAlchemy(app)
+app.wsgi_app = reproit.ReproItWsgiMiddleware(app.wsgi_app)
+```
+
+- `Psycopg2Connection` is a `connection_factory`. Use it also with plain `psycopg2.connect` and with `create_engine(url, connect_args=...)`. psycopg2 sends `BEGIN`, `COMMIT`, and `ROLLBACK` itself, so they have no tag.
+- Flask answers an error itself. The SDK takes its identity from the signal `got_request_exception`. An `@app.errorhandler(Exception)` stops that signal, and the capture then has no error name.
+- A plain `urllib3.PoolManager` reads no proxy variable. While `reproit` runs, the SDK sends its calls through the proxy. A manager with a proxy of its own is not changed.
+- An HTTP call through `http.client`, `requests`, or `urllib3` that goes around the proxy prints a warning in record. Replay refuses it with a `ConnectionRefusedError`.
 
 ### Axum
 
@@ -465,6 +493,54 @@ if let Some((name, op_id)) = reproit::op_header() {
 }
 ```
 
+- **`reqwest` 0.13 on macOS and Windows** checks certificates with the system and ignores `SSL_CERT_FILE`. Add the roots yourself, or use `reqwest` 0.12 with the feature `rustls-tls-native-roots`. See [HTTPS interception](security.md#https-interception).
+- **Panics.** Put `CatchPanicLayer` outside `ReproitLayer`, so add it after `ReproitLayer`. The capture then has the panic.
+- **Threads.** `tokio::spawn` and `spawn_blocking` leave the operation, so calls from there have no tag. The blocking Diesel needs `spawn_blocking`. Use `diesel-async`.
+
+#### SeaORM, Diesel, and SQLx pools
+
+An ORM writes its own SQL, so `tag_sql` cannot reach it. Give the connection to the operation when the pool lends it. `reproit::hold_sql()` returns the statement for that, or `None` without `reproit`.
+
+SeaORM 2, which Loco also uses:
+
+```rust
+use sea_orm::sqlx::{AssertSqlSafe, Executor, PgConnection, raw_sql};
+
+async fn hold(conn: &mut PgConnection) -> Result<(), sea_orm::sqlx::Error> {
+    if let Some(sql) = reproit::hold_sql() {
+        conn.execute(raw_sql(AssertSqlSafe(sql))).await?;
+    }
+    Ok(())
+}
+
+let mut options = ConnectOptions::new(std::env::var("DATABASE_URL")?);
+options.map_sqlx_postgres_pool_opts(|pool| {
+    pool.after_connect(|conn, _| Box::pin(hold(conn)))
+        .before_acquire(|conn, _| Box::pin(async move { hold(conn).await.map(|()| true) }))
+});
+let db = Database::connect(options).await?;
+```
+
+A plain `sqlx::postgres::PgPoolOptions` has the same two hooks. Set both: `sqlx` calls `before_acquire` only for a connection that it already had.
+
+`diesel-async` with `bb8`:
+
+```rust
+use diesel_async::pooled_connection::{AsyncDieselConnectionManager, ManagerConfig, RecyclingMethod};
+use diesel_async::{AsyncPgConnection, SimpleAsyncConnection};
+
+let mut config = ManagerConfig::<AsyncPgConnection>::default();
+config.recycling_method = RecyclingMethod::CustomFunction(Box::new(|conn| {
+    let sql = reproit::hold_sql().unwrap_or_else(|| "SELECT 1".to_owned());
+    Box::pin(async move { conn.batch_execute(&sql).await })
+}));
+let manager = AsyncDieselConnectionManager::new_with_config(std::env::var("DATABASE_URL")?, config);
+```
+
+- Take the connection in the task of the request, and give it back before the request ends. A task that keeps a connection keeps the operation too.
+- `bb8` runs this function each time it lends a connection. Do not turn off `test_on_check_out`.
+- This works for Postgres only.
+
 ### ASP.NET Core and EF Core
 
 ```bash
@@ -510,7 +586,21 @@ class ShopContext(DbContextOptions<ShopContext> options) : DbContext(options)
 }
 ```
 
-The interceptor tags each EF Core command. For a raw command, call `Reproit.TagSql` on the SQL text.
+The interceptor tags each EF Core command. For a raw command, call `Reproit.TagSql` on the SQL text. This also holds for Dapper:
+
+```csharp
+var order = await db.QuerySingleOrDefaultAsync<Order>(
+    Reproit.TagSql("SELECT * FROM orders WHERE id = @id"), new { id });
+```
+
+`AddReproit` covers only the clients of `IHttpClientFactory`. Give a client of your own the handler:
+
+```csharp
+var http = new HttpClient(new ReproitHandler(new SocketsHttpHandler()));
+```
+
+- `UseExceptionHandler()` answers an error itself. The SDK reads the error from it for a response with status 500 or more.
+- **Limit:** do not leave a statement untagged when Npgsql prepares it (`MaxAutoPrepare` or `PrepareAsync`). Npgsql then asks for its columns only once for each connection, and a later capture does not replay. A tagged statement does not have this problem, but `MaxAutoPrepare` has no effect on it while `reproit` runs.
 
 #### StackExchange.Redis
 
@@ -620,9 +710,45 @@ mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) 
 http.ListenAndServe(addr, reproit.Middleware(mux))
 ```
 
-Pass the context of the request to each call. For `database/sql`, open the database with `reproit.Open` or `reproit.OpenDB` (Postgres, MySQL, SQL Server). For go-redis, call `reproitredis.Instrument(client)`. For gRPC, add the `reproitgrpc` interceptors and call `reproitgrpc.Replay(ctx, server)` before `Serve`. A unary call is recorded as a job with the name of the method. chi and gin setup: [sdk/go](../sdk/go/README.md#http-servers).
+Pass the context of the request to each call. For `database/sql`, open the database with `reproit.Open` or `reproit.OpenDB` (Postgres, MySQL, SQL Server). With `sqlx`, wrap that database: `sqlx.NewDb(db, "pgx")`. For go-redis, call `reproitredis.Instrument(client)`. For gRPC, add the `reproitgrpc` interceptors and call `reproitgrpc.Replay(ctx, server)` before `Serve`. A unary call is recorded as a job with the name of the method. chi and gin setup: [sdk/go](../sdk/go/README.md#http-servers).
 
 A background job is `reproit.NewJob(name, handler)`. Call `job.Replay(ctx)` once before the consumer starts, and `job.Run(ctx, payload, meta)` for each message.
+
+#### GORM
+
+```go
+sqlDB, err := reproit.Open("pgx", os.Getenv("DATABASE_URL")) // import _ "github.com/jackc/pgx/v5/stdlib"
+db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqlDB}), &gorm.Config{})
+
+// In each request:
+tx := db.Session(&gorm.Session{Context: ctx, NowFunc: func() time.Time { return reproit.Now(ctx) }})
+```
+
+GORM fills `CreatedAt` and `UpdatedAt` from `NowFunc`. Its default is `time.Now`, which does not replay, so each insert would diverge.
+
+#### Echo
+
+```go
+e.Use(middleware.Recover(), func(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) error { // v4: c echo.Context
+		defer reproit.ObservePanic(c.Request().Context())
+		return next(c)
+	}
+})
+http.ListenAndServe(addr, reproit.Middleware(e))
+```
+
+Echo answers a returned error itself. Call `reproit.SetError(c.Request().Context(), err)` in your `HTTPErrorHandler`, so that the capture has the error.
+
+#### Fiber
+
+Fiber runs on `fasthttp`, and the SDK has no adapter for it. `app.Use(adaptor.HTTPMiddleware(reproit.Middleware))` compiles, but it makes no capture, because the middleware ends before the handler runs. To record a Fiber v3 app, serve it with `net/http`, and pass `c.Context()` to each call:
+
+```go
+http.ListenAndServe(addr, reproit.Middleware(adaptor.FiberApp(app)))
+```
+
+This is not the `fasthttp` server that you run in production. Use it for local development and staging.
 
 #### Go limits
 
@@ -678,6 +804,7 @@ The URL of a replay holds no login, so give the user and the password apart from
 
 - **Containers.** The filter is a `jakarta.servlet.Filter` for Tomcat 10.1 and 11, Jetty 12, Undertow, and Spring Boot 3 and 4. Outside Spring, register it for `REQUEST` and `ASYNC`, with async support. Old `javax.servlet` apps (Spring Boot 2, Tomcat 9) are not supported.
 - **Spring errors.** The filter reads the exception that Spring Boot puts in the request. For an `@ExceptionHandler` that makes its own response, call `request.setAttribute(ReproitFilter.ERROR_ATTRIBUTE, e)`.
+- **Errors in other frameworks.** A framework that answers an exception itself, such as Javalin, hides it from the filter. Set the same attribute in its handler: `config.routes.exception(Exception.class, (e, ctx) -> { ctx.req().setAttribute(ReproitFilter.ERROR_ATTRIBUTE, e); ctx.status(500); })`.
 - **JDBC.** Wrap the `DataSource` that your code uses, outside the pool. The SDK tags each statement for the operation that runs it, also a prepared statement that another operation made. Hibernate, jOOQ, and `JdbcTemplate` need no change.
 
 #### Threads
@@ -698,7 +825,22 @@ HttpClient http = ReproitHttpClient.wrap(ReproitHttp.newBuilder().build());
 ```
 
 - `ReproitHttp.newBuilder` sets the proxy of `HTTP_PROXY` and trusts `SSL_CERT_FILE`, because the JDK reads neither. `ReproitHttpClient.wrap` adds the operation headers. Use both. With Spring, give the client to `new JdkClientHttpRequestFactory(http)`.
-- Another HTTP client must add the headers of `Reproit.outboundHeaders(uri)` and use the proxy.
+- Another HTTP client must add the headers of `Reproit.outboundHeaders(uri)`, use the proxy, and trust its CA. `ReproitHttp.proxySelector()`, `sslContext()`, and `trustManager()` give the last two. They return null without `reproit`. For OkHttp:
+
+```java
+OkHttpClient.Builder builder = new OkHttpClient.Builder().addInterceptor(chain -> {
+    Request.Builder request = chain.request().newBuilder();
+    Reproit.outboundHeaders(chain.request().url().uri()).forEach(request::header);
+    return chain.proceed(request.build());
+});
+if (ReproitHttp.proxySelector() != null) {
+    builder.proxySelector(ReproitHttp.proxySelector());
+}
+if (ReproitHttp.trustManager() != null) {
+    builder.sslSocketFactory(ReproitHttp.sslContext().getSocketFactory(), ReproitHttp.trustManager());
+}
+```
+
 - The wrapped client does not forward `close` of Java 21. Close the inner client.
 
 | Library | Use |
@@ -786,24 +928,25 @@ instrumentRedis(redis); // with ioredis: instrumentRedis(Redis)
 | Language | Postgres | Redis |
 |---|---|---|
 | Node.js | `instrumentPg(pg)` | `instrumentRedis(...)` |
-| Python | `PgConnection`, `PgAsyncConnection`, `AsyncpgConnection` | `reproit.instrument_redis()` |
+| Python | `PgConnection`, `PgAsyncConnection`, `AsyncpgConnection`, `Psycopg2Connection` | `reproit.instrument_redis()` |
 | .NET | `ReproitCommandInterceptor` (EF Core) | `AddReproitLease` (StackExchange.Redis) |
-| Rust | `tag_sql` | Manual only |
+| Rust | `hold_sql` in the hooks of the pool, or `tag_sql` | Manual only |
 | Go | `reproit.Open`, `reproitpgx.Wrap` | `reproitredis.Instrument` |
 | Java | `ReproitDataSource` | `ReproitJedis`, `ReproitRedisClient` (Lettuce) |
 
 | Tagger | Covers |
 |---|---|
-| `instrumentPg` | Pools, clients, `pg.Query`, `pg-cursor`, `pg-query-stream`, Drizzle, `@prisma/adapter-pg` |
+| `instrumentPg` | Pools, clients, `pg.Query`, `pg-cursor`, `pg-query-stream`, Drizzle, TypeORM, Kysely, Sequelize, `@prisma/adapter-pg` |
 | `instrumentRedis` | ioredis, and node-redis 6.4 or later (also `createClientPool`) |
 | `PgConnection`, `PgAsyncConnection` | psycopg 3, also the `reset=` callback of `psycopg_pool` |
 | `AsyncpgConnection` | Pass it as `connection_class=` |
+| `Psycopg2Connection` | Pass it as `connection_factory=` |
 | `instrument_redis` | redis-py, sync and asyncio |
 
 ### Attribution limits
 
 - Named `pg` statements run unnamed while `reproit proxy` records, because the tag changes with every operation. Postgres then parses the statement again on each call.
-- Rust: `tag_sql` cannot reach the `BEGIN`, `COMMIT`, `ROLLBACK`, and savepoints that `sqlx` and `tokio-postgres` write themselves. The proxy gives a commit or a savepoint to the operation of the last tagged statement on that connection. Tag every query in a transaction.
+- Rust: `tag_sql` cannot reach the `BEGIN`, `COMMIT`, `ROLLBACK`, and savepoints that `sqlx` and `tokio-postgres` write themselves. The proxy gives a commit or a savepoint to the operation of the last tagged statement on that connection. Tag every query in a transaction, or use `hold_sql`.
 - SQLAlchemy with psycopg: a `stream()` query does not replay, because SQLAlchemy names its cursor after a memory address. Use asyncpg for these queries.
 - Redis taggers send `REPROIT.OP <op>` before each command. The proxy answers it and never forwards it.
 - Not tagged: pipelines, `MULTI`, pub/sub, and ioredis commands sent before `ready`.
