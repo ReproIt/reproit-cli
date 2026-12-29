@@ -10,7 +10,7 @@ import json
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from importlib import resources
 from itertools import accumulate
 from typing import Literal, NamedTuple
@@ -21,8 +21,8 @@ Reader = Literal["app", "person"]
 Span = tuple[int, int]
 # Stands for an escape in the view that is no part of a token.
 _BREAK = "\x01"
-# The first characters of an escape. The search for one of them is much faster than `_ESCAPE`.
-_FIRST = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\\%\[]")
+# Each escape starts with one of these. To look for them first is much faster.
+_FIRST = r"(?=[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\\%\[])"
 
 
 class Rule(NamedTuple):
@@ -35,15 +35,28 @@ class Rule(NamedTuple):
     whole: re.Pattern[str]
 
 
-class View(NamedTuple):
-    """For each escape, its start and end in the view and in the text. Four flat lists, because one
-    object for each escape makes a text full of escapes slow."""
+class View:
+    """A text with `news` in the place of the escapes `raws`, which are between the `chunks`."""
 
-    text: str
-    starts: list[int]
-    ends: list[int]
-    text_starts: list[int]
-    text_ends: list[int]
+    def __init__(self, chunks: list[str], news: list[str], raws: list[str]) -> None:
+        self._chunks, self._news, self._raws = chunks, news, raws
+        self.text = "".join(_weave(chunks, news))
+
+    @cached_property
+    def places(self) -> tuple[list[int], list[int], list[int], list[int]]:
+        """The starts and the ends of the escapes in the view, and then in the text. Only a hit
+        needs them, and one object for each escape makes a text full of escapes slow."""
+        view, text = (
+            list(accumulate(map(len, _weave(self._chunks, parts))))
+            for parts in (self._news, self._raws)
+        )
+        return view[:-1:2], view[1::2], text[:-1:2], text[1::2]
+
+
+def _weave(chunks: list[str], parts: list[str]) -> list[str]:
+    woven = [""] * (len(chunks) + len(parts))
+    woven[::2], woven[1::2] = chunks, parts
+    return woven
 
 
 def _compile(pattern: str, ignore_case: bool = False) -> re.Pattern[str]:
@@ -65,7 +78,7 @@ def _load() -> tuple[re.Pattern[str], list[Rule]]:
         for rule in file["rules"]
         if rule.get("only") != "cloud"
     ]
-    return _compile(file["escape"]), rules
+    return _compile(f"{_FIRST}(?:{file['escape']})"), rules
 
 
 _ESCAPE, _RULES = _load()
@@ -81,36 +94,27 @@ def _decoded(escape: str) -> str:
     return char if (char.isascii() and char.isalnum()) or char in "+/=_.~-" else _BREAK
 
 
-def _view(chunks: list[str], news: list[str], starts: list[int], ends: list[int]) -> View:
-    """The view with `news` in the place of the escapes, which are between the `chunks`."""
-    woven = [""] * (len(chunks) + len(news))
-    woven[::2], woven[1::2] = chunks, news
-    bounds = list(accumulate(map(len, woven)))
-    return View("".join(woven), bounds[:-1:2], bounds[1::2], starts, ends)
-
-
 def _views(text: str, reader: Reader) -> tuple[View, View]:
     """The decoded view, and the one that keeps each escaped character as it is."""
-    if not _FIRST.search(text):
-        plain = View(text, [], [], [], [])
-        return plain, plain
     # The text between the escapes, then what each of the three groups of `_ESCAPE` matched. A
     # split and no loop over the matches, because a text full of escapes must stay fast.
     parts = _ESCAPE.split(text)
     chunks, controls, marks, codes = parts[::4], parts[1::4], parts[2::4], parts[3::4]
+    if not controls:
+        plain = View(chunks, [], [])
+        return plain, plain
     raws = [
         control or mark or code for control, mark, code in zip(controls, marks, codes, strict=True)
     ]
-    places = _view(chunks, raws, [], [])
-    starts, ends = places.starts, places.ends
-    drop = _BREAK if reader == "app" else ""
-    kept = [drop if control else raw for control, raw in zip(controls, raws, strict=True)]
-    same = View(text, starts, ends, starts, ends)
-    keep = _view(chunks, kept, starts, ends) if any(controls) else same
+    kept = raws
+    if any(controls):
+        drop = _BREAK if reader == "app" else ""
+        kept = [drop if control else raw for control, raw in zip(controls, raws, strict=True)]
+    keep = View(chunks, kept, raws)
     if not any(codes):
         return keep, keep
     new = [_decoded(code) if code else old for code, old in zip(codes, kept, strict=True)]
-    return _view(chunks, new, starts, ends), keep
+    return View(chunks, new, raws), keep
 
 
 def _starts(view: View, start: str, at: int) -> bool:
@@ -123,12 +127,14 @@ def _starts(view: View, start: str, at: int) -> bool:
         return True
     if start == "part" and before == "_":
         return True
-    piece = bisect_left(view.ends, at)
-    return piece < len(view.ends) and view.ends[piece] == at
+    ends = view.places[1]
+    piece = bisect_left(ends, at)
+    return piece < len(ends) and ends[piece] == at
 
 
 def _in_text(view: View, start: int, end: int) -> Span:
-    if not view.starts:
+    starts, ends, text_starts, text_ends = view.places
+    if not ends:
         return start, end
 
     def place(at: int, before: int) -> int:
@@ -136,13 +142,13 @@ def _in_text(view: View, start: int, end: int) -> Span:
             return at
         piece = before - 1
         # An end can be inside a piece that the view holds as it is.
-        if at < view.ends[piece]:
-            return at + view.text_starts[piece] - view.starts[piece]
-        return at - view.ends[piece] + view.text_ends[piece]
+        if at < ends[piece]:
+            return at + text_starts[piece] - starts[piece]
+        return at - ends[piece] + text_ends[piece]
 
     # An escape right before the secret, or right after it, is no part of it.
-    first = bisect_right(view.ends, start)
-    last = bisect_left(view.starts, end)
+    first = bisect_right(ends, start)
+    last = bisect_left(starts, end)
     return place(start, first), place(end, last)
 
 
