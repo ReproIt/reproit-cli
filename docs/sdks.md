@@ -600,7 +600,9 @@ var http = new HttpClient(new ReproitHandler(new SocketsHttpHandler()));
 ```
 
 - `UseExceptionHandler()` answers an error itself. The SDK reads the error from it for a response with status 500 or more.
-- **Limit:** do not leave a statement untagged when Npgsql prepares it (`MaxAutoPrepare` or `PrepareAsync`). Npgsql then asks for its columns only once for each connection, and a later capture does not replay. A tagged statement does not have this problem, but `MaxAutoPrepare` has no effect on it while `reproit` runs.
+- Prepared statements (`MaxAutoPrepare`, `PrepareAsync`) replay, also when an earlier request prepared them. A capture that a CLI before v0.5.0 recorded can still fail with a protocol error, so record it again.
+- Tag each raw statement. A statement without a tag belongs to a request only when no other request runs at the same time.
+- **Limit:** `MaxAutoPrepare` has no effect on a tagged statement while `reproit` runs, because each request sends another SQL text.
 
 #### StackExchange.Redis
 

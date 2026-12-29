@@ -8,7 +8,7 @@ use reproit_capsule::placeholder_ranges;
 use reproit_capsule::wire::http::{BodyKind, body_kind, path_of, percent_decode};
 use reproit_record::{Body, Call, Effect, PgStep, Reply, collapse_sql};
 
-use crate::matcher::{PARSE_COMPLETE, eval_sha1, without_parse};
+use crate::matcher::{eval_sha1, without_parse};
 
 /// The reply of the most similar unused effect in `list`, else of a `support` effect. A fresh
 /// process can also parse a statement again, or send `EVAL` for a recorded `EVALSHA`.
@@ -18,25 +18,27 @@ pub(crate) fn find(
     support: &[Effect],
     call: &Call,
 ) -> Option<Reply> {
-    let mut take = |call: &Call| {
+    let mut take = |likeness: &dyn Fn(&Call) -> Option<usize>| {
         let free = list.iter().enumerate().filter(|(at, _)| !used[*at]);
-        let at = free.filter_map(|(at, e)| Some((likeness(&e.call, call)?, Reverse(at)))).max();
+        let at = free.filter_map(|(at, e)| Some((likeness(&e.call)?, Reverse(at)))).max();
         at.map(|(_, Reverse(at))| {
             used[at] = true;
             list[at].reply.clone()
         })
     };
-    if let Some(reply) = take(call) {
+    if let Some(reply) = take(&|recorded| likeness(recorded, call)) {
         return Some(reply);
     }
-    if let Some(Reply::Postgres { wire }) = without_parse(call).and_then(|run| take(&run)) {
-        let wire = [PARSE_COMPLETE, &wire.to_bytes().ok()?].concat();
-        return Some(Reply::Postgres { wire: Body::from_bytes(&wire) });
+    if let Some(run) = without_parse(call)
+        && let Some(reply) = take(&|recorded| likeness(&without_parse(recorded)?, &run))
+    {
+        return Some(reply);
     }
     if let (Some(sha), Call::Redis { args }) = (eval_sha1(call), call) {
         let name = ["EVALSHA", &sha].map(|text| Body::Text(text.to_owned()));
         let args = name.into_iter().chain(args.iter().skip(2).cloned()).collect();
-        if let Some(reply) = take(&Call::Redis { args }) {
+        let named = Call::Redis { args };
+        if let Some(reply) = take(&|recorded| likeness(recorded, &named)) {
             return Some(reply);
         }
     }

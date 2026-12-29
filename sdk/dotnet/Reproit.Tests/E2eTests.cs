@@ -40,7 +40,7 @@ public sealed class E2eTests(Xunit.Abstractions.ITestOutputHelper output)
 
     /// <summary>From the range of <c>free_port</c> in scripts/e2e-services.sh: the OS never gives it to a
     /// <c>listen(0)</c> of the proxy or to a connection before the app binds it.</summary>
-    private static int FreePort()
+    internal static int FreePort()
     {
         for (var tries = 0; tries < 200; tries++)
         {
@@ -56,6 +56,19 @@ public sealed class E2eTests(Xunit.Abstractions.ITestOutputHelper output)
             }
         }
         throw new InvalidOperationException("no free port from 2000 to 9999");
+    }
+
+    internal static async Task WaitForPort(Process proxy, int port)
+    {
+        for (var i = 0; i < 300 && !proxy.HasExited; i++)
+        {
+            using var probe = new TcpClient();
+            var connect = probe.ConnectAsync(IPAddress.Loopback, port);
+            await Task.WhenAny(connect);
+            if (connect.IsCompletedSuccessfully)
+                break;
+            await Task.Delay(200);
+        }
     }
 
     [Fact]
@@ -118,15 +131,7 @@ public sealed class E2eTests(Xunit.Abstractions.ITestOutputHelper output)
             urls["PORT"] = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
             proxy = Start(bin, ["proxy", "--", .. app], proj, urls, out _);
             using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
-            for (var i = 0; i < 300 && !proxy.HasExited; i++)
-            {
-                using var probe = new TcpClient();
-                var connect = probe.ConnectAsync(IPAddress.Loopback, port);
-                await Task.WhenAny(connect);
-                if (connect.IsCompletedSuccessfully)
-                    break;
-                await Task.Delay(200);
-            }
+            await WaitForPort(proxy, port);
             var responses = await Task.WhenAll(Enumerable.Range(0, Overlapping).Select(i => client.GetAsync(i == 5 ? "/orders/7" : "/orders/8")));
             Assert.Equal(HttpStatusCode.InternalServerError, responses[5].StatusCode);
             Assert.Equal(Overlapping - 1, responses.Count(r => r.StatusCode == HttpStatusCode.OK));

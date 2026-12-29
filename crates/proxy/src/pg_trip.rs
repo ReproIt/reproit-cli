@@ -7,6 +7,7 @@ use reproit_record::{Body, Call, OpId, PgStep};
 
 use crate::ProxyError;
 use crate::pg_codec::{FrontendMsg, strip_sql_tag, take_hold};
+use crate::pg_columns::{Columns, Sent};
 use crate::pg_tx::{TxOwner, TxStatement};
 use crate::session::{Released, Session, has_comment_value, has_literal, released_statements};
 use crate::sql_scan::{Token, scan};
@@ -39,17 +40,31 @@ impl TripCall {
     }
 }
 
-/// The SQL, parameters, and op tag of a portal. A second Execute of a portal (a cursor that
-/// fetches in batches) is a round trip of its own and takes that tag.
-type Portal = (String, Vec<Option<Body>>, Option<OpId>);
+/// A second Execute of a portal (a cursor that fetches in batches) is a round trip of its own and
+/// takes the tag.
+#[derive(Clone, Debug)]
+struct Portal {
+    sql: String,
+    params: Vec<Option<Body>>,
+    tag: Option<OpId>,
+    columns: Columns,
+}
+
+/// A Bind in a later round trip (asyncpg prepares, flushes, and binds after the reply) takes the
+/// tag that the Parse had.
+#[derive(Clone, Debug)]
+struct Statement {
+    sql: String,
+    tag: Option<OpId>,
+    /// The parameter type OIDs that the Parse declared.
+    declared: Vec<u32>,
+    columns: Columns,
+}
 
 /// The per-connection state: statement names, portal names, and the round trip in progress.
 #[derive(Debug, Default)]
 pub struct Trip {
-    /// The SQL of each named statement, the op tag its Parse had, and the parameter type OIDs it
-    /// declared. A Bind in a later round trip (asyncpg prepares, flushes, and binds after the
-    /// reply) takes that tag.
-    statements: HashMap<String, (String, Option<OpId>, Vec<u32>)>,
+    statements: HashMap<String, Statement>,
     portals: HashMap<String, Portal>,
     steps: Vec<PgStep>,
     /// The step of the last Bind and its portal, which an Execute completes.
@@ -96,7 +111,9 @@ impl Trip {
             }
             FrontendMsg::Parse { name, sql, rest } => {
                 let declared = declared_types(rest);
-                self.statements.insert(name.clone(), (sql.clone(), msg_tag, declared));
+                let columns = Columns::default();
+                let statement = Statement { sql: sql.clone(), tag: msg_tag, declared, columns };
+                self.statements.insert(name.clone(), statement);
                 self.push_step(sql.clone(), Vec::new(), "P");
             }
             FrontendMsg::Bind { portal, statement, params, .. } => {
@@ -162,9 +179,27 @@ impl Trip {
     /// `None` is a type that the client left to the server (OID 0, or not declared).
     #[must_use]
     pub fn param_types(&self, name: &str) -> Vec<Option<u32>> {
-        let Some((sql, _, declared)) = self.statements.get(name) else { return Vec::new() };
+        let Some(Statement { sql, declared, .. }) = self.statements.get(name) else {
+            return Vec::new();
+        };
         let count = placeholder_count(sql).max(declared.len());
         (0..count).map(|i| declared.get(i).copied().filter(|&oid| oid != 0)).collect()
+    }
+
+    /// `msg`, which this connection just fed, when the server answers it before Sync.
+    pub(crate) fn sent(&self, msg: &FrontendMsg) -> Option<Sent> {
+        let portal = |name: &str| self.portals.get(name).map(|portal| portal.columns.clone());
+        let statement = |name: &str| self.statements.get(name).map(|s| s.columns.clone());
+        let sent = match msg {
+            FrontendMsg::Bind { portal: name, binary, .. } => {
+                portal(name).map(|columns| Sent::Bind { columns, binary: binary.clone() })
+            }
+            FrontendMsg::Describe { kind: b'S', name } => statement(name).map(Sent::Describe),
+            FrontendMsg::Describe { name, .. } => portal(name).map(Sent::Describe),
+            FrontendMsg::Execute { .. } => Some(Sent::Execute),
+            _ => None,
+        };
+        msg.answered_before_sync().then(|| sent.unwrap_or(Sent::Other))
     }
 
     /// Forgets the statements that `sql` removes from the server, as a Close does. The unnamed
@@ -192,7 +227,7 @@ impl Trip {
         statement: &str,
         params: &[Option<Vec<u8>>],
     ) -> Result<(), ProxyError> {
-        let (sql, tag, _) = self
+        let Statement { sql, tag, columns, .. } = self
             .statements
             .get(statement)
             .ok_or(ProxyError::Unsupported("bind of an unknown statement"))?
@@ -200,8 +235,9 @@ impl Trip {
         self.tag = self.tag.take().or(tag);
         let params: Vec<Option<Body>> =
             params.iter().map(|p| p.as_deref().map(Body::from_bytes)).collect();
-        let portal_tag = self.tag.clone();
-        self.portals.insert(portal.to_owned(), (sql.clone(), params.clone(), portal_tag));
+        let (tag, bound) = (self.tag.clone(), params.clone());
+        self.portals
+            .insert(portal.to_owned(), Portal { sql: sql.clone(), params: bound, tag, columns });
         self.push_step(sql, params, "B");
         self.open_bind = Some((self.steps.len() - 1, portal.to_owned()));
         Ok(())
@@ -217,7 +253,7 @@ impl Trip {
             return Ok(());
         }
         // A second Execute of a portal (row limits): a new step with the portal's statement.
-        let (sql, params, tag) = self
+        let Portal { sql, params, tag, .. } = self
             .portals
             .get(portal)
             .ok_or(ProxyError::Unsupported("execute of an unknown portal"))?

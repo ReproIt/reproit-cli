@@ -46,6 +46,7 @@ mod nats;
 mod nats_codec;
 mod pg;
 mod pg_codec;
+mod pg_columns;
 mod pg_replay;
 mod pg_trip;
 mod pg_tx;

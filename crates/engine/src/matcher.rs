@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use reproit_capsule::Known;
 use reproit_proxy::{MSSQL_JDBC_PING, Replayed, TxStatement, schema_answer, session_set};
 use reproit_record::{
-    Answer, Body, Call, CallKey, Capture, Effect, MssqlCell, MssqlKind, MssqlType, Reply,
+    Answer, Call, CallKey, Capture, Effect, MssqlCell, MssqlKind, MssqlType, PgStep, Reply,
     call_template,
 };
 use serde::Serialize;
@@ -151,14 +151,15 @@ impl Matcher {
             used[index] = true;
             return Lookup::Hit(Replayed::Recorded(list[index].reply.clone()));
         }
-        if let Some(key) = prepared_key(call)
-            && let Some(index) = (0..list.len()).find(|&i| !used[i] && list[i].key == key)
-            && let Reply::Postgres { wire } = &list[index].reply
-            && let Ok(wire) = wire.to_bytes()
-        {
-            used[index] = true;
-            let wire = Body::from_bytes(&[PARSE_COMPLETE, &wire].concat());
-            return Lookup::Hit(Replayed::Recorded(Reply::Postgres { wire }));
+        // The recorded connection can have prepared a statement in an earlier request, which a
+        // fresh replay process does now. The proxy fits the reply to the messages of the app.
+        if let Some(run) = without_parse(call) {
+            let key = run.key();
+            let same = |e: &Effect| without_parse(&e.call).is_some_and(|run| run.key() == key);
+            if let Some(index) = (0..list.len()).find(|&i| !used[i] && same(&list[i])) {
+                used[index] = true;
+                return Lookup::Hit(Replayed::Recorded(list[index].reply.clone()));
+            }
         }
         if self.portable
             && let Some(reply) = portable::find(list, used, &self.capture.support, call)
@@ -285,21 +286,18 @@ impl Matcher {
     }
 }
 
-pub(crate) const PARSE_COMPLETE: &[u8] = b"1\0\0\0\x04";
-
-/// The key of a call that parses and runs a statement, without the parse: the form of a statement
-/// that the recorded connection had prepared before. A fresh replay process has none, and the
-/// Node.js tagger runs a named statement unnamed, which an older SDK and serverless do not.
-fn prepared_key(call: &Call) -> Option<CallKey> {
-    without_parse(call).map(|run| run.key())
-}
-
-/// The run of a call that parses and runs one statement.
+/// The runs of a Postgres call, without the Parse of each statement that it also runs. `None` for a
+/// call that runs nothing.
 pub(crate) fn without_parse(call: &Call) -> Option<Call> {
     let Call::Postgres { steps } = call else { return None };
-    let [parse, run] = steps.as_slice() else { return None };
-    let same = !parse.execute && parse.params.is_empty() && run.execute && parse.sql == run.sql;
-    same.then(|| Call::Postgres { steps: vec![run.clone()] })
+    let parses = |(at, step): (usize, &PgStep)| {
+        let next = steps.get(at + 1);
+        let run = next.is_some_and(|next| next.execute && next.sql == step.sql);
+        !step.execute && step.params.is_empty() && run
+    };
+    let kept = steps.iter().enumerate().filter(|&step| !parses(step));
+    let runs: Vec<PgStep> = kept.map(|(_, step)| step.clone()).collect();
+    runs.iter().any(|step| step.execute).then_some(Call::Postgres { steps: runs })
 }
 
 /// The name of a Redis script in `EVALSHA`: its SHA-1.

@@ -16,6 +16,7 @@ use tokio::net::TcpStream;
 use crate::activity::within;
 use crate::pg_codec::{FrontendMsg, PgFrame, Startup, encode_msg, parse_frontend, pg_frame};
 use crate::pg_codec::{error_response, startup_frame};
+use crate::pg_columns::{Sent, completes, undescribed};
 use crate::pg_trip::Trip;
 use crate::pump::{Direction, Recorder, Step, pump_halves, read_frame, reason, relay_pair};
 use crate::{
@@ -203,7 +204,7 @@ async fn record(
     let mut up = ClientSide {
         rec: Arc::clone(&rec),
         trip: Trip::default(),
-        replies: 0,
+        sent: Vec::new(),
         ends: Arc::clone(&ends),
     };
     let reply = Vec::new();
@@ -326,7 +327,8 @@ enum ReplyEnd {
     Flushed(usize),
 }
 
-type Ends = Arc<Mutex<VecDeque<ReplyEnd>>>;
+/// The end of each queued round trip, and its messages that the server answers before Sync.
+type Ends = Arc<Mutex<VecDeque<(ReplyEnd, Vec<Sent>)>>>;
 
 /// Client to server: forwards each message at once, and queues the call at Sync, at Query, or
 /// at a Flush after messages that the server answers before Sync.
@@ -334,7 +336,7 @@ struct ClientSide {
     rec: Arc<Recorder>,
     trip: Trip,
     /// The messages of the round trip in progress that the server answers before Sync.
-    replies: usize,
+    sent: Vec<Sent>,
     ends: Ends,
 }
 
@@ -343,8 +345,8 @@ impl Direction for ClientSide {
         let Some((frame, used)) = pg_frame(buf)? else { return Ok(Step::More) };
         let mut msg = parse_frontend(&frame)?;
         let changed = self.trip.feed(&mut msg)?;
-        self.replies += usize::from(msg.answered_before_sync());
-        let flushed = msg == FrontendMsg::Flush && self.replies > 0;
+        self.sent.extend(self.trip.sent(&msg));
+        let flushed = msg == FrontendMsg::Flush && !self.sent.is_empty();
         if flushed || matches!(msg, FrontendMsg::Sync | FrontendMsg::Query { .. }) {
             let trip = self.trip.finish();
             // Queued before the bytes go out, so the reply always finds its call.
@@ -353,10 +355,10 @@ impl Direction for ClientSide {
             let empty = trip.is_empty();
             let call = (!empty).then_some(trip.call);
             self.rec.push(call, trip.tag.as_ref(), trip.support)?;
+            let sent = std::mem::take(&mut self.sent);
             let end =
-                if flushed { ReplyEnd::Flushed(self.replies) } else { ReplyEnd::Ready { empty } };
-            lock(&self.ends).push_back(end);
-            self.replies = 0;
+                if flushed { ReplyEnd::Flushed(sent.len()) } else { ReplyEnd::Ready { empty } };
+            lock(&self.ends).push_back((end, sent));
         }
         match msg.encode_sql_msg().filter(|_| changed) {
             Some(bytes) => out.extend_from_slice(&bytes),
@@ -375,7 +377,7 @@ struct ServerSide {
     rec: Arc<Recorder>,
     reply: Vec<u8>,
     ends: Ends,
-    /// The completion messages so far of a flushed round trip.
+    /// The completion messages so far of the round trip.
     done: usize,
     /// The reply of the last flushed round trip, kept until the next reply ends. When that is
     /// the Sync of an empty round trip, its `ReadyForQuery` goes on the end of this reply, so
@@ -395,7 +397,7 @@ impl ServerSide {
     /// True when the client already sent a Sync or a Query, so that the server ends its reply with
     /// `ReadyForQuery`, also after an error.
     fn ready_follows(&self) -> bool {
-        lock(&self.ends).iter().any(|end| matches!(end, ReplyEnd::Ready { .. }))
+        lock(&self.ends).iter().any(|(end, _)| matches!(end, ReplyEnd::Ready { .. }))
     }
 }
 
@@ -434,22 +436,21 @@ impl Direction for ServerSide {
         if frame.tag == b'Z' {
             // After an error the server skips to Sync, so the round trips that the client flushed
             // in between never get a reply. `Z` belongs to the first `Ready`.
-            let ready = ends.iter().position(|end| matches!(end, ReplyEnd::Ready { .. }));
+            let ready = ends.iter().position(|(end, _)| matches!(end, ReplyEnd::Ready { .. }));
             skipped = ready.unwrap_or(0);
             ends.drain(..skipped);
         }
+        if let Some((_, sent)) = ends.front() {
+            // Only the capture gets it: the app knows the columns.
+            self.reply.extend(undescribed(sent, self.done, &frame).unwrap_or_default());
+        }
+        self.done += usize::from(completes(frame.tag));
         let complete = match ends.front() {
-            Some(ReplyEnd::Flushed(count)) => {
-                // 't' (ParameterDescription) comes before the 'T' or 'n' of a Describe.
-                let completes =
-                    matches!(frame.tag, b'1' | b'2' | b'T' | b'n' | b'C' | b's' | b'I' | b'3');
-                self.done += usize::from(completes);
-                frame.tag == b'E' || self.done >= *count
-            }
-            Some(ReplyEnd::Ready { .. }) | None => frame.tag == b'Z',
+            Some((ReplyEnd::Flushed(count), _)) => frame.tag == b'E' || self.done >= *count,
+            Some((ReplyEnd::Ready { .. }, _)) | None => frame.tag == b'Z',
         };
         if complete {
-            let end = ends.pop_front();
+            let end = ends.pop_front().map(|(end, _)| end);
             drop(ends);
             self.done = 0;
             let wire = std::mem::take(&mut self.reply);

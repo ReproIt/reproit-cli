@@ -12,6 +12,7 @@ use crate::pg_codec::{
     Backend, FrontendMsg, Startup, encode_msg, error_response, is_binary, last_ready_status,
     parse_frontend, pg_frame, startup_frame,
 };
+use crate::pg_columns;
 use crate::pg_trip::Trip;
 use crate::pg_tx;
 use crate::pump::{Direction, Step, pump, read_frame};
@@ -165,7 +166,7 @@ impl Replayer {
             match self.hub.replay(&trip.call) {
                 Some(Replayed::Recorded(Reply::Postgres { wire })) => {
                     encoded = false;
-                    wire.to_bytes().ok()
+                    wire.to_bytes().ok().map(|wire| pg_columns::fit(&wire, &msgs))
                 }
                 Some(Replayed::Answer(Answer::Rows { columns, types, rows, command })) => {
                     let (columns, types, rows) = (&columns, &types, &rows);

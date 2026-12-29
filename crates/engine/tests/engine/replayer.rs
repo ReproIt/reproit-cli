@@ -190,7 +190,7 @@ fn begin_and_rollback_reuse_their_recorded_reply() {
 }
 
 /// A named statement that the recorded connection had prepared has no Parse. A process that parses
-/// it again gets the recorded reply after a `ParseComplete`.
+/// it again gets the recorded reply, to which the proxy adds a `ParseComplete`.
 #[test]
 fn a_parsed_statement_takes_the_reply_of_its_prepared_form() {
     let effect = crate::common::pg("SELECT $1", "7");
@@ -202,10 +202,35 @@ fn a_parsed_statement_takes_the_reply_of_its_prepared_form() {
     let replayer = Replayer::new(capture(vec![effect], vec![], vec![]), BTreeMap::new());
     drop(replayer.start(op("op1"), request(), TraceLink::default()));
     assert_eq!(replayer.replay(&parse("SELECT 2")), None, "another statement");
-    let wire = Body::from_bytes(b"1\0\0\0\x04Z");
+    let wire = Body::from_bytes(b"Z");
     let want = Some(Replayed::Recorded(Reply::Postgres { wire }));
     assert_eq!(replayer.replay(&parse("SELECT $1")), want);
     assert_eq!(replayer.replay(&parse("SELECT $1")), None, "each recorded call serves one call");
+}
+
+/// The recorded connection had prepared one statement of a batch and not the other. The values
+/// must still be equal.
+#[test]
+fn a_parsed_batch_takes_the_reply_of_its_prepared_form() {
+    let step = |sql: &str, param: Option<&str>| PgStep {
+        sql: sql.into(),
+        params: param.map(|text| Some(Body::Text(text.into()))).into_iter().collect(),
+        execute: param.is_some(),
+        ..Default::default()
+    };
+    let batch = |steps: Vec<PgStep>| Call::Postgres { steps };
+    let reply = Reply::Postgres { wire: Body::from_bytes(b"Z") };
+    let recorded =
+        batch(vec![step("A $1", Some("7")), step("B $1", None), step("B $1", Some("7"))]);
+    let effect = Effect::new(recorded, reply.clone());
+    let replayer = Replayer::new(capture(vec![effect], vec![], vec![]), BTreeMap::new());
+    drop(replayer.start(op("op1"), request(), TraceLink::default()));
+    let fresh = |param| {
+        let [a, b] = ["A $1", "B $1"].map(|sql| [step(sql, None), step(sql, Some(param))]);
+        replayer.replay(&batch([a, b].concat()))
+    };
+    assert_eq!(fresh("8"), None, "another value");
+    assert_eq!(fresh("7"), Some(Replayed::Recorded(reply)));
 }
 
 /// ioredis sends a `defineCommand` script as `EVAL` first on each connection, then as `EVALSHA`.
