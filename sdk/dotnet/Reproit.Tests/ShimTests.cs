@@ -126,6 +126,28 @@ public sealed class ShimTests
         Assert.InRange(h.Engine.LongestLineBytes, 3 * 1024 * 1024, 4 * 1024 * 1024);
     }
 
+    // The handler answers the error, so no exception reaches the shim. Without the identity, replay
+    // would take any other 500 for the recorded bug.
+    [Theory]
+    [InlineData(500, "System.InvalidOperationException")]
+    [InlineData(409, null)]
+    public async Task UseExceptionHandler_keeps_the_error_identity_of_a_failure(int status, string? kind)
+    {
+        await using var h = await Harness.StartAsync(new FakeEngine(), a =>
+        {
+            a.UseExceptionHandler(e => e.Run(ctx =>
+            {
+                ctx.Response.StatusCode = status;
+                return ctx.Response.WriteAsync("handled");
+            }));
+            a.UseRouting();
+            a.MapGet("/boom", Boom);
+        });
+        Assert.Equal("handled", await h.SendAsync("/boom"));
+        var outcome = (await h.EndFrameAsync())["outcome"]!;
+        Assert.Equal((status, kind), ((int)outcome["status"]!, (string?)outcome["error"]?["kind"]));
+    }
+
     [Fact]
     public async Task Unhandled_exception_gives_a_500_and_an_error_identity()
     {

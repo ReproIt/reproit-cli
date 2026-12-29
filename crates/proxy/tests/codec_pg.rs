@@ -349,3 +349,33 @@ fn round_trips_that_run_nothing_name_their_messages() {
     // A round trip that runs a statement needs none: its key has the statement that it runs.
     assert_eq!(messages(vec![parse(), bind(), describe(b'P'), execute()]).0, "");
 }
+
+/// A pool lends a connection to one op after the other. The op that holds it owns the SQL that an
+/// ORM writes without a tag, a tag still wins, and an empty hold gives the connection back.
+#[test]
+fn a_held_connection_gives_its_op_to_untagged_statements() {
+    let mut trip = Trip::default();
+    let mut run = |sql: &str| {
+        let mut msg = FrontendMsg::Query { sql: sql.into() };
+        let changed = trip.feed(&mut msg).unwrap();
+        let done = trip.finish();
+        let tag = done.tag.as_ref().map(ToString::to_string);
+        (tag, done.support, done.is_empty(), changed.then_some(msg))
+    };
+    let op = |name: &str| Some(name.to_owned());
+    let blank = Some(FrontendMsg::Query { sql: String::new() });
+    assert_eq!(run("/*reproit:hold=op1*/"), (None, false, true, blank.clone()), "not forwarded");
+    assert_eq!(run("INSERT INTO t VALUES (1)"), (op("op1"), false, false, None));
+    assert_eq!(run("SET app.user_id = '7'").0, op("op1"), "a value of the request");
+    assert_eq!(run("/*reproit:op9*/ SELECT 1").0, op("op9"), "a tag wins");
+    assert_eq!(run("ROLLBACK").0, None, "it can come after the op ended");
+    assert!(run("/*reproit:hold=op2*/").2);
+    assert_eq!(run("SELECT 2").0, op("op2"));
+    assert_eq!(run("/*reproit:hold=*/"), (None, false, true, blank));
+    assert_eq!(run("SELECT 3"), (None, false, false, None));
+    // Text that only looks like a hold is data of the app.
+    for sql in ["SELECT '/*reproit:hold=op1*/'", "/*reproit:hold=op1*/ SELECT 4"] {
+        assert_eq!(run(sql).3, None, "{sql}");
+        assert_eq!(run("SELECT 5").0, None, "{sql}");
+    }
+}

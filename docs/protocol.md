@@ -314,6 +314,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 
 - In record, `SSLRequest` gets `S` with a certificate of the local CA, or `N`. Replay answers `N`.
 - The proxy strips the first `/*reproit:<op>*/ ` from `Query` and `Parse`. The same text in a literal, a quoted name, or another comment is data of the app and stays. The MySQL and SQL Server proxies do the same. A `Bind` takes the tag of its `Parse`.
+- A `Query` that is only `/*reproit:hold=<op>*/` gives the connection to that op: each later statement without a tag belongs to it, except `BEGIN` and `ROLLBACK`. `/*reproit:hold=*/` ends the hold. A tag still wins. The server gets an empty query. A pool sends the hold each time it lends the connection.
 
 ### Redis
 

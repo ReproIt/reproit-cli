@@ -133,6 +133,8 @@ pub struct Stats {
     last_batch_warning: Mutex<Option<Instant>>,
     guessed_unbound: AtomicU64,
     last_connect_warning: Mutex<Option<Instant>>,
+    rejected_ca: AtomicU64,
+    last_ca_warning: Mutex<Option<Instant>>,
     /// The proxy name and the variable that holds its URL, for the connect warning. Without a
     /// name there is no warning: the caller reports the error itself.
     source: Option<(&'static str, Option<String>)>,
@@ -162,6 +164,8 @@ pub struct StatsSnapshot {
     /// none) and that the app never bound. The driver can refuse to encode an argument for the
     /// guessed type, so a failure of the request can come from the guess.
     pub guessed_unbound: u64,
+    /// HTTPS connections that the app ended because it does not trust the CA of the proxy.
+    pub rejected_ca: u64,
 }
 
 impl Stats {
@@ -179,6 +183,7 @@ impl Stats {
             calls: self.calls.load(Ordering::Relaxed),
             divergent_replies: self.divergent_replies.load(Ordering::Relaxed),
             guessed_unbound: self.guessed_unbound.load(Ordering::Relaxed),
+            rejected_ca: self.rejected_ca.load(Ordering::Relaxed),
         }
     }
 
@@ -215,6 +220,19 @@ impl Stats {
     pub(crate) fn warn_batch(&self, why: &str) {
         if warning_due(&self.last_batch_warning) {
             eprintln!("reproit: Kafka: {why}. See the dropped counters in the stats");
+        }
+    }
+
+    /// Counts an app that refused the certificate for `host`, and prints one stderr line, rate
+    /// limited. The app sees only a TLS error, and the call is in no capture.
+    pub(crate) fn warn_rejected_ca(&self, host: &str) {
+        self.rejected_ca.fetch_add(1, Ordering::Relaxed);
+        if warning_due(&self.last_ca_warning) {
+            eprintln!(
+                "reproit: the app does not trust the proxy CA, so its HTTPS call to {host} \
+                 failed. Make the HTTP client trust the file in SSL_CERT_FILE. See \
+                 docs/security.md#https-interception"
+            );
         }
     }
 

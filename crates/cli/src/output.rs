@@ -213,8 +213,8 @@ pub fn warning(stats: &RecordStats) -> Option<String> {
         format!(
             "WARNING: {dropped} failed requests were dropped: untagged concurrent {traffic} \
              traffic made them ambiguous. Use instrumentPg(pg) or instrumentRedis(Redis) in \
-             Node, PgConnection or instrument_redis() in Python, ReproitCommandInterceptor (EF \
-             Core) or Reproit.TagSql in .NET, reproit.Open or reproit.TagSQL in Go, \
+             Node, PgConnection, Psycopg2Connection, or instrument_redis() in Python, \
+             reproit::tag_sql or hold_sql in Rust, ReproitCommandInterceptor (EF Core), ReproitHandler (HttpClient), or Reproit.TagSql in .NET, reproit.Open or reproit.TagSQL in Go, \
              ReproitDataSource in Java. For StackExchange.Redis use AddReproitLease. \
              See docs/sdks.md#attribution."
         )

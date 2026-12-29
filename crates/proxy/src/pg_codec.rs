@@ -211,6 +211,20 @@ pub fn strip_sql_tag(sql: &str) -> (Option<OpId>, String) {
     strip_comment(sql, false, parse)
 }
 
+/// Sets `hold` from a query that is only the comment `/*reproit:hold=<op>*/`, and returns true for
+/// one. No op ends the hold. A pool sends it when it lends a connection, so that the statements
+/// that an ORM writes itself belong to the op that has the connection.
+pub(crate) fn take_hold(sql: &str, hold: &mut Option<OpId>) -> bool {
+    let inner = sql.trim().strip_prefix("/*reproit:hold=").and_then(|s| s.strip_suffix("*/"));
+    let Some(text) = inner else { return false };
+    let op = OpId::try_from(text.to_owned()).ok();
+    if op.is_none() && !text.is_empty() {
+        return false;
+    }
+    *hold = op;
+    true
+}
+
 /// Removes the first comment of `sql` that `parse` accepts, and one space after it.
 pub(crate) fn strip_comment(
     sql: &str,

@@ -1,5 +1,5 @@
 //! Repro It shim for Rust: add [`ReproitLayer`] to an axum or tower stack. The op lives in a
-//! task-local, so work moved to `tokio::spawn` leaves the op. With the `edge` feature, the `edge`
+//! task-local, so work moved to `tokio::spawn` or `spawn_blocking` leaves the op. With the `edge` feature, the `edge`
 //! module records in process for Cloudflare Workers (wasm32), with no `reproit proxy`.
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,6 +70,24 @@ pub fn outbound_headers(uri: &http::Uri) -> Vec<(&'static str, String)> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn tag_sql(sql: &str) -> String {
     op_header().map_or_else(|| sql.to_owned(), |(_, id)| format!("/*reproit:{id}*/ {sql}"))
+}
+
+/// The statement for the checkout hook of a Postgres pool: `/*reproit:hold=<op>*/`. The proxy then
+/// gives each later statement of the connection to this op, so an ORM that writes its own SQL (such
+/// as `SeaORM` or Diesel) needs no tag. Outside an op it is the statement that ends a hold. `None`
+/// until the process has held a connection, so without `reproit` the hook sends nothing. The server
+/// sees a query with no statement. Run it in the task of the request, for example in
+/// `before_acquire` and `after_connect` of `sqlx`.
+#[must_use]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn hold_sql() -> Option<String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static HELD: AtomicBool = AtomicBool::new(false);
+    if let Some((_, id)) = op_header() {
+        HELD.store(true, Ordering::Relaxed);
+        return Some(format!("/*reproit:hold={id}*/"));
+    }
+    HELD.load(Ordering::Relaxed).then(|| "/*reproit:hold=*/".to_owned())
 }
 
 #[must_use]

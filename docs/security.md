@@ -214,7 +214,18 @@ Your app still runs on input from the file. To check a file from a public issue,
 |---|---|---|
 | .NET on macOS | It ignores `SSL_CERT_FILE`, and HTTPS fails with `PartialChain` | Trust the CA with the commands below. .NET on Linux needs nothing |
 | Go on macOS and Windows, with less than `go 1.27` in `go.mod` | It ignores `SSL_CERT_FILE`, and HTTPS fails | Add `godebug x509sslcertoverrideplatform=1` to `go.mod`. Go on Linux needs nothing |
-| Rust `reqwest` | The default TLS backend can ignore `SSL_CERT_FILE` (502) | Use a backend that reads the system roots, or `ClientBuilder::add_root_certificate` with `.reproit/ca.pem` |
+| Rust `reqwest` 0.13 on macOS and Windows, and the `native-tls` backend | They ask the system and ignore `SSL_CERT_FILE` | Use `reqwest` 0.12 with `rustls-tls-native-roots`, or add the roots with the code below |
+| Java clients other than `ReproitHttp` | The JDK does not read `SSL_CERT_FILE` | Use `ReproitHttp.sslContext()` and `trustManager()`. See [Outbound calls](sdks.md#outbound-calls) |
+
+```rust
+// reqwest 0.13
+let mut http = reqwest::Client::builder();
+if let Ok(file) = std::env::var("SSL_CERT_FILE") {
+    http = http.tls_certs_only(reqwest::Certificate::from_pem_bundle(&std::fs::read(file)?)?);
+}
+```
+
+When an app refuses the CA, `reproit proxy` prints a warning that names the host.
 
 ```bash
 security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db .reproit/ca.pem

@@ -20,7 +20,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from . import _event, _http_tap, _op, _tape
 from ._capture import TIMEZONE, body_of, dumps, metadata, route_shape, seal, valid
 from ._client import VERSION
-from ._error import error_identity, watch_django
+from ._error import error_identity, watch_frameworks
 from ._hooks import install_hooks
 from ._redact import Redactor, mask
 
@@ -98,7 +98,7 @@ class _Recorder:
 
     def begin(self, event: Any, context: Any) -> tuple[_tape.Tape, dict[str, Any]] | None:
         """The tape of an invocation and its inbound part, or None to run it unrecorded."""
-        watch_django()
+        watch_frameworks()
         inbound: dict[str, Any]
         trace = parent = None
         if http := _event.is_http(event):

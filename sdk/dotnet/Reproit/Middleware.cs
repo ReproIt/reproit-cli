@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Http.Timeouts;
 
@@ -39,7 +40,7 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
             return;
         }
         OpContext.Current = op;
-        JsonObject? error = null;
+        JsonObject? error = null, handledError = null;
         // The token of the server. The app can put its own one in the context, for example for a timeout.
         var client = ctx.RequestAborted;
         // The tee exists only when the engine wants this response, so other requests pay nothing.
@@ -47,6 +48,9 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         try
         {
             await next(ctx);
+            // UseExceptionHandler answers the error itself, so it never comes out of `next`.
+            if (ctx.Response.StatusCode >= 500 && ctx.Features.Get<IExceptionHandlerFeature>() is { } handled)
+                handledError = ErrorIdentity(handled.Error);
         }
         catch (Exception ex)
         {
@@ -60,7 +64,7 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
             var status = error is null ? ctx.Response.StatusCode : StatusCodes.Status500InternalServerError;
             var cut = error is null && Left(ctx, client) && tee?.IsWhole(ctx) != true;
             // A 499 is no failure and no success. A failure that the app had answered stays one.
-            if (!cut) await EndAsync(control, op, status, error, error is null ? tee?.Capture(ctx.Response) : null);
+            if (!cut) await EndAsync(control, op, status, error ?? handledError, error is null ? tee?.Capture(ctx.Response) : null);
             // Replay sends nothing, because its request got no answer.
             else if (!control.IsReplay) await EndAsync(control, op, status >= 500 ? status : StatusCodes.Status499ClientClosedRequest, null);
         }

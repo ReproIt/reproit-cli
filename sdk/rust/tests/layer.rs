@@ -220,6 +220,7 @@ async fn concurrent_ops_keep_separate_contexts() {
 #[tokio::test]
 async fn outside_an_op_the_real_sources_run_untouched() {
     assert_eq!((reproit::tag_sql("SELECT 1"), reproit::op_header()), ("SELECT 1".into(), None));
+    assert!(reproit::hold_sql().is_none_or(|sql| sql == "/*reproit:hold=*/"));
     assert_eq!(outbound().await, "");
     assert_eq!(reproit::env("PATH"), std::env::var("PATH").ok());
     assert!(reproit::time::now().elapsed().unwrap() < Duration::from_secs(1));

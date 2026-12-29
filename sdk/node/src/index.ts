@@ -5,6 +5,8 @@ export type { JobHandler, JobMetadata, ReproitJob } from './job.ts';
 export { withReproit } from './web.ts';
 export { expressMiddleware, expressErrors } from './express.ts';
 export { fastifyPlugin } from './fastify.ts';
+export { honoErrors } from './hono.ts';
 export { koaMiddleware, koaErrors } from './koa.ts';
 export { instrumentPg } from './pg.ts';
+export { instrumentPrisma } from './prisma.ts';
 export { instrumentRedis } from './redis.ts';

@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{FakeHub, http_proxy, read_http, scripted, start};
+use common::{FakeHub, TestCa, http_proxy, read_http, scripted, start};
 use reproit_proxy::decode_chunked;
 use reproit_proxy::{Attribution, Ca, HttpMode, Replayed, Stats};
 use reproit_record::{Answer, Body, Call, Effect, Reply};
@@ -131,10 +131,8 @@ async fn tunnel(url: &str, authority: &str) -> (TcpStream, Arc<Stats>, String) {
     (tcp, stats, generated.cert_pem)
 }
 
-#[tokio::test]
-async fn connect_interception_in_replay() {
-    let (tcp, stats, cert_pem) = tunnel("https://example.test/hello", "example.test:443").await;
-
+/// A TLS client that trusts only the CA `cert_pem`.
+fn tls_client(cert_pem: &str) -> TlsConnector {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from_pem_slice(cert_pem.as_bytes()).unwrap()).unwrap();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -143,8 +141,30 @@ async fn connect_interception_in_replay() {
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
+    TlsConnector::from(Arc::new(config))
+}
+
+#[tokio::test]
+async fn an_app_that_does_not_trust_the_ca_is_counted() {
+    // An older CA of the project has the same name. The system roots have other names.
+    for roots in [Ca::generate().unwrap().cert_pem, TestCa::new("other.test").pem] {
+        let (tcp, stats, _) = tunnel("https://example.test/hello", "example.test:443").await;
+        let name = ServerName::try_from("example.test").unwrap();
+        tls_client(&roots).connect(name, tcp).await.unwrap_err();
+        let counted = async {
+            while stats.snapshot().rejected_ca != 1 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), counted).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn connect_interception_in_replay() {
+    let (tcp, stats, cert_pem) = tunnel("https://example.test/hello", "example.test:443").await;
     let name = ServerName::try_from("example.test").unwrap();
-    let mut tls = TlsConnector::from(Arc::new(config)).connect(name, tcp).await.unwrap();
+    let mut tls = tls_client(&cert_pem).connect(name, tcp).await.unwrap();
     tls.write_all(b"GET /hello HTTP/1.1\r\nHost: example.test\r\n\r\n").await.unwrap();
     assert_eq!(read_http(&mut tls).await, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi");
     tls.write_all(b"GET /nope HTTP/1.1\r\nHost: example.test\r\n\r\n").await.unwrap();

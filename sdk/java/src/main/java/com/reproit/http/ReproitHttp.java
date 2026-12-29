@@ -16,12 +16,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.KeyStoreException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.util.List;
 import java.util.Map;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 
 /** Helpers for {@code java.net.http}. */
 public final class ReproitHttp {
@@ -43,7 +46,7 @@ public final class ReproitHttp {
             // The proxy takes no upgrade from HTTP/1.1 to HTTP/2.
             builder.proxy(proxy).version(HttpClient.Version.HTTP_1_1);
         }
-        SSLContext trust = sslContext(control.environment("SSL_CERT_FILE"));
+        SSLContext trust = sslContext();
         if (trust != null) {
             builder.sslContext(trust);
         }
@@ -106,8 +109,33 @@ public final class ReproitHttp {
         return false;
     }
 
-    // The system roots and the local CA of the proxy.
-    private static SSLContext sslContext(String file) {
+    /**
+     * A context with {@link #trustManager} for a client such as OkHttp or Apache HttpClient, or
+     * null without {@code reproit}.
+     */
+    public static SSLContext sslContext() {
+        X509TrustManager trust = trustManager();
+        if (trust == null) {
+            return null;
+        }
+        try {
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(null, new TrustManager[] {trust}, null);
+            return context;
+        } catch (GeneralSecurityException e) {
+            Safe.warn("no TLS context was made, so HTTPS calls can fail: "
+                    + e.getClass().getName());
+            return null;
+        }
+    }
+
+    /**
+     * Trusts the CAs of {@code SSL_CERT_FILE}, which are the system roots and the local CA of the
+     * proxy. Null without {@code reproit}: the client then keeps its own trust.
+     */
+    public static X509TrustManager trustManager() {
+        Control control = Control.get();
+        String file = control.enabled() ? control.environment("SSL_CERT_FILE") : null;
         if (file == null || file.isEmpty()) {
             return null;
         }
@@ -122,9 +150,12 @@ public final class ReproitHttp {
             TrustManagerFactory trust = TrustManagerFactory.getInstance(
                     TrustManagerFactory.getDefaultAlgorithm());
             trust.init(store);
-            SSLContext context = SSLContext.getInstance("TLS");
-            context.init(null, trust.getTrustManagers(), null);
-            return context;
+            for (TrustManager manager : trust.getTrustManagers()) {
+                if (manager instanceof X509TrustManager x509) {
+                    return x509;
+                }
+            }
+            throw new KeyStoreException("no X.509 trust manager");
         } catch (IOException | GeneralSecurityException | RuntimeException e) {
             Safe.warn("SSL_CERT_FILE was not read, so HTTPS calls can fail: "
                     + e.getClass().getName());

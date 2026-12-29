@@ -285,3 +285,16 @@ def test_asyncpg_on_uvloop_makes_no_capture_and_says_so(
         loop.run_until_complete(asyncio.wait_for(conn.close(), 2))
         loop.close()
         server.close()
+
+
+def test_the_https_connection_of_urllib3_is_recorded_as_https(tape: _tape.Tape) -> None:
+    from urllib3.connection import HTTPConnection, HTTPSConnection
+
+    for conn, url in (
+        (HTTPSConnection("a.test"), "https://a.test/x"),
+        (HTTPConnection("a.test"), "http://a.test/x"),
+    ):
+        request = _http_tap._Request(tape, "GET", "/x")
+        request.start(conn)
+        assert request.effect is not None
+        assert request.effect["call"]["http"]["url"] == url

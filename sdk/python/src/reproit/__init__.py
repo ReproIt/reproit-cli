@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         PgCursor,
         PgServerCursor,
     )
+    from ._psycopg2 import Psycopg2Connection  # noqa: F401
     from ._redis import instrument_redis  # noqa: F401
 
 _PSYCOPG = (
@@ -49,7 +50,7 @@ _PSYCOPG = (
     "PgServerCursor",
 )
 _LAZY = {**dict.fromkeys(_PSYCOPG, "_psycopg"), "AsyncpgConnection": "_asyncpg"}
-_LAZY["instrument_redis"] = "_redis"
+_LAZY.update(instrument_redis="_redis", Psycopg2Connection="_psycopg2")
 _LAZY.update(wrap_lambda="_lambda", with_lambda="_lambda")
 __all__ = [
     "ReproItMiddleware",
@@ -66,7 +67,7 @@ __all__ += ["job", "job_metadata", "replay_jobs", "wrap_job"]
 
 
 # Driver package behind each lazy module. A missing one means the extra is not installed.
-_DRIVER = {"_psycopg": "psycopg", "_asyncpg": "asyncpg"}
+_DRIVER = {"_psycopg": "psycopg", "_psycopg2": "psycopg2", "_asyncpg": "asyncpg"}
 
 
 def __getattr__(name: str) -> Any:
