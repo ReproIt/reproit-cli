@@ -2,7 +2,7 @@ using Npgsql;
 using ReproitSdk;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.Services.AddReproit(); // records each request as one op and hooks every HttpClient
+builder.Services.AddReproit(); // records each request as one op and hooks each client of IHttpClientFactory
 var app = builder.Build();
 app.UseReproit();
 
