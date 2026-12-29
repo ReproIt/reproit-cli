@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use reproit_record::{Answer, Body, Call, Reply};
+use rustls::AlertDescription;
 use rustls::server::Acceptor;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -381,6 +382,22 @@ async fn replay(ctx: &Ctx, conn: &mut Conn, method: &str, call: &Call) -> Result
 /// The first byte of a TLS handshake record.
 const TLS_HANDSHAKE: u8 = 0x16;
 
+/// True when the client ended the handshake with an alert about the certificate. A client that only
+/// closes the connection can have another reason, such as a timeout. `DecryptError` is the alert of
+/// an app that trusts an older CA of the project, which has the same name and another key.
+fn rejects_certificate(err: &std::io::Error) -> bool {
+    let inner = err.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>());
+    matches!(
+        inner,
+        Some(rustls::Error::AlertReceived(
+            AlertDescription::BadCertificate
+                | AlertDescription::CertificateUnknown
+                | AlertDescription::UnknownCA
+                | AlertDescription::DecryptError
+        ))
+    )
+}
+
 /// `CONNECT host:port`: intercept with the CA, else tunnel blind (record) or refuse (replay).
 /// Inside an intercepted tunnel, plain HTTP is served too: Node 24's `fetch` sends `http://`
 /// URLs through `CONNECT` when it uses the `HTTP_PROXY` variables.
@@ -423,7 +440,12 @@ async fn connect(ctx: &Ctx, mut conn: Conn, authority: &str) -> Result<(), Proxy
                 ctx.proxy.routes.iter().any(|r| r.host == origin.host && r.port == origin.port);
             let replay = ctx.proxy.mode == HttpMode::Replay && !hop;
             let h2 = offers_h2 && (replay || up.is_some());
-            let tls = start.into_stream(ca.server_config(&origin.host, h2)?).await?;
+            let accepted = start.into_stream(ca.server_config(&origin.host, h2)?).await;
+            let tls = accepted.inspect_err(|err| {
+                if rejects_certificate(err) {
+                    ctx.stats.warn_rejected_ca(&origin.host);
+                }
+            })?;
             serve_conn(ctx, Conn::new(Box::new(tls)), Some(&origin), up).await
         }
         (Some(_), _) => conn.write_status(400).await,
