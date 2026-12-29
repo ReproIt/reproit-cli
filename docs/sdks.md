@@ -1136,13 +1136,13 @@ assert(order.total >= 0, 'negative total');                 // captures when fal
 captureNow('stale price served');                           // captures even on a 2xx
 ```
 
-| Hook | Node.js | Python | Rust | .NET |
-|---|---|---|---|---|
-| Auth | `verifyAuth(t, fn)` | `verify_auth(t, fn)` | `verify_auth(t, fn)` | `Reproit.VerifyAuth(t, fn)` |
-| Value | `recordValue(name, fn)` | `record_value(name, fn)` | `record_value(name, fn)` | `Reproit.RecordValue(name, fn)` |
-| Job | `withReproitJob`, `runJob`, `replayJobs`, `runOp` | `job`, `wrap_job`, `replay_jobs`, `run_op`, `run_op_async` | `job`, `run_op` | `ReproitJob`, `Reproit.RunOp` |
-| Forced capture | `captureNow(reason)` | `capture_now` | `capture_now` | `Reproit.CaptureNow` |
-| Assertions | `assert`, `unreachable` | `assert_invariant`, `unreachable` | `assert`, `unreachable` | `Reproit.Assert`, `Reproit.Unreachable` |
+| Hook | Node.js | Python | Rust | .NET | Go | Java |
+|---|---|---|---|---|---|---|
+| Auth | `verifyAuth(t, fn)` | `verify_auth(t, fn)` | `verify_auth(t, fn)` | `Reproit.VerifyAuth(t, fn)` | `VerifyAuth(ctx, t, fn)` | `Reproit.verifyAuth(t, type, fn)` |
+| Value | `recordValue(name, fn)` | `record_value(name, fn)` | `record_value(name, fn)` | `Reproit.RecordValue(name, fn)` | `RecordValue(ctx, name, fn)` | `Reproit.recordValue(name, type, fn)` |
+| Job | `withReproitJob`, `runJob`, `replayJobs`, `runOp` | `job`, `wrap_job`, `replay_jobs`, `run_op`, `run_op_async` | `job`, `run_op` | `ReproitJob`, `Reproit.RunOp` | `NewJob`, `RunOp` | `Reproit.job`, `Reproit.replayJobs`, `Reproit.runOp` |
+| Forced capture | `captureNow(reason)` | `capture_now` | `capture_now` | `Reproit.CaptureNow` | `CaptureNow(ctx, reason)` | `Reproit.captureNow(reason)` |
+| Assertions | `assert`, `unreachable` | `assert_invariant`, `unreachable` | `assert`, `unreachable` | `Reproit.Assert`, `Reproit.Unreachable` | `Assert`, `Unreachable` | `Reproit.assertCondition`, `Reproit.unreachable` |
 
 | Hook | Behavior |
 |---|---|
@@ -1151,6 +1151,8 @@ captureNow('stale price served');                           // captures even on 
 | Job | See [Background jobs](#background-jobs) |
 | Forced capture | Captures a silent failure, even on a `2xx`. Replay gives `still_fails` while the op still calls it |
 | Assertions | Call `captureNow` when false (`unreachable` always). They never throw |
+
+The Go functions are in the package `reproit`, and each one except `NewJob` takes the context of the request first. In Java, `type` is a `Class` or a `TypeRef`.
 
 - **Auth:** redaction turns tokens into `tok_<16 hex>` placeholders, which fail real verification. Without `verifyAuth`, a 401 or 403 on replay makes `reproit` refuse a verdict (exit 2).
 - **Auth in Rust:** `verify_auth` returns `Result<T, AuthError<E>>`. The claims must be `Serialize + DeserializeOwned`.

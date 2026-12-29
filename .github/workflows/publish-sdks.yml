@@ -1,6 +1,7 @@
-# Manual dispatch: test and publish the four MIT shims to npm, PyPI, crates.io, and NuGet.
-# Every registry trusts this workflow through GitHub OIDC (Trusted Publishing), so the
-# repository holds no registry tokens. A fork runs the tests and publishes nothing.
+# Manual dispatch: test and publish the MIT shims to npm, PyPI, crates.io, NuGet, and Maven Central.
+# Go needs no job: its modules are tags. Every registry except Maven Central trusts this workflow
+# through GitHub OIDC (Trusted Publishing). Maven Central has no OIDC, so the java job uses a token
+# and a signing key from the repository secrets. A fork runs the tests and publishes nothing.
 # See docs/releasing.md for the one-time registry setup.
 name: publish-sdks
 
@@ -11,7 +12,7 @@ on:
         description: Which shim to publish
         type: choice
         default: all
-        options: [all, node, python, rust, dotnet]
+        options: [all, node, python, rust, dotnet, java]
 
 permissions:
   contents: read
@@ -119,3 +120,31 @@ jobs:
         run: >-
           dotnet nuget push "out/*.nupkg" --api-key "$NUGET_API_KEY"
           --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+  java:
+    needs: verify
+    if: inputs.sdk == 'all' || inputs.sdk == 'java'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: sdk/java
+    steps:
+      - uses: actions/checkout@v4
+      # This writes a settings.xml that reads the token from these two environment variables.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          server-id: central
+          server-username: MAVEN_CENTRAL_USERNAME
+          server-password: MAVEN_CENTRAL_PASSWORD
+      # The end-to-end tests drive the reproit binary, which this job does not build.
+      - run: mvn -B -ntp -P release clean package -DexcludedGroups=livedb,e2e
+      # The Bouncy Castle signer reads the key from the environment, so no key goes into a keyring.
+      - if: github.repository == 'ReproIt/reproit-cli'
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          MAVEN_GPG_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: mvn -B -ntp -P release deploy -DskipTests -Dgpg.signer=bc

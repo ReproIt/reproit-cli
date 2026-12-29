@@ -44,7 +44,7 @@ A full release ships the CLI and the six SDKs.
    gh workflow run publish-sdks.yml -f sdk=all
    ```
 
-8. Release the Go modules and the Java package. The workflow does not do it: see [Go and Java](#go-and-java).
+8. Release the Go modules with their tags. The workflow does not do it: see [Go](#go).
 
 For a CLI-only patch, run `scripts/bump-version.sh --cli X.Y.Z` in step 1. Run `cargo update --workspace` in step 2, and skip steps 7 and 8.
 
@@ -91,12 +91,14 @@ The `publish-sdks` workflow tests each SDK, then publishes it. Its `verify` job 
 | PyPI | `reproit` |
 | crates.io | `reproit-record`, `reproit-capsule`, `reproit` |
 | NuGet | `Reproit`, `Reproit.EfCore` |
+| Maven Central | `com.reproit:reproit` |
 
 - The Rust job publishes the three MIT crates in that order. The `edge` feature of `reproit` needs the other two. The job waits 20 seconds between them so that crates.io can index each one.
 - The NuGet push uses `--skip-duplicate`, so a rerun after a partial failure is safe for NuGet.
-- npm, PyPI, and crates.io refuse a version that is already published.
+- The Java job signs the package, uploads it to the Central Portal, and waits until Maven Central publishes it. `autoPublish` is on, so nobody has to approve the deployment.
+- npm, PyPI, crates.io, and Maven Central refuse a version that is already published.
 
-### Go and Java
+### Go
 
 Go takes a module from a tag of this repository. Push the tag of the main module first, because the other three need it:
 
@@ -111,11 +113,20 @@ done
 
 A Go version cannot be replaced after the module proxy has it. These tags do not start the CLI build.
 
-The Java package goes to Maven Central as `com.reproit:reproit`. This needs the namespace `com.reproit`, verified with a DNS TXT record on `reproit.com`, a token of the Central Portal, and a GPG key. No workflow publishes it yet.
+### Java
+
+To make the signed package without a publish, use your own GPG key:
+
+```bash
+cd sdk/java
+mvn -P release clean verify -DskipTests
+```
+
+`mvn -P release package` makes the sources and Javadoc archives with no signature. Do not run `mvn -P release deploy`: it publishes, and Maven Central never deletes a version.
 
 ## Registry setup
 
-Every registry trusts the workflow through GitHub OIDC (Trusted Publishing). The repository holds no registry tokens. Each trusted publisher names owner `ReproIt`, repository `reproit-cli`, and workflow `publish-sdks.yml`.
+Every registry except Maven Central trusts the workflow through GitHub OIDC (Trusted Publishing). The repository holds no tokens for them. Each trusted publisher names owner `ReproIt`, repository `reproit-cli`, and workflow `publish-sdks.yml`.
 
 | Registry | Where to set it |
 |---|---|
@@ -123,6 +134,17 @@ Every registry trusts the workflow through GitHub OIDC (Trusted Publishing). The
 | PyPI | `reproit`, Settings, Publishing, GitHub |
 | crates.io | Settings, Trusted Publishing, on each of the three crates |
 | NuGet | `https://www.nuget.org/account/trustedpublishing`, a policy for `Reproit` and `Reproit.EfCore` |
+
+Maven Central has no Trusted Publishing. The namespace `com.reproit` is verified with a DNS TXT record on `reproit.com`. The `java` job uses these repository secrets:
+
+| Secret | What |
+|---|---|
+| `MAVEN_CENTRAL_USERNAME` | User name of a Central Portal user token |
+| `MAVEN_CENTRAL_PASSWORD` | Password of the same token |
+| `MAVEN_GPG_PRIVATE_KEY` | Release signing key, ASCII-armored |
+| `MAVEN_GPG_PASSPHRASE` | Passphrase of the signing key |
+
+Maven Central checks each signature against the public key servers. If you replace the key, publish the new public key to `keys.openpgp.org` and `keyserver.ubuntu.com` before the release.
 
 The `dotnet` job signs in with `NuGet/login@v1` as the policy owner. If you rename the workflow file or move the repository, update every trusted publisher, or the publish fails. A fork runs the tests and publishes nothing.
 

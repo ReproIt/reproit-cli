@@ -280,7 +280,7 @@
         <tomcat.version>11.0.30</tomcat.version>
       </properties>
     </profile>
-    <!-- Sources, Javadoc, and signatures, which Maven Central requires. -->
+    <!-- Sources, Javadoc, and signatures, which Maven Central requires. "deploy" publishes. -->
     <profile>
       <id>release</id>
       <build>
@@ -311,7 +311,10 @@
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-gpg-plugin</artifactId>
-            <version>3.2.7</version>
+            <version>3.2.8</version>
+            <configuration>
+              <bestPractices>true</bestPractices>
+            </configuration>
             <executions>
               <execution>
                 <phase>verify</phase>
@@ -322,10 +325,12 @@
           <plugin>
             <groupId>org.sonatype.central</groupId>
             <artifactId>central-publishing-maven-plugin</artifactId>
-            <version>0.6.0</version>
+            <version>0.12.0</version>
             <extensions>true</extensions>
             <configuration>
               <publishingServerId>central</publishingServerId>
+              <autoPublish>true</autoPublish>
+              <waitUntil>published</waitUntil>
             </configuration>
           </plugin>
         </plugins>
