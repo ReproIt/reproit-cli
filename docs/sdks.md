@@ -308,18 +308,19 @@ npm install @reproit/node @prisma/client @prisma/adapter-pg pg
 ```ts
 import pg from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { instrumentPg } from '@reproit/node';
+import { instrumentPg, instrumentPrisma } from '@reproit/node';
 import { PrismaClient } from './generated/prisma/client.ts'; // your client output path
 
 instrumentPg(pg); // before the first query
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-export const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+export const prisma = instrumentPrisma(new PrismaClient({ adapter: new PrismaPg(pool) }));
 ```
 
 Prisma 7 needs a driver adapter. The `pg` Pool reaches the proxy through `DATABASE_URL` as plain Postgres. Add the middleware of your framework as shown above.
 
 - Model queries and `$queryRaw` are tagged, recorded, and replayed offline. No TLS or SQL comment setup is needed.
 - Without `instrumentPg`, concurrent failing requests are dropped as ambiguous.
+- Without `instrumentPrisma`, Prisma merges `findUnique` calls that different requests make in one tick into one query. A capture can then hold rows of another request, and its replay diverges. With it, Prisma merges only the calls of one request while `reproit` runs.
 - Prisma 6 with its default Rust engine (no adapter) cannot be tagged, so it records one request at a time.
 - Checked with Prisma 7.10.1: 40 parallel requests gave 13 captures, each with only its own queries.
 
