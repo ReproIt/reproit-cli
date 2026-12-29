@@ -369,7 +369,7 @@ fn a_held_connection_gives_its_op_to_untagged_statements() {
     assert_eq!(run("SET app.user_id = '7'").0, op("op1"), "a value of the request");
     assert_eq!(run("/*reproit:op9*/ SELECT 1").0, op("op9"), "a tag wins");
     assert_eq!(run("ROLLBACK").0, None, "it can come after the op ended");
-    assert_eq!(run("/*reproit:hold=op2*/").2, true);
+    assert!(run("/*reproit:hold=op2*/").2);
     assert_eq!(run("SELECT 2").0, op("op2"));
     assert_eq!(run("/*reproit:hold=*/"), (None, false, true, blank));
     assert_eq!(run("SELECT 3"), (None, false, false, None));

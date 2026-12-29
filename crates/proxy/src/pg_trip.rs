@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use reproit_record::{Body, Call, OpId, PgStep};
 
 use crate::ProxyError;
-use crate::pg_codec::{FrontendMsg, hold_of, strip_sql_tag};
+use crate::pg_codec::{FrontendMsg, strip_sql_tag, take_hold};
 use crate::pg_tx::{TxOwner, TxStatement};
 use crate::session::{Released, Session, has_comment_value, has_literal, released_statements};
 use crate::sql_scan::{Token, scan};
@@ -72,8 +72,7 @@ impl Trip {
         let mut changed = false;
         let mut msg_tag = None;
         if let Some(sql) = msg.sql_mut() {
-            if let Some(op) = hold_of(sql) {
-                self.hold = op;
+            if take_hold(sql, &mut self.hold) {
                 changed = true;
                 sql.clear(); // The server gets a blank query, which is no call.
             }
