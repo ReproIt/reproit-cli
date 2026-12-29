@@ -1,6 +1,6 @@
 import { als, type OpCtx } from './context.ts';
 import { attempt } from './hooks.ts';
-import { addChunk, begin, finish, finishCut, flushed, install, MAX_BODY_BYTES, NO_REPLAY, PASS, type Begin, type Skip, type StartReq } from './core.ts';
+import { addChunk, begin, caught, finish, finishCut, flushed, install, MAX_BODY_BYTES, NO_REPLAY, PASS, type Begin, type Skip, type StartReq } from './core.ts';
 
 const FAILED = { status: 500 };
 
@@ -43,7 +43,8 @@ async function webStart(req: Request): Promise<StartReq> {
 
 /**
  * Wraps a Web Standard `Request -> Response` handler. Next.js route handler:
- * `export const POST = withReproit(handler)`. Hono: `serve({ fetch: withReproit(app.fetch) })`.
+ * `export const POST = withReproit(handler)`. Hono: `serve({ fetch: withReproit(app.fetch) })`,
+ * with `honoErrors()` for the errors that Hono answers itself.
  * Other arguments, such as a route context, go to the handler unchanged.
  */
 export function withReproit<Q extends Request, A extends unknown[]>(
@@ -78,7 +79,7 @@ export function withReproit<Q extends Request, A extends unknown[]>(
       throw err;
     }
     // A handler can return no `Response` at all. The framework then answers 500.
-    const done = (): void => end(() => finish(ctx, attempt(() => res.status, 500), undefined,
+    const done = (): void => end(() => finish(ctx, attempt(() => res.status, 500), caught.get(ctx),
       attempt(() => [...res.headers], [])));
     if (ctx.resp) {
       const read = readResponse(ctx, res).then(done, (err: unknown) => end(() => finishCut(ctx, err)));

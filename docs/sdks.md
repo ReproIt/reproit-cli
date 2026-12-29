@@ -197,12 +197,13 @@ npm install @reproit/node hono @hono/node-server pg
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import pg from 'pg';
-import { instrumentPg, withReproit } from '@reproit/node';
+import { honoErrors, instrumentPg, withReproit } from '@reproit/node';
 
 instrumentPg(pg);
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 
 const app = new Hono();
+app.use(honoErrors()); // before the routes
 app.get('/orders/:id', async (c) => {
   const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1', [c.req.param('id')]);
   return c.json(rows[0] ?? null);
@@ -210,7 +211,7 @@ app.get('/orders/:id', async (c) => {
 serve({ fetch: withReproit(app.fetch), port: Number(process.env.PORT || 3000) });
 ```
 
-`withReproit` wraps a Web `Request` to `Response` handler.
+`withReproit` wraps a Web `Request` to `Response` handler. Hono turns an error into a response itself, so `honoErrors` gives the error to the capture. Without it, the capture has only the status, and replay cannot tell the recorded bug from another 500.
 
 ### Next.js
 
