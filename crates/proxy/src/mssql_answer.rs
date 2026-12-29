@@ -6,7 +6,8 @@ use reproit_record::{Answer, MssqlCell, MssqlType};
 
 use crate::mssql_request::value_bytes;
 use crate::mssql_tokens::{
-    CMD_SELECT, DEFAULT_COLLATION, DONE_COUNT, DONE_ERROR, DONE_FINAL, done, error, transaction_env,
+    CMD_SELECT, DEFAULT_COLLATION, DONE_COUNT, DONE_ERROR, DONE_FINAL, b_varchar, done, error,
+    transaction_env,
 };
 
 /// The most UTF-16 units of an `nvarchar(n)` column. Longer values need `nvarchar(max)`.
@@ -113,9 +114,7 @@ fn metadata(columns: &[String], types: &[MssqlType], long: &[bool], key_table: b
         out.extend(0u32.to_le_bytes());
         out.extend(0x0009u16.to_le_bytes()); // Nullable and updateable.
         out.extend(type_info(*kind, long));
-        let units: Vec<u16> = name.encode_utf16().take(128).collect();
-        out.push(u8::try_from(units.len()).unwrap_or(0));
-        out.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+        b_varchar(&mut out, name, 128);
     }
     out
 }

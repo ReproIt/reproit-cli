@@ -21,7 +21,7 @@ const RULES = rules.filter((rule) => rule.only !== 'cloud').map((rule) => {
     start: rule.start,
     keep: rule.escapes === 'keep',
     head: new RegExp(spaces(rule.head), `g${flags}`),
-    tail: new RegExp(spaces(rule.tail), `dy${flags}`),
+    tail: new RegExp(spaces(rule.tail), `y${flags}`),
   };
 });
 // No names on the groups: with them, V8 makes one more object for each escape, and a text can be
@@ -50,7 +50,7 @@ function view(text: string, reader: Reader, keep: boolean): View {
   const seen: View = { text: '', from: [], to: [], textFrom: [], textTo: [], raw: false, codes: false };
   // Joined at the end, because V8 is slow to flatten a text that grew by very many small parts.
   const parts: string[] = [];
-  let length = 0;
+  let shorter = 0;
   let copied = 0;
   // `matchAll` copies the pattern at each call, and a redaction has a call for each JSON string.
   ESCAPE.lastIndex = 0;
@@ -65,14 +65,16 @@ function view(text: string, reader: Reader, keep: boolean): View {
       if (!keep) as = decoded(raw);
       seen.codes = true;
     }
-    parts.push(text.slice(copied, found.index), as);
-    length += found.index - copied;
-    seen.from.push(length);
-    length += as.length;
-    seen.to.push(length);
-    copied = found.index + raw.length;
+    const from = found.index - shorter;
+    seen.from.push(from);
+    seen.to.push(from + as.length);
     seen.textFrom.push(found.index);
-    seen.textTo.push(copied);
+    seen.textTo.push(found.index + raw.length);
+    // Most escapes stay, and a text full of them must not become very many parts.
+    if (as === raw) continue;
+    parts.push(text.slice(copied, found.index), as);
+    copied = found.index + raw.length;
+    shorter += raw.length - as.length;
   }
   parts.push(text.slice(copied));
   seen.text = parts.join('');
@@ -94,8 +96,11 @@ function count(places: number[], holds: (place: number) => boolean): number {
 /** True when a token can start at `at`. A word also starts after an escape, whose last letter
  *  sticks to it. */
 function starts({ text, to }: View, start: string, at: number): boolean {
+  // No regular expression, because a text can be all heads of a rule.
   const before = text[at - 1] ?? '';
-  return start === 'any' || !/^[A-Za-z0-9_]$/.test(before)
+  const inWord = (before >= '0' && before <= '9') || (before >= 'A' && before <= 'Z')
+    || (before >= 'a' && before <= 'z') || before === '_';
+  return start === 'any' || !inWord
     || (start === 'part' && before === '_') || to[count(to, (end) => end < at)] === at;
 }
 
@@ -130,7 +135,11 @@ export function find(text: string, reader: Reader): Range[] {
       if (!rest) continue;
       head.lastIndex = tail.lastIndex;
       if (rest.groups?.['no'] !== undefined) continue;
-      out.push(inText(seen, rest.indices?.groups?.['secret'] ?? [found.index, tail.lastIndex]));
+      const secret = rest.groups?.['secret'];
+      // The secret is at one end of the tail. The `d` flag gives its place too, but it is slow.
+      const from = rest.index + rest[0].lastIndexOf(secret ?? '');
+      out.push(inText(seen, secret === undefined ? [found.index, tail.lastIndex]
+        : [from, from + secret.length]));
     }
   }
   return out;

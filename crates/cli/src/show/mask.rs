@@ -91,10 +91,6 @@ impl Item<'_> {
     fn has_value(&self) -> bool {
         self.tokens.iter().any(|t| matches!(t, Token::Literal(..) | Token::Param))
     }
-
-    fn is_star(&self) -> bool {
-        self.tokens.last() == Some(&Token::Symbol('*'))
-    }
 }
 
 /// True when the `from` at `at` is part of a function call, as in `trim(BOTH FROM password)`.
@@ -218,7 +214,7 @@ impl Statement {
             tainted.extend(found);
         }
         let secret = |name: &str| masker.blocks(name) || tainted.contains(name);
-        let star = items.iter().any(Item::is_star);
+        let star = items.iter().any(|item| item.tokens.last() == Some(&Token::Symbol('*')));
         let list = items.iter().filter(|item| item.main && !star).map(|item| item.reads(&secret));
         let list = list.collect();
         let outside = columns(&tokens)
@@ -227,22 +223,17 @@ impl Statement {
         let inside = items.iter().any(|item| item.has_value() && item.reads(&secret));
         // `ALTER USER a IDENTIFIED BY 'x'`.
         let outside = outside || tokens.contains(&Token::Name("identified".to_owned()));
-        // A JSON literal: `d @> '{"password": "x"}'`.
-        let in_json = tokens.iter().any(|token| match token {
-            Token::Literal(from, to) => {
-                sql[*from..*to].contains('{') && names_secret(&sql[*from..*to], masker)
-            }
-            _ => false,
+        let literals = tokens.iter().filter_map(|token| match token {
+            Token::Literal(from, to) => Some((&sql[*from..*to], *to == sql.len())),
+            _ => None,
         });
+        let mut literals = literals.filter(|(text, _)| names_secret(text, masker));
+        // A JSON literal: `d @> '{"password": "x"}'`.
+        let in_json = literals.clone().any(|(text, _)| text.contains('{'));
+        let unread_secret = literals.any(|(text, last)| last && text.contains('\\'));
         let named = outside || !tainted.is_empty();
         let token_table = tokens.iter().any(|token| {
             matches!(token, Token::Name(name) if name.contains("session") || name.contains("token"))
-        });
-        let unread_secret = tokens.iter().any(|token| match token {
-            Token::Literal(from, to) if *to == sql.len() && sql[*from..].contains('\\') => {
-                names_secret(&sql[*from..], masker)
-            }
-            _ => false,
         });
         Self {
             list,
@@ -349,10 +340,8 @@ impl Statement {
         }
         if let Some(error) = &mut reply.error {
             let doubt = by_token || self.writes_secret;
-            mask_message(&mut error.message, doubt, masker);
-            if let Some(detail) = &mut error.detail {
-                mask_message(detail, doubt, masker);
-            }
+            let texts = std::iter::once(&mut error.message).chain(&mut error.detail);
+            texts.for_each(|text| mask_message(text, doubt, masker));
         }
     }
 }
@@ -386,9 +375,7 @@ fn quoted_masked(message: &str) -> String {
             // Postgres does not escape a quote in a value, so a value goes up to the last one.
             let end = if named { inner.find('"') } else { inner.rfind('"') };
             let Some(end) = end else { return out + &rest[..=at] + MASK };
-            out += &rest[..=at];
-            out += if named { &inner[..end] } else { MASK };
-            out.push('"');
+            out.extend([&rest[..=at], if named { &inner[..end] } else { MASK }, "\""]);
             rest = &inner[end + 1..];
             continue;
         }
@@ -408,13 +395,8 @@ fn quoted_masked(message: &str) -> String {
         } else {
             inner.find(')')
         };
-        let Some(end) = end else {
-            return out + &rest[..=at] + MASK;
-        };
-        let close = &inner[end..=end];
-        out += &rest[..=at];
-        out += MASK;
-        out += close;
+        let Some(end) = end else { return out + &rest[..=at] + MASK };
+        out.extend([&rest[..=at], MASK, &inner[end..=end]]);
         rest = &rest[at + end + 2..];
     }
     out + rest

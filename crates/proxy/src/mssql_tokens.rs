@@ -32,8 +32,8 @@ pub fn error(number: u32, message: &str) -> Vec<u8> {
     let units: Vec<u16> = message.encode_utf16().take(4000).collect();
     body.extend(u16::try_from(units.len()).unwrap_or(0).to_le_bytes());
     body.extend(units.iter().flat_map(|u| u.to_le_bytes()));
-    b_varchar(&mut body, "reproit");
-    b_varchar(&mut body, "");
+    b_varchar(&mut body, "reproit", 255);
+    b_varchar(&mut body, "", 255);
     body.extend(1u32.to_le_bytes());
     let mut out = vec![0xAA];
     out.extend(u16::try_from(body.len()).unwrap_or(u16::MAX).to_le_bytes());
@@ -41,8 +41,9 @@ pub fn error(number: u32, message: &str) -> Vec<u8> {
     out
 }
 
-fn b_varchar(out: &mut Vec<u8>, text: &str) {
-    let units: Vec<u16> = text.encode_utf16().take(255).collect();
+/// At most `most` UTF-16 units of `text` after their count.
+pub(crate) fn b_varchar(out: &mut Vec<u8>, text: &str, most: usize) {
+    let units: Vec<u16> = text.encode_utf16().take(most).collect();
     out.push(u8::try_from(units.len()).unwrap_or(0));
     out.extend(units.iter().flat_map(|u| u.to_le_bytes()));
 }
@@ -59,8 +60,8 @@ fn envchange(kind: u8, new: &[u8], old: &[u8]) -> Vec<u8> {
 
 fn text_env(kind: u8, new: &str, old: &str) -> Vec<u8> {
     let (mut n, mut o) = (Vec::new(), Vec::new());
-    b_varchar(&mut n, new);
-    b_varchar(&mut o, old);
+    b_varchar(&mut n, new, 255);
+    b_varchar(&mut o, old, 255);
     envchange(kind, &n, &o)
 }
 
@@ -90,7 +91,7 @@ pub fn login_reply(database: &str, packet_size: u32, client_version: u32) -> Vec
     let version = client_version.min(TDS_74);
     let mut ack = vec![1];
     ack.extend(version.to_be_bytes());
-    b_varchar(&mut ack, "Microsoft SQL Server");
+    b_varchar(&mut ack, "Microsoft SQL Server", 255);
     ack.extend([16, 0, 0x0F, 0xA0]);
     let mut out = text_env(1, database, "master");
     out.extend(text_env(2, "us_english", ""));
