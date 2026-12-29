@@ -278,7 +278,7 @@ fn golden_flow_record_replay_fix_keep_check() {
 /// capture, and each capture must replay in a fresh process, whose connections are all new.
 #[test]
 fn concurrent_transactions_keep_every_capture_and_replay() {
-    const KINDS: [&str; 6] = ["commit", "drop", "abort", "tokio", "ok", "hang"];
+    const KINDS: [&str; 7] = ["commit", "drop", "abort", "tokio", "held", "ok", "hang"];
     let Some(mut flow) = Flow::new("tx") else { return };
     sh("psql", &[&flow.db_url, "-q", "-c", "CREATE TABLE marks (id int)"]);
     let config = flow.proj.join(".reproit/config.toml");
@@ -286,7 +286,7 @@ fn concurrent_transactions_keep_every_capture_and_replay() {
     fs::write(&config, format!("{text}\n[record]\ncooldown_secs = 0\n")).unwrap();
     let port = flow.record("-");
     thread::scope(|scope| {
-        for (worker, kind) in KINDS.iter().cycle().take(12).enumerate() {
+        for (worker, kind) in KINDS.iter().cycle().take(14).enumerate() {
             scope.spawn(move || {
                 for id in (0..5).map(|round| 100 * worker + round) {
                     let path = format!("/tx/{kind}/{id}");
@@ -308,11 +308,11 @@ fn concurrent_transactions_keep_every_capture_and_replay() {
     let stats = log.lines().find(|l| l.starts_with('{') && l.contains("\"record\"")).unwrap();
     let stats: Value = serde_json::from_str(stats).unwrap();
     let got = (&stats["record"]["captures"], &stats["record"]["dropped_ambiguous"]);
-    assert_eq!(got, (&40.into(), &0.into()), "{stats}");
+    assert_eq!(got, (&50.into(), &0.into()), "{stats}");
 
     let bugs = json_of(&flow.run("-", &["bugs", "--json"]));
     let bugs = bugs["bugs"].as_array().unwrap();
-    assert_eq!(bugs.len(), 40);
+    assert_eq!(bugs.len(), 50);
     for bug in bugs {
         let replay = json_of(&flow.run("-", &[bug["id"].as_str().unwrap(), "--json"]));
         let want = (&"still_fails".into(), &0.into());

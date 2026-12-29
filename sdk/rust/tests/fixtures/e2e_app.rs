@@ -8,11 +8,14 @@ use axum::{Json, Router};
 use redis::AsyncCommands;
 use reproit::ReproitLayer;
 use serde_json::{Value, json};
-use sqlx::{Connection, PgPool};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 struct App {
     pg: tokio_postgres::Client,
     sqlx: PgPool,
+    /// Its hooks give each connection to the op that checks it out, so its SQL has no tag.
+    held: PgPool,
     redis: redis::aio::MultiplexedConnection,
     http: reqwest::Client,
     mock: String,
@@ -66,7 +69,7 @@ async fn discount(State(app): State<Arc<App>>, Path(id): Path<i32>) -> Json<Valu
 /// Transactions, whose `BEGIN`, savepoints, `COMMIT`, and `ROLLBACK` the driver writes without a
 /// tag. `ok` commits. `commit` fails after its commit, `drop` drops an open transaction, `abort`
 /// fails on an SQL error, `tokio` drops one of `tokio-postgres`, and `hang` waits for the client
-/// to disconnect.
+/// to disconnect. `held` is `commit` with untagged SQL, as an ORM writes it.
 async fn transaction(
     State(app): State<Arc<App>>,
     Path((kind, id)): Path<(String, i32)>,
@@ -82,6 +85,13 @@ async fn transaction(
         let dropped = pg.transaction().await.unwrap();
         dropped.execute(&insert, &[&id]).await.unwrap();
         panic!("tokio {id}");
+    }
+    if kind == "held" {
+        let mut tx = app.held.begin().await.unwrap();
+        sqlx::query("INSERT INTO marks VALUES ($1)").bind(id).execute(&mut *tx).await.unwrap();
+        sqlx::query("SELECT pg_sleep(0.02)::text").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        panic!("held {id}");
     }
     let mut tx = app.sqlx.begin().await.unwrap();
     let mut nested = tx.begin().await.unwrap();
@@ -99,6 +109,22 @@ async fn transaction(
     Json(id)
 }
 
+async fn hold(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    if let Some(sql) = reproit::hold_sql() {
+        conn.execute(sql.as_str()).await?;
+    }
+    Ok(())
+}
+
+fn held_pool(url: &str) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(|conn, _| Box::pin(hold(conn)))
+        .before_acquire(|conn, _| Box::pin(async move { hold(conn).await.map(|()| true) }))
+        .connect_lazy(url)
+        .unwrap()
+}
+
 #[tokio::main]
 async fn main() {
     let var = |name: &str| std::env::var(name).unwrap();
@@ -110,6 +136,7 @@ async fn main() {
     let app = App {
         pg,
         sqlx: PgPool::connect_lazy(&var("DATABASE_URL")).unwrap(),
+        held: held_pool(&var("DATABASE_URL")),
         redis: redis.get_multiplexed_async_connection().await.unwrap(),
         http: reqwest::Client::new(),
         mock: var("MOCK_URL"),

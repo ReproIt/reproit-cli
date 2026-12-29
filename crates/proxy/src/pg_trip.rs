@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use reproit_record::{Body, Call, OpId, PgStep};
 
 use crate::ProxyError;
-use crate::pg_codec::{FrontendMsg, strip_sql_tag};
+use crate::pg_codec::{FrontendMsg, hold_of, strip_sql_tag};
 use crate::pg_tx::{TxOwner, TxStatement};
 use crate::session::{Released, Session, has_comment_value, has_literal, released_statements};
 use crate::sql_scan::{Token, scan};
@@ -19,8 +19,8 @@ const MAX_STEPS: usize = 1_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TripCall {
     pub call: Call,
-    /// The op ID of the first tagged Query or Parse, or for the end or a savepoint of a
-    /// transaction without a tag, the op of the statement before it.
+    /// The op ID of the first tagged Query or Parse. Without a tag, the op that holds the
+    /// connection, or for the end or a savepoint of a transaction, the op of the statement before.
     pub tag: Option<OpId>,
     /// A prepare-only round trip (no Execute and no Query) without a value, or session SQL that
     /// any connection may repeat (see [`crate::is_session_sql`]), or a transaction statement of
@@ -55,6 +55,8 @@ pub struct Trip {
     /// The step of the last Bind and its portal, which an Execute completes.
     open_bind: Option<(usize, String)>,
     tag: Option<OpId>,
+    /// The op that a pool lent the connection to, for each statement without a tag.
+    hold: Option<OpId>,
     tx: TxOwner,
     session: Session,
 }
@@ -70,6 +72,11 @@ impl Trip {
         let mut changed = false;
         let mut msg_tag = None;
         if let Some(sql) = msg.sql_mut() {
+            if let Some(op) = hold_of(sql) {
+                self.hold = op;
+                changed = true;
+                sql.clear(); // The server gets a blank query, which is no call.
+            }
             let (tag, stripped) = strip_sql_tag(sql);
             if tag.is_some() {
                 changed = true;
@@ -124,7 +131,8 @@ impl Trip {
             }
         }
         let tag = self.tag.take();
-        let tagged = tag.is_some();
+        // A SET of a held connection can hold a value of the request too, so it stays with its op.
+        let tagged = tag.is_some() || self.hold.is_some();
         // The Parse of a statement has no values yet, so it is judged by those of its Bind.
         let bound = |step: &PgStep| {
             steps.iter().find(|run| run.execute && !step.execute && run.sql == step.sql)
@@ -136,9 +144,14 @@ impl Trip {
         // The SQL of a prepare and the values of a Bind can come from the request.
         let values = |step: &PgStep| !step.params.is_empty() || has_literal(&step.sql, false);
         let prepares = !runs && !steps.iter().any(values);
+        let has_sql = steps.iter().any(|step| !is_blank(&step.sql));
         let commented = steps.iter().any(|step| has_comment_value(&step.sql));
         let call = Call::Postgres { steps };
         let tx = TxStatement::of(&call);
+        // A dropped transaction can send its ROLLBACK after the op ended, so a hold does not own it.
+        let open = matches!(tx, Some(TxStatement::Begin | TxStatement::Rollback));
+        let held = || self.hold.clone().filter(|_| has_sql && !session && !open);
+        let tag = tag.or_else(held);
         let (tag, unowned) = self.tx.own(tx, tag);
         if runs && !session && tx.is_none() {
             self.session.ran_app_sql();
