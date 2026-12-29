@@ -17,7 +17,7 @@ Start in local dev or staging. Production capture is optional.
 | Go 1.24+ | `github.com/ReproIt/reproit-cli/sdk/go` | `net/http` middleware (chi, gin) | `Transport` | `Now`, `Float64`, `NewUUID`, `Env` |
 | Java 17+ | `com.reproit:reproit` | Servlet filter (Spring Boot 3 and 4) | `ReproitHttpClient` | `now`, `currentTimeMillis`, `clock`, `random`, `nextDouble`, `newUuid`, `env` |
 
-[Setup](#setup), [Startup and migrations](#startup-and-migrations), [Attribution](#attribution), [Background jobs](#background-jobs), [Hooks](#hooks), [Clock and random values](#clock-and-random-values), [Lambda and Vercel](#aws-lambda-and-vercel-functions), [Workers and Edge](#cloudflare-workers-and-vercel-edge)
+[Setup](#setup), [Tested frameworks](#tested-frameworks-orms--http-clients), [Startup and migrations](#startup-and-migrations), [Attribution](#attribution), [Background jobs](#background-jobs), [Hooks](#hooks), [Clock and random values](#clock-and-random-values), [Lambda and Vercel](#aws-lambda-and-vercel-functions), [Workers and Edge](#cloudflare-workers-and-vercel-edge)
 
 ## Setup
 
@@ -883,6 +883,43 @@ Only these are recorded and replayed: `Reproit.now()`, `Reproit.currentTimeMilli
 - A capture is dropped when the proxy stops recording a connection that the request uses (for example a compressed Kafka batch or MongoDB `OP_COMPRESSED`). The proxy prints a warning and counts `dropped_incomplete`.
 - A capture is also dropped, and counted in the same way, when a call of the request got no whole reply: the dependency hung, or the app timed out or stopped reading. Replay could not give that call a reply.
 - Full apps for each language are in [examples/](../examples).
+
+## Tested Frameworks, ORMs & HTTP Clients
+
+Each row is one app with a database read, a transaction, an HTTPS call, planted secrets, and a bug. For each app, the test records a failed request, also among 8 overlapping requests, and stops every server. Then `reproit <id>` gives `still_fails`, and `fixed` after the fix, with `upstream_sockets: 0`. `reproit keep` and `reproit check` pass, and no planted secret is in the output.
+
+All rows use Postgres. "Setup" is the code that you add besides the middleware of the framework.
+
+| Language | Framework | Database | HTTP client | Setup | Result |
+|---|---|---|---|---|---|
+| Node.js | Express 5.3 | Prisma 7.10 (`@prisma/adapter-pg`) | axios 1.23 | `instrumentPg`, `instrumentPrisma` | Works |
+| Node.js | Fastify 5.12 | Drizzle 0.45 (`pg`) | undici 8.14 | `instrumentPg` | Works |
+| Node.js | NestJS 12.7 (Express) | TypeORM 1.1 | `@nestjs/axios` 12.0 | `instrumentPg`, an exception filter | Works |
+| Node.js | Hono 5.0 | Kysely 0.29 | `fetch` | `instrumentPg`, `honoErrors` | Works |
+| Node.js | Koa 3.3, Next.js 16.5 | `pg` 8.23 | `fetch` | `instrumentPg` | Works |
+| Python | FastAPI 0.170 | SQLAlchemy 2.1 async (asyncpg) | httpx 0.29 | `AsyncpgConnection` | Works |
+| Python | Django 5.2 | Django ORM (psycopg 3) | requests 2.34 | `reproit.django_db.postgresql` | Works |
+| Python | Flask 3.1 | SQLAlchemy 2.1 (psycopg2) | urllib3 2.8 | `Psycopg2Connection` | Works |
+| Go | Gin 1.13 | GORM 1.31 (pgx) | `net/http` | `reproit.OpenDB`, `Transport`, `NowFunc` | Works |
+| Go | Echo 5.5 | pgxpool 5.14 | resty 2.17 | `reproitpgx.Wrap`, `Transport` | Works |
+| Go | Chi 5.5 | sqlx 1.4 (`database/sql`) | `net/http` | `reproit.OpenDB`, `Transport` | Works |
+| Go | Fiber 3.8 on `net/http` (`adaptor.FiberApp`) | pgxpool 5.14 | `net/http` | `reproitpgx.Wrap`, `Transport` | Works |
+| Go | Fiber 3.8 on `fasthttp` | | | | **Not supported**: no capture |
+| Java | Spring Boot 3.5 | Spring Data JPA (Hibernate 6.6) | `RestClient` | `ReproitDataSource`, `ReproitHttpClient` | Works |
+| Java | Spring Boot 3.5 | `JdbcClient` | `java.net.http` | `ReproitDataSource`, `ReproitHttpClient` | Works |
+| Java | Javalin 7.3 | Hibernate 7.4 | OkHttp 5.5 | `ReproitDataSource`, an interceptor, `trustManager()`, an exception handler | Works |
+| Rust | Axum 0.8 | SeaORM 2.0 | reqwest 0.13 | `hold_sql`, `op_header`, the CA on macOS and Windows | Works |
+| Rust | Axum 0.8 | Diesel 2.4 (diesel-async, bb8) | reqwest 0.12 | `hold_sql`, `op_header` | Works |
+| Rust | Actix Web 4.25 | | | | **Not supported**: no capture |
+| .NET 8 | ASP.NET Core controllers | EF Core 8 (Npgsql) | `IHttpClientFactory` | `ReproitCommandInterceptor` | Works |
+| .NET 8 | ASP.NET Core Minimal API | Dapper 2.1 (Npgsql) | `HttpClient` | `TagSql` on each statement, `ReproitHandler` | Works |
+
+**Not supported in v0.5.0**
+
+- **Fiber on `fasthttp`.** The SDK has no `fasthttp` adapter. The app works as before under `reproit proxy`, but it makes no capture. See [Fiber](#fiber) for the form on `net/http`.
+- **Actix Web.** `ReproitLayer` is a Tower layer, and Actix does not use Tower. The app works as before under `reproit proxy`, but it makes no capture.
+
+**Not tested.** jOOQ, Quarkus, Loco, and Goravel have no app of their own here. Loco uses Axum and SeaORM, and Goravel can use Gin and GORM. The .NET apps ran only on Linux.
 
 ## Attribution
 
