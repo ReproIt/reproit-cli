@@ -14,7 +14,7 @@ from . import _op
 from ._aconn import AsyncConn
 from ._answer import Answer
 from ._client import Client
-from ._error import error_identity, is_app_file, watch_django
+from ._error import error_identity, is_app_file, watch_frameworks
 from ._hooks import HEADER
 from ._op import MAX_BODY_BYTES, TOO_LARGE, UNREADABLE
 
@@ -93,7 +93,7 @@ def start_request(
 
 def started_op(reply: Any, op_id: str, trace: str, replay: bool) -> _op.Op | None:
     """The op that a reply to `start` or `skip` begins. None when it does not fit the mode."""
-    watch_django()
+    watch_frameworks()
     if replay and reply.get("t") == "ticks":
         op = _op.Op(op_id, reply["ticks"], trace)
         op.resp = bytearray()  # Replay always captures.

@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from types import FrameType
 from typing import Any
 
-from . import _op
+from . import _op, _route
 
 HEADER = "x-reproit-op"
 _real_time_ns = time.time_ns
@@ -235,6 +235,8 @@ def _tag_http_connection() -> None:
     def putrequest(
         self: http.client.HTTPConnection, method: str, url: str, *args: Any, **kwargs: Any
     ) -> None:
+        if (op := _op.current()) is not None:
+            _route.check_route(op, self.host, self.port)
         orig(self, method, url, *args, **kwargs)
         # Through a proxy the target is the absolute URL or the CONNECT tunnel, not self.host.
         tunnel = getattr(self, "_tunnel_host", None)
@@ -296,3 +298,4 @@ def install_hooks() -> None:
     _patch_secrets()  # `SystemRandom` keeps no state, so a forked child needs no reseed.
     _tag_http_connection()
     _tag_httpx()
+    _route.route_urllib3()

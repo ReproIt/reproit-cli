@@ -66,7 +66,8 @@ class _Request:
         self.effect: dict[str, Any] | None = None
 
     def start(self, conn: Any) -> None:
-        scheme = "https" if isinstance(conn, http.client.HTTPSConnection) else "http"
+        # urllib3 has an HTTPS connection of its own, with the same `default_port`.
+        scheme = "https" if conn.default_port == http.client.HTTPS_PORT else "http"
         url = self.url or "/"
         if not url.lower().startswith(("http://", "https://")):
             tunnel = getattr(conn, "_tunnel_host", None)
