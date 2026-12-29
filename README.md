@@ -2,8 +2,6 @@
 
 Repro It records a failed backend request and replays it on your machine, with no database, cache, or external API. Keep the fixed failure as a regression check, and CI replays it on every change.
 
-Start in local dev or staging. Production capture is optional.
-
 - **Record:** `reproit proxy` forwards traffic to your configured backends and records the supported I/O. It is in the request path. It is not a passive packet mirror.
 - **Replay:** `reproit <id>` sends your configured backends and proxy-aware HTTP clients through the local proxy, which answers from the recording and opens no upstream sockets (`upstream_sockets: 0`). A client that ignores `HTTP_PROXY` can still reach the network. To block it in the kernel, run replay in a container with `--network=none`, as in [this example](examples/github-verify-issue-cap/).
 - **Redaction:** Repro It redacts known secret patterns in captures. To share one, use [`reproit export`](#share-a-bug), which replaces the values.
