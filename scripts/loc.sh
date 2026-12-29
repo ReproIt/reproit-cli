@@ -45,11 +45,11 @@ row "sdk/java" "$(count sdk/java/src/main -name '*.java')" "$(count sdk/java/src
 row "scripts" "$(count scripts -name '*.py' -o -name '*.rs' -o -name '*.ts')" 0
 echo "| **Total** | **$prod_total** | **$test_total** | **$((prod_total + test_total))** |"
 
-# --check limits: production at most 66,381, tests at most 56,656, total at most 123,037.
+# --check limits: production at most 66,379, tests at most 57,066, total at most 123,445.
 # No counted source file may exceed 500 lines.
 [ "${1:-}" = --check ] || exit 0
 status=0
-if ((prod_total > 66381 || test_total > 56656 || prod_total + test_total > 123037)); then
+if ((prod_total > 66379 || test_total > 57066 || prod_total + test_total > 123445)); then
   echo "over the LOC limits: production $prod_total, tests $test_total" >&2
   status=1
 fi

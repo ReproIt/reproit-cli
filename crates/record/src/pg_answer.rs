@@ -210,7 +210,8 @@ pub fn timestamp_micros(text: &str) -> Option<i64> {
 
 /// The text form of a `timestamp` that Postgres sends with the ISO `DateStyle`, which replay
 /// reports: `2026-01-05 10:00:00.25`. A `timestamptz` adds `+00`, for `TimeZone` UTC.
-fn timestamp_text(micros: i64) -> Option<String> {
+#[must_use]
+pub fn timestamp_text(micros: i64) -> Option<String> {
     let at =
         OffsetDateTime::from_unix_timestamp_nanos((i128::from(micros) + PG_EPOCH_MICROS) * 1000)
             .ok()?;

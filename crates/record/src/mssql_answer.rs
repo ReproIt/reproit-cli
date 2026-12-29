@@ -4,7 +4,7 @@
 use serde_json::{Map, Value};
 
 use crate::mssql_value::{
-    MAX_PRECISION, decimal_scale, parse_date, parse_datetime2, parse_decimal, parse_guid,
+    MAX_PRECISION, decimal_scale, parse_date, parse_datetime2, parse_decimal, parse_uuid,
 };
 use crate::{Answer, RecordError};
 
@@ -274,7 +274,7 @@ fn cell(kind: MssqlType, value: &Value) -> Option<MssqlCell> {
             other => int(0, 1)? == 1 && other.is_number(),
         }),
         MssqlType::Float => MssqlCell::Float(value.as_f64()?),
-        MssqlType::Uniqueidentifier => MssqlCell::Guid(parse_guid(value.as_str()?)?),
+        MssqlType::Uniqueidentifier => MssqlCell::Guid(parse_uuid(value.as_str()?)?),
         MssqlType::Decimal { precision, scale } => {
             let (negative, magnitude) = parse_decimal(&decimal_text(value)?, precision, scale)?;
             MssqlCell::Decimal { negative, magnitude }

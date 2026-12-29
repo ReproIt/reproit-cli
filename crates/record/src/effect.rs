@@ -212,6 +212,22 @@ impl Reply {
             Self::Mssql { .. } => Protocol::Mssql,
         }
     }
+
+    /// The exact bytes of a backend. An HTTP reply has parts instead.
+    #[must_use]
+    pub fn wire(&self) -> Option<&Body> {
+        match self {
+            Self::Http { .. } => None,
+            Self::Postgres { wire }
+            | Self::Redis { wire }
+            | Self::Mysql { wire }
+            | Self::Mongo { wire }
+            | Self::Nats { wire }
+            | Self::Amqp { wire }
+            | Self::Kafka { wire, .. }
+            | Self::Mssql { wire } => Some(wire),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

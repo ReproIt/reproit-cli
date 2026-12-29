@@ -1,6 +1,7 @@
 //! MySQL replies for answers (`--answer` files and authored captures): OK, ERR, a prepare OK,
 //! and a result set. Every column is a `VAR_STRING`, so each value goes as text.
 
+use reproit_capsule::wire::mysql::{put, put_number, row};
 use reproit_record::Answer;
 
 use crate::mysql_codec::encode_packet;
@@ -29,8 +30,8 @@ pub fn encode_answer(
     match answer {
         Answer::MysqlOk { affected_rows, last_insert_id } => {
             let mut ok = vec![0];
-            lenenc(&mut ok, *affected_rows);
-            lenenc(&mut ok, *last_insert_id);
+            put_number(&mut ok, *affected_rows);
+            put_number(&mut ok, *last_insert_id);
             ok.extend(ok_tail(status));
             packets.push(ok);
         }
@@ -52,15 +53,13 @@ pub fn encode_answer(
         }
         Answer::MysqlRows { columns, rows } => {
             let mut count = Vec::new();
-            lenenc(&mut count, u64::try_from(columns.len()).unwrap_or(u64::MAX));
+            put_number(&mut count, u64::try_from(columns.len()).unwrap_or(u64::MAX));
             packets.push(count);
             packets.extend(columns.iter().map(|name| column(name)));
             if !deprecate_eof {
                 packets.push(eof(status));
             }
-            packets.extend(
-                rows.iter().map(|row| if binary { binary_row(row) } else { text_row(row) }),
-            );
+            packets.extend(rows.iter().map(|cells| row(binary, cells, |_| false)));
             // With CLIENT_DEPRECATE_EOF an OK packet with the EOF header ends the rows.
             packets.push(if deprecate_eof {
                 [&[0xFE, 0, 0][..], &ok_tail(status)].concat()
@@ -82,55 +81,17 @@ fn eof(status: u16) -> Vec<u8> {
     [&[0xFE, 0, 0][..], &status.to_le_bytes()].concat()
 }
 
-fn lenenc(out: &mut Vec<u8>, n: u64) {
-    match n {
-        0..=250 => out.push(u8::try_from(n).unwrap_or(0)),
-        251..=0xFFFF => out.extend([&[0xFC][..], &n.to_le_bytes()[..2]].concat()),
-        0x1_0000..=0xFF_FFFF => out.extend([&[0xFD][..], &n.to_le_bytes()[..3]].concat()),
-        _ => out.extend([&[0xFE][..], &n.to_le_bytes()[..]].concat()),
-    }
-}
-
-fn lenenc_str(out: &mut Vec<u8>, text: &[u8]) {
-    lenenc(out, u64::try_from(text.len()).unwrap_or(u64::MAX));
-    out.extend_from_slice(text);
-}
-
 /// A column definition (protocol 41) of a `VAR_STRING` column.
 fn column(name: &str) -> Vec<u8> {
     let mut def = Vec::new();
     for part in ["def", "", "", "", name, name] {
-        lenenc_str(&mut def, part.as_bytes());
+        put(&mut def, part.as_bytes());
     }
     def.push(0x0C);
     def.extend(UTF8MB4.to_le_bytes());
     def.extend(1024u32.to_le_bytes());
     def.extend([VAR_STRING, 0, 0, 0, 0, 0]);
     def
-}
-
-fn text_row(row: &[Option<String>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for value in row {
-        match value {
-            Some(text) => lenenc_str(&mut out, text.as_bytes()),
-            None => out.push(0xFB),
-        }
-    }
-    out
-}
-
-/// A binary protocol row: a 0x00 header, the NULL bitmap with an offset of 2, then the values.
-fn binary_row(row: &[Option<String>]) -> Vec<u8> {
-    let mut bitmap = vec![0u8; (row.len() + 9) / 8];
-    let mut values = Vec::new();
-    for (i, value) in row.iter().enumerate() {
-        match value {
-            Some(text) => lenenc_str(&mut values, text.as_bytes()),
-            None => bitmap[(i + 2) / 8] |= 1 << ((i + 2) % 8),
-        }
-    }
-    [&[0][..], &bitmap, &values].concat()
 }
 
 /// Whether a transaction is open after `sql` ran, given whether one was open before.

@@ -1,8 +1,10 @@
 //! Postgres protocol v3 framing: the startup packet, typed messages, the client messages that
 //! make up a round trip, the SQL tag, and the backend messages that replay writes.
 
+use reproit_capsule::wire::bytes::Bytes;
 use reproit_record::{OpId, PgType};
 
+use crate::reader::Reader;
 use crate::sql_scan::comments;
 use crate::{ProxyError, check_size};
 
@@ -144,23 +146,23 @@ impl FrontendMsg {
 /// The body is malformed, or the message is one that the proxy does not follow (COPY data,
 /// function calls), so that record mode fails open.
 pub fn parse_frontend(frame: &PgFrame) -> Result<FrontendMsg, ProxyError> {
-    let mut cur = Cursor(&frame.body);
+    let mut cur = Reader::new(&frame.body, "message body");
     let msg = match frame.tag {
-        b'Q' => FrontendMsg::Query { sql: cur.cstr()? },
+        b'Q' => FrontendMsg::Query { sql: text(&mut cur)? },
         b'P' => {
-            let (name, sql, rest) = (cur.cstr()?, cur.cstr()?, cur.0.to_vec());
-            let types = cur.count()?;
+            let (name, sql, rest) = (text(&mut cur)?, text(&mut cur)?, cur.rest().to_vec());
+            let types = usize::from(cur.be_u16()?);
             cur.take(types * 4)?;
             FrontendMsg::Parse { name, sql, rest }
         }
         b'B' => parse_bind(&mut cur)?,
-        b'D' => FrontendMsg::Describe { kind: cur.byte()?, name: cur.cstr()? },
+        b'D' => FrontendMsg::Describe { kind: cur.u8()?, name: text(&mut cur)? },
         b'E' => {
-            let portal = cur.cstr()?;
-            cur.i32()?; // The row limit.
+            let portal = text(&mut cur)?;
+            cur.be_i32()?; // The row limit.
             FrontendMsg::Execute { portal }
         }
-        b'C' => FrontendMsg::Close { kind: cur.byte()?, name: cur.cstr()? },
+        b'C' => FrontendMsg::Close { kind: cur.u8()?, name: text(&mut cur)? },
         b'S' => FrontendMsg::Sync,
         b'H' => FrontendMsg::Flush,
         b'X' => FrontendMsg::Terminate,
@@ -168,26 +170,30 @@ pub fn parse_frontend(frame: &PgFrame) -> Result<FrontendMsg, ProxyError> {
     };
     // The server refuses the message then. Without its tag the proxy would send a valid one, and
     // the server would run SQL that it must refuse.
-    if cur.0.is_empty() { Ok(msg) } else { Err(ProxyError::Malformed("bytes after the message")) }
+    if cur.rest().is_empty() {
+        Ok(msg)
+    } else {
+        Err(ProxyError::Malformed("bytes after the message"))
+    }
 }
 
-fn parse_bind(cur: &mut Cursor<'_>) -> Result<FrontendMsg, ProxyError> {
-    let portal = cur.cstr()?;
-    let statement = cur.cstr()?;
-    let formats = cur.count()?;
+fn parse_bind(cur: &mut Reader) -> Result<FrontendMsg, ProxyError> {
+    let portal = text(cur)?;
+    let statement = text(cur)?;
+    let formats = usize::from(cur.be_u16()?);
     cur.take(formats * 2)?;
-    let count = cur.count()?;
+    let count = usize::from(cur.be_u16()?);
     let mut params = Vec::with_capacity(count.min(1024));
     for _ in 0..count {
-        let len = cur.i32()?;
+        let len = cur.be_i32()?;
         params.push(match usize::try_from(len) {
             Ok(len) => Some(cur.take(len)?.to_vec()),
             Err(_) if len == -1 => None,
             Err(_) => return Err(ProxyError::Malformed("bind parameter length")),
         });
     }
-    let binary = (0..cur.count()?)
-        .map(|_| match cur.count()? {
+    let binary = (0..usize::from(cur.be_u16()?))
+        .map(|_| match usize::from(cur.be_u16()?) {
             0 => Ok(false),
             1 => Ok(true),
             _ => Err(ProxyError::Malformed("bind result format")),
@@ -360,44 +366,7 @@ fn len_u16(len: usize) -> u16 {
     u16::try_from(len).unwrap_or(u16::MAX)
 }
 
-/// Reads fields from a message body.
-struct Cursor<'a>(&'a [u8]);
-
-impl Cursor<'_> {
-    fn take(&mut self, len: usize) -> Result<&[u8], ProxyError> {
-        if self.0.len() < len {
-            return Err(ProxyError::Malformed("message body"));
-        }
-        let (head, rest) = self.0.split_at(len);
-        self.0 = rest;
-        Ok(head)
-    }
-
-    fn byte(&mut self) -> Result<u8, ProxyError> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn i32(&mut self) -> Result<i32, ProxyError> {
-        let b = self.take(4)?;
-        Ok(i32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-    }
-
-    /// An Int16 count, which the protocol treats as unsigned.
-    fn count(&mut self) -> Result<usize, ProxyError> {
-        let b = self.take(2)?;
-        Ok(usize::from(u16::from_be_bytes([b[0], b[1]])))
-    }
-
-    fn cstr(&mut self) -> Result<String, ProxyError> {
-        let end = self
-            .0
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or(ProxyError::Malformed("missing string end"))?;
-        let text = std::str::from_utf8(&self.0[..end])
-            .map_err(|_| ProxyError::Malformed("string is not UTF-8"))?
-            .to_owned();
-        self.0 = &self.0[end + 1..];
-        Ok(text)
-    }
+fn text(cur: &mut Reader) -> Result<String, ProxyError> {
+    let text = std::str::from_utf8(cur.read(Bytes::until_nul)?);
+    text.map(str::to_owned).map_err(|_| ProxyError::Malformed("string is not UTF-8"))
 }

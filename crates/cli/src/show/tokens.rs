@@ -1,5 +1,7 @@
 //! The tokens of recorded SQL, for the masks of `mask`.
 
+use reproit_record::Protocol;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
     /// A name in lower case, without quotes.
@@ -27,8 +29,10 @@ pub enum Part {
 
 /// The parts of `sql` as byte ranges, which cover all of it. A backslash in a literal means
 /// different ends in different servers, so the literal then goes to the end of the text. `MySQL`
-/// also writes a literal as `"x"`.
-pub fn parts(sql: &str, mysql: bool) -> Vec<(Part, usize, usize)> {
+/// also writes a literal as `"x"`, and it reads `--x` as two minus signs. Only SQL
+/// Server writes a name as `[x]`.
+pub fn parts(sql: &str, protocol: Protocol) -> Vec<(Part, usize, usize)> {
+    let mysql = protocol == Protocol::Mysql;
     let (mut out, mut at) = (Vec::new(), 0);
     while let Some(first) = sql[at..].chars().next() {
         let rest = &sql[at..];
@@ -37,21 +41,21 @@ pub fn parts(sql: &str, mysql: bool) -> Vec<(Part, usize, usize)> {
             let end = sql[from..].find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')));
             end.map_or(sql.len(), |len| from + len)
         };
-        let (part, end) = if rest.starts_with("--") {
-            (Part::Comment, rest.find('\n').map_or(sql.len(), |len| at + len))
-        } else if mysql && first == '#' {
+        let dashes = rest.strip_prefix("--").is_some_and(|text| {
+            !mysql || text.is_empty() || text.starts_with(|c: char| c.is_whitespace())
+        });
+        let (part, end) = if dashes || mysql && first == '#' {
             (Part::Comment, rest.find('\n').map_or(sql.len(), |len| at + len))
         } else if rest.starts_with("/*") {
             (Part::Comment, comment_end(sql, at, !mysql))
         } else {
             match first {
                 '\'' | '"' if first == '\'' || mysql => {
-                    (Part::Literal, literal_end(sql, after, first))
+                    (Part::Literal, quoted_end(sql, after, first, true))
                 }
-                '"' | '`' | '[' => {
+                '"' | '`' | '[' if first != '[' || protocol == Protocol::Mssql => {
                     let close = if first == '[' { ']' } else { first };
-                    let end = sql[after..].find(close).map_or(sql.len(), |len| after + len + 1);
-                    (Part::Quoted, end)
+                    (Part::Quoted, quoted_end(sql, after, close, false))
                 }
                 '$' if sql[after..].starts_with(|c: char| c.is_ascii_digit()) => {
                     (Part::Param, run(after))
@@ -72,12 +76,12 @@ pub fn parts(sql: &str, mysql: bool) -> Vec<(Part, usize, usize)> {
 }
 
 /// The tokens of `sql`, without comments.
-pub fn tokens(sql: &str, mysql: bool) -> Vec<Token> {
+pub fn tokens(sql: &str, protocol: Protocol) -> Vec<Token> {
     let mut out = Vec::new();
     // Whether the first `seen` tokens name a JSON function, so that each is read once.
     let (mut seen, mut json) = (0, false);
     let is_json = |t: &Token| matches!(t, Token::Name(name) if name.starts_with("json"));
-    for (part, from, to) in parts(sql, mysql) {
+    for (part, from, to) in parts(sql, protocol) {
         json |= out[seen..].iter().any(is_json);
         seen = out.len();
         let text = &sql[from..to];
@@ -85,9 +89,7 @@ pub fn tokens(sql: &str, mysql: bool) -> Vec<Token> {
             Part::Comment | Part::Space => {}
             Part::Word => out.push(Token::Name(text.to_lowercase())),
             Part::Quoted => {
-                let close = if text.starts_with('[') { ']' } else { text.as_bytes()[0].into() };
-                let name = &text[1..];
-                out.push(Token::Name(name.strip_suffix(close).unwrap_or(name).to_lowercase()));
+                out.push(Token::Name(inner(text).unwrap_or(&text[1..]).to_lowercase()));
             }
             Part::Literal => push_literal(&mut out, sql, (from, to), json),
             Part::Number => out.push(Token::Number(from, to)),
@@ -148,16 +150,27 @@ pub fn is_json_key(sql: &str, from: usize) -> bool {
     before.ends_with('>') && before.trim_end_matches('>').ends_with(['-', '#'])
 }
 
-fn literal_end(sql: &str, from: usize, quote: char) -> usize {
+/// The end of the text in quotes whose inner text starts at `from`. A doubled quote is a part of it.
+fn quoted_end(sql: &str, from: usize, close: char, escapes: bool) -> usize {
     let mut chars = sql[from..].char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         match c {
-            '\\' => return sql.len(),
-            _ if c == quote && chars.next_if(|(_, next)| *next == quote).is_none() => {
+            '\\' if escapes => return sql.len(),
+            _ if c == close && chars.next_if(|(_, next)| *next == close).is_none() => {
                 return from + at + 1;
             }
             _ => {}
         }
     }
     sql.len()
+}
+
+/// The text of a literal or of a name in quotes, or `None` when its end is not certain.
+pub fn inner(raw: &str) -> Option<&str> {
+    if let Some(after) = raw.strip_prefix('$') {
+        let mark = &raw[..=after.find('$')? + 1];
+        return raw.strip_prefix(mark)?.strip_suffix(mark);
+    }
+    let close = if raw.starts_with('[') { "]" } else { &raw[..1] };
+    raw[1..].strip_suffix(close).filter(|text| !text.contains('\\'))
 }

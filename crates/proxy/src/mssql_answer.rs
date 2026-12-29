@@ -1,8 +1,10 @@
 //! SQL Server replies for answers (`--answer` files and authored captures): a result set with
 //! typed nullable columns, a row count, or an error, as TDS tokens.
 
+use reproit_capsule::wire::mssql::{swap_guid, utf16_bytes};
 use reproit_record::{Answer, MssqlCell, MssqlType};
 
+use crate::mssql_request::value_bytes;
 use crate::mssql_tokens::{
     CMD_SELECT, DEFAULT_COLLATION, DONE_COUNT, DONE_ERROR, DONE_FINAL, done, error, transaction_env,
 };
@@ -154,7 +156,7 @@ fn value(out: &mut Vec<u8>, kind: MssqlType, cell: &MssqlCell, long: bool) {
         (MssqlType::Bigint, MssqlCell::Int(n)) => n.to_le_bytes().to_vec(),
         (MssqlType::Bit, MssqlCell::Bool(b)) => vec![u8::from(*b)],
         (MssqlType::Float, MssqlCell::Float(f)) => f.to_le_bytes().to_vec(),
-        (MssqlType::Uniqueidentifier, MssqlCell::Guid(g)) => guid_wire(g),
+        (MssqlType::Uniqueidentifier, MssqlCell::Guid(g)) => swap_guid(*g).to_vec(),
         (MssqlType::Decimal { precision, .. }, MssqlCell::Decimal { negative, magnitude }) => {
             let len = usize::from(decimal_len(precision)) - 1;
             let sign = u8::from(!*negative);
@@ -180,34 +182,10 @@ fn decimal_len(precision: u8) -> u8 {
     }
 }
 
-/// A GUID on the wire: its first three groups are little-endian, the rest as written.
-fn guid_wire(guid: &[u8; 16]) -> Vec<u8> {
-    let mut out = guid.to_vec();
-    out[..4].reverse();
-    out[4..6].reverse();
-    out[6..8].reverse();
-    out
-}
-
 fn text(out: &mut Vec<u8>, cell: &MssqlCell, long: bool) {
     let MssqlCell::Text(text) = cell else {
-        if long {
-            out.extend(u64::MAX.to_le_bytes());
-        } else {
-            out.extend(PLP_MARK.to_le_bytes());
-        }
-        return;
+        let null = u64::MAX.to_le_bytes();
+        return out.extend(if long { &null[..] } else { &null[..2] });
     };
-    let data: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    if long {
-        out.extend((data.len() as u64).to_le_bytes());
-        if !data.is_empty() {
-            out.extend(u32::try_from(data.len()).unwrap_or(0).to_le_bytes());
-            out.extend(&data);
-        }
-        out.extend(0u32.to_le_bytes());
-    } else {
-        out.extend(u16::try_from(data.len()).unwrap_or(0).to_le_bytes());
-        out.extend(data);
-    }
+    out.extend(value_bytes(long, &utf16_bytes(text)));
 }

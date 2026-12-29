@@ -73,8 +73,10 @@ fn a_cut_connection_leaves_no_effect() {
     dst::run(
         "-p reproit-proxy --test fuzz_invariants connection",
         &[
-            29,   // A chunk size with a `+` became an effect.
-            1306, // A Kafka topic that is not UTF-8 panicked in replay.
+            29,     // A chunk size with a `+` became an effect.
+            1306,   // A Kafka topic that is not UTF-8 panicked in replay.
+            34_620, // The test wanted rows for SQL that is only a comment.
+            43_830, // The same, with a quote in the comment.
         ],
         |rng| {
             if rng.below(SESSION_SHARE) == 0 {

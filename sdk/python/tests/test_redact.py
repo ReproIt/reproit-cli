@@ -3,13 +3,16 @@
 import json
 import re
 import time
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
 from reproit._redact import Redactor, mask
 
-SHARED = Path(__file__).parents[3] / "crates/capsule/tests/redaction_cases.json"
-CASES = json.loads(SHARED.read_text(encoding="utf-8"))
+CAPSULE = Path(__file__).parents[3] / "crates/capsule"
+CASES = json.loads((CAPSULE / "tests/redaction_cases.json").read_text(encoding="utf-8"))
+# The third item of a case is the result of Cloud.
+SECRETS = json.loads((CAPSULE / "tests/secret_cases.json").read_text(encoding="utf-8"))
 
 
 def norm(text: str) -> str:
@@ -51,6 +54,22 @@ def test_vendor_tokens_leave_free_text() -> None:
         failed = capture("/", [], text)
         Redactor().redact(failed)
         assert norm(failed["request"]["body"]["text"]) == want.replace("[REDACTED]", "tok_*"), cut
+
+
+def test_the_shared_secret_corpus_is_masked_as_in_rust() -> None:
+    for cut, masked, *_cloud in SECRETS:
+        assert mask(cut.replace("~", "")) == masked.replace("~", ""), cut
+
+
+def test_a_dotless_or_dotted_i_is_no_letter_of_a_rule_name() -> None:
+    # Rust ignores case without these two, so the text stays there too.
+    for text in ("?s\u0131g=abc", "Bearer \u0130", "Bearer \u0131"):
+        assert mask(text) == text, ascii(text)
+
+
+def test_the_rule_file_is_a_copy_of_the_canonical_one() -> None:
+    copy = resources.files("reproit").joinpath("patterns.json").read_bytes()
+    assert copy == (CAPSULE / "src/redact/patterns.json").read_bytes()
 
 
 def test_a_quoted_secret_leaves_the_error_message() -> None:
@@ -162,7 +181,8 @@ def test_adversarial_input_is_redacted_in_linear_time() -> None:
     pem = "-----BEGIN PRIVATE KEY-----"  # private-scan: allow (fake test fixture)
     units = ["-eyJ", pem, "-----BEGIN ", '"', "'", "\\", "password=", 'password="', "a:\\\\\\",
              "token: '\\", "-sk-", " cookie:", "ghp_", "xoxb-", "AIza", "glpat-", "glpat-.",
-             "npm_", "whsec_"]  # fmt: skip
+             "npm_", "whsec_", "sk-a-", "%0A", "bearer ", "://", "\x1b[", "cookie:",
+             "?x-amz-"]  # fmt: skip
     for unit, size in [("-eyJ", 1 << 18), *((unit, 1 << 20) for unit in units)]:
         text = unit * (size // len(unit))
         start = time.monotonic()

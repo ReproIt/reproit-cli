@@ -11,7 +11,7 @@ use tokio::net::TcpStream;
 
 use crate::amqp_assemble::{Assembler, Done};
 use crate::amqp_codec::{
-    AMQP_HEADER, AmqpFrame, BODY, HEADER, HEARTBEAT, METHOD, Reader, amqp_frame, confirm_frame,
+    AMQP_HEADER, AmqpFrame, BODY, HEADER, HEARTBEAT, METHOD, amqp_frame, confirm_frame, reader,
     split_method,
 };
 use crate::amqp_replay::Replayer;
@@ -228,8 +228,8 @@ impl Shared {
         ack: bool,
         args: &[u8],
     ) -> Result<Vec<(Attribution, Call, Reply)>, ProxyError> {
-        let mut r = Reader::new(args);
-        let tag = r.u64()?;
+        let mut r = reader(args);
+        let tag = r.be_u64()?;
         let multiple = r.u8()? & 1 != 0;
         let Some(confirm) = state.confirms.get_mut(&channel) else { return Ok(Vec::new()) };
         let tags = if multiple {

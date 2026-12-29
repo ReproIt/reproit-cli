@@ -1,6 +1,9 @@
 //! TDS 7.4 framing: packets and messages, PRELOGIN, and the fields of LOGIN7 that the proxy
 //! needs. Every length is checked before it is used and no function panics on any input.
 
+use reproit_capsule::wire::bytes::Bytes;
+
+use crate::mssql_tokens::{DONE_ATTN, has_feature};
 use crate::{Parsed, ProxyError, check_size};
 
 pub const SQL_BATCH: u8 = 0x01;
@@ -248,7 +251,6 @@ const LOGIN7_FIXED: usize = 94;
 const FLAG_INT_SECURITY: u8 = 0x80;
 const FLAG_EXTENSION: u8 = 0x10;
 const FEATURE_FED_AUTH: u8 = 0x02;
-const MAX_FEATURES: usize = 64;
 
 impl Login7 {
     /// # Errors
@@ -269,8 +271,11 @@ impl Login7 {
         let integrated = payload[25] & FLAG_INT_SECURITY != 0;
         // The extension offset points at a 4-byte field that holds the offset of the features.
         let fed_auth = payload[27] & FLAG_EXTENSION != 0 && {
-            let field = payload.get(u16_at(56)..u16_at(56) + 4).ok_or_else(bad)?;
-            has_fed_auth(payload, u32::from_le_bytes([field[0], field[1], field[2], field[3]]))?
+            let features = payload.get(u16_at(56)..).and_then(|field| {
+                let at = usize::try_from(Bytes(field).le_u32()?).ok()?;
+                has_feature(&mut Bytes(payload.get(at..)?), FEATURE_FED_AUTH)
+            });
+            features.ok_or_else(bad)?
         };
         Ok(Self {
             tds_version: u32_at(4),
@@ -279,30 +284,6 @@ impl Login7 {
             multi_round: sspi || integrated || fed_auth,
         })
     }
-}
-
-/// True when the feature extension at `at` holds the federated authentication feature.
-fn has_fed_auth(payload: &[u8], at: u32) -> Result<bool, ProxyError> {
-    let mut pos = usize::try_from(at).map_err(|_| ProxyError::Malformed("mssql login7"))?;
-    for _ in 0..MAX_FEATURES {
-        match payload.get(pos) {
-            Some(&0xFF) => return Ok(false),
-            Some(&id) => {
-                if id == FEATURE_FED_AUTH {
-                    return Ok(true);
-                }
-                let len =
-                    payload.get(pos + 1..pos + 5).ok_or(ProxyError::Malformed("mssql login7"))?;
-                let len = u32::from_le_bytes([len[0], len[1], len[2], len[3]]);
-                pos = usize::try_from(len)
-                    .ok()
-                    .and_then(|len| pos.checked_add(5)?.checked_add(len))
-                    .ok_or(ProxyError::Malformed("mssql login7"))?;
-            }
-            None => return Err(ProxyError::Malformed("mssql login7")),
-        }
-    }
-    Err(ProxyError::Malformed("mssql login7 has too many features"))
 }
 
 /// How a login reply ended.
@@ -319,19 +300,18 @@ pub enum LoginOutcome {
 /// Reads the tokens of a login reply up to its first `DONE`.
 #[must_use]
 pub fn login_outcome(payload: &[u8]) -> LoginOutcome {
-    let (mut pos, mut error) = (0, false);
-    while let Some(&token) = payload.get(pos) {
+    let (mut b, mut error) = (Bytes(payload), false);
+    while let Some(token) = b.u8() {
         match token {
             0xAD => return LoginOutcome::Accepted,
+            0xFD if error => return LoginOutcome::Refused,
             0xAA => error = true,
-            0xFD => {
-                return if error { LoginOutcome::Refused } else { LoginOutcome::Continues };
-            }
             0xE3 | 0xAB => {}
-            _ => return LoginOutcome::Continues,
+            _ => break,
         }
-        let Some(len) = payload.get(pos + 1..pos + 3) else { return LoginOutcome::Continues };
-        pos += 3 + usize::from(u16::from_le_bytes([len[0], len[1]]));
+        if b.le_u16().and_then(|len| b.take(usize::from(len))).is_none() {
+            break;
+        }
     }
     LoginOutcome::Continues
 }
@@ -340,7 +320,6 @@ pub fn login_outcome(payload: &[u8]) -> LoginOutcome {
 #[must_use]
 pub fn ends_with_attention(payload: &[u8]) -> bool {
     const DONE_LEN: usize = 13;
-    const DONE_ATTN: u16 = 0x0020;
     let Some(tail) = payload.len().checked_sub(DONE_LEN).and_then(|at| payload.get(at..)) else {
         return false;
     };

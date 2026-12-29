@@ -6,28 +6,28 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
+use reproit_engine::wire::bytes::{json_or_text, readable};
+use reproit_engine::wire::http::{BodyKind, body_kind, mime};
+use reproit_engine::wire::json::strings_mut;
+use reproit_engine::wire::{Column, Decoded, mssql, mysql, pg};
 use reproit_engine::{Hider, Redactor, has_unreadable, is_redacted};
 use reproit_proxy::{ServerFrame, mssql_tokens::recorded_login, parse_server};
 use reproit_record::{
-    Body, Call, CallKey, Capture, CaptureId, Effect, MssqlKind, PgStep, Reply, collapse_sql,
+    Body, Call, CallKey, Capture, CaptureId, Effect, MssqlKind, PgStep, Protocol, Reply,
+    collapse_sql,
 };
 use serde_json::{Map, Value, json};
 
 use crate::commands::Done;
 use crate::project::Project;
 
-pub(crate) mod bytes;
 pub(crate) mod mask;
 pub(crate) mod masker;
 mod mongo;
-mod mssql;
-pub(crate) mod mysql;
-pub(crate) mod pg;
 mod redis;
 mod text;
 pub(crate) mod tokens;
 
-use bytes::{Column, Decoded, json_or_text, readable};
 use mask::Statement;
 use masker::{MASK, Masker, mask_claims, mask_tokens};
 pub use text::render;
@@ -206,14 +206,13 @@ struct Shown<'a> {
 impl Shown<'_> {
     /// What the SQL of a call says about secrets. `None` for a call without SQL.
     fn read(&self, call: &Call) -> Option<Statement> {
-        let read = |sql: &str, mysql| Some(Statement::read(sql, mysql, self.masker));
+        let read = |sql: &str| Some(Statement::read(sql, call.protocol(), self.masker));
         match call {
             Call::Postgres { steps } => {
                 let all: Vec<&str> = ran(steps).map(|step| step.sql.as_str()).collect();
-                read(&all.join(";\n"), false)
+                read(&all.join(";\n"))
             }
-            Call::Mysql { sql, .. } => read(sql, true),
-            Call::Mssql { sql, .. } => read(sql, false),
+            Call::Mysql { sql, .. } | Call::Mssql { sql, .. } => read(sql),
             _ => None,
         }
     }
@@ -241,15 +240,15 @@ impl Shown<'_> {
             Call::Postgres { steps } => {
                 let each = ran(steps).map(|step| {
                     let params = step.params.iter().map(|p| p.as_ref().map_or(Value::Null, raw));
-                    self.statement(&statement, &step.sql, params)
+                    self.statement(&statement, &step.sql, Protocol::Postgres, params)
                 });
                 let call = json!({"statements": each.collect::<Vec<_>>(), 
                     "executed": steps.iter().any(|step| step.execute)});
-                (call, sql(&statement, pg::decode(&wire, known)))
+                (call, sql(&statement, pg::read(&wire, known).and_then(pg::Reply::decoded)))
             }
             Call::Mysql { sql: text, params, execute } => {
                 let params = params.iter().map(|p| p.as_ref().map_or(Value::Null, raw));
-                let each = self.statement(&statement, text, params);
+                let each = self.statement(&statement, text, Protocol::Mysql, params);
                 let call = json!({"statements": [each], "executed": execute});
                 let reply = if *execute {
                     sql(&statement, mysql::decode(&wire))
@@ -264,7 +263,7 @@ impl Shown<'_> {
                     _ if self.masker.blocks(&p.name) => MASK.into(),
                     value => value,
                 });
-                let each = self.statement(&statement, text, params);
+                let each = self.statement(&statement, text, Protocol::Mssql, params);
                 let call = json!({"statements": [each], "executed": true});
                 (call, sql(&statement, mssql::decode(&wire, self.encrypted)))
             }
@@ -335,13 +334,14 @@ impl Shown<'_> {
         &self,
         statement: &Statement,
         sql: &str,
+        protocol: Protocol,
         params: impl Iterator<Item = Value>,
     ) -> Value {
         let params = params.map(|mut value| {
             statement.mask_param(&mut value, self.masker);
             value
         });
-        let sql = statement.shown(sql, self.masker);
+        let sql = statement.shown(sql, protocol, self.masker);
         json!({"sql": sql, "params": params.collect::<Vec<_>>()})
     }
 
@@ -393,10 +393,8 @@ impl Shown<'_> {
     }
 
     fn body(&self, headers: &[(String, String)], body: &Body) -> Value {
-        let mime = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
-        let mime = mime.map_or(String::new(), |(_, value)| value.to_ascii_lowercase());
         // Redaction never reads these bodies, so only their size is safe.
-        let opaque = ["application/grpc", "protobuf", "+proto"].iter().any(|t| mime.contains(t));
+        let opaque = body_kind(headers) == BodyKind::Opaque || mime(headers).contains("protobuf");
         match body.as_text().filter(|_| !opaque) {
             Some(text) => {
                 let mut value = json_or_text(text);
@@ -457,32 +455,16 @@ fn raw(body: &Body) -> Value {
 }
 
 fn reply_wire(reply: &Reply) -> Vec<u8> {
-    let wire = match reply {
-        Reply::Http { .. } => return Vec::new(),
-        Reply::Postgres { wire }
-        | Reply::Redis { wire }
-        | Reply::Mysql { wire }
-        | Reply::Mssql { wire }
-        | Reply::Mongo { wire }
-        | Reply::Nats { wire }
-        | Reply::Amqp { wire }
-        | Reply::Kafka { wire, .. } => wire,
-    };
-    wire.to_bytes().unwrap_or_default()
+    reply.wire().and_then(|wire| wire.to_bytes().ok()).unwrap_or_default()
 }
 
 /// Cuts long texts, and says how long they are.
 fn cut_texts(value: &mut Value) {
-    match value {
-        Value::String(text) => {
-            let count = text.chars().count();
-            if count > MAX_TEXT_CHARS {
-                let head: String = text.chars().take(MAX_TEXT_CHARS).collect();
-                *text = format!("{head}... ({count} characters, use --full)");
-            }
+    strings_mut(value, &mut |text| {
+        let count = text.chars().count();
+        if count > MAX_TEXT_CHARS {
+            let head: String = text.chars().take(MAX_TEXT_CHARS).collect();
+            *text = format!("{head}... ({count} characters, use --full)");
         }
-        Value::Array(items) => items.iter_mut().for_each(cut_texts),
-        Value::Object(map) => map.values_mut().for_each(cut_texts),
-        _ => {}
-    }
+    });
 }

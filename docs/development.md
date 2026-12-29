@@ -28,7 +28,7 @@ dotnet add reference ../reproit-cli/sdk/dotnet/Reproit.EfCore/Reproit.EfCore.csp
 |---|---|
 | `crates/record` | Capture schema, call keys, answers, control messages |
 | `crates/proxy` | Postgres, Redis, MySQL, SQL Server, MongoDB, NATS, AMQP 0-9-1, Kafka, HTTP/1.1, HTTP/2 (gRPC), and CONNECT proxies |
-| `crates/capsule` | Redaction, sealing (XChaCha20-Poly1305), and Cloud metadata |
+| `crates/capsule` | Wire format readers, redaction ([architecture](redaction-architecture.md)), sealing (XChaCha20-Poly1305), and Cloud metadata |
 | `crates/engine` | Control server, capture assembly, tail buffer, matcher, sinks, notices |
 | `crates/cli` | The `reproit` binary and MCP server |
 | `sdk/` | Node.js, Python, Rust, .NET, Go, and Java SDKs with unit and live end-to-end tests |

@@ -3,11 +3,13 @@
 //! without the parts that change in every process (the `ALL_HEADERS` block with the transaction
 //! descriptor) and without the op tag.
 
+use reproit_capsule::wire::mssql::utf16_bytes;
 use reproit_record::{Body, Call, MssqlKind, MssqlParam, OpId};
 
 use crate::ProxyError;
 use crate::mssql_codec::{RPC, SQL_BATCH, TRANSACTION_MANAGER};
 use crate::pg_codec::strip_comment;
+use crate::reader::Reader;
 
 const MAX_PARAMS: usize = 4096;
 /// The well-known procedure ID of `sp_executesql`.
@@ -71,12 +73,13 @@ fn batch(payload: &[u8], at: usize) -> Result<Request, ProxyError> {
 }
 
 fn transaction(payload: &[u8], at: usize) -> Result<Request, ProxyError> {
-    let mut cur = Cur { buf: payload, pos: at };
-    let name = |cur: &mut Cur| -> Result<String, ProxyError> {
+    let mut cur = Reader::new(payload, "mssql request");
+    cur.take(at)?;
+    let name = |cur: &mut Reader| -> Result<String, ProxyError> {
         let chars = usize::from(cur.u8()?);
         cur.utf16(chars)
     };
-    let sql = match cur.u16()? {
+    let sql = match cur.le_u16()? {
         5 => {
             let level = cur.u8()?;
             let name = name(&mut cur)?;
@@ -113,11 +116,12 @@ struct Raw {
 }
 
 fn rpc(payload: &[u8], at: usize) -> Result<Request, ProxyError> {
-    let mut cur = Cur { buf: payload, pos: at };
-    let first = cur.u16()?;
+    let mut cur = Reader::new(payload, "mssql request");
+    cur.take(at)?;
+    let first = cur.le_u16()?;
     let procedure =
-        if first == 0xFFFF { Err(cur.u16()?) } else { Ok(cur.utf16(usize::from(first))?) };
-    cur.u16()?; // The option flags: recompile and metadata hints.
+        if first == 0xFFFF { Err(cur.le_u16()?) } else { Ok(cur.utf16(usize::from(first))?) };
+    cur.le_u16()?; // The option flags: recompile and metadata hints.
     let mut raw = Vec::new();
     while !cur.rest().is_empty() {
         if matches!(cur.rest()[0], 0x80 | 0xFF) {
@@ -215,7 +219,7 @@ fn param(raw: Raw) -> MssqlParam {
 }
 
 /// The value of an `nvarchar` parameter with its length prefix, as a driver writes it.
-fn value_bytes(plp: bool, data: &[u8]) -> Vec<u8> {
+pub(crate) fn value_bytes(plp: bool, data: &[u8]) -> Vec<u8> {
     if !plp {
         return [&u16::try_from(data.len()).unwrap_or(u16::MAX).to_le_bytes()[..], data].concat();
     }
@@ -247,39 +251,8 @@ pub(crate) fn utf16(bytes: &[u8]) -> Result<String, ProxyError> {
     String::from_utf16(&units).map_err(|_| bad())
 }
 
-fn utf16_bytes(text: &str) -> Vec<u8> {
-    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
-}
-
-struct Cur<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Cur<'a> {
-    fn rest(&self) -> &'a [u8] {
-        self.buf.get(self.pos..).unwrap_or_default()
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8], ProxyError> {
-        let end = self.pos.checked_add(len).ok_or(ProxyError::Malformed("mssql request"))?;
-        let head = self.buf.get(self.pos..end).ok_or(ProxyError::Malformed("mssql request"))?;
-        self.pos = end;
-        Ok(head)
-    }
-
-    fn u8(&mut self) -> Result<u8, ProxyError> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u16(&mut self) -> Result<u16, ProxyError> {
-        self.take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
-    }
-
-    fn u32(&mut self) -> Result<u32, ProxyError> {
-        self.take(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    }
-
+/// The field types of an RPC.
+impl Reader<'_> {
     fn utf16(&mut self, chars: usize) -> Result<String, ProxyError> {
         utf16(self.take(chars * 2)?)
     }
@@ -288,18 +261,17 @@ impl<'a> Cur<'a> {
         let chars = usize::from(self.u8()?);
         let name = self.utf16(chars)?;
         let flags = self.u8()?;
-        let info_at = self.pos;
+        let (info_at, typed) = (self.pos(), self.rest());
         let ty = self.u8()?;
         let shape = shape(ty).ok_or(ProxyError::Unsupported("mssql parameter type"))?;
-        let (mut plp, mut max) = (false, 0);
+        let mut plp = false;
         match shape {
             Shape::Fixed(_) => {}
             Shape::Byte(info) => {
                 self.take(info)?;
             }
             Shape::UShort(collation) => {
-                max = self.u16()?;
-                plp = max == 0xFFFF;
+                plp = self.le_u16()? == 0xFFFF;
                 if collation {
                     self.take(5)?;
                 }
@@ -311,13 +283,13 @@ impl<'a> Cur<'a> {
                         let n = usize::from(self.u8()?);
                         self.take(n * 2)?;
                     }
-                    let n = usize::from(self.u16()?);
+                    let n = usize::from(self.le_u16()?);
                     self.take(n * 2)?;
                 }
             }
         }
-        let info = self.buf[info_at..self.pos].to_vec();
-        let start = self.pos;
+        let info = typed[..self.pos() - info_at].to_vec();
+        let start = self.pos();
         let value = match shape {
             Shape::Fixed(0) => None,
             Shape::Fixed(n) => Some(self.take(n)?.to_vec()),
@@ -326,21 +298,19 @@ impl<'a> Cur<'a> {
                 n => Some(self.take(usize::from(n))?.to_vec()),
             },
             Shape::UShort(_) | Shape::Xml if plp => self.plp()?,
-            Shape::UShort(_) | Shape::Xml => match self.u16()? {
+            Shape::UShort(_) | Shape::Xml => match self.le_u16()? {
                 0xFFFF => None,
                 n => Some(self.take(usize::from(n))?.to_vec()),
             },
         };
-        let _ = max;
         let wide = matches!(ty, NVARCHAR | NCHAR);
         let text = value.as_deref().filter(|_| wide).and_then(|v| utf16(v).ok());
-        Ok(Raw { name, flags, info, value, text, plp, span: (start, self.pos) })
+        Ok(Raw { name, flags, info, value, text, plp, span: (start, self.pos()) })
     }
 
     /// A partially length-prefixed value: chunks up to a zero-length chunk.
     fn plp(&mut self) -> Result<Option<Vec<u8>>, ProxyError> {
-        let total = self.take(8)?;
-        let total = u64::from_le_bytes(total.try_into().unwrap_or([0; 8]));
+        let total = u64::from_le_bytes(self.array()?);
         if total == PLP_NULL {
             return Ok(None);
         }
@@ -350,7 +320,7 @@ impl<'a> Cur<'a> {
         let mut out = Vec::new();
         loop {
             let len =
-                usize::try_from(self.u32()?).map_err(|_| ProxyError::Malformed("mssql PLP"))?;
+                usize::try_from(self.le_u32()?).map_err(|_| ProxyError::Malformed("mssql PLP"))?;
             if len == 0 {
                 let whole = total == PLP_UNKNOWN || total == out.len() as u64;
                 return whole.then_some(Some(out)).ok_or(ProxyError::Malformed("mssql PLP length"));

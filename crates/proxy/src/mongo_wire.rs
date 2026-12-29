@@ -5,9 +5,11 @@
 
 use bson::raw::{CStr, RawArrayBuf, RawBsonRef, RawDocument, RawDocumentBuf};
 use bson::rawdoc;
+use reproit_capsule::wire::bytes::Bytes;
 use reproit_record::{Body, Call, OpId};
 
 use crate::mongo_bson::{bad, mask_object_ids, raw, without};
+use crate::reader::Reader;
 use crate::{Parsed, ProxyError, check_size};
 
 pub const OP_REPLY: i32 = 1;
@@ -34,23 +36,18 @@ pub struct Header {
     pub op_code: i32,
 }
 
-fn le_i32(bytes: &[u8], at: usize) -> Option<i32> {
-    Some(i32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+fn reader(bytes: &[u8]) -> Reader<'_> {
+    Reader::new(bytes, "mongo message body")
 }
 
-fn le_len(bytes: &[u8], at: usize) -> Result<usize, ProxyError> {
-    le_i32(bytes, at).and_then(|n| usize::try_from(n).ok()).ok_or(ProxyError::Malformed("length"))
+/// The next section or document, whose length counts its own 4 bytes.
+fn sized<'a>(r: &mut Reader<'a>) -> Result<&'a [u8], ProxyError> {
+    let len = Bytes(r.rest()).le_i32().and_then(|len| usize::try_from(len).ok());
+    r.take(len.filter(|len| *len >= 5).ok_or(ProxyError::Malformed("mongo length"))?)
 }
 
-/// The document at the start of `bytes`.
-fn doc_at(bytes: &[u8]) -> Result<&RawDocument, ProxyError> {
-    raw(bytes.get(..le_len(bytes, 0)?).ok_or(ProxyError::Malformed("bson length"))?)
-}
-
-/// A NUL-terminated name at the start of `bytes`, and its length with the NUL.
-fn cstr(bytes: &[u8]) -> Result<(&str, usize), ProxyError> {
-    let end = bytes.iter().position(|b| *b == 0).ok_or(ProxyError::Malformed("name"))?;
-    Ok((std::str::from_utf8(&bytes[..end]).map_err(bad)?, end + 1))
+fn name<'a>(r: &mut Reader<'a>) -> Result<&'a str, ProxyError> {
+    std::str::from_utf8(r.read(Bytes::until_nul)?).map_err(bad)
 }
 
 /// The header of the first message in `buf` and the message length, when all of it is there.
@@ -58,11 +55,12 @@ fn cstr(bytes: &[u8]) -> Result<(&str, usize), ProxyError> {
 /// # Errors
 /// The length is under 16 bytes or over the frame limit.
 pub fn mongo_message(buf: &[u8]) -> Parsed<Header> {
-    let Some(len) = le_i32(buf, 0) else { return Ok(None) };
+    let mut b = Bytes(buf);
+    let Some(len) = b.le_i32() else { return Ok(None) };
     let len = usize::try_from(len).ok().filter(|len| *len >= 16);
     let len = len.ok_or(ProxyError::Malformed("mongo message length"))?;
     check_size(len)?;
-    match (le_i32(buf, 4), le_i32(buf, 8), le_i32(buf, 12)) {
+    match (b.le_i32(), b.le_i32(), b.le_i32()) {
         (Some(request_id), Some(response_to), Some(op_code)) if buf.len() >= len => {
             Ok(Some((Header { request_id, response_to, op_code }, len)))
         }
@@ -86,33 +84,28 @@ pub struct OpMsg<'a> {
 /// # Errors
 /// An unknown required flag (bits 0 to 15), a bad section, or not exactly one body.
 pub fn parse_op_msg(msg: &[u8]) -> Result<OpMsg<'_>, ProxyError> {
-    let flags = le_i32(msg, 16).ok_or(ProxyError::Malformed("OP_MSG flags"))?.cast_unsigned();
+    let mut r = reader(msg.get(16..).unwrap_or_default());
+    let flags = r.le_u32()?;
     if flags & 0xFFFF & !(CHECKSUM | MORE_TO_COME) != 0 {
         return Err(ProxyError::Unsupported("OP_MSG flag"));
     }
-    let end = msg.len().checked_sub(if flags & CHECKSUM == 0 { 0 } else { 4 });
-    let end = end.filter(|end| *end >= 20).ok_or(ProxyError::Malformed("OP_MSG length"))?;
-    let (mut body, mut sequences, mut pos) = (None, Vec::new(), 20);
-    while pos < end {
-        let rest = &msg[pos + 1..end];
-        let size = le_len(rest, 0)?;
-        let section =
-            rest.get(..size).filter(|_| size >= 5).ok_or(ProxyError::Malformed("OP_MSG"))?;
-        match msg[pos] {
-            0 if body.is_none() => body = Some(raw(section)?),
-            1 => {
-                let (name, mut at) = cstr(&section[4..])?;
-                let mut docs = Vec::new();
-                while 4 + at < size {
-                    let doc = doc_at(&section[4 + at..])?;
-                    at += doc.as_bytes().len();
-                    docs.push(doc);
+    let checksum = if flags & CHECKSUM == 0 { 0 } else { 4 };
+    let len = r.rest().len().checked_sub(checksum).ok_or(ProxyError::Malformed("OP_MSG length"))?;
+    let mut r = reader(r.take(len)?);
+    let (mut body, mut sequences) = (None, Vec::new());
+    while !r.rest().is_empty() {
+        match (r.u8()?, sized(&mut r)?) {
+            (0, section) if body.is_none() => body = Some(raw(section)?),
+            (1, section) => {
+                let mut r = reader(&section[4..]);
+                let (name, mut docs) = (name(&mut r)?, Vec::new());
+                while !r.rest().is_empty() {
+                    docs.push(raw(sized(&mut r)?)?);
                 }
                 sequences.push((name, docs));
             }
             _ => return Err(ProxyError::Malformed("OP_MSG section")),
         }
-        pos += 1 + size;
     }
     let body = body.ok_or(ProxyError::Malformed("OP_MSG without a body"))?;
     Ok(OpMsg { flags, body, sequences })
@@ -141,9 +134,10 @@ pub fn encode_op_msg(head: Header, flags: u32, body: &[u8], sequences: &[Sequenc
 
 /// A legacy `OP_QUERY`: the database of `<db>.$cmd` and the query document.
 pub(crate) fn parse_op_query(msg: &[u8]) -> Result<(&str, &RawDocument), ProxyError> {
-    let (name, len) = cstr(msg.get(20..).ok_or(ProxyError::Malformed("OP_QUERY"))?)?;
-    let db = name.strip_suffix(".$cmd").ok_or(ProxyError::Unsupported("legacy query"))?;
-    Ok((db, doc_at(msg.get(20 + len + 8..).ok_or(ProxyError::Malformed("OP_QUERY"))?)?))
+    let mut r = reader(msg.get(20..).unwrap_or_default());
+    let db = name(&mut r)?.strip_suffix(".$cmd").ok_or(ProxyError::Unsupported("legacy query"))?;
+    r.take(8)?; // The documents to skip and to return.
+    Ok((db, raw(sized(&mut r)?)?))
 }
 
 /// The reply document of an `OP_MSG` or an `OP_REPLY`.
@@ -156,7 +150,7 @@ pub fn reply_doc(msg: &[u8], op_code: i32) -> Result<&RawDocument, ProxyError> {
             reply if reply.flags & MORE_TO_COME == 0 => Ok(reply.body),
             _ => Err(ProxyError::Unsupported("streamed mongo reply")),
         },
-        OP_REPLY if le_i32(msg, 32) == Some(1) => doc_at(msg.get(36..).unwrap_or_default()),
+        OP_REPLY if msg.get(32..36) == Some(&[1, 0, 0, 0]) => raw(sized(&mut reader(&msg[36..]))?),
         _ => Err(ProxyError::Unsupported("mongo reply")),
     }
 }

@@ -2,6 +2,7 @@
 //! decodes every body and sends it on with a Content-Length, so a recorded body is the real
 //! payload and not chunk framing.
 
+pub use reproit_capsule::wire::http::header;
 use reproit_record::OpId;
 
 use crate::http_raw::Fields;
@@ -109,12 +110,6 @@ fn to_headers(raw: &[httparse::Header<'_>]) -> Result<Headers, ProxyError> {
             Ok((h.name.to_owned(), value.to_owned()))
         })
         .collect()
-}
-
-/// The value of the first header called `name`, any case.
-#[must_use]
-pub fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
 }
 
 /// True when a comma-separated header holds `token`, any case.

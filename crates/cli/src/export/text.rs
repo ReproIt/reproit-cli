@@ -1,128 +1,45 @@
 //! Texts with a structure: JSON, URLs, form pairs, and SQL. Only the values change, and every other
 //! byte stays, so that the app and the matcher read the same structure.
 
-use reproit_engine::{CUT, escaped_byte, percent_decode};
-use serde_json::Value;
+use reproit_engine::CUT;
+use reproit_engine::wire::http::{edit_pairs, escaped_byte, percent_decode};
+use reproit_engine::wire::json::{edit_values, requote};
+use reproit_record::Protocol;
 
 use super::scrubber::Scrubber;
 use crate::show::mask::Statement;
 use crate::show::masker::Masker;
-use crate::show::tokens::{Part, is_json_key, parts};
-
-/// What the names around a JSON value say about it.
-#[derive(Clone, Copy)]
-struct Under<'a> {
-    name: &'a str,
-    kept: bool,
-    private: bool,
-}
-
-/// A reader over JSON that `serde_json` accepted, so each value has its end.
-struct Json<'a> {
-    text: &'a str,
-    at: usize,
-    out: String,
-}
-
-impl Json<'_> {
-    fn byte(&self) -> u8 {
-        self.text.as_bytes()[self.at]
-    }
-
-    /// Copies the spaces, and the signs in `also`.
-    fn copy(&mut self, also: &[u8]) {
-        let rest = &self.text.as_bytes()[self.at..];
-        let len = rest.iter().take_while(|b| b.is_ascii_whitespace() || also.contains(b)).count();
-        self.out += &self.text[self.at..self.at + len];
-        self.at += len;
-    }
-
-    fn string(&mut self) -> &str {
-        let from = self.at;
-        self.at += 1;
-        while self.byte() != b'"' {
-            self.at += if self.byte() == b'\\' { 2 } else { 1 };
-        }
-        self.at += 1;
-        &self.text[from..self.at]
-    }
-
-    fn put(&mut self, raw: &str, old: &str, new: &str) {
-        if old == new {
-            self.out += raw;
-        } else {
-            self.out += &Value::from(new).to_string();
-        }
-    }
-}
+use crate::show::tokens::{Part, inner, is_json_key, parts};
 
 impl Scrubber {
     /// The JSON object or list in `text` with synthetic values, or `None` when it is none.
     pub fn json(&mut self, name: &str, text: &str) -> Option<String> {
-        if !text.trim_start().starts_with(['{', '[']) {
-            return None;
-        }
-        serde_json::from_str::<Value>(text).ok()?;
-        let under = Under { name, kept: false, private: self.is_private(name) };
-        let mut json = Json { text, at: 0, out: String::new() };
-        self.json_value(&mut json, under);
-        json.copy(b"");
-        Some(json.out)
-    }
-
-    fn json_value(&mut self, json: &mut Json, under: Under) {
-        json.copy(b"");
-        match json.byte() {
-            open @ (b'{' | b'[') => {
-                json.out.push(open.into());
-                json.at += 1;
-                loop {
-                    json.copy(b",");
-                    let next = json.byte();
-                    if matches!(next, b'}' | b']') {
-                        json.out.push(next.into());
-                        json.at += 1;
-                        return;
-                    }
-                    if open == b'[' {
-                        self.json_value(json, under);
-                        continue;
-                    }
-                    let raw = json.string().to_owned();
-                    let name: String = serde_json::from_str(&raw).unwrap_or_default();
-                    let shown = if under.kept { name.clone() } else { self.name(&name) };
-                    json.put(&raw, &name, &shown);
-                    json.copy(b":");
-                    let kept = under.kept || self.keeps_column(&name);
-                    let private = self.is_private(&name);
-                    self.json_value(json, Under { name: &name, kept, private });
+        edit_values(text, |place, raw| {
+            let old = raw.text();
+            let name = place.names.last().map_or(name, String::as_str);
+            let kept = place.names.iter().any(|name| self.keeps_column(name));
+            match raw.first() {
+                b'"' => {
+                    let text: String = serde_json::from_str(old).ok()?;
+                    let new = match place.is_name {
+                        true if kept => return None,
+                        true => self.name(&text),
+                        false if kept => {
+                            self.keep_value(name, &text);
+                            return None;
+                        }
+                        false => self.value(name, &text, self.is_private(name)),
+                    };
+                    (new != text).then(|| requote(old, &new))
                 }
-            }
-            b'"' => {
-                let raw = json.string().to_owned();
-                let text: String = serde_json::from_str(&raw).unwrap_or_default();
-                if under.kept {
-                    self.keep_value(under.name, &text);
-                    json.out += &raw;
-                } else {
-                    let new = self.value(under.name, &text, under.private);
-                    json.put(&raw, &text, &new);
+                b'{' | b'[' => None,
+                _ if kept => {
+                    self.keep_value(name, old);
+                    None
                 }
+                _ => self.number(old, self.is_private(name), true),
             }
-            _ => {
-                let rest = &json.text[json.at..];
-                let end = rest.find(|c: char| c.is_whitespace() || ",]}".contains(c));
-                let raw = &rest[..end.unwrap_or(rest.len())];
-                json.at += raw.len();
-                if under.kept {
-                    self.keep_value(under.name, raw);
-                    json.out += raw;
-                } else {
-                    let new = self.number(raw, under.private, true);
-                    json.out += new.as_deref().unwrap_or(raw);
-                }
-            }
-        }
+        })
     }
 
     /// A URL with a synthetic host and no login or port. The words of its path stay.
@@ -173,29 +90,26 @@ impl Scrubber {
 
     /// `name=value` pairs joined by `&`, as in a query or a form.
     pub fn pairs(&mut self, pairs: &str) -> String {
-        let pair = |pair: &str| {
-            // With no `=` it can be a name or a value, such as a token.
-            let Some((raw_name, raw)) = pair.split_once('=') else {
-                return self.part(pair, "", &percent_decode(pair, true), true);
-            };
+        edit_pairs(pairs, |raw_name, raw| {
             let name = percent_decode(raw_name, true);
+            // With no `=` it can be a name or a value, such as a token.
+            let Some(raw) = raw else { return self.part(raw_name, "", &name, true) };
             let new = self.name(&name);
             let shown =
                 if new == name { raw_name.to_owned() } else { encode_as(&new, raw_name, true) };
             let value = self.part(raw, &name, &percent_decode(raw, true), true);
             format!("{shown}={value}")
-        };
-        pairs.split('&').map(pair).collect::<Vec<_>>().join("&")
+        })
     }
 
     /// The statement with synthetic values, and whether its numbers can be private.
-    pub fn sql(&mut self, sql: &str, mysql: bool) -> (String, bool) {
+    pub fn sql(&mut self, sql: &str, protocol: Protocol) -> (String, bool) {
         let redactor = self.redactor.clone();
         let masker = Masker::new(&redactor, std::collections::BTreeSet::new());
-        let private = Statement::read(sql, mysql, &masker).writes_secret;
+        let private = Statement::read(sql, protocol, &masker).writes_secret;
         let mut out = String::new();
         let mut set = Set::Start;
-        for (part, from, to) in parts(sql, mysql) {
+        for (part, from, to) in parts(sql, protocol) {
             let raw = &sql[from..to];
             set.step(part, raw);
             match part {
@@ -219,15 +133,13 @@ impl Scrubber {
                     out.extend(mark.map_or(["/*", &text, "*/"], |mark| [mark, &text, ""]));
                 }
                 Part::Quoted => {
-                    let (open, close) =
-                        (&raw[..1], if raw.starts_with('[') { "]" } else { &raw[..1] });
-                    let Some(name) = raw[1..].strip_suffix(close) else {
-                        return (out + open + &self.opaque(raw) + CUT, private);
+                    let Some(name) = inner(raw) else {
+                        return (out + &raw[..1] + &self.opaque(raw) + CUT, private);
                     };
                     self.schema_name(name);
                     let plain = self.is_name(&name.replace(' ', "_"));
                     let shown = if plain { name.to_owned() } else { self.opaque(name) };
-                    out = out + open + &shown + close;
+                    out = out + &raw[..1] + &shown + &raw[raw.len() - 1..];
                 }
                 Part::Literal => {
                     let key = is_json_key(sql, from);
@@ -243,14 +155,13 @@ impl Scrubber {
 
     /// `None` when the end of the literal is not certain.
     fn literal(&mut self, raw: &str, is_key: bool) -> Option<String> {
-        if let Some(after) = raw.strip_prefix('$') {
-            let mark = &raw[..=after.find('$')? + 1];
-            let text = raw.strip_prefix(mark)?.strip_suffix(mark)?;
+        let inner = inner(raw)?;
+        if raw.starts_with('$') {
+            let mark = &raw[..(raw.len() - inner.len()) / 2];
             let named = mark == "$$" || self.is_name(mark.trim_matches('$'));
-            return named.then(|| format!("{mark}{}{mark}", self.opaque(text)));
+            return named.then(|| format!("{mark}{}{mark}", self.opaque(inner)));
         }
         let quote = &raw[..1];
-        let inner = raw[1..].strip_suffix(quote).filter(|text| !text.contains('\\'))?;
         let text = inner.replace(&quote.repeat(2), quote);
         let path = |text: &str| {
             let parts = text.trim_matches(['{', '}']).split(',').map(str::trim).collect::<Vec<_>>();

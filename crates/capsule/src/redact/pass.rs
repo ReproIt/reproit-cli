@@ -5,18 +5,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use reproit_record::{Body, Capture, Effect, HttpRequest, JOB_METHOD, Reply};
 use serde_json::Value;
 
-use super::compressed::{Decoded, MAX_CAPTURE_DECODED_BYTES, decode, messages};
 use super::cookie::{blocked_header, cookie_field, is_cookie_field};
 use super::encoded::encodings;
-use super::fields::{blocked_fields, is_blocked_field};
-use super::json::{Raw, Scalar, edit_json, edit_values, requote};
+use super::fields::{blocked_fields, is_blocked_field, mask_pairs};
 use super::known::Known;
-use super::pairs::{BodyKind, body_kind, mask_pairs, percent_decode};
-use super::parts::{call_headers, strings_mut};
+use super::parts::{call_headers, messages};
 use super::placeholder::placeholder;
+use super::scan::Reader;
 use super::spread::MIN_SPREAD;
 use super::text::is_secret_name;
 use super::{FIELDS, MASK, Redactor};
+use crate::wire::compressed::{Decoded, MAX_CAPTURE_DECODED_BYTES, decode};
+use crate::wire::http::{BodyKind, body_kind, percent_decode};
+use crate::wire::json::{Raw, Scalar, edit_scalars, edit_values, requote, strings_mut};
 
 /// One redaction of one capture: the key, the secrets found so far, and those to spread.
 pub(super) struct Pass<'a> {
@@ -139,7 +140,7 @@ impl Pass<'_> {
     /// The placeholder of a query or form value. The app decodes it, so the decoded value is the
     /// secret that later calls hold.
     fn pair_token(&mut self, raw: &str) -> String {
-        self.encoded_token(raw, percent_decode(raw))
+        self.encoded_token(raw, percent_decode(raw, true))
     }
 
     fn encoded_token(&mut self, raw: &str, secret: String) -> String {
@@ -186,7 +187,8 @@ impl Pass<'_> {
             if form {
                 *text = self.pairs(text);
             }
-        } else if let Some(edited) = edit_values(text, |name, raw| self.field(name?, raw)) {
+        } else if let Some(edited) = edit_values(text, |place, raw| self.field(place.field()?, raw))
+        {
             *text = edited;
         }
         self.free(text);
@@ -214,13 +216,13 @@ impl Pass<'_> {
             return cookie_field(field, &mut value, &mut |s| self.token(s))
                 .then(|| requote(raw, value.as_str().unwrap_or_default()));
         }
-        edit_values(raw, |name, raw| {
+        edit_values(raw, |place, raw| {
             // Names go through the walk too, and only a value is a cookie.
-            if raw.first() != b'"' || raw.is_name() {
+            if raw.first() != b'"' || place.is_name {
                 return None;
             }
             let mut value: Value = serde_json::from_str(raw.text()).ok()?;
-            if name.is_none() {
+            if place.field().is_none() {
                 return cookie_field(field, &mut value, &mut |s| self.token(s))
                     .then(|| requote(raw.text(), value.as_str().unwrap_or_default()));
             }
@@ -241,7 +243,7 @@ impl Pass<'_> {
 
     pub(super) fn free(&mut self, text: &mut String) {
         let redactor = self.redactor;
-        let edited = edit_json(text, |name, scalar| {
+        let edited = edit_scalars(text, |name, scalar| {
             let Scalar::Text(before) = scalar else { return None };
             let mut value = before.to_owned();
             if !value.is_empty() && name.is_some_and(|name| is_secret_name(&redactor.fields, name))
@@ -264,9 +266,9 @@ impl Pass<'_> {
             *text = edited;
             return;
         }
-        redactor.patterns.replace(&redactor.fields, text, |raw| {
+        redactor.patterns.replace(&redactor.fields, text, Reader::App, |raw| {
             // In a URL, a `+` of a token stays or is encoded. It is never a space.
-            self.encoded_token(raw, percent_decode(&raw.replace('+', "%2B")))
+            self.encoded_token(raw, percent_decode(raw, false))
         });
     }
 

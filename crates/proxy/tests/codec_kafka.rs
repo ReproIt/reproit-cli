@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use common::kafka::{batch, batch_with, header, produce, record, varint};
 use common::{FakeHub, exchange, scripted, start};
-use reproit_proxy::kafka_codec::{Put, Reader, frame, parse_records, with_size};
+use reproit_proxy::kafka_codec::{Put, frame, parse_records, reader, with_size};
 use reproit_proxy::kafka_meta::{cap_api_versions, rewrite_metadata};
 use reproit_proxy::kafka_produce::{encode_produce_response, parse_produce_response};
 use reproit_proxy::{Attribution, KafkaProxy, MAX_FRAME_BYTES, Mode, Replayed, Stats};
@@ -49,17 +49,14 @@ fn frames_and_varints() {
     for value in [0i64, 1, -1, 63, -64, 300, -300, i64::from(i32::MAX), i64::from(i32::MIN)] {
         let mut bytes = Vec::new();
         varint(&mut bytes, value);
-        assert_eq!(Reader::new(&bytes).varlong().unwrap(), value);
-        assert_eq!(i64::from(Reader::new(&bytes).varint().unwrap()), value);
+        assert_eq!(reader(&bytes).varlong().unwrap(), value);
+        assert_eq!(i64::from(reader(&bytes).varint().unwrap()), value);
     }
     let mut unsigned = Vec::new();
     unsigned.put_uvarint(300);
-    assert_eq!(
-        (unsigned.as_slice(), Reader::new(&unsigned).uvarint().unwrap()),
-        (&[0xac, 2][..], 300)
-    );
-    assert!(Reader::new(&[0x80; 11]).varlong().is_err());
-    assert!(Reader::new(&[0x80]).uvarint().is_err());
+    assert_eq!((unsigned.as_slice(), reader(&unsigned).uvarint().unwrap()), (&[0xac, 2][..], 300));
+    assert!(reader(&[0x80; 11]).varlong().is_err());
+    assert!(reader(&[0x80]).uvarint().is_err());
 }
 
 #[test]

@@ -5,6 +5,7 @@
 use std::cmp::Reverse;
 
 use reproit_capsule::placeholder_ranges;
+use reproit_capsule::wire::http::{BodyKind, body_kind, path_of, percent_decode};
 use reproit_record::{Body, Call, Effect, PgStep, Reply, collapse_sql};
 
 use crate::matcher::{PARSE_COMPLETE, eval_sha1, without_parse};
@@ -52,7 +53,7 @@ pub fn likeness(recorded: &Call, live: &Call) -> Option<usize> {
             Call::Http { method, url, headers, body },
             Call::Http { method: live_method, url: live_url, body: live_body, .. },
         ) if method.eq_ignore_ascii_case(live_method) => {
-            let form = is_form(headers);
+            let form = body_kind(headers) == BodyKind::Form;
             let body =
                 if form { forms(body, live_body) } else { bodies(Some(body), Some(live_body)) };
             Some(url_likeness(url, live_url)? + body?)
@@ -112,8 +113,7 @@ fn bodies(recorded: Option<&Body>, live: Option<&Body>) -> Option<usize> {
 
 /// The path and the query of `url`, with the query pairs in name order.
 fn split_url(url: &str) -> (Vec<&str>, Vec<&str>) {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let path = rest.find(['/', '?']).map_or("/", |at| &rest[at..]);
+    let path = path_of(url);
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let mut pairs: Vec<&str> = query.split('&').filter(|pair| !pair.is_empty()).collect();
     pairs.sort_by_key(|pair| pair.split('=').next());
@@ -123,13 +123,6 @@ fn split_url(url: &str) -> (Vec<&str>, Vec<&str>) {
 fn url_likeness(recorded: &str, live: &str) -> Option<usize> {
     let ((path, query), (live_path, live_query)) = (split_url(recorded), split_url(live));
     Some(parts(&path, &live_path, false)? + parts(&query, &live_query, true)?)
-}
-
-fn is_form(headers: &[(String, String)]) -> bool {
-    headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("content-type")
-            && value.to_ascii_lowercase().starts_with("application/x-www-form-urlencoded")
-    })
 }
 
 /// Two form bodies, pair by pair in their order.
@@ -156,31 +149,6 @@ fn parts(recorded: &[&str], live: &[&str], plus_is_space: bool) -> Option<usize>
     let mut pairs = recorded.iter().zip(live);
     let same = recorded.len() == live.len();
     same.then(|| pairs.try_fold(0, |sum, pair| Some(sum + usize::from(one(pair)?))))?
-}
-
-/// The text of one part of a URL or a form. A `+` is a space in a query and a form only.
-#[must_use]
-pub fn percent_decode(text: &str, plus_is_space: bool) -> String {
-    let bytes = text.as_bytes();
-    let (mut out, mut at) = (Vec::with_capacity(bytes.len()), 0);
-    while let Some(&byte) = bytes.get(at) {
-        if let Some(escaped) = escaped_byte(&bytes[at..]) {
-            out.push(escaped);
-            at += 3;
-        } else {
-            out.push(if byte == b'+' && plus_is_space { b' ' } else { byte });
-            at += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// The byte of the `%XX` at the start of `bytes`.
-#[must_use]
-pub fn escaped_byte(bytes: &[u8]) -> Option<u8> {
-    let [b'%', high, low, ..] = *bytes else { return None };
-    let digit = |byte: u8| char::from(byte).to_digit(16);
-    u8::try_from(digit(high)? * 16 + digit(low)?).ok()
 }
 
 /// `Some(true)` for equal texts, and `Some(false)` when they differ only where `recorded` has a

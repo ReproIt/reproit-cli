@@ -4,7 +4,7 @@
 use reproit_record::{KafkaRecord, OpId};
 
 use crate::ProxyError;
-use crate::kafka_codec::{Put, Reader, parse_records, with_size};
+use crate::kafka_codec::{Put, parse_records, reader, with_size};
 
 pub const MIN_PRODUCE: i16 = 3;
 pub use crate::kafka_meta::MAX_PRODUCE;
@@ -26,17 +26,17 @@ pub struct ProduceRequest {
 /// `Malformed` for bytes that are not a Produce request and `Unsupported` for records that the
 /// proxy does not read (compressed, or not magic 2).
 pub fn parse_produce(body: &[u8]) -> Result<ProduceRequest, ProxyError> {
-    let mut r = Reader::new(body);
+    let mut r = reader(body);
     r.nullable_string()?; // transactional ID
-    let acks = r.i16()?;
-    r.i32()?; // timeout
+    let acks = r.be_i16()?;
+    r.be_i32()?; // timeout
     let mut topics = Vec::new();
     let mut records = Vec::new();
     for _ in 0..r.count(6)? {
         let name = r.name()?;
         let mut partitions = Vec::new();
         for _ in 0..r.count(8)? {
-            let index = r.i32()?;
+            let index = r.be_i32()?;
             partitions.push(index);
             if let Some(blob) = r.nullable_bytes()? {
                 parse_records(blob, &name, index, &mut records)?;
@@ -44,7 +44,7 @@ pub fn parse_produce(body: &[u8]) -> Result<ProduceRequest, ProxyError> {
         }
         topics.push((name, partitions));
     }
-    if r.remaining() > 0 {
+    if !r.rest().is_empty() {
         return Err(ProxyError::Malformed("bytes after the topics"));
     }
     Ok(ProduceRequest { acks, topics, records })
@@ -110,24 +110,24 @@ pub fn parse_produce_partitions(
     body: &[u8],
     version: i16,
 ) -> Result<Vec<PartitionReply>, ProxyError> {
-    let mut r = Reader::new(body);
-    r.i32()?; // correlation id
+    let mut r = reader(body);
+    r.be_i32()?; // correlation id
     let mut replies = Vec::new();
     for _ in 0..r.count(6)? {
         let topic = r.name()?;
         for _ in 0..r.count(14)? {
-            let partition = r.i32()?;
-            let error = r.i16()?;
-            let offset = r.i64()?;
+            let partition = r.be_i32()?;
+            let error = r.be_i16()?;
+            let offset = r.be_i64()?;
             if version >= 2 {
-                r.i64()?; // log append time
+                r.be_i64()?; // log append time
             }
             if version >= 5 {
-                r.i64()?; // log start offset
+                r.be_i64()?; // log start offset
             }
             if version >= 8 {
                 for _ in 0..r.count(4)? {
-                    r.i32()?; // batch index
+                    r.be_i32()?; // batch index
                     r.nullable_string()?;
                 }
                 r.nullable_string()?; // error message

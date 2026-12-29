@@ -9,8 +9,9 @@ import { type Reading, UNREADABLE, unread } from './compressed.ts';
 import { type Body, type Capture, type Effect, type Headers, hex } from './capsule.ts';
 import { editJson } from './redact-json.ts';
 import {
-  FIELDS, type Json, MASK, encodings, fieldForm, isBlocked, isSecretName, isTokenCount, maskHex, replacePatterns,
+  FIELDS, type Json, MASK, encodings, fieldForm, findSecrets, isBlocked, isSecretName, isTokenCount, maskHex,
 } from './redact-text.ts';
+import { type Range, replace } from './scan.ts';
 
 export { maskText } from './redact-text.ts';
 
@@ -107,6 +108,8 @@ export class Redactor {
   private readonly key = crypto.getRandomValues(new Uint8Array(32));
   /** Each secret and its placeholder. */
   private readonly found = new Map<string, string>();
+  /** Where the secrets of a text are, because the second pass sees most texts again. */
+  private readonly places = new Map<string, Range[]>();
   /** The placeholders given out, which a later rule must not take for a secret. */
   private readonly issued = new Set<string>();
   /** An encoded secret and its decoded form, which share one placeholder. */
@@ -151,12 +154,6 @@ export class Redactor {
     return secret;
   }
 
-  /** The placeholder of a query or form value. The app decodes it, so the decoded value is the
-   *  secret that later calls hold. */
-  private pairToken(raw: string): string {
-    return this.encodedToken(raw, percentDecode(raw));
-  }
-
   private encodedToken(raw: string, secret: string): string {
     if (secret === raw || this.issued.has(raw)) return this.token(raw);
     // The rule that found it first knows best what a `+` means.
@@ -168,7 +165,8 @@ export class Redactor {
   }
 
   private pairs(text: string): string {
-    return maskPairs(text, this.fields, (raw) => this.pairToken(raw));
+    // The app decodes each value, so the decoded value is the secret that later calls hold.
+    return maskPairs(text, this.fields, (raw) => this.encodedToken(raw, percentDecode(raw)));
   }
 
   private query(target: string): string {
@@ -197,8 +195,11 @@ export class Redactor {
       }
       return hidden !== value || isNumber ? hidden : this.free(value, nested);
     });
+    if (edited !== null) return edited;
+    const places = this.places.get(text) ?? findSecrets(text, this.fields, 'app');
+    this.places.set(text, places);
     // In a URL, a `+` of a token stays or is encoded. It is never a space.
-    return edited ?? replacePatterns(text, this.fields, (s) =>
+    return replace(text, places, (s) =>
       this.encodedToken(s, percentDecode(s.replaceAll('+', '%2B'))));
   }
 

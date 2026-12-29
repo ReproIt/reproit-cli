@@ -4,10 +4,29 @@ use serde_json::Value;
 
 use super::cookie::{cookie_field, is_cookie_field};
 use super::field_form;
+use crate::wire::http::{edit_pairs, percent_decode};
 
 pub(super) fn is_blocked_field(fields: &[String], name: &str) -> bool {
     let form = field_form(name);
     fields.iter().any(|f| form.contains(f.as_str()))
+}
+
+/// `pairs` with the value of each blocked name rewritten by `with`. Names match percent decoded.
+/// Every other byte stays.
+pub(super) fn mask_pairs(
+    fields: &[String],
+    pairs: &str,
+    mut with: impl FnMut(&str) -> String,
+) -> String {
+    edit_pairs(pairs, |name, value| match value {
+        Some(value)
+            if !value.is_empty() && is_blocked_field(fields, &percent_decode(name, true)) =>
+        {
+            format!("{name}={}", with(value))
+        }
+        Some(value) => format!("{name}={value}"),
+        None => name.to_owned(),
+    })
 }
 
 /// True for a number whose name only mentions a token, such as `token_count` or `token_version`:

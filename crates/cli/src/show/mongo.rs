@@ -5,9 +5,8 @@ use std::collections::HashSet;
 use bson::spec::BinarySubtype;
 use bson::{Binary, Bson, Document};
 use reproit_engine::Redactor;
+use reproit_engine::wire::bytes::readable;
 use serde_json::Value;
-
-use super::bytes::readable;
 
 /// Session and cluster fields, which say nothing about the data.
 const NOISE: &[&str] = &["$clusterTime", "operationTime", "lsid"];

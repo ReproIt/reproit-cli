@@ -5,6 +5,7 @@
 mod cipher;
 mod metadata;
 mod redact;
+pub mod wire;
 
 pub use cipher::{Cipher, CipherError};
 pub use metadata::metadata;

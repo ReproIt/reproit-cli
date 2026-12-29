@@ -3,9 +3,8 @@
 use reproit_record::MssqlParam;
 use serde_json::Value;
 
-use super::bytes::{
-    Bytes, Column, DbError, Decoded, ResultSet, clock, date, decimal, float, readable, uuid,
-};
+use super::bytes::{Bytes, clock, date, decimal, float, readable, uuid};
+use super::{Column, DbError, Decoded, ResultSet};
 
 const PLP: u16 = 0xFFFF;
 const PLP_NULL: u64 = u64::MAX;
@@ -24,6 +23,7 @@ struct Kind {
 
 /// `encrypted` is true when the login acknowledged column encryption, which adds a key table
 /// count to each `COLMETADATA`.
+#[must_use]
 pub fn decode(wire: &[u8], encrypted: bool) -> Option<Decoded> {
     let (mut b, mut out) = (Bytes(wire), Decoded::default());
     let (mut kinds, mut open): (Vec<Kind>, Option<ResultSet>) = (Vec::new(), None);
@@ -86,6 +86,7 @@ pub fn decode(wire: &[u8], encrypted: bool) -> Option<Decoded> {
 }
 
 /// The value of an RPC parameter. Its type information starts with the status flags.
+#[must_use]
 pub fn param(param: &MssqlParam) -> Value {
     let Some(body) = &param.value else { return Value::Null };
     if let Some(text) = body.as_text().filter(|_| is_wide(param)) {
@@ -98,8 +99,9 @@ pub fn param(param: &MssqlParam) -> Value {
     kind.and_then(|kind| cell(kind, &bytes)).unwrap_or_else(|| readable(&bytes))
 }
 
-/// The proxy already turned `nchar` and `nvarchar` parameters into text.
-fn is_wide(param: &MssqlParam) -> bool {
+/// `nchar` and `nvarchar`, whose values a capture holds as text.
+#[must_use]
+pub fn is_wide(param: &MssqlParam) -> bool {
     let info = param.type_info.to_bytes().unwrap_or_default();
     matches!(info.get(1), Some(0xE7 | 0xEF))
 }
@@ -133,7 +135,22 @@ fn name(b: &mut Bytes) -> Option<String> {
     Some(utf16(b.take(units * 2)?))
 }
 
-fn utf16(bytes: &[u8]) -> String {
+#[must_use]
+pub fn utf16_bytes(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// A GUID in the other byte order: on the wire its first three groups are little-endian.
+#[must_use]
+pub fn swap_guid(mut guid: [u8; 16]) -> [u8; 16] {
+    guid[..4].reverse();
+    guid[4..6].reverse();
+    guid[6..8].reverse();
+    guid
+}
+
+#[must_use]
+pub fn utf16(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     String::from_utf16_lossy(&units)
 }
@@ -245,13 +262,7 @@ fn cell(kind: Kind, bytes: &[u8]) -> Option<Value> {
             let millis = (u64::from(ticks) * 10 + 1) / 3;
             format!("{} {}", date(1900, i64::from(days))?, clock(millis * 1000)).into()
         }
-        (0x24, 16) => {
-            let mut guid = bytes.to_vec();
-            guid[..4].reverse();
-            guid[4..6].reverse();
-            guid[6..8].reverse();
-            uuid(&guid)?.into()
-        }
+        (0x24, 16) => uuid(&swap_guid(bytes.try_into().ok()?))?.into(),
         (0x6A | 0x6C, 2..=17) => {
             let (sign, mut wide) = (b.u8()?, [0u8; 16]);
             wide[..b.0.len()].copy_from_slice(b.0);

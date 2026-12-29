@@ -85,7 +85,8 @@ struct Exchange {
 }
 
 fn postgres(rng: &mut Rng) -> Exchange {
-    let sql = query(rng, Dialect::Postgres).sql.replace('\0', "0");
+    // SQL of only comments is a ping: it is no effect, and a server sends no rows for it.
+    let sql = query(rng, Dialect::Postgres).sql.replace('\0', "0") + "SELECT a";
     let text = |sql: &str| encode_msg(b'Q', format!("{sql}\0").as_bytes());
     let mut reply = if rng.chance(20) {
         error_response("42601", "no")

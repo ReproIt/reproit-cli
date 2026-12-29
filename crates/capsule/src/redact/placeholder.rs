@@ -30,10 +30,7 @@ pub fn is_redacted(text: &str) -> bool {
 }
 
 pub(super) fn has_placeholder(text: &str) -> bool {
-    text.match_indices(PLACEHOLDER).any(|(at, _)| {
-        let hex = text.get(at + PLACEHOLDER.len()..at + PLACEHOLDER.len() + 16);
-        hex.is_some_and(|h| h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-    })
+    PLACEHOLDERS.is_match(text)
 }
 
 /// `tok_` and the first 8 bytes of HMAC-SHA256(key, secret), in hex.

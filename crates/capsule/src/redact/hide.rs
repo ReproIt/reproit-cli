@@ -7,13 +7,15 @@ use std::collections::BTreeSet;
 use reproit_record::{Body, Call};
 use serde_json::Value;
 
-use super::bson::edit_bson;
-use super::compressed::{UNREADABLE, is_compressed};
+use super::compressed::UNREADABLE;
 use super::encoded::encodings;
-use super::json::{Scalar, edit_json};
 use super::parts::{call_headers, each_part};
-use super::spread::{MIN_SPREAD, Spread, replace_short};
+use super::spread::{MIN_SPREAD, Spread, is_whole_word, replace_short};
 use super::{MASK, Redactor, is_redacted};
+use crate::wire::bson::edit_bson;
+use crate::wire::compressed::is_compressed;
+use crate::wire::json::{Scalar, edit_scalars, scalars_mut};
+use crate::wire::mssql::utf16_bytes;
 
 /// A shorter secret, such as `1` or `en`, is in most texts by chance.
 const MIN_SHOWN: usize = 3;
@@ -53,9 +55,9 @@ impl Hider {
                 short.insert((*secret).clone());
             }
         }
-        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
         let raw = known.iter().filter(|secret| secret.len() >= MIN_SHOWN);
-        let raw = raw.flat_map(|secret| [secret.as_bytes().to_vec(), utf16(secret)]).collect();
+        let raw =
+            raw.flat_map(|secret| [secret.as_bytes().to_vec(), utf16_bytes(secret)]).collect();
         let long = Spread::new(long.iter());
         let printed = Spread::default();
         Self { redactor: redactor.clone(), long, short, raw, printed, blind: false }
@@ -91,30 +93,18 @@ impl Hider {
             return;
         }
         self.long.apply(text, |_| MASK.to_owned());
-        let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-        replace_short(
-            &self.short,
-            text,
-            |_| MASK.to_owned(),
-            |before, word, after| {
-                let (first, last) = (word.chars().next(), word.chars().next_back());
-                !(is_word(first) && is_word(before.chars().next_back())
-                    || is_word(last) && is_word(after.chars().next()))
-            },
-        );
+        replace_short(&self.short, text, |_| MASK.to_owned(), is_whole_word);
     }
 
     /// Masks the secrets of the capture in each text of `value`, and a number that is one.
     pub fn value(&self, value: &mut Value) {
-        match value {
+        scalars_mut(value, &mut |scalar| match scalar {
             Value::String(text) => self.known(text),
-            Value::Array(items) => items.iter_mut().for_each(|item| self.value(item)),
-            Value::Object(map) => map.values_mut().for_each(|item| self.value(item)),
             Value::Number(number) if self.blind || self.long.has(&number.to_string()) => {
-                *value = MASK.into();
+                *scalar = MASK.into();
             }
             _ => {}
-        }
+        });
     }
 
     /// Masks a call that is shown, not replayed, such as a divergence.
@@ -144,7 +134,7 @@ impl Hider {
     fn body(&self, body: &mut Body) {
         match body {
             Body::Text(text) => {
-                let edited = edit_json(text, |_, scalar| {
+                let edited = edit_scalars(text, |_, scalar| {
                     let (Scalar::Text(before) | Scalar::Number(before)) = scalar;
                     let mut text = before.to_owned();
                     self.known(&mut text);

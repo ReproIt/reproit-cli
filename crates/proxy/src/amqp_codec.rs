@@ -2,6 +2,7 @@
 //!
 //! Every parser is sync and takes bytes, so tests drive it without sockets.
 
+use crate::reader::Reader;
 use crate::{Parsed, ProxyError, check_size};
 
 /// What the client sends first, before any frame.
@@ -73,67 +74,32 @@ pub fn amqp_method(channel: u16, class: u16, method: u16, args: &[u8]) -> Vec<u8
 
 /// Splits a method payload into class id, method id, and arguments.
 pub(crate) fn split_method(payload: &[u8]) -> Result<(u16, u16, &[u8]), ProxyError> {
-    let mut r = Reader::new(payload);
-    let (class, method) = (r.u16()?, r.u16()?);
+    let mut r = reader(payload);
+    let (class, method) = (r.be_u16()?, r.be_u16()?);
     Ok((class, method, r.rest()))
 }
 
-/// Reads big-endian values and AMQP strings from a payload.
-pub(crate) struct Reader<'a> {
-    buf: &'a [u8],
-    pos: usize,
+pub(crate) fn reader(payload: &[u8]) -> Reader<'_> {
+    Reader::new(payload, "amqp payload too short")
 }
 
-const SHORT: ProxyError = ProxyError::Malformed("amqp payload too short");
-
 impl<'a> Reader<'a> {
-    pub(crate) fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
-    }
-
-    pub(crate) fn rest(&self) -> &'a [u8] {
-        &self.buf[self.pos..]
-    }
-
-    pub(crate) fn take(&mut self, len: usize) -> Result<&'a [u8], ProxyError> {
-        let end = self.pos.checked_add(len).filter(|end| *end <= self.buf.len()).ok_or(SHORT)?;
-        let bytes = &self.buf[self.pos..end];
-        self.pos = end;
-        Ok(bytes)
-    }
-
-    pub(crate) fn u8(&mut self) -> Result<u8, ProxyError> {
-        Ok(self.take(1)?[0])
-    }
-
-    pub(crate) fn u16(&mut self) -> Result<u16, ProxyError> {
-        Ok(u16::from_be_bytes(self.take(2)?.try_into().map_err(|_| SHORT)?))
-    }
-
-    pub(crate) fn u32(&mut self) -> Result<u32, ProxyError> {
-        Ok(u32::from_be_bytes(self.take(4)?.try_into().map_err(|_| SHORT)?))
-    }
-
-    pub(crate) fn u64(&mut self) -> Result<u64, ProxyError> {
-        Ok(u64::from_be_bytes(self.take(8)?.try_into().map_err(|_| SHORT)?))
-    }
-
     pub(crate) fn shortstr(&mut self) -> Result<String, ProxyError> {
         let len = usize::from(self.u8()?);
         Ok(String::from_utf8_lossy(self.take(len)?).into_owned())
     }
 
-    /// A u32 length, then that many bytes. The length is checked against what is left.
+    /// The bytes after their u32 length.
     fn sized(&mut self) -> Result<&'a [u8], ProxyError> {
-        let len = self.u32()? as usize;
+        let len = self.be_u32()? as usize;
         self.take(len)
     }
 }
 
 /// The arguments of `Basic.Publish`: exchange and routing key.
 pub(crate) fn publish_args(args: &[u8]) -> Result<(String, String), ProxyError> {
-    let mut r = Reader::new(args);
-    r.u16()?;
+    let mut r = reader(args);
+    r.be_u16()?;
     Ok((r.shortstr()?, r.shortstr()?))
 }
 
@@ -146,11 +112,11 @@ pub(crate) struct ContentHeader {
 
 /// Reads the properties in flag order (bit 15 down). Only the headers table is kept.
 pub(crate) fn content_header(payload: &[u8]) -> Result<ContentHeader, ProxyError> {
-    let mut r = Reader::new(payload);
-    let class = r.u16()?;
-    r.u16()?;
-    let body_size = r.u64()?;
-    let flags = r.u16()?;
+    let mut r = reader(payload);
+    let class = r.be_u16()?;
+    r.be_u16()?;
+    let body_size = r.be_u64()?;
+    let flags = r.be_u16()?;
     if flags & 1 != 0 {
         return Err(ProxyError::Unsupported("amqp property flag continuation"));
     }
@@ -164,7 +130,7 @@ pub(crate) fn content_header(payload: &[u8]) -> Result<ContentHeader, ProxyError
             // delivery-mode, priority
             12 | 11 => drop(r.u8()?),
             // timestamp
-            6 => drop(r.u64()?),
+            6 => drop(r.be_u64()?),
             // The rest are short strings.
             _ => drop(r.shortstr()?),
         }
@@ -227,7 +193,7 @@ pub fn encode_amqp_table(entries: &[(&str, AmqpField<'_>)]) -> Vec<u8> {
 /// # Errors
 /// `Malformed` for a truncated entry or an unknown value type.
 pub fn decode_amqp_headers(table: &[u8]) -> Result<Vec<(String, String)>, ProxyError> {
-    let mut r = Reader::new(table);
+    let mut r = reader(table);
     let mut out = Vec::new();
     while !r.rest().is_empty() {
         let name = r.shortstr()?;
@@ -237,25 +203,22 @@ pub fn decode_amqp_headers(table: &[u8]) -> Result<Vec<(String, String)>, ProxyE
     Ok(out)
 }
 
-fn field_text(r: &mut Reader<'_>, kind: u8) -> Result<String, ProxyError> {
-    fn int<const N: usize>(r: &mut Reader<'_>) -> Result<[u8; N], ProxyError> {
-        r.take(N)?.try_into().map_err(|_| SHORT)
-    }
+fn field_text(r: &mut Reader, kind: u8) -> Result<String, ProxyError> {
     Ok(match kind {
         b't' => (r.u8()? != 0).to_string(),
-        b'b' => i8::from_be_bytes(int(r)?).to_string(),
+        b'b' => i8::from_be_bytes(r.array()?).to_string(),
         b'B' => r.u8()?.to_string(),
-        b's' => i16::from_be_bytes(int(r)?).to_string(),
-        b'u' => r.u16()?.to_string(),
-        b'I' => i32::from_be_bytes(int(r)?).to_string(),
-        b'i' => r.u32()?.to_string(),
-        b'l' => i64::from_be_bytes(int(r)?).to_string(),
-        b'f' => f32::from_be_bytes(int(r)?).to_string(),
-        b'd' => f64::from_be_bytes(int(r)?).to_string(),
-        b'T' => r.u64()?.to_string(),
+        b's' => i16::from_be_bytes(r.array()?).to_string(),
+        b'u' => r.be_u16()?.to_string(),
+        b'I' => i32::from_be_bytes(r.array()?).to_string(),
+        b'i' => r.be_u32()?.to_string(),
+        b'l' => i64::from_be_bytes(r.array()?).to_string(),
+        b'f' => f32::from_be_bytes(r.array()?).to_string(),
+        b'd' => f64::from_be_bytes(r.array()?).to_string(),
+        b'T' => r.be_u64()?.to_string(),
         b'D' => {
             let scale = r.u8()?;
-            let value = r.u32()?;
+            let value = r.be_u32()?;
             if scale == 0 { value.to_string() } else { format!("{value}e-{scale}") }
         }
         b'S' | b'x' => String::from_utf8_lossy(r.sized()?).into_owned(),

@@ -3,6 +3,8 @@
 //! which statements these are, and only the names that every server has stay. For `MySQL` this
 //! module says which they are, and their cells are names of the schema and not data.
 
+use reproit_record::Protocol;
+
 use super::scrubber::Scrubber;
 use crate::show::tokens::{Part, parts};
 
@@ -63,7 +65,7 @@ const ISOLATION: [&str; 4] =
 
 #[must_use]
 pub fn is_catalog(sql: &str) -> bool {
-    let words: Vec<(Part, String)> = parts(sql, true)
+    let words: Vec<(Part, String)> = parts(sql, Protocol::Mysql)
         .into_iter()
         .filter(|(part, ..)| !matches!(part, Part::Space | Part::Comment))
         .map(|(part, from, to)| (part, sql[from..to].to_lowercase()))

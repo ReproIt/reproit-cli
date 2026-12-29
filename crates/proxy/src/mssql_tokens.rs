@@ -1,6 +1,8 @@
 //! TDS token streams that replay writes itself: the login reply, `DONE`, `ERROR`, and the
 //! transaction `ENVCHANGE` tokens.
 
+use reproit_capsule::wire::bytes::Bytes;
+
 pub const DONE: u8 = 0xFD;
 pub const DONE_FINAL: u16 = 0x00;
 pub const DONE_ERROR: u16 = 0x02;
@@ -114,57 +116,48 @@ pub struct RecordedLogin {
 
 const FEATURE_COLUMN_ENCRYPTION: u8 = 4;
 const FEATURE_END: u8 = 0xFF;
-const MAX_FEATURES: usize = 32;
+const MAX_FEATURES: usize = 64;
 
 #[must_use]
 pub fn recorded_login(reply: &[u8]) -> RecordedLogin {
     let mut found = RecordedLogin::default();
-    let mut pos = 0;
-    while let Some(&token) = reply.get(pos) {
-        if token == 0xAE {
-            found.column_encryption = acknowledges(reply.get(pos + 1..).unwrap_or_default());
-            break;
-        }
-        let Some(len) =
-            reply.get(pos + 1..pos + 3).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
-        else {
-            break;
-        };
-        let Some(body) = reply.get(pos + 3..pos + 3 + len) else { break };
-        if !matches!(token, 0xE3 | 0xAB | 0xAD | 0xAA) {
-            break;
-        }
-        if token == 0xE3 && body.first() == Some(&4) {
-            found.packet_size = packet_size(body);
-        }
-        pos += 3 + len;
-    }
+    read_login(&mut Bytes(reply), &mut found);
     found
 }
 
-fn packet_size(body: &[u8]) -> Option<usize> {
-    let chars = usize::from(*body.get(1)?);
-    let text = crate::mssql_request::utf16(body.get(2..2 + chars * 2)?).ok()?;
-    text.parse().ok()
+/// Reads up to the first token that is no part of a login, or to the end.
+fn read_login(b: &mut Bytes, found: &mut RecordedLogin) -> Option<()> {
+    loop {
+        let token = b.u8()?;
+        if token == 0xAE {
+            found.column_encryption = has_feature(b, FEATURE_COLUMN_ENCRYPTION)?;
+            return None;
+        }
+        let len = usize::from(b.le_u16()?);
+        let body = b.take(len)?;
+        match token {
+            0xE3 if body.first() == Some(&4) => found.packet_size = packet_size(&body[1..]),
+            0xE3 | 0xAB | 0xAD | 0xAA => {}
+            _ => return None,
+        }
+    }
 }
 
-/// True when the `FEATUREEXTACK` entries in `features` include column encryption.
-fn acknowledges(mut features: &[u8]) -> bool {
+fn packet_size(body: &[u8]) -> Option<usize> {
+    let mut b = Bytes(body);
+    let chars = usize::from(b.u8()?);
+    crate::mssql_request::utf16(b.take(chars * 2)?).ok()?.parse().ok()
+}
+
+/// True when the feature list of a login or of its reply has `wanted`. `None` when it has no end.
+pub(crate) fn has_feature(b: &mut Bytes, wanted: u8) -> Option<bool> {
     for _ in 0..MAX_FEATURES {
-        let Some((&id, rest)) = features.split_first() else { return false };
-        if id == FEATURE_END {
-            return false;
+        let id = b.u8()?;
+        if id == FEATURE_END || id == wanted {
+            return Some(id == wanted);
         }
-        if id == FEATURE_COLUMN_ENCRYPTION {
-            return true;
-        }
-        let Some(len) = rest.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) else {
-            return false;
-        };
-        let Some(next) = usize::try_from(len).ok().and_then(|n| rest.get(4 + n..)) else {
-            return false;
-        };
-        features = next;
+        let len = usize::try_from(b.le_u32()?).ok()?;
+        b.take(len)?;
     }
-    false
+    None
 }

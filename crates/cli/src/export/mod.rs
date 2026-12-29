@@ -25,6 +25,7 @@ mod pg;
 mod redis;
 mod scrub;
 mod scrubber;
+mod sql;
 mod text;
 mod unpack;
 
