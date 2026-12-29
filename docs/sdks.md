@@ -717,7 +717,9 @@ A background job is `reproit.NewJob(name, handler)`. Call `job.Replay(ctx)` once
 #### GORM
 
 ```go
-sqlDB, err := reproit.Open("pgx", os.Getenv("DATABASE_URL")) // import _ "github.com/jackc/pgx/v5/stdlib"
+config, err := pgx.ParseConfig(os.Getenv("DATABASE_URL"))
+reproitpgx.Configure(config)
+sqlDB := reproit.OpenDB(stdlib.GetConnector(*config, reproitpgx.OpenOptions()...)) // pgx/v5/stdlib
 db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqlDB}), &gorm.Config{})
 
 // In each request:
@@ -902,7 +904,7 @@ All rows use Postgres. "Setup" is the code that you add besides the middleware o
 | Python | Flask 3.1 | SQLAlchemy 2.1 (psycopg2) | urllib3 2.8 | `Psycopg2Connection` | Works |
 | Go | Gin 1.13 | GORM 1.31 (pgx) | `net/http` | `reproit.OpenDB`, `Transport`, `NowFunc` | Works |
 | Go | Echo 5.5 | pgxpool 5.14 | resty 2.17 | `reproitpgx.Wrap`, `Transport` | Works |
-| Go | Chi 5.5 | sqlx 1.4 (`database/sql`) | `net/http` | `reproit.OpenDB`, `Transport` | Works |
+| Go | Chi 5.5 | sqlx 1.4 (`database/sql`, pgx) | `net/http` | `reproit.Open`, `Transport` | Works |
 | Go | Fiber 3.8 on `net/http` (`adaptor.FiberApp`) | pgxpool 5.14 | `net/http` | `reproitpgx.Wrap`, `Transport` | Works |
 | Go | Fiber 3.8 on `fasthttp` | | | | **Not supported**: no capture |
 | Java | Spring Boot 3.5 | Spring Data JPA (Hibernate 6.6) | `RestClient` | `ReproitDataSource`, `ReproitHttpClient` | Works |
