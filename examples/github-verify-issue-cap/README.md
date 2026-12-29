@@ -7,7 +7,7 @@ A reporter attaches a capture file to an issue. A maintainer asks for a check. A
 1. Set up reproit in your app: run `reproit init` and commit `.reproit/config.toml`. Do not commit `.reproit/local.key`.
 2. Copy [`reproit-verify-issue.yml`](reproit-verify-issue.yml) to `.github/workflows/` on your default branch.
 3. In the step `Build the images`, edit the lines between `app: begin` and `app: end`, and the `FROM` line. The example is for Node.js. The image must hold your app, its dependencies, and `.reproit/config.toml` in `/app`.
-4. Set `REPROIT_VERSION` to a release that has `reproit export`. Version 0.4.8 does not have it.
+4. Set `REPROIT_VERSION` to v0.5.0 or a later release.
 5. Create the label `verify-cap`.
 
 The workflow needs no secret. It works for public repositories. The automatic token cannot download attachments of a private repository.
