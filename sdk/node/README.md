@@ -2,7 +2,7 @@
 
 Repro It SDK for Node.js 24+: record a failed request and replay it offline.
 
-Start in local dev or staging. Production capture is optional. Repro It redacts known secret patterns. This is not general PII anonymization, so inspect captures before you share them.
+Repro It redacts known secret patterns. This is not general PII anonymization, so inspect captures before you share them.
 
 ## Install
 

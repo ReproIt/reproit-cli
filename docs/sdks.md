@@ -2,8 +2,6 @@
 
 The shims are thin, pure-language, and MIT licensed. They talk to the local `reproit` proxy. No native code goes into your app, and no driver is patched unless you turn on an auto-tagger.
 
-Start in local dev or staging. Production capture is optional.
-
 - `reproit proxy` forwards traffic to your configured backends and records the supported I/O. It is not a passive packet mirror.
 - Offline replay answers from the recording and makes no upstream calls (`upstream_sockets: 0`).
 - Repro It redacts known secret patterns. This is not general PII anonymization. Inspect captures before you share them. See [redaction](security.md#redaction).
