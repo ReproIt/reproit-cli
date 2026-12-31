@@ -7,7 +7,7 @@ Repro It redacts known secret patterns. This is not general PII anonymization, s
 ## Install
 
 ```bash
-uv add --python 3.12 reproit   # needs Python 3.12 or later
+uv add reproit   # needs Python 3.12 or later
 curl -fsSL https://reproit.com/install.sh | sh   # the reproit CLI
 ```
 

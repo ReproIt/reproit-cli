@@ -20,7 +20,8 @@ builder.Services.AddReproit(); // IHttpClientFactory headers and clock
 var app = builder.Build();
 app.UseReproit(); // first, before other middleware
 app.MapGet("/", () => "ok");
-app.Run();
+var port = Environment.GetEnvironmentVariable("PORT"); // replay picks a free port
+app.Run(port is null ? null : $"http://127.0.0.1:{port}");
 ```
 
 ```bash

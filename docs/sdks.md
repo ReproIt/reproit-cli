@@ -21,7 +21,7 @@ The shims are thin, pure-language, and MIT licensed. They talk to the local `rep
 
 ```bash
 npm install @reproit/node      # Node.js
-uv add --python 3.12 reproit   # Python 3.12 or later
+uv add reproit                 # Python 3.12 or later
 cargo add reproit              # Rust
 dotnet add package Reproit     # .NET
 go get github.com/ReproIt/reproit-cli/sdk/go   # Go
@@ -326,6 +326,10 @@ Prisma 7 needs a driver adapter. The `pg` Pool reaches the proxy through `DATABA
 
 ### FastAPI and asyncpg
 
+```bash
+uv add reproit fastapi asyncpg uvicorn
+```
+
 ```python
 import os
 from contextlib import asynccontextmanager
@@ -355,7 +359,15 @@ app.add_middleware(reproit.ReproItMiddleware)  # last
 async def order(order_id: int):
     row = await app.state.pool.fetchrow("SELECT * FROM orders WHERE id = $1", order_id)
     return dict(row) if row else None
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", "3000")))
 ```
+
+Save it as `main.py` and start it with `uv run main.py`. The `uvicorn` command does not read `PORT`, so replay cannot reach an app that `uvicorn main:app` started.
 
 FastAPI apps: add `ReproItMiddleware` last, after all other `add_middleware` calls, so that it wraps the outer JSON parsing errors. Repro It does not record the errors and calls of a middleware that you add later, and it prints a warning at startup when that middleware is your own code.
 
@@ -438,6 +450,11 @@ app.wsgi_app = reproit.ReproItWsgiMiddleware(app.wsgi_app)
 ### Axum
 
 `ReproitLayer` needs axum 0.8.
+
+```bash
+cargo add reproit axum@0.8 tokio-postgres
+cargo add tokio --features macros,rt-multi-thread
+```
 
 ```rust
 use std::sync::Arc;
@@ -565,7 +582,8 @@ var cs = new NpgsqlConnectionStringBuilder
     Username = Uri.UnescapeDataString(user[0]),
     Password = user.Length > 1 ? Uri.UnescapeDataString(user[1]) : null,
     Database = url.AbsolutePath.TrimStart('/'),
-    SslMode = SslMode.Disable, // the app talks plaintext to the local proxy
+    // Under `reproit`, the app talks plaintext to the local proxy.
+    SslMode = Environment.GetEnvironmentVariable("REPROIT_MODE") is null ? SslMode.Prefer : SslMode.Disable,
 }.ConnectionString;
 
 builder.Services.AddDbContext<ShopContext>(o =>
@@ -574,7 +592,8 @@ builder.Services.AddDbContext<ShopContext>(o =>
 var app = builder.Build();
 app.UseReproit(); // first, before other middleware
 app.MapGet("/orders/{id:int}", async (int id, ShopContext db) => await db.Orders.FindAsync(id));
-app.Run();
+var port = Environment.GetEnvironmentVariable("PORT"); // replay picks a free port
+app.Run(port is null ? null : $"http://127.0.0.1:{port}");
 
 class Order { public int Id { get; set; } public int TotalCents { get; set; } }
 
@@ -695,19 +714,56 @@ go get github.com/ReproIt/reproit-cli/sdk/go github.com/ReproIt/reproit-cli/sdk/
 ```
 
 ```go
-config, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
-reproitpgx.ConfigurePool(config)
-pool, err := pgxpool.NewWithConfig(ctx, config)
-db := reproitpgx.Wrap(pool) // tags each query with the operation
+package main
 
-client := &http.Client{Transport: reproit.Transport(nil)} // outbound HTTP
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+	"os"
 
-mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
-	var total int
-	err := db.QueryRow(r.Context(), "SELECT total_cents FROM orders WHERE id = $1", r.PathValue("id")).Scan(&total)
-	// ...
-})
-http.ListenAndServe(addr, reproit.Middleware(mux))
+	"github.com/ReproIt/reproit-cli/sdk/go"
+	"github.com/ReproIt/reproit-cli/sdk/go/reproitpgx"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+	config, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	reproitpgx.ConfigurePool(config)
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		log.Fatal(err)
+	}
+	db := reproitpgx.Wrap(pool) // tags each query with the operation
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var total int
+		sql := "SELECT total_cents FROM orders WHERE id = $1"
+		if err := db.QueryRow(r.Context(), sql, r.PathValue("id")).Scan(&total); err != nil {
+			reproit.SetError(r.Context(), err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(total)
+	})
+
+	port := os.Getenv("PORT") // replay picks a free port
+	if port == "" {
+		port = "3000"
+	}
+	log.Fatal(http.ListenAndServe("127.0.0.1:"+port, reproit.Middleware(mux)))
+}
+```
+
+For outbound HTTP, use the transport of the SDK:
+
+```go
+client := &http.Client{Transport: reproit.Transport(nil)}
 ```
 
 Pass the context of the request to each call. For `database/sql`, open the database with `reproit.Open` or `reproit.OpenDB` (Postgres, MySQL, SQL Server). With `sqlx`, wrap that database: `sqlx.NewDb(db, "pgx")`. For go-redis, call `reproitredis.Instrument(client)`. For gRPC, add the `reproitgrpc` interceptors and call `reproitgrpc.Replay(ctx, server)` before `Serve`. A unary call is recorded as a job with the name of the method. chi and gin setup: [sdk/go](../sdk/go/README.md#http-servers).
@@ -793,6 +849,12 @@ static DataSource dataSource() {
 }
 ```
 
+Spring Boot does not read `PORT`. Set it in `application.properties`, because replay picks a free port:
+
+```properties
+server.port=${PORT:8080}
+```
+
 A working app is in [examples/java](../examples/java).
 
 An app that holds a JDBC URL gets a JDBC URL in record and in replay. `reproit` takes `jdbc:postgresql:`, `jdbc:mysql:`, `jdbc:mariadb:`, and `jdbc:sqlserver:`. A Spring app names its variable in `.reproit/config.toml`:
@@ -802,7 +864,15 @@ An app that holds a JDBC URL gets a JDBC URL in record and in replay. `reproit` 
 database = "SPRING_DATASOURCE_URL"   # or mysql = ..., or mssql = ...
 ```
 
-The URL of a replay holds no login, so give the user and the password apart from the URL, as `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD` do. An older `reproit` does not open a capture with a JDBC URL and says `invalid backend_env`.
+Spring does not apply its `SPRING_DATASOURCE_*` variables to a `DataSource` bean of your own, so read them in the bean above, in place of the `setJdbcUrl` line:
+
+```java
+config.setJdbcUrl(ReproitDataSource.jdbcUrl(System.getenv("SPRING_DATASOURCE_URL")));
+config.setUsername(System.getenv("SPRING_DATASOURCE_USERNAME"));
+config.setPassword(System.getenv("SPRING_DATASOURCE_PASSWORD"));
+```
+
+The URL of a replay holds no login, so give the user and the password apart from the URL, as these variables do. An older `reproit` does not open a capture with a JDBC URL and says `invalid backend_env`.
 
 - **Containers.** The filter is a `jakarta.servlet.Filter` for Tomcat 10.1 and 11, Jetty 12, Undertow, and Spring Boot 3 and 4. Outside Spring, register it for `REQUEST` and `ASYNC`, with async support. Old `javax.servlet` apps (Spring Boot 2, Tomcat 9) are not supported.
 - **Spring errors.** The filter reads the exception that Spring Boot puts in the request. For an `@ExceptionHandler` that makes its own response, call `request.setAttribute(ReproitFilter.ERROR_ATTRIBUTE, e)`.

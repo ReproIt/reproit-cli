@@ -10,11 +10,11 @@ Repro It records a failed backend request and replays it on your machine, with n
 
 ```bash
 curl -fsSL https://reproit.com/install.sh | sh       # the reproit CLI
-npm install @reproit/node                            # the SDK of your language
-reproit init -- node server.js                       # writes .reproit/
+npm install @reproit/node express pg                 # the SDK, and the packages of this example
+reproit init -- node server.mjs                      # writes .reproit/
 ```
 
-Add the SDK to your app. This is Express with `pg`:
+Add the SDK to your app. This is Express with `pg`, in `server.mjs`:
 
 ```js
 import express from 'express';
@@ -37,7 +37,7 @@ app.listen(process.env.PORT || 3000);
 Record a failure, then replay it offline:
 
 ```bash
-DATABASE_URL=postgres://... reproit proxy -- node server.js   # record
+DATABASE_URL=postgres://... reproit proxy -- node server.mjs  # record
 reproit list                                                  # find the capture <id>
 reproit show <id>                                             # the request and the database rows
 reproit <id>                                                  # replay: still_fails
@@ -62,11 +62,11 @@ On Windows, install the CLI in PowerShell with `irm https://reproit.com/install.
 ## Share a bug
 
 ```bash
-reproit export <id> --out bug.cap     # synthetic values, then a replay that checks the file
-reproit show bug.cap                  # read all of it before you share it
-reproit bug.cap                       # anyone with the app: no key, no account, no database
-reproit bug.cap -- node server.js     # the same in a folder with no .reproit/config.toml
-reproit bug.cap.txt                   # the name that a GitHub issue accepts also works
+reproit export <id> --out bug.cap      # synthetic values, then a replay that checks the file
+reproit show bug.cap                   # read all of it before you share it
+reproit bug.cap                        # anyone with the app: no key, no account, no database
+reproit bug.cap -- node server.mjs     # the same in a folder with no .reproit/config.toml
+reproit bug.cap.txt                    # the name that a GitHub issue accepts also works
 ```
 
 - **What it replaces:** every text in bodies, queries, SQL, and database and Redis replies, and also paths, hosts, IP addresses, and credentials. Equal values stay equal, and types, NULLs, and large numbers stay.
@@ -89,7 +89,7 @@ The report is JSON for a GitHub issue. It has no row values, parameters, header 
 | Language | Install | Frameworks |
 |---|---|---|
 | Node.js 24+ | `npm install @reproit/node` | [Express, Fastify, Koa, Hono, Next.js, Prisma 7](docs/sdks.md#setup) |
-| Python 3.12+ | `uv add --python 3.12 reproit` | [FastAPI, Starlette, Django, other WSGI apps](docs/sdks.md#setup) |
+| Python 3.12+ | `uv add reproit` | [FastAPI, Starlette, Django, other WSGI apps](docs/sdks.md#setup) |
 | Rust | `cargo add reproit` | [Axum and other Tower services](docs/sdks.md#setup) |
 | .NET 8 | `dotnet add package Reproit` | [ASP.NET Core, EF Core](docs/sdks.md#setup) |
 | Go 1.24+ | `go get github.com/ReproIt/reproit-cli/sdk/go` | [`net/http`, chi, gin, pgx, gRPC](docs/sdks.md#go) |
