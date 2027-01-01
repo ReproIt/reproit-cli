@@ -40,6 +40,8 @@ pub struct TraceRun {
     /// The text after `trace <trace_id>: `: the verdict, then one line per service.
     pub summary: String,
     pub upstream_sockets: u64,
+    /// The transaction notes of all services. `summary` has them too.
+    pub transaction_notes: String,
     /// For each member, the fingerprint of its proof when it has one.
     pub proofs: Vec<Option<String>>,
 }
@@ -398,7 +400,8 @@ fn summary<'a>(
         let result = output::verdict_text(report);
         lines.push(format!("{from} -> {}: {status} -> {result}  capture {shown}", member.name));
         let passed = matches!(report.result, Verdict::Fixed | Verdict::NotCalled);
-        if !passed || report.warning.is_some() || report.queue.is_some() {
+        let noted = report.queue.is_some() || !report.transaction_equivalents.is_empty();
+        if !passed || report.warning.is_some() || noted {
             lines.push(format!("  {}", output::report_text(report)));
         }
         services.push(json!({"service": member.name, "caller": from, "report": report}));
@@ -410,7 +413,8 @@ fn summary<'a>(
         .iter()
         .map(|r| (r.reproduced || r.proof.proven).then(|| r.proof.fingerprint.clone()));
     let proofs = proofs.collect();
-    TraceRun { trace, verdict, json, summary, upstream_sockets: sockets, proofs }
+    let transaction_notes = reports.iter().map(output::transaction_notes).collect();
+    TraceRun { trace, verdict, json, summary, upstream_sockets: sockets, transaction_notes, proofs }
 }
 
 #[cfg(test)]

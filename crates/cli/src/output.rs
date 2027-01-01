@@ -1,7 +1,7 @@
 //! Human text for replay results and capture lists. JSON output is the serde form of the same
 //! values, so this module holds only the text form.
 
-use reproit_engine::{RecordStats, printable};
+use reproit_engine::{RecordStats, TxEquivalent, printable};
 use reproit_record::{
     Body, Call, Capture, CaptureStatus, ErrorIdentity, Kind, collapse_sql, label,
 };
@@ -29,7 +29,7 @@ pub fn outcome_summary(status: Option<u16>, error: Option<&ErrorIdentity>) -> St
 pub fn report_text(report: &Report) -> String {
     let id = &label(report.name.as_deref(), &report.id);
     if let (Verdict::Diverged, Some(div)) = (report.result, &report.diverged) {
-        return divergence_text(id, div) + &queue_line(report);
+        return divergence_text(id, div) + &side_notes(report);
     }
     let name = verdict_text(report);
     let summary = outcome_summary(report.status, report.error.as_ref());
@@ -44,7 +44,7 @@ pub fn report_text(report: &Report) -> String {
     format!(
         "{id} {name}: {summary}{crashed}{}{note}{items}{}",
         warning_line(report),
-        queue_line(report)
+        side_notes(report)
     )
 }
 
@@ -64,9 +64,34 @@ pub fn warning_line(report: &Report) -> String {
     report.warning.as_ref().map_or(String::new(), |why| format!("\n  WARNING: {why}"))
 }
 
-/// The messages that went to a queue stand-in, as an indented line of its own, or nothing.
+/// What replay did that the result does not say, each on an indented line of its own.
 #[must_use]
-pub fn queue_line(report: &Report) -> String {
+pub fn side_notes(report: &Report) -> String {
+    transaction_notes(report) + &queue_line(report)
+}
+
+/// The transaction commands that replay matched in another spelling, one indented line for each.
+#[must_use]
+pub fn transaction_notes(report: &Report) -> String {
+    let line = |pair: &TxEquivalent| {
+        let TxEquivalent { recorded, replayed, needs_server_defaults, calls } = pair;
+        let s = if *calls == 1 { "" } else { "s" };
+        let when = if *needs_server_defaults {
+            " when the server, the database, and the role keep the default transaction modes. \
+             Replay cannot check that"
+        } else {
+            ""
+        };
+        format!(
+            "\n  NOTE: replay matched `{replayed}` to the recorded `{recorded}` ({calls} call{s}). \
+             They are the same transaction command{when}"
+        )
+    };
+    report.transaction_equivalents.iter().map(line).collect()
+}
+
+/// The messages that went to a queue stand-in, as an indented line of its own, or nothing.
+fn queue_line(report: &Report) -> String {
     let Some(QueueNote { messages, variables }) = &report.queue else { return String::new() };
     let s = if *messages == 1 { "" } else { "s" };
     let names = queues::named(variables);
@@ -80,8 +105,9 @@ fn divergence_text(id: &str, div: &Value) -> String {
     let answer = div["answer"].as_str().unwrap_or_default();
     let template = div["answer_template"].as_str().unwrap_or_default();
     let hint = div["hint"].as_str().map_or(String::new(), |hint| format!("\n  hint: {hint}"));
+    let phase = if div["startup"] == true { "startup call" } else { "call" };
     format!(
-        "{id} diverged: the code made a call that production did not make (changed SQL, URL, \
+        "{id} diverged: the code made a {phase} that production did not make (changed SQL, URL, \
          or parameters).\n  expected: {}\n  actual:   {}{hint}\n  If you expect it, edit the reply \
          and run:\n  answer: {template}\n  or put the reply in a file: {answer}",
         keyed_call_line(&div["expected"]),

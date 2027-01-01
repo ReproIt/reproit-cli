@@ -46,6 +46,16 @@ impl Checked {
         }
     }
 
+    /// See [`output::transaction_notes`].
+    #[must_use]
+    pub fn transaction_notes(&self) -> String {
+        match &self.replayed {
+            Replayed::Capture(Ok(report)) => output::transaction_notes(report),
+            Replayed::Trace(Ok(run)) => run.transaction_notes.clone(),
+            Replayed::Capture(Err(_)) | Replayed::Trace(Err(_)) => String::new(),
+        }
+    }
+
     /// The entry of `checks` in `reproit check --json`.
     #[must_use]
     pub fn json(&self) -> Value {
@@ -68,21 +78,21 @@ impl Checked {
                 vec![format!("ERROR {label}: {message}")]
             }
             Replayed::Capture(Ok(report)) if self.passed() && report.warning.is_some() => {
-                let warning = output::warning_line(report) + &output::queue_line(report);
+                let warning = output::warning_line(report) + &output::side_notes(report);
                 vec![format!("PASS {label}: {}{warning}", output::verdict_text(report))]
             }
             Replayed::Capture(Ok(report)) if self.passed() => {
                 let note = report.note.map_or(String::new(), |note| format!(": {note}"));
-                vec![format!("PASS {label}{note}{}", output::queue_line(report))]
+                vec![format!("PASS {label}{note}{}", output::side_notes(report))]
             }
-            _ if self.passed() => vec![format!("PASS {label}")],
+            _ if self.passed() => vec![format!("PASS {label}{}", self.transaction_notes())],
             Replayed::Capture(Ok(report)) if diverged => vec![output::report_text(report)],
             Replayed::Trace(Ok(run)) if diverged => vec![run.text()],
             Replayed::Capture(Ok(report)) => {
                 let summary = output::outcome_summary(report.status, report.error.as_ref());
                 let items = report.behavior.iter().flat_map(Behavior::items);
                 let items = items.map(|item| format!("  {item}"));
-                let warning = output::warning_line(report) + &output::queue_line(report);
+                let warning = output::warning_line(report) + &output::side_notes(report);
                 let first = format!("REGRESSION {label}: {summary}{warning}");
                 std::iter::once(first).chain(items).collect()
             }

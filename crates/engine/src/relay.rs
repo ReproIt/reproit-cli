@@ -5,9 +5,10 @@
 //! whether another capture gives the same ones, so that the app would start with it in the same
 //! state.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use reproit_proxy::{Attribution, Hub, Replayed, encode_msg, pg_frame};
+use reproit_proxy::{Attribution, Hub, Replayed, encode_msg, pg_frame, sets_tx_defaults};
 use reproit_record::{
     Body, Call, Effect, EngineMsg, HttpRequest, Mode, OpId, Outcome, Protocol, Reply, Ticks,
     TraceLink,
@@ -39,6 +40,8 @@ pub struct Relay {
     targets: RwLock<Targets>,
     /// `None` after more than `MAX_BOOT_CALLS`.
     boot: Mutex<Option<Vec<BootCall>>>,
+    /// A connection changed its default transaction modes, and later captures can get it.
+    other_tx_defaults: AtomicBool,
 }
 
 impl Relay {
@@ -46,11 +49,16 @@ impl Relay {
     #[must_use]
     pub fn new(first: Serving) -> Arc<Self> {
         let targets = Targets { active: first, previous: None };
-        Arc::new(Self { targets: RwLock::new(targets), boot: Mutex::new(Some(Vec::new())) })
+        Arc::new(Self {
+            targets: RwLock::new(targets),
+            boot: Mutex::new(Some(Vec::new())),
+            other_tx_defaults: AtomicBool::new(false),
+        })
     }
 
     /// Makes `next` the capture that gets the calls. Only between two requests.
     pub fn activate(&self, next: Serving) {
+        self.pass_tx_defaults(&next.0);
         let mut targets = self.targets.write().unwrap_or_else(PoisonError::into_inner);
         let before = std::mem::replace(&mut targets.active, next);
         targets.previous = Some(before.0);
@@ -68,12 +76,19 @@ impl Relay {
     /// the startup calls of `next`, as the start of an app does.
     #[must_use]
     pub fn fits(&self, next: &Replayer) -> bool {
+        self.pass_tx_defaults(next);
         let boot = self.boot.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(calls) = boot.as_ref() else { return false };
         let same = |made: &BootCall| {
             same_reply(ask(next, &made.call, made.setup).as_ref(), made.reply.as_ref())
         };
         calls.iter().all(same) && next.divergence().is_none()
+    }
+
+    fn pass_tx_defaults(&self, next: &Replayer) {
+        if self.other_tx_defaults.load(Ordering::SeqCst) {
+            next.tx_defaults_changed();
+        }
     }
 
     fn active(&self) -> Arc<Replayer> {
@@ -93,6 +108,9 @@ impl Relay {
 
     /// A call with the tag of a capture that is not active never uses a reply of the active one.
     fn answer(&self, tag: Option<&OpId>, call: &Call, setup: bool) -> Option<Replayed> {
+        if sets_tx_defaults(call) {
+            self.tx_defaults_changed();
+        }
         let (replayer, booting) = self.of(tag)?;
         let reply = ask(&replayer, call, setup);
         if booting {
@@ -152,6 +170,11 @@ impl Hub for Relay {
 
     fn replay_setup(&self, call: &Call) -> Option<Replayed> {
         self.answer(None, call, true)
+    }
+
+    fn tx_defaults_changed(&self) {
+        self.other_tx_defaults.store(true, Ordering::SeqCst);
+        self.active().tx_defaults_changed();
     }
 
     fn many_connections(&self) -> bool {

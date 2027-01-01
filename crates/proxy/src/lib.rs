@@ -67,6 +67,7 @@ mod session_tables;
 mod sql_scan;
 mod tls;
 mod tls_trust;
+mod tx_control;
 mod upstream;
 
 use std::future::Future;
@@ -119,6 +120,7 @@ pub use resp::{ReplyFrame, encode_value, parse_command, reply_frame};
 pub use session::{MSSQL_JDBC_PING, is_session_sql};
 pub use session_set::{SessionSet, schema_answer, session_set};
 pub use tls::{Ca, GeneratedCa, HttpUpstreamTls, LoopbackTls, UpstreamTls};
+pub use tx_control::{TxControl, sets_next_transaction, sets_tx_defaults, starts_read_only};
 
 /// The largest frame, message, or body a proxy handles. Record mode relays bigger ones without
 /// recording them. Replay mode refuses them.

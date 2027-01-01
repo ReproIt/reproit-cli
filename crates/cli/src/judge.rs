@@ -163,6 +163,7 @@ impl Judge {
             diverged,
             behavior,
             queue,
+            transaction_equivalents: self.replayer.tx_equivalents(),
             guessed_unbound,
             unmatched_answers,
             structure: LastReplay::new(self.capture.id, result, divergence.as_ref()),

@@ -14,7 +14,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::matcher::{KeyedCall, Lookup, Matcher, Phase};
-use crate::{Control, Hider};
+use crate::{Control, Hider, TxEquivalent};
 
 /// The first call that replay had no reply for.
 #[derive(Clone, Debug, Serialize)]
@@ -148,6 +148,12 @@ impl Replayer {
         self.state().matcher.calls_served()
     }
 
+    /// The transaction commands that replay matched in another spelling, for a note in the report.
+    #[must_use]
+    pub fn tx_equivalents(&self) -> Vec<TxEquivalent> {
+        self.state().matcher.tx_equivalents().to_vec()
+    }
+
     /// The keys of answers that the app never asked for.
     #[must_use]
     pub fn unmatched_answers(&self) -> Vec<CallKey> {
@@ -191,6 +197,10 @@ impl Hub for Replayer {
         let call = &state.matcher.comparable(call);
         let Lookup::Hit(replayed) = state.matcher.lookup(phase, call) else { return None };
         Some(replayed)
+    }
+
+    fn tx_defaults_changed(&self) {
+        self.state().matcher.tx_defaults_changed();
     }
 }
 

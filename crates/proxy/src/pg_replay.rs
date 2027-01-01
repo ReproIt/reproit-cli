@@ -16,6 +16,7 @@ use crate::pg_columns;
 use crate::pg_trip::Trip;
 use crate::pg_tx;
 use crate::pump::{Direction, Step, pump, read_frame};
+use crate::tx_control::startup_sets_tx_defaults;
 use crate::{Hub, Io, LoopbackTls, ProxyError, Replayed, Stats};
 
 const DIVERGED: &str = "reproit: replay diverged, see the reproit output";
@@ -133,7 +134,10 @@ impl Replayer {
             Startup::Ssl | Startup::GssEnc => out.push(b'N'),
             // A cancel has nothing to cancel: replies are immediate.
             Startup::Cancel(_) => return Ok(Step::Close),
-            Startup::Message(_) => {
+            Startup::Message(packet) => {
+                if startup_sets_tx_defaults(&packet) {
+                    self.hub.tx_defaults_changed();
+                }
                 self.started = true;
                 out.extend(Backend::auth_ok());
                 self.stats.add_call();

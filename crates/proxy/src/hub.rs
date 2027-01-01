@@ -83,6 +83,10 @@ pub trait Hub: Send + Sync + 'static {
         false
     }
 
+    /// Replay mode. A connection opened with other default transaction modes than the server has,
+    /// so a `BEGIN` without modes is not equal to one that names the usual ones.
+    fn tx_defaults_changed(&self) {}
+
     /// Replay mode. The app asked a stand-in for a queue server for data with `command`. Nothing
     /// was recorded, so the reply is an error or says that the queue is empty.
     fn queue_read(&self, _command: &str) {}

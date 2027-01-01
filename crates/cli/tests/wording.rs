@@ -193,6 +193,7 @@ async fn a_migration_at_startup_gets_a_hint() {
         for args in [&["check"][..], &["check", "--markdown"]] {
             let shown = text(&reproit(dir, &env, args));
             assert!(shown.contains(HINT), "{args:?}: {shown}");
+            assert!(shown.contains("the code made a startup call that"), "{args:?}: {shown}");
         }
         let out = reproit(dir, &env, &[id, "--json"]);
         let json: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -213,6 +214,8 @@ async fn a_changed_query_in_the_request_gets_no_startup_hint() {
     let env = [(BODY_ENV, BODY), (BOOT_ENV, MIGRATION), (LATE_ENV, "SELECT 2")];
     let out = reproit(dir, &env, &[capture.id.as_str(), "--json"]);
     let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let shown = text(&reproit(dir, &env, &[capture.id.as_str()]));
+    assert!(shown.contains("the code made a call that"), "{shown}");
     assert_eq!(
         (&json["result"], &json["diverged"]["startup"]),
         (&json!("diverged"), &json!(false))

@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reproit_capsule::Known;
-use reproit_proxy::{MSSQL_JDBC_PING, Replayed, TxStatement, pg_frame, schema_answer, session_set};
+use reproit_proxy::{
+    MSSQL_JDBC_PING, Replayed, TxStatement, pg_frame, schema_answer, session_set,
+    sets_next_transaction,
+};
 use reproit_record::{
     Answer, Body, Call, CallKey, Capture, Effect, MssqlCell, MssqlKind, MssqlType, PgStep, Reply,
     call_template,
@@ -12,7 +15,8 @@ use reproit_record::{
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 
-use crate::{matcher_kafka, portable};
+use crate::matcher_tx::TxMatches;
+use crate::{TxEquivalent, matcher_kafka, portable};
 
 /// Where replay is relative to the replayed request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +65,7 @@ pub(crate) struct Matcher {
     answers_hit: BTreeSet<CallKey>,
     /// The schema of a `SET search_path` that replay answered without a recording.
     schema: Option<String>,
+    tx: TxMatches,
     /// The capture was exported, so its calls hold placeholders.
     portable: bool,
 }
@@ -91,6 +96,7 @@ impl Matcher {
             boot_records: matcher_kafka::Taken::new(),
             effect_records: matcher_kafka::Taken::new(),
             schema: None,
+            tx: TxMatches::of(&capture),
             portable,
             capture,
             answers: all,
@@ -103,6 +109,7 @@ impl Matcher {
     ///
     /// `call` has the form of [`Self::comparable`].
     pub fn lookup(&mut self, phase: Phase, call: &Call) -> Lookup {
+        self.tx.see(call);
         let key = call.key();
         if let Some(answer) = self.answers.get(&key) {
             self.answers_hit.insert(key);
@@ -166,6 +173,9 @@ impl Matcher {
         {
             return Lookup::Hit(Replayed::Recorded(reply));
         }
+        if let Some(reply) = self.tx.find(list, used, &self.capture.support, call) {
+            return Lookup::Hit(Replayed::Recorded(reply));
+        }
         // A fresh replay process can open and roll back a transaction that the warm recorded
         // connection did not (`SQLAlchemy` checks settings in one when it connects). A plain
         // BEGIN or ROLLBACK returns no data, so its recorded reply serves it again.
@@ -177,20 +187,13 @@ impl Matcher {
         }
         // The capture can hold none: a dropped `sqlx` transaction rolls back after the op ended,
         // and `SQLAlchemy` with psycopg looks up `hstore` inside a savepoint when it connects.
-        let command = match tx {
-            Some(TxStatement::Rollback) => Some("ROLLBACK"),
-            Some(TxStatement::Savepoint) => Some("SAVEPOINT"),
-            Some(TxStatement::Release) => Some("RELEASE"),
-            _ => None,
-        };
-        if let Some(command) = command.map(str::to_owned) {
-            let (columns, types, rows) = (vec![], vec![], vec![]);
-            return Lookup::Hit(Replayed::Answer(Answer::Rows { columns, types, rows, command }));
+        if let Some(answer) = tx.and_then(made_up_tx_answer) {
+            return Lookup::Hit(Replayed::Answer(answer));
         }
         // A `SET` stays with the op that sent it, unless it holds no request value. The fresh
         // process can send one that the recorded connection got before, for example in a pool hook.
         // When the op itself sets the same name, the value differs, and that is a divergence.
-        if let Some(set) = session_set(call) {
+        if let Some(set) = session_set(call).filter(|_| !sets_next_transaction(call)) {
             let mut unused = list.iter().zip(used.iter()).filter(|(_, used)| !**used);
             let differs = unused.any(|(e, _)| {
                 session_set(&e.call).is_some_and(|e| e.names.iter().any(|n| set.names.contains(n)))
@@ -257,6 +260,16 @@ impl Matcher {
         used.filter(|&(i, used)| *used || started(i)).count() + self.answers_hit.len()
     }
 
+    #[must_use]
+    pub fn tx_equivalents(&self) -> &[TxEquivalent] {
+        &self.tx.pairs
+    }
+
+    /// From now on, a `BEGIN` without modes is not equal to one that names the usual ones.
+    pub fn tx_defaults_changed(&mut self) {
+        self.tx.other_defaults = true;
+    }
+
     /// The keys of answers that no call matched.
     #[must_use]
     pub fn unmatched_answers(&self) -> Vec<CallKey> {
@@ -291,6 +304,18 @@ impl Matcher {
         let (key, template) = (call.key(), call_template(call));
         format!("reproit {} --answer '{key}={template}'", self.capture.id)
     }
+}
+
+/// The answer to a transaction statement that is safe to answer without a recorded reply.
+fn made_up_tx_answer(tx: TxStatement) -> Option<Answer> {
+    let command = match tx {
+        TxStatement::Rollback => "ROLLBACK",
+        TxStatement::Savepoint => "SAVEPOINT",
+        TxStatement::Release => "RELEASE",
+        _ => return None,
+    };
+    let (columns, types, rows) = (vec![], vec![], vec![]);
+    Some(Answer::Rows { columns, types, rows, command: command.to_owned() })
 }
 
 /// The runs of a Postgres call, without the Parse of each statement that it also runs. `None` for a

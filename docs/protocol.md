@@ -446,7 +446,23 @@ WARNING: 3 failed requests were dropped: untagged concurrent redis traffic made 
    2. The answer in the capture (authored captures).
    3. The first unused effect `k`.
    4. A `support` effect `k`.
-3. Connection setup calls get a neutral reply. A plain Postgres `BEGIN` or `ROLLBACK` can reuse its recorded reply. Anything else diverges.
+3. A transaction command can take the reply of the same command in another spelling (see below).
+4. Connection setup calls get a neutral reply. A plain Postgres `BEGIN` or `ROLLBACK` can reuse its recorded reply. Anything else diverges. This includes a new MySQL `SET TRANSACTION` without a scope, because it changes only the next transaction.
+
+### Transaction commands in another spelling
+
+Commands in one cell are the same command. Case, spaces, and one `;` at the end do not matter.
+
+| Database | Open | Commit | Roll back |
+|---|---|---|---|
+| Postgres | `BEGIN [WORK \| TRANSACTION]`, `START TRANSACTION` | `COMMIT` or `END`, `[WORK \| TRANSACTION]` | `ROLLBACK [WORK \| TRANSACTION]` |
+| MySQL | `BEGIN [WORK]`, `START TRANSACTION` | `COMMIT [WORK]` | `ROLLBACK [WORK]` |
+| SQL Server (batch) | `BEGIN TRAN`, `BEGIN TRANSACTION` | `COMMIT [TRAN \| TRANSACTION]` | `ROLLBACK [TRAN \| TRANSACTION]` |
+
+- A command that opens a transaction can also name default modes: `ISOLATION LEVEL READ COMMITTED`, `READ WRITE`, and `NOT DEFERRABLE` in Postgres, and `START TRANSACTION READ WRITE` in MySQL.
+- A named default mode matches a command without it only when the server, the database, and the role keep the default modes. Replay cannot check this, so the note says it. When the capture or the app changes these modes for a session, there is no match.
+- A command with another mode, a name, a savepoint, a chain, or a comment never takes the reply of another spelling. Redis and MongoDB have no two spellings of a transaction command.
+- Each pair gives a `NOTE` line in the text and Markdown output, and an entry in `transaction_equivalents`.
 
 On divergence the app gets a protocol error:
 
@@ -541,6 +557,7 @@ A success check with a recorded response is diffed. `--diff` reports the diff fo
 - `keep --answer <key> <file>` (repeatable) is stored. `--update` starts from the kept check and adds or replaces answers. A warning on stderr names each `--answer` key that no replayed call used.
 - `list --json` gives `{"bugs", "traces", "unreadable", "warnings", "dropped_ambiguous", "ambiguous_by_protocol"}`, with `kept` on each row.
 - `<id> --json` gives `result`, `id`, `name`, `capture_status`, `status`, `error`, `upstream_sockets`, `kind` (`failure`/`success`), `diverged`, and `behavior`. `queue` is present when a queue stand-in took messages.
+- `transaction_equivalents` is present when replay matched a transaction command in another spelling. Each entry has `recorded`, `replayed`, `calls`, and `needs_server_defaults`.
 - It also gives `warning` (one sentence) and `different_failure` (`recorded` and `replayed`, each with `status` and `error`) when they apply. `check --json` and the trace report have the same fields.
 - `note` says what a pass shows: `bug fixed` for a bug, and a text that starts with `UNCHANGED` for a success check with a recorded response. It is left out for other results, and when there is a `warning`.
 - `diverged.startup` is `true` when the call came before the replayed request or job. `diverged.hint` names a likely cause, when there is one.

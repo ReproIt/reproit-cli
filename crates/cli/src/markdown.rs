@@ -33,6 +33,11 @@ pub fn summary(checked: &[Checked]) -> String {
              correct.\n",
         );
     }
+    for check in checked {
+        for note in check.transaction_notes().lines().filter(|line| !line.is_empty()) {
+            let _ = write!(out, "\n- {}: {}\n", check.label, note.trim_start());
+        }
+    }
     for check in checked.iter().filter(|c| !c.passed()) {
         let verdict = check.verdict().map_or("error", |v| v.name());
         let (id, details) = match &check.replayed {
@@ -58,7 +63,8 @@ fn details(report: &Report) -> Vec<String> {
     }
     if let Some(div) = &report.diverged {
         let key = div["actual"]["key"].as_str().unwrap_or("?");
-        let call = format!("the code made a call that production did not make: {key}");
+        let phase = if div["startup"] == true { "startup call" } else { "call" };
+        let call = format!("the code made a {phase} that production did not make: {key}");
         let hint = div["hint"].as_str().map(|hint| format!("hint: {hint}"));
         return std::iter::once(call).chain(hint).collect();
     }

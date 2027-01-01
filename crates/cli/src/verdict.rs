@@ -1,5 +1,6 @@
 //! The verdict of a replay, and the report that text, JSON, and MCP output show.
 
+use reproit_engine::TxEquivalent;
 use reproit_record::{CallKey, CaptureId, CaptureStatus, ErrorIdentity, Kind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -76,6 +77,9 @@ pub struct Report {
     /// The messages that a local stand-in for a job queue took. They are not compared.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<QueueNote>,
+    /// The transaction commands that replay matched in another spelling than the recorded one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transaction_equivalents: Vec<TxEquivalent>,
     /// See `StatsSnapshot::guessed_unbound`. `create` refuses a failure that this may explain.
     #[serde(skip)]
     pub guessed_unbound: u64,
