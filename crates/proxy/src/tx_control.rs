@@ -170,7 +170,8 @@ pub fn sets_tx_defaults(call: &Call) -> bool {
     }
 }
 
-/// True for a Postgres `ROLLBACK AND CHAIN`. It opens a new transaction, so it is no `ROLLBACK`.
+/// True for a Postgres `ROLLBACK AND CHAIN` or `ABORT AND CHAIN`. It opens a new transaction, so it
+/// is no `ROLLBACK`.
 #[must_use]
 pub fn rolls_back_and_chains(call: &Call) -> bool {
     let Call::Postgres { steps } = call else { return false };
@@ -180,7 +181,7 @@ pub fn rolls_back_and_chains(call: &Call) -> bool {
             Some(tokens) => tokens.iter().filter_map(Token::name).map(str::to_owned).collect(),
             None => step.sql.to_lowercase().split_whitespace().map(str::to_owned).collect(),
         };
-        words.first().is_some_and(|word| word == "rollback")
+        words.first().is_some_and(|word| word == "rollback" || word == "abort")
             && words.windows(2).any(|pair| pair[0] == "and" && pair[1].starts_with("chain"))
     })
 }
