@@ -822,7 +822,7 @@ This is not the `fasthttp` server that you run in production. Use it for local d
 <dependency>
   <groupId>com.reproit</groupId>
   <artifactId>reproit</artifactId>
-  <version>0.5.0</version>
+  <version>0.5.1</version>
 </dependency>
 ```
 

@@ -3,7 +3,7 @@ module github.com/ReproIt/reproit-cli/sdk/go/reproitredis
 go 1.26.0
 
 require (
-	github.com/ReproIt/reproit-cli/sdk/go v0.5.0
+	github.com/ReproIt/reproit-cli/sdk/go v0.5.1
 	github.com/redis/go-redis/v9 v9.24.1
 )
 

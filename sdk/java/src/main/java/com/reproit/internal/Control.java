@@ -19,7 +19,7 @@ import java.util.function.Supplier;
  */
 public final class Control {
     /** The version that the hello frame sends. It is the version in pom.xml. */
-    public static final String SDK_VERSION = "0.5.0";
+    public static final String SDK_VERSION = "0.5.1";
     /** The reason of a skip frame for a body or frame over its limit. */
     public static final String TOO_LARGE = "too_large";
     /** The reason of a skip frame for a body that cannot be read or encoded. */
