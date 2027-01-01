@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reproit_capsule::Known;
-use reproit_proxy::{MSSQL_JDBC_PING, Replayed, TxStatement, schema_answer, session_set};
+use reproit_proxy::{MSSQL_JDBC_PING, Replayed, TxStatement, pg_frame, schema_answer, session_set};
 use reproit_record::{
-    Answer, Call, CallKey, Capture, Effect, MssqlCell, MssqlKind, MssqlType, PgStep, Reply,
+    Answer, Body, Call, CallKey, Capture, Effect, MssqlCell, MssqlKind, MssqlType, PgStep, Reply,
     call_template,
 };
 use serde::Serialize;
@@ -242,6 +242,13 @@ impl Matcher {
             .collect()
     }
 
+    /// True when the app made every recorded call, but for the checks of a pooled connection.
+    #[must_use]
+    pub fn all_effects_used(&self) -> bool {
+        let mut pairs = self.capture.effects.iter().zip(&self.effects_used);
+        pairs.all(|(effect, used)| *used || is_connection_check(effect))
+    }
+
     /// How many calls replay served from the capture's effects or from an answer.
     #[must_use]
     pub fn calls_served(&self) -> usize {
@@ -328,4 +335,36 @@ fn ran_script(effect: &Effect, eval: &Call, sha: &str) -> bool {
     let missing = matches!(&effect.reply, Reply::Redis { wire }
         if wire.to_bytes().is_ok_and(|wire| wire.starts_with(b"-NOSCRIPT")));
     is(0, "EVALSHA") && is(1, sha) && args.get(2..) == eval.get(2..) && !missing
+}
+
+/// True for a round trip that tells the app nothing but that the connection works. A pool sends one
+/// before it uses a connection again, so a process that just started does not send it. An error in
+/// the recorded reply does tell something.
+pub(crate) fn is_connection_check(effect: &Effect) -> bool {
+    let (Call::Postgres { steps }, Reply::Postgres { wire }) = (&effect.call, &effect.reply) else {
+        return false;
+    };
+    let empty = |sql: &str| {
+        let sql = sql.trim().trim_end_matches(';').trim_end();
+        ["", "BEGIN", "SELECT 1"].iter().any(|check| sql.eq_ignore_ascii_case(check))
+    };
+    !steps.is_empty()
+        && steps.iter().all(|step| step.params.is_empty() && empty(&step.sql))
+        && !holds_error(wire)
+}
+
+/// Also true for no reply, and for bytes that are no whole Postgres messages.
+fn holds_error(wire: &Body) -> bool {
+    let Ok(bytes) = wire.to_bytes() else { return true };
+    let mut rest = &bytes[..];
+    if rest.is_empty() {
+        return true;
+    }
+    while !rest.is_empty() {
+        match pg_frame(rest) {
+            Ok(Some((frame, used))) if frame.tag != b'E' => rest = &rest[used..],
+            _ => return true,
+        }
+    }
+    false
 }

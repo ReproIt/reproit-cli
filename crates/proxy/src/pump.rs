@@ -118,6 +118,9 @@ where
             read = act.read(&mut reader, &mut buf) => read?,
             () = local_reply(replies) => continue,
         };
+        if read == Read::End && relay.is_none() {
+            return Ok(()); // The app is gone, so nobody waits for a clean end.
+        }
         if read != Read::Data {
             if relay.is_some() {
                 // Pass on a partial frame too: record mode never drops client bytes.
@@ -141,7 +144,8 @@ pub(crate) async fn pump_replay(
     client: TcpStream,
     dir: &mut impl Direction,
 ) -> std::io::Result<()> {
-    let (reader, writer) = client.into_split();
+    // The halves of `into_split` would shut the socket down when they drop (see `closing.rs`).
+    let (reader, writer) = tokio::io::split(client);
     pump(reader, writer, Vec::new(), dir, None, None).await
 }
 

@@ -5,6 +5,7 @@
 //! command, and no path may leave the project.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use reproit_record::TraceId;
@@ -177,7 +178,7 @@ async fn run_tool(name: &str, args: &Value) -> Result<Done> {
             let opts = check::CheckOpts { diff: flag("diff"), ..Default::default() };
             let values = value_args(&args["values"])?;
             let answers = answer_args(&args["answers"])?;
-            check::check(&Project::open()?, &[], &values, &answers, opts).await
+            check::check(&Arc::new(Project::open()?), &[], &values, &answers, opts).await
         }
         "create" => create::create(&Project::open()?, &args["spec"], None, flag("success")).await,
         "trace" => {

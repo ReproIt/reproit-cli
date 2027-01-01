@@ -153,6 +153,9 @@ fn check_json() -> Command {
         from_cloud,
         limit,
         jobs,
+        warm: false,
+        shard: None,
+        routes: vec![],
     }
 }
 

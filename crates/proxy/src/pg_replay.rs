@@ -163,7 +163,7 @@ impl Replayer {
             Some(no_statement_reply(&msgs, &self.trip, tx_status))
         } else {
             self.stats.add_call();
-            match self.hub.replay(&trip.call) {
+            match self.hub.replay_tagged(trip.tag.as_ref(), &trip.call) {
                 Some(Replayed::Recorded(Reply::Postgres { wire })) => {
                     encoded = false;
                     wire.to_bytes().ok().map(|wire| pg_columns::fit(&wire, &msgs))

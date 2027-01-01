@@ -101,7 +101,7 @@ pub fn run(reply: &Reply) -> Done {
          api_key_env = \"{KEY_ENV}\"\n"
     );
     std::fs::write(dir.join("config.toml"), config).unwrap();
-    let project = Project::at(tmp.path().to_path_buf()).unwrap();
+    let project = std::sync::Arc::new(Project::at(tmp.path().to_path_buf()).unwrap());
     let (report, markdown) = (!reply.cloud_sink, reply.markdown);
     let opts = CheckOpts { report, markdown, ..CheckOpts::default() };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();

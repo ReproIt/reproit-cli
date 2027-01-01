@@ -12,6 +12,7 @@ mod notify;
 mod portable;
 mod queue;
 mod recorder;
+mod relay;
 mod replayer;
 mod s3;
 mod sink;
@@ -27,6 +28,7 @@ pub use notify::{DEFAULT_COOLDOWN, Notifier, Target};
 pub use portable::{CUT, is_placeholder, like, likeness};
 pub use queue::QueueHub;
 pub use recorder::{RecordStats, Recorder};
+pub use relay::{Relay, RelayQueue, Serving};
 pub use replayer::{Divergence, Replayer};
 pub use reproit_capsule::{
     Cipher, CipherError, Decoded, Hider, Known, Redactor, has_unreadable, is_compressed,

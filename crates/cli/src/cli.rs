@@ -3,6 +3,7 @@
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
@@ -14,6 +15,7 @@ use crate::answers::{AnswerArgs, AnswerFlags};
 use crate::commands::{self, Done, KeepMode, Scope};
 use crate::export::{self, file};
 use crate::project::{Project, parse_id};
+use crate::select::{Route, Shard};
 use crate::{bugreport, check, config, create, init, mcp, record, show, system, values};
 
 /// The exit code for config, key, capture, and app start errors.
@@ -141,6 +143,17 @@ pub enum Command {
         /// Replay this many checks at once (1 to 16). The output keeps the check order.
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=16))]
         jobs: u8,
+        /// Replay many captures in one app process for each job. Each result that is not a
+        /// complete pass still comes from a new process.
+        #[arg(long)]
+        warm: bool,
+        /// Run only part I of N parts of the checks, such as 1/4, to split them over CI jobs.
+        #[arg(long, value_name = "I/N", conflicts_with = "from_cloud")]
+        shard: Option<Shard>,
+        /// Run only the captures of this route, such as 'GET /orders/*' or '/orders/**', and
+        /// every kept trace.
+        #[arg(long = "route", value_name = "[METHOD ]/PATH")]
+        routes: Vec<Route>,
     },
     /// Replay one request across services: every capture with this trace ID.
     Trace {
@@ -442,12 +455,24 @@ async fn dispatch(invocation: Invocation) -> Result<Outcome> {
             from_cloud,
             limit,
             jobs,
+            warm,
+            shard,
+            routes,
             ..
         } => {
             let from_cloud = from_cloud.then(|| usize::from(limit.unwrap_or(50)));
             let jobs = NonZeroUsize::new(usize::from(jobs)).unwrap_or(NonZeroUsize::MIN);
-            let opts = check::CheckOpts { report, diff, markdown, from_cloud, jobs };
-            let (project, values) = (Project::open()?, values::collect(values)?);
+            let opts = check::CheckOpts {
+                report,
+                diff,
+                markdown,
+                from_cloud,
+                jobs,
+                process: check::Process::shared(warm),
+                shard,
+                routes,
+            };
+            let (project, values) = (Arc::new(Project::open()?), values::collect(values)?);
             check::check(&project, &services, &values, &answer.resolve()?, opts).await?
         }
         Command::Keep { id, name, services, answer, values, update } => {

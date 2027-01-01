@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use reproit_proxy::LateReset;
 use reproit_record::{
     EngineFrame, EngineMsg, HttpRequest, Mode, OpId, Outcome, ShimFrame, ShimMsg, SkipReason,
     Ticks, TraceLink,
@@ -35,6 +36,10 @@ pub trait Control: Send + Sync + 'static {
         EngineMsg::Error { message: "replay takes no skip".to_owned() }
     }
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg;
+    /// True when one app process serves many captures. See `reproit_proxy::LateReset`.
+    fn many_connections(&self) -> bool {
+        false
+    }
     /// The server could not read a frame and answered with an error. `ended` is the op of a
     /// refused `end`, which gets no other `end`.
     fn refused(&self, _ended: Option<OpId>, _why: &str) {}
@@ -69,8 +74,12 @@ pub async fn serve_control(
         };
         let control = Arc::clone(&control);
         tokio::spawn(async move {
+            let closing = control.many_connections().then(|| LateReset::of(&stream));
             // A broken connection only ends this shim's session.
             let _ = serve_connection(stream, control.as_ref()).await;
+            if let Some(closing) = closing {
+                closing.finish().await;
+            }
             drop(slot);
         });
     }
@@ -127,7 +136,8 @@ async fn serve_lines(
     control: &dyn Control,
     open: &mut HashSet<OpId>,
 ) -> std::io::Result<()> {
-    let (read, write) = stream.into_split();
+    // The halves of `into_split` would shut the socket down when they drop, before `LateReset`.
+    let (read, write) = tokio::io::split(stream);
     // An app that a signal ends reads no more replies, but the frames that it sent are still in
     // the socket. So a failed write ends the replies, and the reads go on to the end of the stream.
     let mut write = Some(write);

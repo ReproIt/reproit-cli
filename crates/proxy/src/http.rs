@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use reproit_record::{Answer, Body, Call, Reply};
+use reproit_record::{Answer, Body, Call, OpId, Reply};
 use rustls::AlertDescription;
 use rustls::server::Acceptor;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -320,7 +320,7 @@ async fn request(
         HttpMode::Replay => {
             let (url, body) = (target.url.clone(), Body::from_bytes(&body));
             let call = Call::Http { method: method.to_owned(), url, headers, body };
-            replay(ctx, conn, method, &call).await?
+            replay(ctx, conn, method, (tag.as_ref(), &call)).await?
         }
     };
     Ok(keep && !close)
@@ -356,9 +356,14 @@ fn closing(raw_head: &[u8]) -> Vec<u8> {
 }
 
 /// Replies to one request. Returns false when an injected fault ended the connection.
-async fn replay(ctx: &Ctx, conn: &mut Conn, method: &str, call: &Call) -> Result<bool, ProxyError> {
+async fn replay(
+    ctx: &Ctx,
+    conn: &mut Conn,
+    method: &str,
+    (tag, call): (Option<&OpId>, &Call),
+) -> Result<bool, ProxyError> {
     ctx.stats.add_call();
-    let reply = match ctx.hub.replay(call) {
+    let reply = match ctx.hub.replay_tagged(tag, call) {
         Some(Replayed::Answer(Answer::Fault { fault, .. })) => {
             tokio::time::sleep(std::time::Duration::from_millis(fault.after_ms())).await;
             return Ok(false);

@@ -166,9 +166,9 @@ async fn replay(ctx: Ctx, target: Target, req: http::Request<RecvStream>, mut re
         Ok(None) => return drop(send_status(&mut respond, 413).await),
         Err(_) => return,
     };
-    let (_, call) = call(&parts, &target, &body);
+    let (tag, call) = call(&parts, &target, &body);
     ctx.stats.add_call();
-    let reply = match ctx.hub.replay(&call) {
+    let reply = match ctx.hub.replay_tagged(tag.as_ref(), &call) {
         Some(Replayed::Answer(Answer::Fault { fault, .. })) => {
             tokio::time::sleep(Duration::from_millis(fault.after_ms())).await;
             return respond.send_reset(Reason::REFUSED_STREAM);

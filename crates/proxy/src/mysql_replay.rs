@@ -70,8 +70,8 @@ impl Direction for Replayer {
             // An execute of a statement that replay never prepared.
             (_, Err(_)) => self.diverged(),
             (_, Ok((None, ..))) => ok_packet(1),
-            (_, Ok((Some(call), ..))) => {
-                let replayed = self.hub.replay(&call);
+            (_, Ok((Some(call), tag, _))) => {
+                let replayed = self.hub.replay_tagged(tag.as_ref(), &call);
                 if let Some(Replayed::Answer(Answer::Fault { fault, .. })) = &replayed {
                     return Ok(Step::Hangup { after_ms: fault.after_ms() });
                 }

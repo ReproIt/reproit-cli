@@ -8,15 +8,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use reproit_engine::{Hider, QueueHub, Replayer, has_unreadable, message_strings};
-use reproit_proxy::{HttpMode, Mode, Route};
+use reproit_engine::{Control, Hider, QueueHub, Replayer, has_unreadable, message_strings};
+use reproit_proxy::{HttpMode, Hub, Mode, Route};
 use reproit_record::{Answer, CallKey, Capture, CaptureStatus, Outcome, Protocol};
 
 use crate::app::{App, Output};
 use crate::app_ports::lease_ports;
 use crate::appenv::{
-    AppEnv, EnvMode, app_env, calls_of, cover_files, cover_recorded, mongo_db, redis_proxy_env,
-    replay_argv, trace_env, used_protocols,
+    Addrs, AppEnv, EnvMode, app_env, calls_of, cover_files, cover_recorded, mongo_db,
+    redis_proxy_env, replay_argv, trace_env, used_protocols,
 };
 use crate::dotenv;
 use crate::envfile;
@@ -27,7 +27,7 @@ use crate::pairs;
 use crate::portclash::{is_addr_in_use, output_is_addr_in_use};
 use crate::project::Project;
 use crate::proof::{self, Proof};
-use crate::queues;
+use crate::queues::{self, StandIns};
 use crate::request;
 use crate::servers::{self, ANY_PORT, Running, Spec};
 use crate::show;
@@ -35,9 +35,12 @@ use crate::timezone;
 pub use crate::verdict::{Report, Verdict};
 
 /// How long replay waits for the shim's `end` after the response.
-const END_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const END_WAIT: Duration = Duration::from_secs(2);
 /// A crash closes the request socket a moment before the exit status can be read.
-const EXIT_WAIT: Duration = Duration::from_millis(500);
+pub(crate) const EXIT_WAIT: Duration = Duration::from_millis(500);
+/// Tells an SDK that the process serves many recorded requests. An SDK that can fork then runs
+/// each one in a child, so that it starts in the state of a new process.
+const WARM_ENV: &str = "REPROIT_WARM";
 
 /// Runs the app against `capture` and reports the verdict. With `diff`, a bug capture gets its
 /// behavior diff too.
@@ -133,7 +136,6 @@ impl Service {
         routes: Arc<[Route]>,
         port: u16,
     ) -> Result<Self> {
-        let (ca, bundle) = project.interception()?.map_or((None, None), |(ca, b)| (Some(ca), b));
         let answers_keys: Vec<CallKey> = answers.keys().cloned().collect();
         let proof = Proof::of(project, &capture, answers.is_empty());
         let replayer = if project.portable {
@@ -143,34 +145,24 @@ impl Service {
         };
         let queue = QueueHub::new(replayer.clone());
         let other_services = !routes.is_empty();
-        let any = || Some((ANY_PORT, Mode::Replay));
-        let spec = Spec {
-            env: &project.config.env,
-            control: ANY_PORT,
-            http: ANY_PORT,
-            http_mode: HttpMode::Replay,
-            upstream_tls: None,
-            ca,
-            routes,
-            postgres: any(),
-            redis: any(),
-            mysql: any(),
-            mssql: any(),
-            mongodb: any(),
-            nats: any(),
-            amqp: any(),
-            kafka: any(),
-            queues: Some(queue.clone()),
-        };
-        let running = servers::start(spec, replayer.clone(), replayer.clone()).await?;
         let cfg = &project.config;
         let used = used_protocols(&capture, &answers_keys);
-        let protocols = (&*used, calls_of(&capture, &answers_keys).contains(&Protocol::Redis));
-        let (env, queue_vars) =
-            replay_environment(project, &capture, protocols, (&running, port), bundle.as_deref())?;
-        let out = if cfg.app.debug { Output::Terminal } else { Output::Stderr(Arc::clone(&hider)) };
-        let argv = replay_argv(&cfg.app.command, &cfg.app.port_env, port);
-        let app = App::spawn(&argv, &project.root, &env, &out)?;
+        let redis_called = calls_of(&capture, &answers_keys).contains(&Protocol::Redis);
+        let launched = Launch {
+            hub: replayer.clone(),
+            control: replayer.clone(),
+            queue: queue.clone(),
+            routes,
+            used: (&used, redis_called),
+            port,
+            output: if cfg.app.debug {
+                Output::Terminal
+            } else {
+                Output::Stderr(Arc::clone(&hider))
+            },
+            warm: false,
+        };
+        let (running, app, queue_vars) = launch(project, &capture, launched).await?;
         let ready_timeout = Duration::from_millis(cfg.app.ready_timeout_ms);
         let request_timeout = Duration::from_millis(cfg.app.request_timeout_ms);
         let judge = Judge {
@@ -335,12 +327,67 @@ impl Service {
     }
 }
 
+/// How [`launch`] starts an app.
+pub(crate) struct Launch<'a> {
+    pub hub: Arc<dyn Hub>,
+    pub control: Arc<dyn Control>,
+    /// Hears of the traffic to the stand-ins for job queues.
+    pub queue: Arc<dyn Hub>,
+    pub routes: Arc<[Route]>,
+    /// The protocols that the app needs, and whether the capture calls Redis.
+    pub used: (&'a [Protocol], bool),
+    pub port: u16,
+    pub output: Output,
+    /// The app serves many captures.
+    pub warm: bool,
+}
+
+/// Starts the proxies with no upstream, and the app with the environment of `capture`. Also gives
+/// the variables that point at a queue stand-in.
+pub(crate) async fn launch(
+    project: &Project,
+    capture: &Capture,
+    plan: Launch<'_>,
+) -> Result<(Running, App, Vec<String>)> {
+    let (ca, bundle) = project.interception()?.map_or((None, None), |(ca, b)| (Some(ca), b));
+    let any = || Some((ANY_PORT, Mode::Replay));
+    let spec = Spec {
+        env: &project.config.env,
+        control: ANY_PORT,
+        http: ANY_PORT,
+        http_mode: HttpMode::Replay,
+        upstream_tls: None,
+        ca,
+        routes: plan.routes,
+        postgres: any(),
+        redis: any(),
+        mysql: any(),
+        mssql: any(),
+        mongodb: any(),
+        nats: any(),
+        amqp: any(),
+        kafka: any(),
+        queues: Some(plan.queue),
+    };
+    let running = servers::start(spec, plan.hub, plan.control).await?;
+    let place = (&running.addrs, running.stand_ins, plan.port);
+    let (mut env, queue_vars) =
+        replay_environment(project, capture, plan.used, place, bundle.as_deref())?;
+    if plan.warm {
+        env.set.push((WARM_ENV.to_owned(), "1".to_owned()));
+    }
+    let cfg = &project.config.app;
+    let argv = replay_argv(&cfg.command, &cfg.port_env, plan.port);
+    let app = App::spawn(&argv, &project.root, &env, &plan.output)?;
+    Ok((running, app, queue_vars))
+}
+
 /// The variables of the replayed app, and the queue variables among them.
-fn replay_environment(
+pub(crate) fn replay_environment(
     project: &Project,
     capture: &Capture,
     (used, redis_called): (&[Protocol], bool),
-    (running, port): (&Running, u16),
+    (addrs, stand_ins, port): (&Addrs, Option<StandIns>, u16),
     bundle: Option<&Path>,
 ) -> Result<(AppEnv, Vec<String>)> {
     let cfg = &project.config;
@@ -354,14 +401,14 @@ fn replay_environment(
         exported: project.portable,
     };
     let inherited = |name: &str| std::env::var(name).ok();
-    let mut env = app_env(&mode, &running.addrs, &cfg.env, &inherited, bundle)?;
+    let mut env = app_env(&mode, addrs, &cfg.env, &inherited, bundle)?;
     let files = dotenv::read(&project.root);
     let recorded = capture.backend_env.as_ref();
     let has_ca = bundle.is_some();
     let shell = &inherited;
     let replayed = pairs::Replayed { shell, files: &files, used, redis_called, recorded, has_ca };
-    let paired = pairs::replay(&mut env, &running.addrs, &cfg.env, replayed);
-    let queue_env = running.stand_ins.map(|to| {
+    let paired = pairs::replay(&mut env, addrs, &cfg.env, replayed);
+    let queue_env = stand_ins.map(|to| {
         let names = (&cfg.env, env.set.as_slice());
         queues::replay_env(queues::shell(), queues::merge(&files), recorded, names, to)
     });
@@ -369,7 +416,7 @@ fn replay_environment(
     env.unset.retain(|name| !queue_env.known.contains(name));
     let queued: Vec<String> = queue_env.set.iter().map(|(name, _)| name.clone()).collect();
     env.set.extend(queue_env.set);
-    let proxies = (&running.addrs, &cfg.env);
+    let proxies = (addrs, &cfg.env);
     cover_files(&mut env, &mode, proxies, &files, &inherited, bundle.is_some())?;
     let covered = cover_recorded(&mut env, &mode, proxies, &files, &inherited)?;
     let named = |k: &String| {
@@ -385,8 +432,8 @@ fn replay_environment(
         }
     }
     env.set.extend(envfile::guard(project, &files, &controlled)?);
-    let stand_in = running.stand_ins.map(|to| to.redis);
-    env.set.push(redis_proxy_env([running.addrs.redis, stand_in]));
+    let stand_in = stand_ins.map(|to| to.redis);
+    env.set.push(redis_proxy_env([addrs.redis, stand_in]));
     env.set.extend(trace_env(&cfg.trace, capture.is_job().then_some(capture)));
     env.set.extend(timezone::replay_env(capture.timezone.as_deref()));
     env.set.extend(capture.python_hash_seed.map(hash_seed::env));

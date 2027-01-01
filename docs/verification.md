@@ -149,6 +149,48 @@ Cloud API keys have a scope. Use a `ci` key in CI:
 
 More templates: [ci-github-actions.yml](ci-github-actions.yml) (per service) and [ci-fusion-github-actions.yml](ci-fusion-github-actions.yml) (cross-repo, `repository_dispatch`, uses `.reproit/system.toml`, no database services).
 
+## Many checks in CI
+
+| Flag | Effect |
+|---|---|
+| `--jobs N` | 1 to 16 replays at once (default 1) |
+| `--warm` | Each job starts the app once and replays many captures in it |
+| `--shard I/N` | Runs part `I` of `N`. Each check is in one part, and the parts need no shared state |
+| `--route '[METHOD ]/path'` | Runs only the captures of this route. Repeat it for more routes. `*` is one path segment, and `**` at the end is any rest |
+
+```yaml
+strategy:
+  matrix:
+    shard: [1, 2, 3, 4]
+steps:
+  - run: reproit check --warm --jobs 4 --shard ${{ matrix.shard }}/4
+```
+
+- `--route` applies before `--shard`. Kept traces always stay selected.
+- A `--route` that matches no check exits with 2. A shard with no checks exits with 0.
+- `--shard` does not work with `--from-cloud`, because the baseline can change between two jobs.
+
+### How `--warm` keeps the results right
+
+A process that served other requests can hide a defect. So a warm replay counts only when all of these are true:
+
+- The check passes, and the app opens no upstream socket.
+- The app makes every recorded call and uses every answer. The check of a pooled Postgres connection (`BEGIN`, `SELECT 1`, or an empty statement, with no error in the reply) can be missing, because a new process does not send it.
+- The process still runs at the next capture.
+- The app got the same replies to its startup calls as it gets from this capture.
+
+Each other check gets its result from a new process, as without `--warm`. Jobs and kept traces always do.
+
+When a check fails in a new process and passes in the used one, the process hides a defect. Then all checks that shared a process run again, each in a new one.
+
+With the Python SDK on Linux and macOS, each request runs in a forked child of the app, which has served no request. So caches and globals of one request do not reach the next one. This needs the WSGI middleware, or the ASGI middleware with the event loop of `asyncio`. With `uvloop`, and in other languages, the process itself serves the requests.
+
+**Limits:**
+
+- Without a fork, one defect can stay hidden: a request fails only in a new process, an earlier request of another route always repairs that state, and every recorded call is still made. Also run `reproit check` without `--warm`, for example each night.
+- A check that fails only at times gets a second try in a new process, so it passes more often.
+- `--warm` does not print the output of the app, except from a new process.
+
 ## Rolling production baseline in CI
 
 ```yaml

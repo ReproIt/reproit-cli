@@ -71,6 +71,18 @@ pub trait Hub: Send + Sync + 'static {
     /// sends a protocol error to the app. The engine has already noted any divergence.
     fn replay(&self, call: &Call) -> Option<Replayed>;
 
+    /// Replay mode. As `replay`, for a call that names its operation in `tag`. Only a hub that
+    /// serves several captures needs it.
+    fn replay_tagged(&self, _tag: Option<&OpId>, call: &Call) -> Option<Replayed> {
+        self.replay(call)
+    }
+
+    /// Replay mode. True when one app process serves many captures, so that its closed
+    /// connections must not keep their ports.
+    fn many_connections(&self) -> bool {
+        false
+    }
+
     /// Replay mode. The app asked a stand-in for a queue server for data with `command`. Nothing
     /// was recorded, so the reply is an error or says that the queue is empty.
     fn queue_read(&self, _command: &str) {}

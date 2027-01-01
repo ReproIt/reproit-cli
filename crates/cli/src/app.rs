@@ -47,6 +47,8 @@ pub enum Output {
     /// The replayed app gets the exact database replies, and a CI log keeps what it prints.
     Stderr(Arc<Hider>),
     Terminal,
+    /// Nothing prints it.
+    Discard,
 }
 
 /// A stop request that `reproit` passes on to the app.
@@ -93,8 +95,14 @@ impl App {
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        if matches!(out, Output::Stderr(_)) {
-            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        match out {
+            Output::Stderr(_) => {
+                command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            }
+            Output::Discard => {
+                command.stdout(Stdio::null()).stderr(Stdio::null());
+            }
+            Output::Inherit | Output::Terminal => {}
         }
         for name in &env.unset {
             command.env_remove(name);

@@ -11,6 +11,7 @@ mod amqp;
 mod amqp_assemble;
 pub mod amqp_codec;
 mod amqp_replay;
+mod closing;
 mod h2;
 mod h2_record;
 mod http;
@@ -81,6 +82,7 @@ pub(crate) use upstream::{connect_server, connect_upstream, handshake};
 
 pub use activity::{set_idle_timeout_ms, set_upstream_timeout_ms};
 pub use amqp::AmqpProxy;
+pub use closing::LateReset;
 pub use h2::{Start, sniff_start};
 pub use http::{HttpMode, HttpProxy};
 pub use http_codec::{
@@ -327,9 +329,13 @@ pub async fn serve<P: WireProxy>(
                 let (hub, stats) = (Arc::clone(&hub), Arc::clone(&stats));
                 // A broken connection concerns that connection only.
                 if let Ok(slot) = Arc::clone(&slots).try_acquire_owned() {
+                    let closing = hub.many_connections().then(|| LateReset::of(&client));
                     let task = Arc::clone(&proxy).handle(client, hub, stats);
                     tokio::spawn(async move {
                         let _ = task.await;
+                        if let Some(closing) = closing {
+                            closing.finish().await;
+                        }
                         drop(slot);
                     });
                 } else {

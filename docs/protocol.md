@@ -34,6 +34,7 @@ app --NATS_URL, AMQP_URL,->  broker proxies    /
 | Variable | Value |
 |---|---|
 | `REPROIT_MODE` | `record` or `replay`. A shim without `REPROIT_CONTROL` does nothing |
+| `REPROIT_WARM` | `1` when `reproit check --warm` replays many captures in one process. A shim that can fork runs each request with `x-reproit-op` in a child of its own, which sends `start` and `end` on its own connection. Other shims ignore it |
 | `REPROIT_CONTROL` | `127.0.0.1:<port>` of the control server. It has no authentication, so `[proxy] control` must be a loopback address |
 | `REPROIT_REDIS_PROXY` | Comma-separated `host:port` of each Redis listener that takes `REPROIT.OP`: the Redis proxy, and in replay also the queue stand-in. Empty when none runs. A shim sends the tag to no other server. Without the variable, it tags every client |
 | `HTTP_PROXY`, `HTTPS_PROXY` (and lowercase) | `http://127.0.0.1:<port>` |

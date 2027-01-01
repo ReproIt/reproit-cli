@@ -129,7 +129,12 @@ impl Response {
         }
     }
 
-    /// The status, now that the connection is closed.
+    /// True when the whole answer came, so that the connection can take the next request.
+    pub(crate) fn ended(&self) -> bool {
+        self.part == Part::Ended
+    }
+
+    /// The status, now that the connection is closed or the answer has ended.
     ///
     /// # Errors
     /// There is no final status line, or the close came before the end of the response.

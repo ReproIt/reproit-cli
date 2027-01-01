@@ -26,7 +26,10 @@ const SKIP: [&str; 11] = [
     "x-reproit-op",
 ];
 
-const READ_BYTES: usize = 64 * 1024;
+/// The start of the message when the connection to the app breaks.
+pub(crate) const FAILED: &str = "the replayed request failed";
+
+pub(crate) const READ_BYTES: usize = 64 * 1024;
 
 /// How the request tells the app where its body ends. An app can read these headers, so replay
 /// sends the form that the app saw. Else code that fails without a length gets one and passes.
@@ -65,6 +68,29 @@ impl Framing {
 /// # Errors
 /// The recorded body is not valid base64.
 pub fn encode(req: &HttpRequest, origin: Origin, op: &OpId, port: u16) -> Result<Vec<u8>> {
+    encode_with(req, origin, op, port, "connection: close\r\n")
+}
+
+/// As [`encode`], and the app can keep the connection open.
+///
+/// # Errors
+/// As [`encode`].
+pub(crate) fn encode_open(
+    req: &HttpRequest,
+    origin: Origin,
+    op: &OpId,
+    port: u16,
+) -> Result<Vec<u8>> {
+    encode_with(req, origin, op, port, "")
+}
+
+fn encode_with(
+    req: &HttpRequest,
+    origin: Origin,
+    op: &OpId,
+    port: u16,
+    connection: &str,
+) -> Result<Vec<u8>> {
     let body = req.body.to_bytes()?;
     // A line break in a recorded header would split it into a forged header line.
     let unsafe_text = |t: &str| t.contains(['\r', '\n']);
@@ -91,7 +117,7 @@ pub fn encode(req: &HttpRequest, origin: Origin, op: &OpId, port: u16) -> Result
         Framing::Length => write!(head, "content-length: {}\r\n", body.len()),
         Framing::Chunked(coding) => write!(head, "transfer-encoding: {coding}\r\n"),
     };
-    let _ = write!(head, "x-reproit-op: {}\r\nconnection: close\r\n\r\n", op.as_str());
+    let _ = write!(head, "x-reproit-op: {}\r\n{connection}\r\n", op.as_str());
     let mut out = head.into_bytes();
     if !matches!(framing, Framing::Chunked(_)) {
         out.extend_from_slice(&body);
@@ -112,13 +138,12 @@ pub fn encode(req: &HttpRequest, origin: Origin, op: &OpId, port: u16) -> Result
 /// The connection fails, the timeout passes, or the reply has no status line or is cut short.
 pub async fn send(capture: &Capture, port: u16, timeout: Duration) -> Result<u16> {
     let bytes = encode(&capture.request, capture.origin, &capture.op_id, port)?;
-    let failed = "the replayed request failed";
     let exchange = async {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.context(failed)?;
-        stream.write_all(&bytes).await.context(failed)?;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.context(FAILED)?;
+        stream.write_all(&bytes).await.context(FAILED)?;
         let (mut response, mut buf) = (Response::to(&capture.request.method), vec![0; READ_BYTES]);
         loop {
-            match stream.read(&mut buf).await.context(failed)? {
+            match stream.read(&mut buf).await.context(FAILED)? {
                 0 => return response.closed(),
                 read => response.feed(&buf[..read])?,
             }

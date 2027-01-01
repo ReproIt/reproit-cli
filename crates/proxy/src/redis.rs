@@ -273,7 +273,7 @@ impl Direction for Replayer {
             out.extend_from_slice(reply);
             return Ok(Step::Consumed(used));
         }
-        self.tags.take(&name, &args);
+        let tag = self.tags.take(&name, &args);
         self.stats.add_call();
         if let Some(replies) = self.local.replies(&name, &args) {
             out.extend(replies.concat());
@@ -289,8 +289,12 @@ impl Direction for Replayer {
         let resp3 = asked.unwrap_or(self.local.resp3);
         let call = redis_call(&args);
         let setup = SETUP.contains(&name.as_str()) || is_handshake(&args);
-        let reply = match if setup { self.hub.replay_setup(&call) } else { self.hub.replay(&call) }
-        {
+        let replayed = if setup {
+            self.hub.replay_setup(&call)
+        } else {
+            self.hub.replay_tagged(tag.as_ref(), &call)
+        };
+        let reply = match replayed {
             Some(Replayed::Recorded(Reply::Redis { wire })) => wire.to_bytes().ok(),
             Some(Replayed::Answer(Answer::Fault { fault, .. })) => {
                 return Ok(Step::Hangup { after_ms: fault.after_ms() });

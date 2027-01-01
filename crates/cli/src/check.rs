@@ -3,22 +3,25 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow, ensure};
 use futures_util::{StreamExt, stream};
 use reproit_engine::{CheckReport, EngineError};
-use reproit_record::{Answer, CallKey, CaptureId, TraceId, label};
+use reproit_record::{Answer, CallKey, Capture, CaptureId, TraceId, label};
 use serde_json::{Value, json};
 
 use crate::answers::{self, AnswerArgs};
 use crate::commands::{Done, kept_traces, tagged, with_values};
 use crate::config::SinkKind;
 use crate::project::Project;
+use crate::replay::Report;
+use crate::select::{self, Route, Shard};
 use crate::system::ServiceSpec;
 use crate::tally::{self, Checked, Replayed, Tally};
 use crate::values::{self, Overrides};
-use crate::{markdown, replay, report, system, trace};
+use crate::{markdown, replay, report, system, trace, warm};
 
 /// The most checks that `reproit check --jobs` replays at once.
 pub const MAX_JOBS: usize = 16;
@@ -26,7 +29,24 @@ pub const MAX_JOBS: usize = 16;
 const NO_CHECKS: &str = r#"no checks found. Run "reproit keep <id>" and commit .reproit/checks."#;
 
 /// What `reproit check` does besides replay.
-#[derive(Clone, Copy, Debug)]
+/// The app process that replays a capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Process {
+    /// One for each capture.
+    #[default]
+    New,
+    /// One for many captures in each job. See `warm.rs`.
+    Shared,
+}
+
+impl Process {
+    #[must_use]
+    pub fn shared(warm: bool) -> Self {
+        if warm { Self::Shared } else { Self::New }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct CheckOpts {
     /// Send the results to Repro It Cloud.
     pub report: bool,
@@ -39,12 +59,19 @@ pub struct CheckOpts {
     pub from_cloud: Option<usize>,
     /// How many checks replay at once, 1 to `MAX_JOBS`.
     pub jobs: NonZeroUsize,
+    pub process: Process,
+    /// Run only this part of the checks.
+    pub shard: Option<Shard>,
+    /// Run only the captures of these routes, and every kept trace.
+    pub routes: Vec<Route>,
 }
 
 impl Default for CheckOpts {
     fn default() -> Self {
         let (report, diff, markdown, from_cloud) = (false, false, false, None);
-        Self { report, diff, markdown, from_cloud, jobs: NonZeroUsize::MIN }
+        let (jobs, process) = (NonZeroUsize::MIN, Process::New);
+        let (shard, routes) = (None, Vec::new());
+        Self { report, diff, markdown, from_cloud, jobs, process, shard, routes }
     }
 }
 
@@ -55,65 +82,141 @@ enum Job {
 }
 
 /// What every check of one run shares.
-struct Run<'a> {
-    project: &'a Project,
-    values: &'a Overrides,
-    answers: BTreeMap<CallKey, Answer>,
+pub(crate) struct Run {
+    pub(crate) project: Arc<Project>,
+    values: Overrides,
+    pub(crate) answers: BTreeMap<CallKey, Answer>,
     /// The services of the system, loaded only when kept traces run.
     system: Vec<ServiceSpec>,
     from_cloud: bool,
-    diff: bool,
+    pub(crate) diff: bool,
 }
 
-impl Run<'_> {
-    async fn check(&self, job: &Job) -> (Checked, CheckReport) {
-        let (label, replayed, id, kind) = match job {
-            Job::Capture(id) => {
-                let loaded = if self.from_cloud {
-                    self.project.load_capture(id).await
-                } else {
-                    self.project.load_check(id)
-                };
-                let replayed = match loaded.and_then(|mut capture| {
-                    values::apply(&mut capture, self.values)?;
-                    Ok(capture)
-                }) {
-                    Ok(capture) => {
-                        let answers = self.answers.clone();
-                        let report =
-                            replay::replay(self.project, capture, answers, self.diff).await;
-                        report.map(|mut report| {
-                            if !self.from_cloud {
-                                report.answer_into_kept_check();
-                            }
-                            report
-                        })
-                    }
-                    Err(err) => Err(err),
-                };
-                let label = replayed
-                    .as_ref()
-                    .map_or(id.to_string(), |r| tagged(r.kind, r.name.as_deref(), id));
-                let replayed = replayed.map(Box::new).map_err(|err| format!("{err:#}"));
-                (label, Replayed::Capture(replayed), id.to_string(), "capture")
-            }
-            Job::Trace(trace, dir) => {
-                let name = trace::kept_name(dir);
-                let shown = name.as_ref().ok().and_then(Option::as_deref);
-                let label = format!("trace {}", label(shown, trace));
-                let members = name.and_then(|_| trace::load_kept(dir, &self.system));
-                let replayed = match members.and_then(|members| with_values(members, self.values)) {
-                    Ok(members) => trace::replay(trace, &members, &self.answers).await,
-                    Err(err) => Err(err),
-                };
-                let replayed = Replayed::Trace(replayed.map_err(|err| format!("{err:#}")));
-                (label, replayed, trace.to_string(), "trace")
-            }
+impl Run {
+    /// Loads the capture `id` and gives it to `read`. Both run on a thread for blocking work.
+    pub(crate) async fn load<T: Send + 'static>(
+        self: &Arc<Self>,
+        id: CaptureId,
+        read: impl FnOnce(&Self, Capture) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let fetched =
+            if self.from_cloud { Some(self.project.load_capture(&id).await?) } else { None };
+        let run = Arc::clone(self);
+        let work = move || {
+            let mut capture = fetched.map_or_else(|| run.project.load_check(&id), Ok)?;
+            values::apply(&mut capture, &run.values)?;
+            read(&run, capture)
         };
-        let check = Checked { label, replayed };
-        let pass = check.passed();
-        (check, CheckReport { id, kind, pass })
+        tokio::task::spawn_blocking(work).await?
     }
+
+    /// The result of `loaded` from a new app process.
+    pub(crate) async fn cold(
+        &self,
+        id: &CaptureId,
+        loaded: Result<Capture>,
+    ) -> (Checked, CheckReport) {
+        let report = match loaded {
+            Ok(capture) => {
+                replay::replay(&self.project, capture, self.answers.clone(), self.diff).await
+            }
+            Err(err) => Err(err),
+        };
+        self.checked(id, report)
+    }
+
+    pub(crate) fn checked(&self, id: &CaptureId, report: Result<Report>) -> (Checked, CheckReport) {
+        let replayed = report.map(|mut report| {
+            if !self.from_cloud {
+                report.answer_into_kept_check();
+            }
+            Box::new(report)
+        });
+        let label =
+            replayed.as_ref().map_or(id.to_string(), |r| tagged(r.kind, r.name.as_deref(), id));
+        let replayed = Replayed::Capture(replayed.map_err(|err| format!("{err:#}")));
+        finish(label, replayed, id.to_string(), "capture")
+    }
+
+    async fn trace(&self, trace: &TraceId, dir: &Path) -> (Checked, CheckReport) {
+        let name = trace::kept_name(dir);
+        let shown = name.as_ref().ok().and_then(Option::as_deref);
+        let shown = format!("trace {}", label(shown, trace));
+        let members = name.and_then(|_| trace::load_kept(dir, &self.system));
+        let replayed = match members.and_then(|members| with_values(members, &self.values)) {
+            Ok(members) => trace::replay(trace, &members, &self.answers).await,
+            Err(err) => Err(err),
+        };
+        let replayed = Replayed::Trace(replayed.map_err(|err| format!("{err:#}")));
+        finish(shown, replayed, trace.to_string(), "trace")
+    }
+
+    async fn check(self: &Arc<Self>, job: &Job) -> (Checked, CheckReport) {
+        match job {
+            Job::Capture(id) => {
+                let loaded = self.load(id.clone(), |_, capture| Ok(capture)).await;
+                self.cold(id, loaded).await
+            }
+            Job::Trace(trace, dir) => self.trace(trace, dir).await,
+        }
+    }
+
+    /// The captures of `routes`, and every trace: it can cross each route of this service.
+    async fn on_routes(self: &Arc<Self>, jobs: Vec<Job>, routes: &[Route]) -> Result<Vec<Job>> {
+        let readers = std::thread::available_parallelism().map_or(1, usize::from);
+        let count = routes.len();
+        let routes: Arc<[Route]> = routes.into();
+        let kept: Vec<Option<Job>> = stream::iter(jobs)
+            .map(|job| async {
+                let Job::Capture(id) = &job else { return Some(job) };
+                let routes = Arc::clone(&routes);
+                let matches = move |_: &Self, capture: Capture| {
+                    Ok(routes.iter().any(|route| route.matches(&capture.request)))
+                };
+                // A check that does not load must still fail the run.
+                self.load(id.clone(), matches).await.unwrap_or(true).then_some(job)
+            })
+            .buffered(readers)
+            .collect()
+            .await;
+        let kept: Vec<Job> = kept.into_iter().flatten().collect();
+        select::ensure_matched(kept.len(), count)?;
+        Ok(kept)
+    }
+
+    /// The results in the order of `jobs`, and how a warm run got them.
+    async fn all(
+        self: &Arc<Self>,
+        jobs: &[Job],
+        at_once: usize,
+        process: Process,
+    ) -> Result<(Vec<(Checked, CheckReport)>, Option<warm::Stats>)> {
+        let cold = |jobs| stream::iter(jobs).map(|job| self.check(job)).buffered(at_once).collect();
+        if process == Process::New {
+            return Ok((cold(jobs).await, None));
+        }
+        // Traces come after the captures, and each service of one starts anew.
+        let captures = jobs.iter().map_while(|job| match job {
+            Job::Capture(id) => Some(id.clone()),
+            Job::Trace(..) => None,
+        });
+        let captures: Vec<CaptureId> = captures.collect();
+        let (mut results, stats) = warm::run(self, &captures, at_once).await?;
+        let traces: Vec<_> = cold(&jobs[captures.len()..]).await;
+        results.extend(traces);
+        Ok((results, Some(stats)))
+    }
+}
+
+fn finish(
+    label: String,
+    replayed: Replayed,
+    id: String,
+    kind: &'static str,
+) -> (Checked, CheckReport) {
+    let check = Checked { label, replayed };
+    let pass = check.passed();
+    (check, CheckReport { id, kind, pass })
 }
 
 /// Replays every kept check, and every kept trace with the services of the system, or with
@@ -126,7 +229,7 @@ impl Run<'_> {
 /// An answer does not load, the checks folder cannot be read, kept traces exist and the system
 /// does not load, or the baseline cannot be fetched or is empty.
 pub async fn check(
-    project: &Project,
+    project: &Arc<Project>,
     services: &[String],
     values: &Overrides,
     answers: &AnswerArgs,
@@ -152,14 +255,25 @@ pub async fn check(
         None => Vec::new(),
     };
     let (from_cloud, diff) = (opts.from_cloud.is_some(), opts.diff);
-    let run = Run { project, values, answers, system, from_cloud, diff };
-    let jobs_at_once = opts.jobs.get().min(MAX_JOBS);
-    let runs = stream::iter(&jobs).map(|job| run.check(job)).buffered(jobs_at_once);
-    let (checked, reports): (Vec<Checked>, Vec<CheckReport>) =
-        runs.collect::<Vec<_>>().await.into_iter().unzip();
+    let (project_, values_) = (Arc::clone(project), values.clone());
+    let run =
+        Arc::new(Run { project: project_, values: values_, answers, system, from_cloud, diff });
+    if !opts.routes.is_empty() && !jobs.is_empty() {
+        jobs = run.on_routes(jobs, &opts.routes).await?;
+    }
+    let in_all = jobs.len();
+    if let Some(shard) = opts.shard {
+        jobs = shard.of(jobs);
+    }
+    let at_once = opts.jobs.get().min(MAX_JOBS);
+    let (results, stats) = run.all(&jobs, at_once, opts.process).await?;
+    let (checked, reports): (Vec<Checked>, Vec<CheckReport>) = results.into_iter().unzip();
     let (result, mut code) = Tally::of(&checked).result();
     let mut lines = tally::lines(&checked);
-    if checked.is_empty() {
+    lines.extend(stats.iter().map(warm::Stats::line));
+    if checked.is_empty() && in_all > 0 {
+        lines.push(format!("no checks in this shard ({in_all} in all shards)"));
+    } else if checked.is_empty() {
         lines.push(NO_CHECKS.to_owned());
     } else if code == 0 {
         let unchanged = match tally::unchanged(&checked) {
@@ -172,6 +286,12 @@ pub async fn check(
     let markdown = opts.markdown && !checked.is_empty();
     let mut text = if markdown { markdown::summary(&checked) } else { lines.join("\n") };
     let mut json = json!({"result": result, "checks": results});
+    if let Some(stats) = &stats {
+        json["warm"] = stats.json();
+    }
+    if let Some(shard) = opts.shard {
+        json["shard"] = json!({"shard": shard.to_string(), "checks_in_all": in_all});
+    }
     let report = opts.report || project.config.sink.kind == SinkKind::Cloud;
     // A `--value` run tests a change that is not in production, so its regressions must not
     // reach Cloud and the issue trackers.

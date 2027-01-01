@@ -103,6 +103,22 @@ impl Replayer {
         outcome.clone()
     }
 
+    /// The op of the replayed request or job.
+    #[must_use]
+    pub fn op_id(&self) -> &OpId {
+        &self.op_id
+    }
+
+    /// True when the app made every call of the recorded request and used each answer. The check of
+    /// a pooled connection is no such call. A process
+    /// that served other requests before can skip a call that it keeps the reply of, and then a
+    /// defect on that path does not show.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        let state = self.state();
+        state.matcher.all_effects_used() && state.matcher.unmatched_answers().is_empty()
+    }
+
     /// True once the shim started the replayed request or job.
     #[must_use]
     pub fn started(&self) -> bool {
