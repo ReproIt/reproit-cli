@@ -10,7 +10,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
-from . import _op
+from . import _op, _warm
 from ._aconn import AsyncConn
 from ._answer import Answer
 from ._client import Client
@@ -193,6 +193,38 @@ class ReproItMiddleware:
         buffered: deque[Message] = deque()
         request, skip = await _read_request(scope, receive, buffered)
         caller = _Client(receive, buffered, read=skip is None)
+        if skip is None and _warm.wanted(request) and _warm.can_fork_loop():
+            return await self._fork(scope, request, caller, send)
+        await self._serve(client, scope, request, skip, caller, send)
+
+    async def _fork(
+        self, scope: Scope, request: dict[str, Any], caller: _Client, send: Send
+    ) -> None:
+        from . import get_client
+
+        async def whole() -> list[Message]:
+            messages: list[Message] = []
+
+            async def collect(message: Message) -> None:
+                messages.append(dict(message))
+
+            if (client := get_client()) is not None:  # The child has a client of its own.
+                await self._serve(client, scope, request, None, caller, collect)
+            return messages
+
+        server = scope.get("server")
+        for message in await _warm.run_async(whole, server[1] if server else None):
+            await send(message)
+
+    async def _serve(
+        self,
+        client: Client,
+        scope: Scope,
+        request: dict[str, Any],
+        skip: str | None,
+        caller: _Client,
+        send: Send,
+    ) -> None:
         op, refuse, conn = await _start(client, request, skip)
         if op is not None and conn is not None:
             return await self._run(conn, op, scope, caller, send)

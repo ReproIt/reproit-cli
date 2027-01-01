@@ -10,7 +10,7 @@ from collections.abc import Buffer, Callable, Iterable, Iterator
 from typing import Any
 from urllib.parse import quote
 
-from . import _op
+from . import _op, _warm
 from ._answer import Answer
 from ._asgi import NO_REPLAY_DATA, start_request, started_op
 from ._client import Client
@@ -183,8 +183,43 @@ class ReproItWsgiMiddleware:
     def __call__(self, environ: Environ, start_response: StartResponse) -> Iterable[bytes]:
         from . import get_client
 
+        if get_client() is None:
+            return self.app(environ, start_response)
+        request, skip = _read_request(environ)
+        if skip is None and _warm.wanted(request):
+            status, headers, body = _warm.run(lambda: self._whole(environ, request))
+            start_response(status, headers)
+            return [body]
+        return self._serve(environ, start_response, request, skip)
+
+    def _whole(self, environ: Environ, request: dict[str, Any]) -> tuple[str, list[Any], bytes]:
+        """The whole response, for the process that talks to the client."""
+        head: list[Any] = ["", []]
+        chunks: list[bytes] = []
+
+        def start_response(status: str, headers: list[Any], *_: Any) -> Callable[[bytes], None]:
+            head[:] = [status, [tuple(pair) for pair in headers]]
+            return chunks.append
+
+        body = self._serve(environ, start_response, request, None)
+        try:
+            chunks.extend(body)
+        finally:
+            if (close := getattr(body, "close", None)) is not None:
+                close()
+        return head[0], head[1], b"".join(chunks)
+
+    def _serve(
+        self,
+        environ: Environ,
+        start_response: StartResponse,
+        request: dict[str, Any],
+        skip: str | None,
+    ) -> Iterable[bytes]:
+        from . import get_client
+
         client = get_client()
-        op, refuse = _start(client, *_read_request(environ)) if client is not None else (None, 0)
+        op, refuse = _start(client, request, skip) if client is not None else (None, 0)
         if op is None or client is None:
             if refuse:
                 start_response("500 Internal Server Error", [("Content-Type", "text/plain")])
