@@ -30,6 +30,9 @@ const HARMLESS: &str = "client_encoding timezone datestyle intervalstyle extra_f
     deadlock_priority implicit_transactions language nocount numeric_roundabort \
     quoted_identifier rowcount textsize xact_abort";
 
+/// The setting that stands for the transaction modes of a `SET [SESSION] TRANSACTION`.
+const TRANSACTION_MODES: &str = "transaction modes";
+
 /// pgjdbc sets `application_name` on every new connection. Only its own fixed text is harmless.
 const JDBC_APPLICATION: &str = "PostgreSQL JDBC Driver";
 
@@ -88,8 +91,11 @@ pub(crate) fn set_statement(cursor: &mut Cursor<'_>, params: &[Option<Body>]) ->
 }
 
 fn assignment(cursor: &mut Cursor<'_>, params: &[Option<Body>]) -> Option<Set> {
-    if cursor.eat("session characteristics as transaction") || cursor.eat("transaction") {
+    if cursor.eat("session characteristics as transaction") {
         return Some(transaction_modes(cursor));
+    }
+    if cursor.eat("transaction") {
+        return Some(changed_transaction(cursor));
     }
     if cursor.eat("session authorization default") {
         return Some(Set::fixed("session_authorization"));
@@ -100,7 +106,7 @@ fn assignment(cursor: &mut Cursor<'_>, params: &[Option<Body>]) -> Option<Set> {
     let _ = cursor.eat("session") || cursor.eat("local");
     // MySQL takes a scope before the transaction modes too.
     if cursor.eat("transaction") {
-        return Some(transaction_modes(cursor));
+        return Some(changed_transaction(cursor));
     }
     if cursor.eat("role none") {
         return Some(Set::fixed("role"));
@@ -161,6 +167,13 @@ fn transaction_modes(cursor: &mut Cursor<'_>) -> Set {
         cursor.eat_symbol(',');
     }
     Set::fixed("transaction")
+}
+
+/// As [`transaction_modes`], for a `SET` that replay must not answer by itself.
+fn changed_transaction(cursor: &mut Cursor<'_>) -> Set {
+    let mut set = transaction_modes(cursor);
+    set.settings.push((TRANSACTION_MODES.to_owned(), None));
+    set
 }
 
 /// The value of `name`: one, or a list such as `ISO, MDY`.
@@ -246,6 +259,15 @@ pub struct SessionSet {
     pub schema: Option<String>,
     /// What the server answers.
     pub answer: Answer,
+}
+
+impl SessionSet {
+    /// True when a `SET TRANSACTION` or `SET SESSION TRANSACTION` is among the statements. It can
+    /// change what the queries of the request see, so only a recorded one gets a reply.
+    #[must_use]
+    pub fn changes_transaction(&self) -> bool {
+        self.names.iter().any(|name| name == TRANSACTION_MODES)
+    }
 }
 
 /// The settings that `call` changes and the reply of the server, or `None` for a call that does

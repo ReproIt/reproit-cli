@@ -447,7 +447,7 @@ WARNING: 3 failed requests were dropped: untagged concurrent redis traffic made 
    3. The first unused effect `k`.
    4. A `support` effect `k`.
 3. A transaction command can take the reply of the same command in another spelling (see below).
-4. Connection setup calls get a neutral reply. A plain Postgres `BEGIN` or `ROLLBACK` can reuse its recorded reply. Anything else diverges. This includes a new MySQL `SET TRANSACTION` without a scope, because it changes only the next transaction.
+4. Connection setup calls get a neutral reply. A plain Postgres `BEGIN` or `ROLLBACK` can reuse its recorded reply. Anything else diverges. This includes a `SET TRANSACTION`, a `SET SESSION TRANSACTION`, and a Postgres `ROLLBACK AND CHAIN` that the capture does not have, because they can change what the queries of the request see.
 
 ### Transaction commands in another spelling
 

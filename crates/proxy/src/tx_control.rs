@@ -8,6 +8,7 @@ use reproit_record::{Body, Call, MssqlKind, Protocol, Reply, collapse_sql};
 
 use crate::pg_codec::{encode_msg, pg_frame};
 use crate::pg_tx::TxStatement;
+use crate::sql_scan::{Token, scan};
 
 const READ_COMMITTED: u8 = 1;
 const READ_WRITE: u8 = 2;
@@ -169,15 +170,19 @@ pub fn sets_tx_defaults(call: &Call) -> bool {
     }
 }
 
-/// True for the MySQL `SET TRANSACTION` without a scope. It changes only the next transaction, so
-/// it is no setup of a session that an earlier request can have sent.
+/// True for a Postgres `ROLLBACK AND CHAIN`. It opens a new transaction, so it is no `ROLLBACK`.
 #[must_use]
-pub fn sets_next_transaction(call: &Call) -> bool {
-    let Call::Mysql { sql, .. } = call else { return false };
-    let mut words = sql.split_ascii_whitespace();
-    ["set", "transaction"]
-        .iter()
-        .all(|want| words.next().is_some_and(|word| word.eq_ignore_ascii_case(want)))
+pub fn rolls_back_and_chains(call: &Call) -> bool {
+    let Call::Postgres { steps } = call else { return false };
+    steps.last().is_some_and(|step| {
+        // Without its comments. A comment that can hold a value stays, as more words.
+        let words: Vec<String> = match scan(&step.sql) {
+            Some(tokens) => tokens.iter().filter_map(Token::name).map(str::to_owned).collect(),
+            None => step.sql.to_lowercase().split_whitespace().map(str::to_owned).collect(),
+        };
+        words.first().is_some_and(|word| word == "rollback")
+            && words.windows(2).any(|pair| pair[0] == "and" && pair[1].starts_with("chain"))
+    })
 }
 
 fn names_pg_default(text: &str) -> bool {

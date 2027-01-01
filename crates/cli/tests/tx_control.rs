@@ -50,6 +50,8 @@ const DATABASES: &[Database] = &[
             ("BEGIN", "BEGIN DEFERRABLE"),
             ("ROLLBACK", "ROLLBACK TO SAVEPOINT s"),
             ("COMMIT", "PREPARE TRANSACTION 'x'"),
+            ("BEGIN", "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"),
+            ("ROLLBACK", "ROLLBACK AND CHAIN"),
         ],
     },
     Database {
@@ -66,6 +68,7 @@ const DATABASES: &[Database] = &[
             ("COMMIT", "COMMIT AND CHAIN"),
             ("ROLLBACK", "ROLLBACK NO RELEASE"),
             ("BEGIN", "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"),
+            ("BEGIN", "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED"),
         ],
     },
     Database {
@@ -80,6 +83,7 @@ const DATABASES: &[Database] = &[
             ("BEGIN TRAN", "BEGIN TRAN foo WITH MARK 'm'"),
             ("BEGIN TRAN", "SAVE TRAN s"),
             ("ROLLBACK", "ROLLBACK TRAN foo"),
+            ("BEGIN TRAN", "SET TRANSACTION ISOLATION LEVEL SNAPSHOT"),
         ],
     },
 ];

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use reproit_capsule::Known;
 use reproit_proxy::{
-    MSSQL_JDBC_PING, Replayed, TxStatement, pg_frame, schema_answer, session_set,
-    sets_next_transaction,
+    MSSQL_JDBC_PING, Replayed, TxStatement, pg_frame, rolls_back_and_chains, schema_answer,
+    session_set,
 };
 use reproit_record::{
     Answer, Body, Call, CallKey, Capture, Effect, MssqlCell, MssqlKind, MssqlType, PgStep, Reply,
@@ -187,13 +187,14 @@ impl Matcher {
         }
         // The capture can hold none: a dropped `sqlx` transaction rolls back after the op ended,
         // and `SQLAlchemy` with psycopg looks up `hstore` inside a savepoint when it connects.
+        let tx = tx.filter(|_| !rolls_back_and_chains(call));
         if let Some(answer) = tx.and_then(made_up_tx_answer) {
             return Lookup::Hit(Replayed::Answer(answer));
         }
         // A `SET` stays with the op that sent it, unless it holds no request value. The fresh
         // process can send one that the recorded connection got before, for example in a pool hook.
         // When the op itself sets the same name, the value differs, and that is a divergence.
-        if let Some(set) = session_set(call).filter(|_| !sets_next_transaction(call)) {
+        if let Some(set) = session_set(call).filter(|set| !set.changes_transaction()) {
             let mut unused = list.iter().zip(used.iter()).filter(|(_, used)| !**used);
             let differs = unused.any(|(e, _)| {
                 session_set(&e.call).is_some_and(|e| e.names.iter().any(|n| set.names.contains(n)))

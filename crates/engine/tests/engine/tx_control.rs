@@ -328,3 +328,61 @@ fn only_the_same_kind_of_request_matches() {
         assert_eq!(replayer.replay(&live), None, "{live:?}");
     }
 }
+
+/// Each of these changes the transaction that the request runs in. Only a recorded one has a reply.
+#[test]
+fn a_new_change_of_the_transaction_diverges() {
+    use Protocol::{Mssql, Mysql, Postgres};
+    let cases = [
+        (Postgres, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"),
+        (Postgres, "set transaction read only;"),
+        (Postgres, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY, DEFERRABLE"),
+        (Postgres, "SET timezone = 'UTC'; SET TRANSACTION READ ONLY"),
+        (Postgres, "ROLLBACK AND CHAIN"),
+        (Postgres, "rollback work and chain;"),
+        (Postgres, "ROLLBACK TRANSACTION AND /* x */ CHAIN"),
+        (Postgres, "ROLLBACK AND CHAIN /*route='/x'*/"),
+        (Mysql, "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED"),
+        (Mysql, "SET LOCAL TRANSACTION READ ONLY"),
+        (Mysql, "SET /* x */ SESSION TRANSACTION READ WRITE"),
+        (Mysql, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"),
+        // Django sends both in one call when it connects.
+        (Mysql, "SET SQL_AUTO_IS_NULL = 0; SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED"),
+        (Mssql, "SET TRANSACTION ISOLATION LEVEL SNAPSHOT"),
+        (Mssql, "SET NOCOUNT ON SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"),
+    ];
+    for (protocol, sql) in cases {
+        let plain = vec![effect(protocol, "ROLLBACK")];
+        let missing = replayer(plain.clone(), vec![]);
+        assert_eq!(missing.replay(&call(protocol, sql)), None, "{sql}");
+        assert!(missing.divergence().is_some(), "{sql}");
+        for support in [false, true] {
+            let all = vec![effect(protocol, sql)];
+            let (effects, support) = if support { (vec![], all) } else { (all, vec![]) };
+            let recorded = replayer(effects, support);
+            assert!(recorded.replay(&call(protocol, sql)).is_some(), "{sql}");
+            assert!(recorded.divergence().is_none(), "{sql}");
+        }
+    }
+}
+
+/// What a new connection of a driver or a pool sends still gets a reply of its own.
+#[test]
+fn the_setup_of_a_new_connection_keeps_its_reply() {
+    use Protocol::{Mssql, Mysql, Postgres};
+    let cases = [
+        (Postgres, "SAVEPOINT s"),
+        (Postgres, "RELEASE SAVEPOINT s"),
+        (Postgres, "ABORT"),
+        (Postgres, "ROLLBACK"),
+        (Postgres, "ROLLBACK AND NO CHAIN"),
+        (Postgres, "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED"),
+        (Mysql, "SET autocommit = 1"),
+        (Mssql, "SET NOCOUNT ON"),
+    ];
+    for (protocol, sql) in cases {
+        let replayer = replayer(vec![], vec![]);
+        assert!(replayer.replay(&call(protocol, sql)).is_some(), "{sql}");
+        assert!(replayer.divergence().is_none(), "{sql}");
+    }
+}
