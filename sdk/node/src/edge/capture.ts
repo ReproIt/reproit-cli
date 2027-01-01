@@ -1,7 +1,7 @@
 // From a finished op to a stored capture: build, redact, seal, and upload to Repro It Cloud with
 // the same three calls as the CLI. The edge and the serverless adapters share it.
 import { type Capture, TIMEZONE, fromHex, metadata, newCaptureId, randomHex, routeShape, sealCapsule, validCapture } from './capsule.ts';
-import { settledValues, strictJson } from '../hooks.ts';
+import { settledValues, strictJson, within } from '../hooks.ts';
 import { readCompressed } from './compressed.ts';
 import { type Op, initStorage, newOp, rawFetch, warn } from './ops.ts';
 import { NO_LIMIT, type RedactOptions, Redactor, maskText } from './redact.ts';
@@ -53,10 +53,7 @@ export async function beginOp(header: (name: string) => string | null | undefine
 }
 
 async function settle(op: Op): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const wait = new Promise<void>((r) => { timer = setTimeout(r, PENDING_WAIT_MS); });
-  await Promise.race([Promise.allSettled(op.pending), wait]);
-  clearTimeout(timer);
+  await within(Promise.allSettled(op.pending), PENDING_WAIT_MS);
   return op.effects.every(Boolean);
 }
 

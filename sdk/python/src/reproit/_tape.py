@@ -87,6 +87,12 @@ def current() -> Tape | None:
     return None
 
 
+def lose_current() -> None:
+    """A call made now cannot be recorded exactly."""
+    if tape := current():
+        tape.lose()
+
+
 @functools.cache
 def has_crypto() -> bool:  # Cached: the psycopg tap asks on every query.
     return importlib.util.find_spec("nacl") is not None

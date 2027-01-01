@@ -1,9 +1,9 @@
-import { type Config, type Inbound, type Seen, capture, readConfig } from '../edge/capture.ts';
-import type { CaptureOptions, Sink } from '../edge/capture.ts';
+import { type CaptureOptions, type Config, type Inbound, type Seen, type Sink, capture, readConfig } from '../edge/capture.ts';
 import type { Capture } from '../edge/capsule.ts';
 import { setInflate } from '../edge/compressed.ts';
 import type { Op } from '../edge/ops.ts';
 import { errorIdentity } from '../core.ts';
+import { within } from '../hooks.ts';
 import { nodeInflate } from './inflate.ts';
 
 setInflate(nodeInflate);
@@ -27,13 +27,6 @@ export const isIgnored = (o: ServerlessOptions, target: string): boolean =>
 /** The identity of what a handler threw. */
 export const identityOf = (error: { cause: unknown } | undefined): Capture['outcome']['error'] =>
   error ? errorIdentity(error.cause) : null;
-
-/** Waits for `work`, but at most `ms`. */
-export async function within(work: Promise<unknown>, ms: number): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  await Promise.race([work, new Promise((r) => { timer = setTimeout(r, ms); })]);
-  clearTimeout(timer);
-}
 
 /** Uploads the capture of a failed op, and gives up when the time is over. One limit covers the
  *  redaction and all the calls, so nothing is left to run when the platform freezes the process. */

@@ -18,7 +18,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import _event, _http_tap, _op, _tape
-from ._capture import TIMEZONE, body_of, dumps, metadata, route_shape, seal, valid
+from ._capture import TIMEZONE, dumps, metadata, route_shape, seal, valid
 from ._client import VERSION
 from ._error import error_identity, watch_frameworks
 from ._hooks import install_hooks
@@ -110,7 +110,7 @@ class _Recorder:
             headers = dict(request["headers"])
             trace = _op.valid_id(headers.get(_op.TRACE_HEADER))
             parent = _op.valid_id(headers.get(_op.PARENT_HEADER))
-            inbound = {"request": {**request, "body": body_of(body)}}
+            inbound = {"request": {**request, "body": _op.body_of(body)}}
         else:
             payload = json.dumps(event, allow_nan=False, ensure_ascii=False)
             if len(payload.encode()) > _op.MAX_BODY_BYTES:

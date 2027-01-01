@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import os
 import sys
 from collections import deque
@@ -66,10 +65,7 @@ async def _read_request(
     target = (scope.get("raw_path") or scope["path"].encode()).decode("latin-1")
     if scope.get("query_string"):
         target += "?" + scope["query_string"].decode("latin-1")
-    try:
-        text = {"text": body.decode("utf-8")}
-    except UnicodeDecodeError:
-        text = {"b64": base64.b64encode(body).decode("ascii")}
+    text = _op.body_of(body)
     headers = [[k.decode("latin-1"), v.decode("latin-1")] for k, v in scope["headers"]]
     request = {"method": scope["method"], "target": target, "headers": headers, "body": text}
     return request, skip

@@ -86,8 +86,9 @@ def _report(write: int, result: Any) -> None:
         data = data[os.write(write, data) :]
 
 
-def _result(read: int, pid: int) -> Any:
-    """What the child reported. None when it ended without a report."""
+def _result(read: int, write: int, pid: int) -> Any:
+    """What the child reported."""
+    os.close(write)
     pieces = []
     try:
         while piece := os.read(read, _READ_BYTES):
@@ -98,7 +99,9 @@ def _result(read: int, pid: int) -> Any:
             os.kill(pid, signal.SIGKILL)  # Ends it also when something broke the read.
         with contextlib.suppress(ChildProcessError):  # The app can reap children itself.
             os.waitpid(pid, 0)
-    return marshal.loads(b"".join(pieces)) if pieces else None
+    if not pieces:
+        raise ChildError("the app raised in the child that replays this request")
+    return marshal.loads(b"".join(pieces))[0]
 
 
 def run(work: Callable[[], Any]) -> Any:
@@ -113,10 +116,7 @@ def run(work: Callable[[], Any]) -> Any:
             traceback.print_exc()
         finally:
             os._exit(0)
-    os.close(write)
-    if (result := _result(read, pid)) is None:
-        raise ChildError("the app raised in the child that replays this request")
-    return result[0]
+    return _result(read, write, pid)
 
 
 async def run_async(work: Callable[[], Awaitable[Any]], port: int | None) -> Any:
@@ -134,10 +134,7 @@ async def run_async(work: Callable[[], Awaitable[Any]], port: int | None) -> Any
             traceback.print_exc()
         finally:
             os._exit(0)
-    os.close(write)
-    if (result := _result(read, pid)) is None:
-        raise ChildError("the app raised in the child that replays this request")
-    return result[0]
+    return _result(read, write, pid)
 
 
 def _take_over(loop: Any, task: asyncio.Task[Any] | None, port: int | None) -> None:

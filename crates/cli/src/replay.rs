@@ -55,9 +55,7 @@ pub async fn replay(
 ) -> Result<Report> {
     const PORT_ATTEMPTS: usize = 3;
     warn_unsaved(last_replay::forget(project));
-    let hidden = Hider::new(&project.redactor(), &secrets(project, &capture));
-    let hidden = hidden.printing_none_of(&message_strings(&capture));
-    let hider = Arc::new(hidden.blind(has_unreadable(&capture)));
+    let hider = hider(project, &capture);
     for attempt in 1..=PORT_ATTEMPTS {
         // Held until the app of this attempt has ended.
         let lease = lease_ports(1)?.remove(0);
@@ -90,6 +88,27 @@ pub async fn replay(
 #[must_use]
 pub fn secrets(project: &Project, capture: &Capture) -> BTreeSet<String> {
     show::secrets(capture.clone(), &project.redactor())
+}
+
+/// Hides the secrets of `capture` in its report and in the output of its app.
+pub(crate) fn hider(project: &Project, capture: &Capture) -> Arc<Hider> {
+    let hider = Hider::new(&project.redactor(), &secrets(project, capture));
+    Arc::new(hider.printing_none_of(&message_strings(capture)).blind(has_unreadable(capture)))
+}
+
+/// What answers the calls of the app from `capture`.
+pub(crate) fn targets(
+    project: &Project,
+    capture: Capture,
+    answers: BTreeMap<CallKey, Answer>,
+) -> (Arc<Replayer>, Arc<QueueHub>) {
+    let replayer = if project.portable {
+        Replayer::portable(capture, answers)
+    } else {
+        Replayer::new(capture, answers)
+    };
+    let queue = QueueHub::new(Arc::clone(&replayer));
+    (replayer, queue)
 }
 
 /// Keeps the proof of a run that reproduced a masked capture. Without it, a later fix that
@@ -138,12 +157,7 @@ impl Service {
     ) -> Result<Self> {
         let answers_keys: Vec<CallKey> = answers.keys().cloned().collect();
         let proof = Proof::of(project, &capture, answers.is_empty());
-        let replayer = if project.portable {
-            Replayer::portable(capture.clone(), answers)
-        } else {
-            Replayer::new(capture.clone(), answers)
-        };
-        let queue = QueueHub::new(replayer.clone());
+        let (replayer, queue) = targets(project, capture.clone(), answers);
         let other_services = !routes.is_empty();
         let cfg = &project.config;
         let used = used_protocols(&capture, &answers_keys);

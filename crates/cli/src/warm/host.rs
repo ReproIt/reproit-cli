@@ -1,13 +1,10 @@
 //! One app process that serves many captures, with its proxies.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
-use reproit_engine::{
-    Hider, QueueHub, Relay, RelayQueue, Replayer, has_unreadable, message_strings,
-};
+use reproit_engine::{QueueHub, Relay, RelayQueue, Replayer};
 use reproit_record::{Capture, Protocol};
 
 use super::client::Connection;
@@ -17,7 +14,7 @@ use crate::appenv::{calls_of, used_protocols};
 use crate::check::Run;
 use crate::judge::Judge;
 use crate::proof::Proof;
-use crate::replay::{END_WAIT, EXIT_WAIT, Launch, Report, Verdict, launch, secrets};
+use crate::replay::{END_WAIT, EXIT_WAIT, Launch, Report, Verdict, hider, launch, targets};
 use crate::servers::Running;
 
 /// A warm replay that takes longer runs again in a new process, with the limit of the config.
@@ -68,20 +65,9 @@ pub(super) struct Host {
     exited: bool,
 }
 
-fn targets(run: &Run, capture: &Capture) -> (Arc<Replayer>, Arc<QueueHub>) {
-    let (capture, answers) = (capture.clone(), run.answers.clone());
-    let replayer = if run.project.portable {
-        Replayer::portable(capture, answers)
-    } else {
-        Replayer::new(capture, answers)
-    };
-    let queue = QueueHub::new(Arc::clone(&replayer));
-    (replayer, queue)
-}
-
 impl Process {
     async fn start(run: &Run, capture: &Capture) -> Result<Self> {
-        let (replayer, queue) = targets(run, capture);
+        let (replayer, queue) = targets(&run.project, capture.clone(), run.answers.clone());
         let relay = Relay::new((Arc::clone(&replayer), Arc::clone(&queue)));
         let port = lease_ports(1)?.remove(0);
         let answers: Vec<_> = run.answers.keys().cloned().collect();
@@ -127,7 +113,7 @@ impl Process {
         let (replayer, queue) = if let Some(first) = self.unused.take() {
             first
         } else {
-            let next = targets(run, capture);
+            let next = targets(&run.project, capture.clone(), run.answers.clone());
             if self.relay.knows(&capture.op_id) || !self.relay.fits(&next.0) {
                 return Err(Why::Unsupported);
             }
@@ -163,7 +149,7 @@ impl Process {
             replayer: Arc::clone(&replayer),
             queue,
             queue_vars: self.queue_vars.clone(),
-            hider: hider(run, capture),
+            hider: hider(&run.project, capture),
             proof: Proof::of(&run.project, capture, run.answers.is_empty()),
         };
         let outcome = judge.answered(sent, ended);
@@ -182,13 +168,6 @@ impl Process {
     async fn stop(self) {
         self.app.kill().await;
     }
-}
-
-/// Hides the secrets of `capture` in its report.
-fn hider(run: &Run, capture: &Capture) -> Arc<Hider> {
-    let known: BTreeSet<String> = secrets(&run.project, capture);
-    let hider = Hider::new(&run.project.redactor(), &known);
-    Arc::new(hider.printing_none_of(&message_strings(capture)).blind(has_unreadable(capture)))
 }
 
 impl Host {

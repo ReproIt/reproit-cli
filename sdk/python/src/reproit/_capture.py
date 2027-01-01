@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
 import re
 from typing import Any
 
-from ._op import MAX_BODY_BYTES
+from ._op import MAX_BODY_BYTES, body_bytes
 from ._tape import MAX_EFFECTS
 
 MAX_TICKS = 100_000
@@ -28,17 +27,6 @@ _ALNUM = re.compile(r"[A-Za-z0-9]*")
 def dumps(value: Any) -> str:
     """The JSON text that serde_json writes."""
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-
-
-def body_of(data: bytes) -> dict[str, str]:
-    try:
-        return {"text": data.decode("utf-8")}
-    except UnicodeDecodeError:
-        return {"b64": base64.b64encode(data).decode("ascii")}
-
-
-def body_bytes(body: dict[str, str]) -> bytes:
-    return body["text"].encode() if "text" in body else base64.b64decode(body["b64"])
 
 
 def _sha(data: bytes) -> str:

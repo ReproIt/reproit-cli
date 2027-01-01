@@ -122,12 +122,8 @@ impl DepUrl {
             }),
             "mssql" | "sqlserver" => {
                 // A missing `encrypt` counts as off, and the proxy then relays plaintext.
-                query_pairs(&self.tail)
-                    .filter(|(key, _)| key.eq_ignore_ascii_case("encrypt"))
-                    .last()
-                    .is_some_and(|(_, v)| {
-                        ["true", "yes", "mandatory", "strict"].contains(&&*v.to_ascii_lowercase())
-                    })
+                self.last_lower("encrypt")
+                    .is_some_and(|v| ["true", "yes", "mandatory", "strict"].contains(&&*v))
             }
             "mysql" | "mariadb" if self.is_jdbc() => {
                 // Connector/J needs TLS only for these. `useSSL=true` alone means "prefer".
@@ -240,6 +236,12 @@ impl DepUrl {
         self.head.starts_with("mssql://") || self.head.starts_with("sqlserver://")
     }
 
+    /// The last value of the query option `name`, in lower case.
+    fn last_lower(&self, name: &str) -> Option<String> {
+        let pairs = query_pairs(&self.tail).filter(|(key, _)| key.eq_ignore_ascii_case(name));
+        pairs.last().map(|(_, value)| value.to_ascii_lowercase())
+    }
+
     /// The app itself would accept any server certificate: `TrustServerCertificate=True`,
     /// `trustServerCertificate=true` in a URL, or the Prisma `sslaccept=accept_invalid_certs` for
     /// MySQL. Record mode then does not check it either.
@@ -251,14 +253,10 @@ impl DepUrl {
         if self.scheme() == "mysql" {
             return query_pairs(&self.tail).any(|p| p == ("sslaccept", "accept_invalid_certs"));
         }
-        let last = |name: &str| {
-            let pairs = query_pairs(&self.tail).filter(|(key, _)| key.eq_ignore_ascii_case(name));
-            pairs.last().map(|(_, value)| value.to_ascii_lowercase())
-        };
         // Strict always checks the certificate, whatever the trust flag says.
         self.is_mssql_url()
-            && matches!(last("trustservercertificate").as_deref(), Some("true" | "yes"))
-            && last("encrypt").as_deref() != Some("strict")
+            && matches!(self.last_lower("trustservercertificate").as_deref(), Some("true" | "yes"))
+            && self.last_lower("encrypt").as_deref() != Some("strict")
     }
 
     /// MongoDB: no TLS options, no `auth*` options without a user, and `directConnection=true`,

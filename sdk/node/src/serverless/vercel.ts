@@ -1,14 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Capture } from '../edge/capsule.ts';
-import { type Body, MAX_BODY_BYTES, bodyOf } from '../edge/capsule.ts';
+import { type Body, type Capture, MAX_BODY_BYTES, bodyOf } from '../edge/capsule.ts';
 import { type Seen, beginOp } from '../edge/capture.ts';
 import { withEdgeReproit } from '../edge/index.ts';
 import { type Op, enter, getHost, leave } from '../edge/ops.ts';
-import { CLIENT_GONE } from '../hooks.ts';
+import { CLIENT_GONE, within } from '../hooks.ts';
 import { collectBody, nodeStart, onClose } from '../core.ts';
 import { expressErrors, expressMiddleware } from '../express.ts';
 import { withReproit } from '../web.ts';
-import { DEFAULT_TIMEOUT_SECS, type ServerlessOptions, config, flush, identityOf, isIgnored, within } from './flush.ts';
+import { DEFAULT_TIMEOUT_SECS, type ServerlessOptions, config, flush, identityOf, isIgnored } from './flush.ts';
 import { recordNodeHttp } from './http.ts';
 
 type WaitUntil = (work: Promise<unknown>) => void;

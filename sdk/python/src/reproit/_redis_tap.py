@@ -8,7 +8,7 @@ from collections import deque
 from typing import Any
 
 from . import _tape
-from ._capture import body_of
+from ._op import body_of
 
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 _SKIPPED = {b"AUTH", b"SELECT", b"CLIENT", b"PING", b"READONLY"}
@@ -97,8 +97,7 @@ class Tap:
         self.broken = True
         self._out, self._in = _Resp(), _Resp()  # A broken tap must not keep the bytes it has.
         self._pending.clear()
-        if tape := _tape.current():
-            tape.lose()
+        _tape.lose_current()
 
     def wrote(self, data: bytes) -> None:
         if not self.broken:
@@ -107,8 +106,8 @@ class Tap:
                     self._pending.append(self._command(_args(frame)))
             except Exception:  # Bytes that cannot be followed lose the capture only.
                 self._lose()
-        elif tape := _tape.current():
-            tape.lose()
+        else:
+            _tape.lose_current()
 
     def read(self, data: bytes) -> None:
         if not self.broken:
@@ -228,8 +227,8 @@ def install() -> None:
 
     def check(stream: Any, wrapper: type) -> None:
         # A connection from before the install has no tap.
-        if stream is not None and not isinstance(stream, wrapper) and (tape := _tape.current()):
-            tape.lose()
+        if stream is not None and not isinstance(stream, wrapper):
+            _tape.lose_current()
 
     def send_packed(self: Any, *args: Any, **kw: Any) -> Any:
         check(self._sock, _Socket)

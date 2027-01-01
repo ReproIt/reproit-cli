@@ -1,6 +1,6 @@
 // A bounded copy of a body that the app reads. The app keeps its own `Request`, with the bytes, the
 // errors, the cancel, and the backpressure of the original.
-import { attempt } from '../hooks.ts';
+import { attempt, within } from '../hooks.ts';
 import { MAX_BODY_BYTES } from './capsule.ts';
 
 type Bytes = ReadableStream<Uint8Array>;
@@ -168,11 +168,7 @@ export function copyBody(req: Request): BodyCopy | undefined {
     // Nobody read the body or holds its stream, so a clone takes nothing from the app.
     if (copy.state === 'open' && !touched && !req.bodyUsed) await readBody(req.clone() as { body: Bytes }).catch(drop);
     if (copy.state === 'open' && length !== null && copy.size === Number(length)) copy.end('whole');
-    if (copy.state === 'open' && body().locked) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([copy.settled, new Promise((r) => { timer = setTimeout(r, READ_WAIT_MS); })]);
-      clearTimeout(timer);
-    }
+    if (copy.state === 'open' && body().locked) await within(copy.settled, READ_WAIT_MS);
     return copy.bytes();
   };
   return { bytes, drop };

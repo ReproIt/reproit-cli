@@ -52,9 +52,8 @@ export function newOp(id: string, trace: string, parent: string | undefined, int
   return { id, trace, parent, ticks, count: 0, reason: undefined, effects: [], support: [], pending: [], lost: false, ambiguous: false, internalHosts };
 }
 
-const realFetch = globalThis.fetch.bind(globalThis);
 /** The unpatched `fetch`, for the upload and for anything that must not be recorded. */
-export const rawFetch = realFetch;
+export const rawFetch = globalThis.fetch.bind(globalThis);
 
 const warned = new Map<string, number>();
 /** One line for each kind of problem in each `everyMs`. It must hold no key, secret, or body. */

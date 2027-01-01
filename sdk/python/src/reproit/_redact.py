@@ -19,7 +19,7 @@ from urllib.parse import unquote_plus
 from . import _scan
 from ._capture import call_key, dumps
 from ._redact_claims import claims
-from ._redact_compressed import UNREADABLE, read_compressed
+from ._redact_compressed import UNREADABLE, Body, Headers, read_compressed
 from ._redact_json import Edit, edit_json
 from ._redact_text import (
     FIELDS,
@@ -55,8 +55,6 @@ HEADERS = [
 ]
 # Exact names, so that a setting such as `cookieConsent` stays.
 COOKIE_FIELDS = ("cookie", "cookies", "setcookie")
-Headers = list[list[str]]
-Body = dict[str, str]
 
 
 def _utf8_len(text: str) -> int:

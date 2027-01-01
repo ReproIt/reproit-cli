@@ -11,7 +11,7 @@ from typing import Any
 from asyncpg import introspection
 
 from . import _tape
-from ._capture import body_of
+from ._op import body_of
 from ._pg_record import Connection, message
 
 MAX_FRAME_BYTES = 8 * 1024 * 1024
@@ -82,8 +82,7 @@ class Tap:
         self._flushed = None
         self._ends.clear()
         self._portals.clear()
-        if tape := _tape.current():
-            tape.lose()
+        _tape.lose_current()
 
     def wrote(self, data: bytes) -> None:
         if not self.broken:
@@ -93,8 +92,8 @@ class Tap:
                     self._frontend(tag, body)
             except Exception:  # Bytes that cannot be followed lose the capture, not the query.
                 self.lose()
-        elif tape := _tape.current():
-            tape.lose()
+        else:
+            _tape.lose_current()
 
     def read(self, data: bytes) -> None:
         if not self.broken:

@@ -5,10 +5,11 @@ pass, and all other SQL stays in the capture of its own invocation."""
 
 from __future__ import annotations
 
-import base64
 import re
 import struct
 from typing import Any
+
+from ._op import body_bytes
 
 # The Postgres names of `HARMLESS` in crates/proxy/src/session_set.rs. Apps set `search_path`,
 # `role`, and `application_name` for each tenant or user, so these are not here.
@@ -64,7 +65,7 @@ def _is_type(param: dict[str, str] | None) -> bool:
         return False
     if "text" in param and _TYPE_NAME.fullmatch(param["text"]):
         return True
-    data = param["text"].encode() if "text" in param else base64.b64decode(param["b64"])
+    data = body_bytes(param)
     return data[8:12] == _OID_ARRAY and len(data) >= 20
 
 
@@ -92,8 +93,7 @@ def carries(steps: list[dict[str, Any]], lookups: frozenset[str]) -> bool:
 
 def is_quiet(reply: dict[str, Any]) -> bool:
     """False for a reply with an error, a notice, or a notification, whose text can be a value."""
-    body = reply["postgres"]["wire"]
-    wire = body["text"].encode() if "text" in body else base64.b64decode(body["b64"])
+    wire = body_bytes(reply["postgres"]["wire"])
     at = 0
     while at < len(wire):
         if wire[at : at + 1] in (b"E", b"N", b"A"):

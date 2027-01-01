@@ -6,7 +6,7 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { callKey } from './calls.ts';
 import { type Reading, UNREADABLE, unread } from './compressed.ts';
-import { type Body, type Capture, type Effect, type Headers, hex } from './capsule.ts';
+import { type Body, type Capture, type Effect, type Headers, byteLength, hex } from './capsule.ts';
 import { editJson } from './redact-json.ts';
 import {
   FIELDS, type Json, MASK, encodings, fieldForm, findSecrets, isBlocked, isSecretName, isTokenCount, maskHex,
@@ -94,10 +94,8 @@ function stringsIn(value: Json, f: (text: string) => string): Json {
   return value;
 }
 
-const utf8 = new TextEncoder();
-const utf8Length = (text: string): number => utf8.encode(text).length;
 /** Text has at least as many UTF-8 bytes as code units, so a long secret needs no copy. */
-const canSpread = (text: string): boolean => text.length >= MIN_SPREAD || utf8Length(text) >= MIN_SPREAD;
+const canSpread = (text: string): boolean => text.length >= MIN_SPREAD || byteLength(text) >= MIN_SPREAD;
 const isWord = (c: string | undefined): boolean => /[\p{L}\p{N}]/u.test(c ?? '');
 
 const byLength = (secrets: Iterable<string>): string[] => [...secrets].sort((a, b) => b.length - a.length);
@@ -369,7 +367,7 @@ export class Redactor {
         const word = text.slice(at, at + length).join('');
         if (!short.has(word)) return false;
         const end = at + length;
-        return utf8Length(word) >= MIN_INSIDE
+        return byteLength(word) >= MIN_INSIDE
           || (!(isWord(text[at]) && isWord(text[at - 1])) && !(isWord(text[end - 1]) && isWord(text[end])));
       });
       out += hit ? MASK : text[at];

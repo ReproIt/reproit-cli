@@ -37,6 +37,17 @@ RESERVED_PREFIX = "reproit:"  # Names in `values` that only the SDK writes.
 CLOCK_MARKER = "reproit:clock"
 
 
+def body_of(data: bytes | bytearray) -> dict[str, str]:
+    try:
+        return {"text": data.decode("utf-8")}
+    except UnicodeDecodeError:
+        return {"b64": base64.b64encode(data).decode("ascii")}
+
+
+def body_bytes(body: dict[str, str]) -> bytes:
+    return body["text"].encode() if "text" in body else base64.b64decode(body["b64"])
+
+
 MAX_VALUE_DEPTH = 100  # The engine refuses JSON that is nested deeper than 127, frame included.
 _LONG_INT = re.compile(r"[0-9]{19}")
 
@@ -281,10 +292,7 @@ class Op:
             error = self.unhandled
         outcome: dict[str, Any] = {"status": status, "error": error, **reason}
         if self.resp is not None:
-            try:
-                body: dict[str, str] = {"text": self.resp.decode("utf-8")}
-            except UnicodeDecodeError:
-                body = {"b64": base64.b64encode(self.resp).decode("ascii")}
+            body = body_of(self.resp)
             outcome["response"] = {"status": status, "headers": self.resp_headers, "body": body}
         ticks = {} if self.replay else self.sent_ticks()
         return {"t": "end", "op": self.id, "outcome": outcome, "ticks": ticks}

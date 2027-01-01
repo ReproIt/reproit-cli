@@ -45,6 +45,13 @@ export function attempt<T>(read: () => T, otherwise: T): T {
   }
 }
 
+/** Waits for `work`, but at most `ms`. */
+export async function within(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([work, new Promise((r) => { timer = setTimeout(r, ms); })]);
+  clearTimeout(timer);
+}
+
 /** `JSON.stringify` with U+FFFD for each lone surrogate, which the engine refuses in a string. */
 export function strictJson(v: unknown): string | undefined {
   const text = JSON.stringify(v) as string | undefined;

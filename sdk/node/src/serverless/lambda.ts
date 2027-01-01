@@ -1,6 +1,5 @@
 import { attempt } from '../hooks.ts';
-import type { Inbound, Seen } from '../edge/capture.ts';
-import { beginOp } from '../edge/capture.ts';
+import { type Inbound, type Seen, beginOp } from '../edge/capture.ts';
 import { type Op, captureNow, enter, getHost, leave } from '../edge/ops.ts';
 import { type LambdaEvent, isHttpEvent, requestOf, savedEvent } from './event.ts';
 import { type ServerlessOptions, config, flush, identityOf, isIgnored } from './flush.ts';

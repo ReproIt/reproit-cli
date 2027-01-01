@@ -209,6 +209,18 @@ def test_wsgi_chunked_body_reaches_the_app_and_is_recorded(ctl: FakeControl) -> 
     assert ctl.wait_for("start")[0]["req"]["body"] == {"text": body.decode()}
 
 
+def test_wsgi_binary_bodies_are_base64(ctl: FakeControl) -> None:
+    def app(environ: Any, start_response: Any) -> list[bytes]:
+        start_response("500 Internal Server Error", [])
+        return [environ["wsgi.input"].read()]
+
+    ctl.capture = True
+    _, sent = wsgi_call(reproit.ReproItWsgiMiddleware(app), "POST", body=b"\xff\xfe")
+    assert sent == b"\xff\xfe"
+    assert ctl.wait_for("start")[0]["req"]["body"] == {"b64": "//4="}
+    assert ctl.wait_for("end")[0]["outcome"]["response"]["body"] == {"b64": "//4="}
+
+
 @pytest.mark.parametrize("how", ["read", "sized", "readline", "readlines", "iter"])
 def test_wsgi_body_over_the_cap_reaches_the_app_whole_and_unrecorded(
     ctl: FakeControl, how: str

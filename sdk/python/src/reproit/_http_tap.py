@@ -10,8 +10,7 @@ from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 from . import _tape
-from ._capture import body_of
-from ._op import MAX_BODY_BYTES
+from ._op import MAX_BODY_BYTES, body_of
 
 _HOP = {"connection", "keep-alive", "proxy-connection", "proxy-authenticate", "te", "trailer"}
 _HOP |= {"proxy-authorization", "transfer-encoding", "upgrade", "content-length"}

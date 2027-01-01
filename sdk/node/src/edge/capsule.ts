@@ -51,7 +51,7 @@ export interface Capture {
 }
 
 const enc = new TextEncoder();
-const byteLength = (text: string): number => enc.encode(text).length;
+export const byteLength = (text: string): number => enc.encode(text).length;
 
 export const hex = (bytes: Uint8Array): string =>
   Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');

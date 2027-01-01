@@ -3,7 +3,6 @@ threaded server such as gunicorn `--threads`."""
 
 from __future__ import annotations
 
-import base64
 import io
 import os
 from collections.abc import Buffer, Callable, Iterable, Iterator
@@ -100,10 +99,7 @@ def _read_request(environ: Environ) -> tuple[dict[str, Any], str | None]:
         environ.pop("HTTP_TRANSFER_ENCODING", None)
     path = quote(environ.get("SCRIPT_NAME", "") + environ.get("PATH_INFO", ""), safe=_PATH_SAFE)
     target = path + (f"?{environ['QUERY_STRING']}" if environ.get("QUERY_STRING") else "")
-    try:
-        text = {"text": body.decode("utf-8")}
-    except UnicodeDecodeError:
-        text = {"b64": base64.b64encode(body).decode("ascii")}
+    text = _op.body_of(body)
     method = environ["REQUEST_METHOD"]
     return {"method": method, "target": target, "headers": headers, "body": text}, skip
 

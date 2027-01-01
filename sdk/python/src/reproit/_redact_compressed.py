@@ -13,7 +13,7 @@ import zlib
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from ._capture import body_bytes
+from ._op import body_bytes
 
 # The most bytes that one body may decode to, also in one layer of stacked encodings.
 MAX_DECODED_BYTES = 8 * 1024 * 1024

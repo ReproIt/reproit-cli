@@ -18,7 +18,7 @@ from psycopg.types.multirange import MultirangeInfo
 from psycopg.types.range import RangeInfo
 
 from . import _tape
-from ._capture import body_of
+from ._op import body_of
 from ._pg_carry import is_plain_begin
 from ._pg_record import Connection, message
 
@@ -107,7 +107,7 @@ def _record(conn: Any, sql: bytes, params: list[Any] | None, results: list[Any])
     try:
         _keep(conn, sql, params, results)
     except Exception:
-        _lose()
+        _tape.lose_current()
 
 
 def _keep(conn: Any, sql: bytes, params: list[Any] | None, results: list[Any]) -> None:
@@ -120,7 +120,7 @@ def _keep(conn: Any, sql: bytes, params: list[Any] | None, results: list[Any]) -
     except UnicodeDecodeError:
         text = None
     if text is None or status is None or not parts or None in parts:
-        _lose()
+        _tape.lose_current()
         return
     failed = results[-1].status == pq.ExecStatus.FATAL_ERROR
     head = message(b"1", b"") + message(b"2", b"") if extended and not failed else b""
@@ -146,17 +146,12 @@ def _capturing(conn: Any) -> bool:
     return isinstance(conn, _Tagged) and _tape.enabled()
 
 
-def _lose() -> None:
-    if tape := _tape.current():
-        tape.lose()
-
-
 def command(conn: Any, sql: bytes, run: Generator[Any, Any, Any], text_format: bool) -> Any:
     """Wraps `_exec_command`, which sends BEGIN, COMMIT, and ROLLBACK."""
     if not _capturing(conn) or sql.startswith(b"DEALLOCATE"):  # Replay prepares nothing.
         return (yield from run)
     if conn._pipeline or not text_format:
-        _lose()
+        _tape.lose_current()
         return (yield from run)
     try:
         result = yield from run
@@ -188,7 +183,7 @@ def _patch_cursor() -> None:
         if not _capturing(conn):
             return (yield from run)
         if conn._pipeline:
-            _lose()
+            _tape.lose_current()
             return (yield from run)
         results: list[Any] = []
         setattr(conn, _RESULTS, results)
@@ -210,7 +205,7 @@ def _patch_cursor() -> None:
 
         def lost(self: Any, *args: Any, **kw: Any) -> Any:
             if _capturing(self._conn):
-                _lose()
+                _tape.lose_current()
             return original(self, *args, **kw)
 
         setattr(owner, name, lost)
