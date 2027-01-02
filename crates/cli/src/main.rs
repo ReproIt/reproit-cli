@@ -1,5 +1,11 @@
 //! The `reproit` binary.
 
+/// The allocator of musl has one lock for all threads, which costs about half of the throughput of
+/// `reproit proxy`. Only the static Linux builds use musl.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "linux")]
