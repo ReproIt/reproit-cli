@@ -12,6 +12,7 @@ mod matcher_tx;
 mod notify;
 mod portable;
 mod queue;
+mod quota;
 mod recorder;
 mod relay;
 mod replayer;

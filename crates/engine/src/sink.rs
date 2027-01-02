@@ -1,19 +1,8 @@
 //! Where sealed captures live: a local directory, an S3-compatible bucket, or Repro It Cloud.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-use reproit_record::TraceId;
 
 use crate::{CloudSink, EngineError, S3Sink};
-
-/// A dot file in the sink folder that asks every service on this folder to flush a trace. It
-/// starts with a dot, so `check_name` and `list` never show it.
-const FLUSH_PREFIX: &str = ".flush-";
-/// How long a flush marker stays. A watcher polls in well under a second.
-const FLUSH_TTL: std::time::Duration = std::time::Duration::from_secs(60);
-/// The most trace IDs that one marker scan or Cloud flush reply gives.
-pub(crate) const MAX_FLUSHES: usize = 1_000;
 
 /// Object names are plain file names so that no name can leave the directory or prefix.
 pub(crate) fn check_name(name: &str) -> Result<(), EngineError> {
@@ -25,7 +14,7 @@ pub(crate) fn check_name(name: &str) -> Result<(), EngineError> {
 }
 
 /// A valid object name with the extension `ext`. Dot-named temp files never match.
-fn has_ext(name: &str, ext: &str) -> bool {
+pub(crate) fn has_ext(name: &str, ext: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, e)| e == ext) && check_name(name).is_ok()
 }
 
@@ -36,27 +25,38 @@ pub enum Sink {
 }
 
 /// Eight random bytes in hex, to make a private file name.
-fn random_tag() -> String {
+pub(crate) fn random_tag() -> String {
     let mut tag = [0u8; 8];
     crate::os_random(&mut tag);
     hex::encode(tag)
 }
 
+/// Runs file work on a blocking thread as one job, so that a write costs one thread switch.
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, EngineError> {
+    let done = tokio::task::spawn_blocking(work).await;
+    Ok(done.map_err(std::io::Error::other)??)
+}
+
 /// Writes `dir/name` atomically: readers see the old object or the new one.
-pub(crate) async fn write_atomic(
-    dir: &PathBuf,
-    name: &str,
-    bytes: &[u8],
-) -> Result<(), EngineError> {
+pub(crate) async fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), EngineError> {
     check_name(name)?;
-    tokio::fs::create_dir_all(dir).await?;
+    let (dir, target, bytes) = (dir.to_owned(), dir.join(name), bytes.to_vec());
     let temp = dir.join(format!(".{name}.{}.tmp", random_tag()));
-    tokio::fs::write(&temp, bytes).await?;
-    if let Err(err) = tokio::fs::rename(&temp, dir.join(name)).await {
-        let _ = tokio::fs::remove_file(&temp).await;
-        return Err(err.into());
-    }
-    Ok(())
+    blocking(move || {
+        let write = || std::fs::write(&temp, &bytes);
+        let written = match write() {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(&dir).and_then(|()| write())
+            }
+            other => other,
+        };
+        written.and_then(|()| std::fs::rename(&temp, target)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+        })
+    })
+    .await
 }
 
 impl Sink {
@@ -131,92 +131,4 @@ pub(crate) async fn list_dir(dir: &Path) -> Result<Vec<String>, EngineError> {
         }
     }
     Ok(names)
-}
-
-/// Deletes the oldest files of `dir` down to `max_bytes`, never `keep`. Adds each file this call
-/// removed to `evicted`, as it goes. A file that another process removed first is not counted,
-/// and a failure part way still counts the files already gone.
-pub(crate) async fn prune(
-    dir: &Path,
-    keep: &str,
-    max_bytes: u64,
-    evicted: &AtomicU64,
-) -> Result<(), EngineError> {
-    // A sink path that is the kept checks folder must never lose a file to the quota. A
-    // `checks/` folder inside the sink is safe, since only files at the top level are pruned.
-    if dir.ends_with("checks") {
-        return Ok(());
-    }
-    let (mut total, mut old) = (0u64, Vec::new());
-    // Only captures count, so other files in a custom sink path stay. Temp files of writes in
-    // flight start with a dot, so `check_name` skips them. Another process can delete a file
-    // at any time, so a missing file is skipped.
-    let caps = list_dir(dir).await?.into_iter().filter(|n| has_ext(n, "cap"));
-    for name in caps {
-        let Ok(meta) = tokio::fs::metadata(dir.join(&name)).await else { continue };
-        if meta.is_file() {
-            total += meta.len();
-            if name != keep {
-                old.push((meta.modified()?, name, meta.len()));
-            }
-        }
-    }
-    old.sort();
-    for (_, name, len) in old {
-        if total <= max_bytes {
-            break;
-        }
-        if claim_and_remove(dir, &name).await? {
-            evicted.fetch_add(1, Ordering::Relaxed);
-        }
-        total -= len;
-    }
-    Ok(())
-}
-
-/// Removes `dir/name` and returns whether this call was the one that removed it. Concurrent
-/// `unlink` calls on one path can all report success on some file systems, so the file is first
-/// renamed to a private name. A rename has exactly one winner. A dot name is never listed.
-async fn claim_and_remove(dir: &Path, name: &str) -> std::io::Result<bool> {
-    let claimed = dir.join(format!(".{name}.{}.evict", random_tag()));
-    match tokio::fs::rename(dir.join(name), &claimed).await {
-        Ok(()) => tokio::fs::remove_file(&claimed).await.map(|()| true),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(err),
-    }
-}
-
-/// Asks the services that share `dir` to flush `trace`, and prunes the markers past their TTL.
-/// The marker is empty, so a plain write is enough and no reader can see a torn file.
-pub(crate) async fn signal_flush(dir: &Path, trace: &TraceId) -> Result<(), EngineError> {
-    tokio::fs::create_dir_all(dir).await?;
-    tokio::fs::write(dir.join(format!("{FLUSH_PREFIX}{trace}")), b"").await?;
-    for (name, age) in flush_markers(dir).await? {
-        if age >= FLUSH_TTL {
-            // Another process may prune it first.
-            let _ = tokio::fs::remove_file(dir.join(name)).await;
-        }
-    }
-    Ok(())
-}
-
-/// The trace IDs of the live flush markers in `dir`.
-pub(crate) async fn flush_signals(dir: &Path) -> Result<Vec<TraceId>, EngineError> {
-    let markers = flush_markers(dir).await?;
-    let live = markers.into_iter().filter(|(_, age)| *age < FLUSH_TTL);
-    let ids = live.filter_map(|(name, _)| name.strip_prefix(FLUSH_PREFIX).map(str::to_owned));
-    Ok(ids.filter_map(|id| TraceId::try_from(id).ok()).take(MAX_FLUSHES).collect())
-}
-
-/// The marker file names of `dir` with their age.
-async fn flush_markers(dir: &Path) -> Result<Vec<(String, std::time::Duration)>, EngineError> {
-    let mut markers = Vec::new();
-    for name in list_dir(dir).await?.into_iter().filter(|n| n.starts_with(FLUSH_PREFIX)) {
-        let modified = tokio::fs::metadata(dir.join(&name)).await.and_then(|m| m.modified());
-        // A marker that vanished or has no time is skipped.
-        if let Ok(modified) = modified {
-            markers.push((name, modified.elapsed().unwrap_or_default()));
-        }
-    }
-    Ok(markers)
 }

@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use reproit_record::{Capture, CaptureId, Kind, TraceId};
 
-use crate::sink::{flush_signals, prune, signal_flush};
+use crate::quota::{Markers, Quota, flush_signals};
 use crate::{Cipher, EngineError, RecordStats, Sink};
 
 pub struct Store {
     sink: Sink,
     cipher: Cipher,
-    max_bytes: u64,
-    evicted: AtomicU64,
+    quota: Quota,
+    markers: Markers,
     prune_errors: AtomicU64,
 }
 
@@ -39,14 +39,14 @@ pub(crate) fn open_capture(
 impl Store {
     #[must_use]
     pub fn new(sink: Sink, cipher: Cipher) -> Self {
-        let (evicted, prune_errors) = (AtomicU64::new(0), AtomicU64::new(0));
-        Self { sink, cipher, max_bytes: u64::MAX, evicted, prune_errors }
+        let (quota, markers) = (Quota::new(u64::MAX), Markers::default());
+        Self { sink, cipher, quota, markers, prune_errors: AtomicU64::new(0) }
     }
 
     /// After each write, deletes the oldest files of the local folder down to `max_bytes`.
     #[must_use]
     pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
-        self.max_bytes = max_bytes;
+        self.quota = Quota::new(max_bytes);
         self
     }
 
@@ -61,7 +61,7 @@ impl Store {
     }
 
     pub fn evicted(&self) -> u64 {
-        self.evicted.load(Ordering::Relaxed)
+        self.quota.evicted()
     }
 
     /// Quota prunes that failed. The object they followed was still written.
@@ -77,7 +77,7 @@ impl Store {
             Sink::Cloud(cloud) => cloud.cache(),
             Sink::S3(_) => return,
         };
-        if let Err(err) = prune(dir, keep, self.max_bytes, &self.evicted).await
+        if let Err(err) = self.quota.wrote(dir, keep).await
             && self.prune_errors.fetch_add(1, Ordering::Relaxed) == 0
         {
             let label = self.sink_label();
@@ -103,7 +103,7 @@ impl Store {
         if let (Sink::Local { dir }, Kind::Failure, Some(trace)) =
             (&self.sink, capture.kind, &capture.trace_id)
         {
-            let _ = signal_flush(dir, trace).await;
+            let _ = self.markers.signal(dir, trace).await;
         }
         Ok(())
     }
