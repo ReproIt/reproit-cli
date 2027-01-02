@@ -35,6 +35,7 @@ func open(ctx context.Context) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
+	config.MaxConns = 4 // fewer than the requests in flight, so that they share connections
 	reproitpgx.ConfigurePool(config)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -111,6 +112,7 @@ func main() {
 		log.Fatal(err)
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /shared/{id}", a.serveShared)
 	mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.Atoi(strings.TrimSpace(r.PathValue("id")))
 		if err != nil {

@@ -373,6 +373,8 @@ FastAPI apps: add `ReproItMiddleware` last, after all other `add_middleware` cal
 
 `ReproItMiddleware` records each request, and `AsyncpgConnection` tags each query. With SQLAlchemy async, pass `connect_args={"connection_class": reproit.AsyncpgConnection}` to `create_async_engine`.
 
+Behind `reproit proxy`, `AsyncpgConnection` names the operation with a message that gets no reply, so the SQL stays the same and the statement cache of asyncpg works. A statement that the cache holds costs one round trip. To another server, it puts the tag in the SQL text, and asyncpg then prepares the statement again for each request.
+
 `PgConnection` and `PgAsyncConnection` tag psycopg 3 and need the `psycopg` package. Without it, `reproit.PgConnection` raises an `AttributeError` that names the package.
 
 ### Django
@@ -556,6 +558,20 @@ let manager = AsyncDieselConnectionManager::new_with_config(std::env::var("DATAB
 - `bb8` runs this function each time it lends a connection. Do not turn off `test_on_check_out`.
 - This works for Postgres only.
 
+With `tokio-postgres`, send the hold in one round trip with the next statement, on a connection that the operation has for itself. The prepared statement then stays prepared for all operations:
+
+```rust
+let hold = reproit::hold_sql().unwrap_or_default();
+let params: [&(dyn ToSql + Sync); 1] = [&id];
+let (held, row) = tokio::join!(
+    biased; // The hold must go out first.
+    client.batch_execute(&hold),
+    client.query_one(&statement, &params),
+);
+```
+
+Keep `biased;` (tokio 1.46 or later) and keep the hold first. In the other order, the statement goes to the operation that had the connection before.
+
 ### ASP.NET Core and EF Core
 
 ```bash
@@ -738,7 +754,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	db := reproitpgx.Wrap(pool) // tags each query with the operation
+	db := reproitpgx.Wrap(pool) // gives each query to the operation
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -759,6 +775,8 @@ func main() {
 	log.Fatal(http.ListenAndServe("127.0.0.1:"+port, reproit.Middleware(mux)))
 }
 ```
+
+Call `reproitpgx.ConfigurePool` after you set `PrepareConn`, `BeforeAcquire`, `BeforeConnect`, or `ConnConfig.Tracer`. A pool that connects to the Postgres proxy keeps its statement cache, and each statement goes to the operation of its context, with one round trip for a statement in the cache. With `stdlib.OpenDBFromPool`, pass `reproitpgx.OpenOptions()` and put your own options after them. Do not use the raw `PgConn()` methods on a connection that you keep across operations. With `Configure`, or with a pool that does not connect to the proxy, each statement gets a tag, and pgx describes it at each use.
 
 For outbound HTTP, use the transport of the SDK:
 

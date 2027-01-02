@@ -344,7 +344,14 @@ impl Direction for ClientSide {
     fn step(&mut self, buf: &[u8], out: &mut Vec<u8>) -> Result<Step, ProxyError> {
         let Some((frame, used)) = pg_frame(buf)? else { return Ok(Step::More) };
         let mut msg = parse_frontend(&frame)?;
+        if matches!(msg, FrontendMsg::Hold(_)) && !lock(&self.ends).is_empty() {
+            // A reply is still due, so this can be a row of a COPY, which the server must get.
+            return Err(ProxyError::Unsupported("postgres client message"));
+        }
         let changed = self.trip.feed(&mut msg)?;
+        if matches!(msg, FrontendMsg::Hold(_)) {
+            return Ok(Step::Consumed(used));
+        }
         self.sent.extend(self.trip.sent(&msg));
         let flushed = msg == FrontendMsg::Flush && !self.sent.is_empty();
         if flushed || matches!(msg, FrontendMsg::Sync | FrontendMsg::Query { .. }) {

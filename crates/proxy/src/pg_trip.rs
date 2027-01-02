@@ -86,6 +86,10 @@ impl Trip {
     pub fn feed(&mut self, msg: &mut FrontendMsg) -> Result<bool, ProxyError> {
         let mut changed = false;
         let mut msg_tag = None;
+        if let FrontendMsg::Hold(op) = msg {
+            self.hold.clone_from(op);
+            return Ok(false);
+        }
         if let Some(sql) = msg.sql_mut() {
             if take_hold(sql, &mut self.hold) {
                 changed = true;
@@ -131,7 +135,10 @@ impl Trip {
                     step.messages.push('D');
                 }
             }
-            FrontendMsg::Sync | FrontendMsg::Flush | FrontendMsg::Terminate => {}
+            FrontendMsg::Sync
+            | FrontendMsg::Flush
+            | FrontendMsg::Terminate
+            | FrontendMsg::Hold(_) => {}
         }
         Ok(changed)
     }
@@ -235,7 +242,8 @@ impl Trip {
         self.tag = self.tag.take().or(tag);
         let params: Vec<Option<Body>> =
             params.iter().map(|p| p.as_deref().map(Body::from_bytes)).collect();
-        let (tag, bound) = (self.tag.clone(), params.clone());
+        // A cursor stays with the op that opened it, also when the connection has another one later.
+        let (tag, bound) = (self.tag.clone().or_else(|| self.hold.clone()), params.clone());
         self.portals
             .insert(portal.to_owned(), Portal { sql: sql.clone(), params: bound, tag, columns });
         self.push_step(sql, params, "B");

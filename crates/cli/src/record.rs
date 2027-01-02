@@ -166,6 +166,7 @@ fn record_env(
     let mut env = appenv::app_env(&mode, addrs, &config.env, inherited, bundle)?;
     paired.apply(&mut env, addrs, pinned, bundle.is_some());
     env.set.push(appenv::redis_proxy_env([addrs.redis, None]));
+    env.set.push(appenv::postgres_proxy_env(addrs.postgres));
     let seed = std::env::var(hash_seed::NAME).ok();
     env.set.extend(run_env(config, recorder, seed.as_deref()));
     let vars = queues::files(&project.root).into_iter().chain(queues::shell());

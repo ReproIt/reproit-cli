@@ -37,6 +37,7 @@ app --NATS_URL, AMQP_URL,->  broker proxies    /
 | `REPROIT_WARM` | `1` when `reproit check --warm` replays many captures in one process. A shim that can fork runs each request with `x-reproit-op` in a child of its own, which sends `start` and `end` on its own connection. Other shims ignore it |
 | `REPROIT_CONTROL` | `127.0.0.1:<port>` of the control server. It has no authentication, so `[proxy] control` must be a loopback address |
 | `REPROIT_REDIS_PROXY` | Comma-separated `host:port` of each Redis listener that takes `REPROIT.OP`: the Redis proxy, and in replay also the queue stand-in. Empty when none runs. A shim sends the tag to no other server. Without the variable, it tags every client |
+| `REPROIT_POSTGRES_PROXY` | `host:port` of the Postgres proxy, which takes a hold in a `CopyData` message. Empty when it does not run. A shim sends that message to no other server, and to none without the variable |
 | `HTTP_PROXY`, `HTTPS_PROXY` (and lowercase) | `http://127.0.0.1:<port>` |
 | `NO_PROXY`, `no_proxy` | Replay: empty. Record: `[proxy] no_proxy` (default empty) |
 | `NODE_USE_ENV_PROXY` | `1` |
@@ -316,6 +317,10 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 - In record, `SSLRequest` gets `S` with a certificate of the local CA, or `N`. Replay answers `N`.
 - The proxy strips the first `/*reproit:<op>*/ ` from `Query` and `Parse`. The same text in a literal, a quoted name, or another comment is data of the app and stays. The MySQL and SQL Server proxies do the same. A `Bind` takes the tag of its `Parse`.
 - A `Query` that is only `/*reproit:hold=<op>*/` gives the connection to that op: each later statement without a tag belongs to it, except `BEGIN` and `ROLLBACK`. `/*reproit:hold=*/` ends the hold. A tag still wins. The server gets an empty query. A pool sends the hold each time it lends the connection.
+- A `CopyData` message with the body `reproit:hold=<op>` is the same hold with no reply, so a shim sends it in one write with the next statement. An empty op ends the hold. The statement text then stays the same for each op, and the driver keeps its prepared statements.
+  - Send it only when no reply is due on the connection. Else it can be a row of a `COPY`, so the proxy forwards it and stops recording the connection.
+  - The server never gets it from a proxy that records. Postgres ignores `CopyData` outside of a `COPY`, so it also does no harm after the proxy stops recording the connection.
+- The rows of a cursor belong to the op that opened it, also when the connection has another hold later.
 - A connection can run a statement that an earlier op prepared, with only `Bind` and `Execute`. The capture then also holds the `RowDescription` or `NoData` that the server sent for the statement, after `BindComplete`. This is the only message that record adds. Replay matches the run with or without its `Parse`, and answers only the messages that the live client sent.
 
 ### Redis

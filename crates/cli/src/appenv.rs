@@ -326,6 +326,14 @@ pub fn redis_proxy_env(proxies: [Option<SocketAddr>; 2]) -> (String, String) {
     ("REPROIT_REDIS_PROXY".to_owned(), all.join(","))
 }
 
+/// `REPROIT_POSTGRES_PROXY`: the address of the Postgres proxy, which takes a hold in a `CopyData`
+/// message. An SDK sends that message to no other server. Empty when the proxy does not run.
+#[must_use]
+pub fn postgres_proxy_env(proxy: Option<SocketAddr>) -> (String, String) {
+    let value = proxy.map(|proxy| proxy.to_string()).unwrap_or_default();
+    ("REPROIT_POSTGRES_PROXY".to_owned(), value)
+}
+
 /// libpq variables that would break the leg from the app to the proxy.
 pub(crate) fn postgres_env(
     inherited: &dyn Fn(&str) -> Option<String>,

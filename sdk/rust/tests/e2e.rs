@@ -3,6 +3,8 @@
 // runs it.
 #![cfg(unix)]
 
+mod pool;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
