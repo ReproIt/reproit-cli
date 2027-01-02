@@ -8,7 +8,7 @@ const BREAKER_COOLDOWN_MS = 30_000;
 /** How long one reply lets the next handlers run without theirs. A hung engine is found by then. */
 const NO_WAIT_LEASE_MS = 1_000;
 // The package version. scripts/bump-version.sh and scripts/check-versions.sh edit and read it.
-const SDK_VERSION = '0.5.1';
+const SDK_VERSION = '0.5.2';
 
 export type Mode = 'record' | 'replay';
 export type Frame = { t: string } & Record<string, unknown>;

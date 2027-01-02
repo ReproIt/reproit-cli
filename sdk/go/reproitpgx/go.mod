@@ -3,7 +3,7 @@ module github.com/ReproIt/reproit-cli/sdk/go/reproitpgx
 go 1.25.0
 
 require (
-	github.com/ReproIt/reproit-cli/sdk/go v0.5.1
+	github.com/ReproIt/reproit-cli/sdk/go v0.5.2
 	github.com/jackc/pgx/v5 v5.14.1
 )
 

@@ -3,7 +3,7 @@ module github.com/ReproIt/reproit-cli/sdk/go/reproitgrpc
 go 1.26.0
 
 require (
-	github.com/ReproIt/reproit-cli/sdk/go v0.5.1
+	github.com/ReproIt/reproit-cli/sdk/go v0.5.2
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
