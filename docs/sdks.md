@@ -1063,7 +1063,9 @@ instrumentRedis(redis); // with ioredis: instrumentRedis(Redis)
 - `AddReproitLease` covers only the `IDatabase` that a request or job gets from its DI scope. Calls through `IConnectionMultiplexer` or a singleton stay untagged.
 - Do not rely on the order of fire-and-forget commands across requests while `reproit proxy` records, because each request has its own connection.
 - A Redis call that starts after its request ended is recorded for no request. Failures in flight at that moment are not captured (`dropped_incomplete`).
-- At most `maxConnections` (32) operations have their own connection. More use the shared one, untagged.
+- At most `maxConnections` (256) operations have their own connection. More use the shared one, untagged, and the SDK logs a warning.
+- An operation does not wait for the reply to its hold. So `command` must put the command on the connection before it returns its task, as `ExecuteAsync` of StackExchange.Redis does. Do not await anything before it.
+- The SDK opens connections before operations need them. In the first burst after the app starts, some operations can use the shared one, and a failure at that moment can have no capture.
 - StackExchange.Redis needs no `CommandMap` change. Its handshake and its own `__Booksleeve_MasterChanged` subscription replay offline.
 - A subscription of the app (`SUBSCRIBE`, `PSUBSCRIBE`) is not recorded, and replay stops there as `diverged`.
 

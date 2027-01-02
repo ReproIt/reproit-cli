@@ -24,6 +24,8 @@ internal sealed class FakeStore(FakeStore.Server server, string name) : IStore
         public ConcurrentQueue<FakeStore> Opened { get; } = [];
         public bool IsProxy { get; init; } = true;
         public int Closed;
+        public int OpenMs { get; init; }
+        public int HoldReplyMs { get; init; }
         public string? TagOf(string key) => Calls.Single(c => c.Key == key).Tag;
         public string ConnectionOf(string key) => Calls.Single(c => c.Key == key).Connection;
     }
@@ -34,6 +36,8 @@ internal sealed class FakeStore(FakeStore.Server server, string name) : IStore
     }
 
     private string? _tag;
+    // The server sees a new connection with the same client name.
+    public void Reconnect() => _tag = null;
     public string Name => name;
     public IStoreBatch CreateBatch() => new Batch(this);
     private void Log(string key) => server.Calls.Enqueue((key, _tag, name));
@@ -48,18 +52,24 @@ internal sealed class FakeStore(FakeStore.Server server, string name) : IStore
     public static async Task<IStore> OpenAsync(Server server, string client)
     {
         Assert.Equal("reproit-lease", client);
-        await Task.Yield();
+        await Task.Delay(server.OpenMs);
         var store = new FakeStore(server, $"own-{server.Opened.Count}-{Guid.NewGuid()}");
         server.Opened.Enqueue(store);
         return store;
     }
 
-    public static async Task HoldAsync(Server server, IStore store, string command, string op)
+    // As a connection does: the command is on its way when the task returns, and the reply comes later.
+    public static Task HoldAsync(Server server, IStore store, string command, string op)
     {
         Assert.Equal("REPROIT.HOLD", command);
-        await Task.Yield();
+        if (server.IsProxy) ((FakeStore)store)._tag = op;
+        return ReplyAsync(server);
+    }
+
+    private static async Task ReplyAsync(Server server)
+    {
+        await Task.Delay(server.HoldReplyMs);
         if (!server.IsProxy) throw new InvalidOperationException("ERR unknown command");
-        ((FakeStore)store)._tag = op;
     }
 }
 
@@ -223,15 +233,16 @@ public sealed class LeaseTests
     }
 
     [Fact]
-    public async Task A_server_that_refuses_the_tag_gets_it_once_and_the_app_works_on()
+    public async Task A_server_that_refuses_the_tag_costs_one_connection_and_the_app_works_on()
     {
         Recording();
         var (server, shared) = (new FakeStore.Server { IsProxy = false }, new FakeStore(_server, "shared"));
         await using var services = Services(server, shared);
+        // The op does not wait for the reply, so the first one already has a connection of its own.
+        await InOp(services, "a", store => store.GetAsync("a"));
+        for (var i = 0; i < 100 && server.Closed == 0; i++) await Task.Delay(20);
+        Assert.Equal(1, server.Closed);
         for (var i = 0; i < 3; i++)
             await InOp(services, $"op-{i}", store => { Assert.Same(shared, store); return Task.CompletedTask; });
-        for (var i = 0; i < 100 && server.Closed == 0; i++) await Task.Delay(20);
-        Assert.Equal((2, 1), (server.Opened.Count, server.Closed));
-        Assert.Empty(server.Calls);
     }
 }
