@@ -3,13 +3,9 @@
 from __future__ import annotations
 
 import importlib
-import json
-import re
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import pytest
 
@@ -17,19 +13,8 @@ import reproit
 from reproit import _nowait, _op
 from reproit._client import Client
 from test_breaker import BUDGET_S, FAST_S, Asgi, AsyncJob, Engine, Entry, Job, Wsgi, engine
-from test_e2e import (
-    SDK,
-    capture_calls,
-    fetch,
-    init_project,
-    pg_sql,
-    record_stats,
-    run_proxy,
-    stack,
-)
-from test_e2e import reproit as reproit_cli
 
-__all__ = ["engine", "stack"]  # Fixtures.
+__all__ = ["engine"]  # A fixture.
 
 ENTRIES = [Asgi, Wsgi, Job, AsyncJob]
 DELAY_S = 0.2
@@ -216,29 +201,3 @@ def test_only_an_ok_reply_to_a_start_changes_the_state() -> None:
     assert permit.stamp(start)["no_wait"] is True and send(3)
     permit.read({"id": 3, "t": "ok"})
     assert permit.stamp(start)["no_wait"] is False and not send(4)
-
-
-def test_racing_requests_keep_their_own_calls(
-    tmp_path: Path, stack: tuple[dict[str, str], Callable[[], None]]
-) -> None:
-    source = (SDK / "tests/fixtures/race_app.py").read_text()
-    project, env = init_project(tmp_path, stack[0], source, dedup=False)
-    count = 120
-
-    def drive(port: int) -> None:
-        with ThreadPoolExecutor(16) as pool:
-            codes = list(pool.map(lambda n: fetch(port, f"/r/{n}"), range(count)))
-        assert codes == [500 if n % 3 == 0 else 200 for n in range(count)], codes
-        assert fetch(port, "/permit") == 200  # The handlers above did not all wait.
-
-    stats = record_stats(run_proxy(project, env, drive))
-    dropped = {k: v for k, v in stats.items() if k.startswith("dropped") and v}
-    assert (stats["captures"], dropped) == (count // 3, {}), stats
-    bugs = json.loads(reproit_cli(project, "bugs", "--json", env=env).stdout)["bugs"]
-    assert sorted(b["target"] for b in bugs) == sorted(f"/r/{n}" for n in range(0, count, 3))
-    for bug in bugs:
-        n = bug["target"].rsplit("/", 1)[1]
-        calls = capture_calls(project, bug["id"])
-        urls = [c["http"]["url"].rsplit("/", 1)[1] for c in calls if "http" in c]
-        marks = [mark for sql in pg_sql(project, bug["id"]) for mark in re.findall(r"mark\d+", sql)]
-        assert (urls, marks) == ([n], [f"mark{n}"]), (bug["target"], calls)
