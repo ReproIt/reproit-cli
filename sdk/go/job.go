@@ -95,7 +95,7 @@ func openJob(
 	} else if ids.id, ok = newID(8); !ok {
 		return nil, nil
 	}
-	p, ok := c.breaker.admit()
+	p, ok := c.admit()
 	if !ok {
 		return nil, nil
 	}
@@ -275,7 +275,7 @@ func SkipOp(ctx context.Context, name string) (_ context.Context, done func(erro
 	if c == nil || c.mode == Replay || opFrom(ctx) != nil {
 		return ctx, none
 	}
-	p, ok := c.breaker.admit()
+	p, ok := c.admit()
 	if !ok {
 		return ctx, none
 	}

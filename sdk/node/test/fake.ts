@@ -49,6 +49,8 @@ export interface FakeOpts {
   garbage?: boolean;
   startError?: boolean;
   capture?: boolean;
+  /** Record replies to `start` allow the shim to not wait for the next ones. */
+  noWait?: boolean;
   /** Sends no reply to `end`. A reply to a dead app destroys the socket and its unread frames. */
   muteEnd?: boolean;
   /** Frame types that get no reply, as from an engine that hangs. */
@@ -92,6 +94,7 @@ export class FakeControl {
       : f.t === 'start' && startError ? { t: 'error', message: 'refused' }
       : f.t === 'start' && mode === 'replay' ? { t: 'ticks', ticks: ticks ?? {}, payload, metadata }
       : f.t === 'start' && this.opts.capture ? { t: 'ok', capture_response: true }
+      : f.t === 'start' && this.opts.noWait ? { t: 'ok', no_wait: true }
       : { t: 'ok' };
     const send = () => void sock.write(`${JSON.stringify({ id: f.id, ...reply })}\n`);
     if (f.t === 'start' && this.opts.startDelayMs) setTimeout(send, this.opts.startDelayMs);

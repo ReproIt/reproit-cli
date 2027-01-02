@@ -33,6 +33,8 @@ class Engine:
 
     def __init__(self, mode: str = "record") -> None:
         self.mode, self.awake = mode, True
+        self.grant = False  # Puts `no_wait` on the reply to `start`.
+        self.delay_s = 0.0  # Before the reply to `start`.
         self.frames: list[dict[str, Any]] = []
         self.hellos = 0
         self._srv = socket.create_server(("127.0.0.1", 0))
@@ -62,8 +64,12 @@ class Engine:
                     self.frames.append(frame)
                     if not self.awake:
                         continue
-                    if frame["t"] == "start" and self.mode == "replay":
-                        reply = {**reply, "t": "ticks", "ticks": {}}  # type: ignore[dict-item]
+                    if frame["t"] == "start":
+                        time.sleep(self.delay_s)
+                        if self.grant:
+                            reply["no_wait"] = True
+                        if self.mode == "replay":
+                            reply = {**reply, "t": "ticks", "ticks": {}}  # type: ignore[dict-item]
                 conn.sendall(json.dumps(reply).encode() + b"\n")
         except OSError:
             pass

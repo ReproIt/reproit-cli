@@ -15,6 +15,7 @@ use crate::{Dedup, EngineError, Notifier, Redactor, Store};
 
 mod control;
 mod flight;
+mod forgotten;
 mod hub;
 mod sample;
 mod seal;
@@ -270,6 +271,7 @@ impl Recorder {
     ) -> Option<Capture> {
         let mut state = self.state();
         state.ignored.remove(&op);
+        state.end(&op);
         let flight = state.in_flight.remove(&op).or_else(|| state.ending.remove(&op))?;
         state.bytes -= flight.bytes;
         drop(state);

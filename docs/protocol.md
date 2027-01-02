@@ -190,6 +190,7 @@ A shim sends `skip` in place of `start` for a request or job that it cannot reco
 | `trace`, `parent` | Optional on `start`. A trace ID is 1 to 64 chars of `[A-Za-z0-9_-]`. Shims make 32 lowercase hex from the OS random source |
 | `payload`, `metadata` | In job replay, the `ticks` reply also holds `"payload":{"text":"..."}` and, when recorded, `"metadata":[["id","7"]]` |
 | Bodies | `{"text":"..."}` for UTF-8, else `{"b64":"..."}`, max 4 MiB. Over the limit the shim sends `skip` |
+| `no_wait` | Optional on `start` and on its record reply. See [Handlers that do not wait](#handlers-that-do-not-wait) |
 | `capture_response` | A record `start` reply may add `true`. Only then does the shim copy that response (replay always does) |
 | `outcome.response` | `{"status":200,"headers":[[...]],"body":{"text":"..."}}`. Over 4 MiB, the shim sends no `response` |
 | `capture_reason` | Optional on an outcome, max 1,000 chars, cut by the shim. It makes the op a failure like a 5xx |
@@ -197,7 +198,7 @@ A shim sends `skip` in place of `start` for a request or job that it cannot reco
 
 ### Waiting and ending
 
-- The shim waits for the `start` reply before the handler runs. Record waits at most 2 s, then runs without Repro It (fail open).
+- The shim waits for the `start` reply before the handler runs, except as [Handlers that do not wait](#handlers-that-do-not-wait) allows. Record waits at most 2 s, then runs without Repro It (fail open).
 - **Engine that hangs.** In record, one missed deadline makes the shim skip the engine for 30 s: requests and jobs run at once and make no capture. Then one op tries the engine again. An op whose `start` timed out still gets an `end`, with status 499, so that it does not stay open in the engine. Replay never skips.
 - Replay fails the request with 500 if ticks do not come (fail closed).
 - **Open calls.** When a failed op ends with a call that has no reply, the engine waits at most 1 s for it. Then it drops the capture and counts it in `dropped_incomplete`.
@@ -210,6 +211,17 @@ A shim sends `skip` in place of `start` for a request or job that it cannot reco
 - An `end` that is over 8 MiB or is not valid JSON costs the capture and never the request.
 - **Refused frames.** The engine answers a frame that it cannot read with `error`, counts it in `bad_frames`, and prints a warning. A frame nested deeper than 127 levels is such a frame. When it can still read that the frame is the `end` of an op, the op leaves the ops in flight at once and counts in `dropped_incomplete`.
 - On exit, the engine reads a closed connection to its end, also when its replies no longer reach the app. So no `end` that the app sent before it exited is lost.
+
+### Handlers that do not wait
+
+In record, the reply to a `start` can add `"no_wait":true`. The shim can then run the next handlers of that connection at once, and the calls of an op can reach a proxy before its `start` reaches the engine.
+
+- The engine allows this only when each call of the app since its first op had a tag, and two or more ops are in flight. `[record] sample_success` and tail capture also prevent it, because the shim must then know `capture_response` before the response.
+- **With the permission**, each `start` has `"no_wait":true`, also when its handler waits. The shim still waits when the last reply that allowed it is over 1 s old, so an engine that hangs is found as before. It always waits for the reply to `skip`.
+- **A later reply without `no_wait`** takes the permission back. From then on the handlers wait, and each `start` has `"no_wait":false`. Frames keep their order on a connection, so the engine then knows that no such `start` is still on its way.
+- The permission belongs to one connection. A new connection starts without it, and a shim that never got it sends no `no_wait`. Replay never gives it.
+- **Tagged call before its `start`.** The engine keeps it for the op, at most 10 s and for at most 4,096 ops. When it must give one up, it counts the calls in `dropped_unattributed`, and a `start` of that op that comes later makes no capture (`dropped_incomplete`). A tagged call of an op that ended is dropped at once.
+- **Untagged call.** While a connection has the permission, such a call goes to no op, also with one op in flight, because another `start` can be on its way. All ops in flight become ambiguous, and the engine takes the permission back until the app starts again. An op whose `start` was on its way then makes no capture (`dropped_incomplete`).
 
 ### Connection close
 
@@ -427,7 +439,7 @@ Shims never patch drivers unless an opt-in tagger is on ([sdks.md](sdks.md#attri
 | Call | Goes to |
 |---|---|
 | Tagged with an in-flight op | That op |
-| Tagged with an op that is not in flight | Dropped (`dropped_unattributed`) |
+| Tagged with an op that is not in flight | Dropped (`dropped_unattributed`). With [handlers that do not wait](#handlers-that-do-not-wait), kept for a `start` that comes later |
 | Untagged, one op in flight and no ignored request | That op |
 | Untagged, none in flight | `boot` before the first op when no ignored request is in flight, else dropped (`dropped_unattributed`) |
 | Untagged, two or more in flight, or one beside an ignored request | All in-flight ops become ambiguous: no capture, `dropped_ambiguous`, and `ambiguous_by_protocol` |

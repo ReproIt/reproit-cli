@@ -50,6 +50,14 @@ public final class Breaker {
         }
     }
 
+    // A missed reply that nobody waited for. An open breaker stays as it is, so that an old
+    // miss cannot make the cooldown longer.
+    synchronized void miss() {
+        if (state == State.CLOSED) {
+            trip();
+        }
+    }
+
     synchronized void trip() {
         state = State.OPEN;
         openUntil = System.nanoTime() + cooldownNanos;

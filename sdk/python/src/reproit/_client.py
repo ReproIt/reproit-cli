@@ -14,6 +14,7 @@ from typing import Any
 
 from ._aconn import MAX_LINE_BYTES, AsyncConn, encode_frame
 from ._breaker import Breaker
+from ._nowait import Permit
 from ._op import abandoned_frame
 
 VERSION = "0.5.1"
@@ -36,6 +37,7 @@ class Waiter:
         self._gate = threading.Lock()
         self._gate.acquire()
         self._outcome: Reply | OSError | None = None
+        self.unwaited = False  # A `start` whose handler runs at once.
 
     def settle(self, outcome: Reply | OSError) -> None:
         """Called once, by the thread that took the waiter out of the pending table."""
@@ -86,6 +88,7 @@ class Client:
         self._pending: dict[int, tuple[socket.socket, Waiter]] = {}
         self._next_id = 0
         self._sock: socket.socket | None = None
+        self._permit = Permit()  # Of `_sock`.
         self._retry_at = 0.0
         self._forked = False
         self.mode = ""
@@ -112,6 +115,7 @@ class Client:
     def connect(self) -> str:
         """Connect if needed and return the hello mode. Raises OSError, also when the engine does
         not answer and this caller must not wait for it."""
+        self._judge(self._permit)
         self._admit()
         self._exclusive(None, None)
         return self.mode
@@ -123,8 +127,11 @@ class Client:
         return fut
 
     def start(self, frame: Reply, replay: bool) -> Reply:
-        """Send a `start` or `skip` and wait for the reply. Raises OSError, also on a timeout."""
+        """Send a `start` or `skip` and wait for the reply, unless the engine allows not to.
+        Raises OSError, also on a timeout."""
         fut = self.request(frame)
+        if fut.unwaited:
+            return {"t": "ok"}
         try:
             reply = fut.result(REPLAY_START_TIMEOUT_S if replay else RECORD_START_TIMEOUT_S)
         except TimeoutError:
@@ -132,6 +139,7 @@ class Client:
             for key, (_, waiter) in list(self._pending.items()):
                 if waiter is fut:
                     self._pending.pop(key, None)
+                    self._permit.forget(key)
             if not replay:
                 self.notify(abandoned_frame(frame["op"]))
             raise
@@ -143,7 +151,8 @@ class Client:
     async def astart(self, conn: AsyncConn, frame: Reply, replay: bool) -> Reply:
         """`start` on a connection of the running loop."""
         budget = REPLAY_START_TIMEOUT_S if replay else RECORD_START_TIMEOUT_S
-        fut = conn.request(frame)
+        if (fut := conn.start(frame, budget)) is None:
+            return {"t": "ok"}
         until = time.monotonic() + budget
         try:
             await asyncio.wait([fut], timeout=budget)
@@ -170,6 +179,12 @@ class Client:
         conn.forget(fut)
         self._timed_out(replay)
 
+    def _judge(self, permit: Permit) -> None:
+        """A `start` that nobody waits for has the same budget. It is judged here, when the next
+        one starts, so that it costs no timer."""
+        if permit.expire():
+            self._timed_out(False)
+
     def _timed_out(self, replay: bool) -> None:
         if not (replay or self.replaying):
             self.breaker.trip()
@@ -186,9 +201,14 @@ class Client:
         Each loop has its own connection and its own ops. A failed open is not retried for
         RETRY_AFTER_S, like the threaded connection.
         """
-        self._admit()
         loop = asyncio.get_running_loop()
-        if (conn := self._aconns.get(loop)) is not None and not conn.closed:
+        conn = self._aconns.get(loop)
+        if conn is not None and conn.permit.late():
+            # The reply can be unread because a handler blocked the loop. A timer runs after the
+            # loop has read its sockets.
+            loop.call_later(0, self._judge, conn.permit)
+        self._admit()
+        if conn is not None and not conn.closed:
             return conn
         if time.monotonic() < self._aretry_at:
             raise ConnectionError("control server unavailable")
@@ -200,7 +220,7 @@ class Client:
             return await self._aopen(loop)
 
     async def _aopen(self, loop: asyncio.AbstractEventLoop) -> AsyncConn:
-        conn = AsyncConn(loop)
+        conn = AsyncConn(loop, self.breaker.close)
         try:
             async with asyncio.timeout(CONNECT_TIMEOUT_S):
                 await loop.create_connection(lambda: conn, *self._addr)
@@ -259,9 +279,13 @@ class Client:
     def _send(self, sock: socket.socket, msg: Reply, fut: Waiter | None) -> None:
         self._next_id += 1
         frame_id = self._next_id
-        line = encode_frame(frame_id, msg)
+        line = encode_frame(frame_id, self._permit.stamp(msg))
         if fut is not None:
-            self._pending[frame_id] = (sock, fut)
+            deadline = time.monotonic() + RECORD_START_TIMEOUT_S
+            if self._permit.sent(frame_id, line, deadline):
+                fut.unwaited = True
+            else:
+                self._pending[frame_id] = (sock, fut)
         try:
             sock.sendall(line)
         except OSError:  # Includes a send timeout. A half-written frame ends the connection.
@@ -282,8 +306,8 @@ class Client:
             # Else the kernel can hold back a small `end` until the engine acknowledges the frame
             # before it, and a signal that ends the app meanwhile loses the `end`.
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            self._sock = sock
-            threading.Thread(target=self._read, args=(sock,), daemon=True).start()
+            self._sock, self._permit = sock, Permit()
+            threading.Thread(target=self._read, args=(sock, self._permit), daemon=True).start()
             hello = {"t": "hello", "sdk": "python", "version": VERSION}
             hello_reply: Waiter = Waiter()
             self._send(sock, hello, hello_reply)
@@ -299,7 +323,7 @@ class Client:
             self._connect_failed(err)
             raise ConnectionError(str(err)) from err
 
-    def _read(self, sock: socket.socket) -> None:
+    def _read(self, sock: socket.socket, permit: Permit) -> None:
         buf = b""
         try:
             while True:
@@ -313,13 +337,22 @@ class Client:
                 while (nl := buf.find(b"\n")) >= 0:
                     line, buf = buf[:nl], buf[nl + 1 :]
                     reply = json.loads(line)
-                    if (waiter := self._pending.pop(reply["id"], None)) is not None:
+                    if (deadline := permit.read(reply)) is not None:
+                        self._answered(deadline)
+                    elif (waiter := self._pending.pop(reply["id"], None)) is not None:
                         waiter[1].settle(reply)
                 if len(buf) > MAX_LINE_BYTES:
                     break
         except (OSError, ValueError, KeyError, TypeError):
             pass  # A garbage reply or a dead socket both end this connection.
         self._drop(sock)
+
+    def _answered(self, deadline: float) -> None:
+        """The reply to a `start` that nobody waits for. A late one counts as no answer."""
+        if time.monotonic() < deadline:
+            self.breaker.close()
+        else:
+            self._timed_out(False)
 
     def _drop(self, sock: socket.socket) -> None:
         if self._sock is sock:

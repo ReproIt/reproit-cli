@@ -45,7 +45,7 @@ public final class Control {
     private final ReentrantLock connecting = new ReentrantLock();
     private final AtomicBoolean jobReplayed = new AtomicBoolean();
     private volatile boolean replay;
-    private Link link;
+    private volatile Link link;
 
     private Control(Function<String, String> environment, long recordMillis, long replayMillis,
             long cooldownMillis) {
@@ -129,6 +129,10 @@ public final class Control {
         if (replay) {
             return exchange(frame, Breaker.Permit.YES);
         }
+        Link seen = link;
+        if (seen != null && seen.overdue()) {
+            breaker.miss();
+        }
         Breaker.Permit permit = breaker.enter();
         if (permit == Breaker.Permit.NO) {
             throw new NoReply("the engine does not answer");
@@ -162,15 +166,14 @@ public final class Control {
         }
         Map<String, Object> start = frame.get();
         long id = nextId.incrementAndGet();
-        byte[] line = encode(start, id, current);
-        if (line == null) {
-            line = encode(skipOf(start), id, current);
-        }
-        if (line == null) {
-            throw new NoReply("the frame does not encode");
+        Sent sent = send(current, start, id);
+        // A probe must wait, or a silent engine would close the breaker again.
+        if (permit == Breaker.Permit.YES && sent.allowed() && current.noWait().fresh()) {
+            current.unwaited(id, deadline, sent.reply());
+            return new Opened(current, Map.of());
         }
         try {
-            return new Opened(current, await(current.request(line, id), deadline));
+            return new Opened(current, await(sent.reply(), deadline));
         } catch (Hung e) {
             if (!replay) {
                 abandon(start, current);
@@ -178,6 +181,37 @@ public final class Control {
             throw e;
         } finally {
             current.forget(id);
+        }
+    }
+
+    // `allowed` says that the queued frame holds `"no_wait":true`.
+    private record Sent(CompletableFuture<Map<?, ?>> reply, boolean allowed) {}
+
+    // Queues a start or skip frame. A start that does not fit becomes a skip, which waits.
+    private Sent send(Link current, Map<String, Object> frame, long id) throws NoReply {
+        boolean start = !replay && "start".equals(frame.get("t"));
+        // Ends: the state changes once at most, from allowed to taken back, which is final.
+        while (true) {
+            Boolean noWait = start ? current.noWait().field() : null;
+            if (noWait != null) {
+                frame.put("no_wait", noWait);
+            }
+            byte[] line = encode(frame, id, current);
+            if (line == null) {
+                byte[] skip = encode(skipOf(frame), id, current);
+                if (skip == null) {
+                    throw new NoReply("the frame does not encode");
+                }
+                return new Sent(current.request(skip, id), false);
+            }
+            if (noWait == null) {
+                return new Sent(current.request(line, id, start), false);
+            }
+            CompletableFuture<Map<?, ?>> reply =
+                    current.noWait().queue(noWait, () -> current.request(line, id, true));
+            if (reply != null) {
+                return new Sent(reply, noWait);
+            }
         }
     }
 

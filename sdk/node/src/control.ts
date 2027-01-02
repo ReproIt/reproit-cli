@@ -5,6 +5,8 @@ const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const RETRY_AFTER_MS = 5_000;
 /** How long the shim leaves an engine alone that did not answer in time. */
 const BREAKER_COOLDOWN_MS = 30_000;
+/** How long one reply lets the next handlers run without theirs. A hung engine is found by then. */
+const NO_WAIT_LEASE_MS = 1_000;
 // The package version. scripts/bump-version.sh and scripts/check-versions.sh edit and read it.
 const SDK_VERSION = '0.5.1';
 
@@ -19,22 +21,29 @@ export interface Reply {
   metadata?: unknown;
   message?: unknown;
   capture_response?: unknown;
+  no_wait?: unknown;
 }
+
+/** What `start` gives for a frame whose reply nothing waits for. The engine allowed that, and it
+ *  then never asks for the response. */
+const UNWAITED: Reply = { id: 0, t: 'ok' };
 
 /** Ends an op that must leave no capture. */
 const abandon = (op: unknown): Frame =>
   ({ t: 'end', op, outcome: { status: CLIENT_GONE, error: null }, ticks: {} });
 
-/** One line. The engine refuses one that is too long or no JSON, and the op would stay open there
- *  and take the calls of later requests. So such a `start`, for example a body full of NUL bytes,
- *  goes as a `skip` of the same op, and such an `end` costs the capture only. */
-function encode(id: number, msg: Frame): string {
-  const line = attempt(() => strictJson({ id, ...msg }), undefined);
-  if (line !== undefined && Buffer.byteLength(line) < MAX_LINE_BYTES) return `${line}\n`;
+/** One line, and the type of the frame that it holds. The engine refuses one that is too long or no
+ *  JSON, and the op would stay open there and take the calls of later requests. So such a `start`,
+ *  for example a body full of NUL bytes, goes as a `skip` of the same op, and such an `end` costs
+ *  the capture only. */
+function encode(id: number, msg: Frame): { t: string; line: string } {
+  const text = attempt(() => strictJson({ id, ...msg }), undefined);
   const { t, op } = msg;
-  if (t !== 'start') return `${JSON.stringify({ id, ...abandon(op) })}\n`;
+  const fits = text !== undefined && Buffer.byteLength(text) < MAX_LINE_BYTES;
+  if (fits) return { t, line: `${text}\n` };
+  if (t !== 'start') return { t: 'end', line: `${JSON.stringify({ id, ...abandon(op) })}\n` };
   const { target } = msg['req'] as { target: string };
-  const reason = line === undefined ? 'unreadable' : 'too_large';
+  const reason = text === undefined ? 'unreadable' : 'too_large';
   return encode(id, { t: 'skip', op, target, reason });
 }
 
@@ -63,6 +72,13 @@ export class Control {
   /** When the open breaker lets one op try again. Undefined while it is closed. */
   #openUntil: number | undefined;
   #probing = false;
+  /** The `no_wait` value of the next `start`. Undefined until the engine allows it once on this
+   *  connection, and false after it took that back. */
+  #noWait: boolean | undefined;
+  /** When the last reply that allowed it came. */
+  #allowedAtMs = 0;
+  /** The deadline of each `start` that nothing waits for, oldest first. */
+  #unwaited = new Map<number, number>();
 
   constructor(host: string, port: number, replay = false) {
     this.#host = host;
@@ -85,9 +101,11 @@ export class Control {
     return link;
   }
 
-  /** Opens an op with the frame that `make` gives for the mode, and waits for the reply. Null means
-   *  that the op runs without the engine. All of it takes at most `timeoutMs`. */
+  /** Opens an op with the frame that `make` gives for the mode. It waits for the reply, unless the
+   *  engine allowed not to. Null means that the op runs without the engine. All of it takes at most
+   *  `timeoutMs`. */
   async start(make: (mode: Mode) => Frame | undefined, timeoutMs: number): Promise<Reply | null> {
+    if (this.#overdue().length) await this.#expire();
     const probe = this.#openUntil !== undefined;
     if (probe && (this.#probing || performance.now() < this.#openUntil!)) return null;
     this.#probing ||= probe;
@@ -102,10 +120,15 @@ export class Control {
       }
       // An engine that left a whole frame unread is still stuck, so give it no more to hold.
       const stuck = probe && (this.#sock?.writableLength ?? 0) > MAX_LINE_BYTES;
-      got = stuck ? 'late' : await this.#ask(frame, Math.max(1, deadline - performance.now()));
+      if (frame.t === 'start' && this.#noWait !== undefined) frame['no_wait'] = this.#noWait;
+      const fresh = this.#noWait && performance.now() - this.#allowedAtMs <= NO_WAIT_LEASE_MS;
+      const left = Math.max(1, deadline - performance.now());
+      const asked = stuck ? 'late' : this.#ask(frame, left, !probe && fresh);
+      if (asked === UNWAITED) return asked;
+      got = await asked;
       // The engine can still read the frame later, and then the op must not stay open there.
       if (got === 'late' && !stuck && this.mode === 'record') {
-        this.#sock?.write(encode(this.#nextId++, abandon(frame['op'])));
+        this.#sock?.write(encode(this.#nextId++, abandon(frame['op'])).line);
       }
       return typeof got === 'string' ? null : got;
     } finally {
@@ -130,10 +153,17 @@ export class Control {
     return true;
   }
 
-  #ask(msg: Frame, timeoutMs: number): Promise<Reply | Miss> {
+  /** Queues the frame now. With `mayRun`, a `start` that fits in it gets no promise. */
+  #ask(msg: Frame, timeoutMs: number, mayRun = false): Promise<Reply | Miss> | typeof UNWAITED {
     const sock = this.#sock;
     if (!sock || sock.destroyed) return Promise.resolve('lost');
     const id = this.#nextId++;
+    const { t, line } = encode(id, msg);
+    if (mayRun && t === 'start') {
+      this.#unwaited.set(id, performance.now() + timeoutMs);
+      sock.write(line);
+      return UNWAITED;
+    }
     // Node must not exit while a reply is due: a script may have nothing else to wait for.
     sock.ref();
     return new Promise((resolve) => {
@@ -141,9 +171,11 @@ export class Control {
       timer.unref();
       this.#pending.set(id, (reply) => {
         clearTimeout(timer);
+        // Here and not after the promise, so that the replies count in the order they came.
+        if (t === 'start') this.#learn(reply);
         resolve(reply);
       });
-      sock.write(encode(id, msg), (err) => {
+      sock.write(line, (err) => {
         if (err) this.#settle(id, 'lost');
       });
     });
@@ -160,7 +192,38 @@ export class Control {
     });
   }
 
+  /** Takes the permission to not wait from a reply to `start`, or drops it. */
+  #learn(reply: Reply | Miss): void {
+    if (typeof reply === 'string' || reply.t !== 'ok' || this.mode !== 'record') return;
+    if (reply.no_wait === true) {
+      this.#noWait = true;
+      this.#allowedAtMs = performance.now();
+    } else if (this.#noWait) this.#noWait = false;
+  }
+
+  #overdue(): number[] {
+    const now = performance.now();
+    const ids: number[] = [];
+    for (const [id, dueMs] of this.#unwaited) {
+      if (now < dueMs) break;
+      ids.push(id);
+    }
+    return ids;
+  }
+
+  /** Opens the breaker for an unwaited `start` with no reply in time. It needs no timer, because
+   *  only a later `start` cares. A handler that blocked the loop can leave a reply unread, so the
+   *  socket gets one turn first. */
+  async #expire(): Promise<void> {
+    await new Promise((resolve) => setImmediate(resolve));
+    for (const id of this.#overdue()) {
+      this.#unwaited.delete(id);
+      this.#trip();
+    }
+  }
+
   #settle(id: number, reply: Reply | Miss): void {
+    if (this.#unwaited.delete(id)) return this.#learn(reply);
     this.#pending.get(id)?.(reply);
     this.#pending.delete(id);
     if (!this.#pending.size) this.#sock?.unref();
@@ -190,6 +253,8 @@ export class Control {
         if (this.#sock === sock) {
           this.#sock = undefined;
           this.#link = undefined;
+          this.#noWait = undefined;
+          this.#unwaited.clear();
         }
         for (const id of [...this.#pending.keys()]) this.#settle(id, 'lost');
         resolve('lost');

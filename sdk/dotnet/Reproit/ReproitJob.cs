@@ -147,9 +147,9 @@ public static class ReproitJob
                 outer?.Trace ?? OpContext.NewId(16), outer?.Op, start);
             if (replay)
             {
-                var recorded = (string?)reply["payload"]?["text"] ?? throw new InvalidOperationException("no job payload");
+                var recorded = (string?)reply!["payload"]?["text"] ?? throw new InvalidOperationException("no job payload");
                 payload = JsonSerializer.Deserialize<T>(recorded)!;
-                metadata = Copy((reply["metadata"] as JsonArray)?.Select(p => KeyValuePair.Create((string)p![0]!, (string)p[1]!)));
+                metadata = Copy((reply!["metadata"] as JsonArray)?.Select(p => KeyValuePair.Create((string)p![0]!, (string)p[1]!)));
             }
         }
         catch (Exception) when (!replay)

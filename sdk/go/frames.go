@@ -3,6 +3,7 @@ package reproit
 import (
 	"encoding/base64"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -40,7 +41,8 @@ func (c *client) begin(p permit, ids identity, msg map[string]any) (*op, reply, 
 	}
 	id := c.nextID.Add(1)
 	line, fits := c.encode(msg, id)
-	if !fits {
+	start := msg["t"] == "start"
+	if !fits || (start && len(line) > maxLine-noWaitRoom) {
 		// The engine refuses the line. Its op must still open, or its calls go to other ops.
 		target, _ := msg["target"].(string)
 		if req, ok := msg["req"].(map[string]any); ok {
@@ -52,8 +54,16 @@ func (c *client) begin(p permit, ids identity, msg map[string]any) (*op, reply, 
 			p.settle(false)
 			return nil, reply{}, false
 		}
+		start = false
 	}
-	got, result := c.request(line, id, true)
+	f := newFrame(id, line, true, time.Now().Add(min(c.wait(), 5*time.Second)))
+	f.start = start
+	if !start {
+		c.push(f) // a `skip` always waits
+	} else if c.queueStart(f, p.probe) {
+		return newOp(ids.id, ids.trace, Record, nil), reply{T: "ok"}, true
+	}
+	got, result := c.await(f)
 	p.settle(c.mode == Record && (result == hungUnsent || result == hungSent))
 	if result == hungSent && c.mode == Record {
 		// The engine can still read the `start` later. Without an `end`, the op would stay open
@@ -128,7 +138,7 @@ func (c *client) end(o *op, r result, ack bool) bool {
 		return false
 	}
 	if ack {
-		got, state := c.request(line, id, false)
+		got, state := c.request(newFrame(id, line, true, time.Time{}))
 		return state == answered && got.T == "ok"
 	}
 	c.sendEnd(line, id)

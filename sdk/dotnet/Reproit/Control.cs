@@ -21,6 +21,8 @@ internal sealed class Control(string? address, string? modeHint)
     // Past this many unsent bytes, large frames give way to small ones, which bounds memory while the engine hangs.
     private const int MaxBacklogBytes = 64 * 1024 * 1024;
     private const int SmallLineBytes = 64 * 1024;
+    // The connection can add `"no_wait":false` to a start after it is encoded.
+    private const int NoWaitBytes = 16;
     // The engine takes at most 4000 bytes, so it drops a capture with this reason and counts it as too large.
     private const int RefusedReasonLength = 4001;
 
@@ -54,14 +56,17 @@ internal sealed class Control(string? address, string? modeHint)
     public bool TakeJobReplay() => Interlocked.Exchange(ref _jobReplayed, 1) == 0;
 
     // Opens an op with a start or skip frame. `frame` runs after the connect, because the hello reply holds the mode.
-    public async Task<(Link Link, JsonObject Reply)> OpenAsync(Func<JsonObject> frame)
+    // The reply is null when the engine lets the handler run without it.
+    public async Task<(Link Link, JsonObject? Reply)> OpenAsync(Func<JsonObject> frame)
     {
         if (IsReplay) return await ExchangeAsync(frame, probe: false);
+        if (Volatile.Read(ref _link) is { IsCompletedSuccessfully: true } current && current.Result.Overdue()) Breaker.Trip();
         if (!Breaker.TryEnter(out var probe)) throw new InvalidOperationException("the engine does not answer");
         try
         {
             var opened = await ExchangeAsync(frame, probe);
-            Breaker.Close();
+            // No reply yet proves nothing, and another op can have opened the breaker in the meantime.
+            if (opened.Reply is not null) Breaker.Close();
             return opened;
         }
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
@@ -76,18 +81,32 @@ internal sealed class Control(string? address, string? modeHint)
         }
     }
 
-    private async Task<(Link Link, JsonObject Reply)> ExchangeAsync(Func<JsonObject> frame, bool probe)
+    private async Task<(Link Link, JsonObject? Reply)> ExchangeAsync(Func<JsonObject> frame, bool probe)
     {
-        using var cts = new CancellationTokenSource(Budget);
-        var link = await EnsureLink().WaitAsync(cts.Token);
+        // The timer starts only when something is awaited, so an op that does not wait costs none.
+        using var cts = new CancellationTokenSource();
+        var connect = EnsureLink();
+        var connected = connect.IsCompletedSuccessfully;
+        if (!connected) cts.CancelAfter(Budget);
+        var link = await connect.WaitAsync(cts.Token);
         // A socket that is still full after the cooldown answers the probe. One more frame would only grow the queue.
         if (probe && link.Writing) throw new TimeoutException("the engine does not read");
         var start = frame();
         var id = Interlocked.Increment(ref _nextId);
-        var line = Encode(start, id, link) ?? Encode(SkipOf(start), id, link) ?? throw new InvalidOperationException("the frame does not encode");
+        var line = Encode(start, id, link);
+        // A skip always waits, also one that stands in for a start that is too large.
+        var isStart = line is not null && (string?)start["t"] == "start";
+        line ??= Encode(SkipOf(start), id, link) ?? throw new InvalidOperationException("the frame does not encode");
         try
         {
-            return (link, await link.RequestAsync(line, id, cts.Token));
+            if (!isStart)
+            {
+                if (connected) cts.CancelAfter(Budget);
+                return (link, await link.RequestAsync(line, id, cts.Token));
+            }
+            if (link.SendStart(line, id, probe, Budget) is not { } reply) return (link, null);
+            if (connected) cts.CancelAfter(Budget);
+            return (link, await link.ReplyAsync(reply, id, cts.Token));
         }
         catch (OperationCanceledException) when (!IsReplay)
         {
@@ -160,7 +179,8 @@ internal sealed class Control(string? address, string? modeHint)
             return null;
         }
         line.WriteByte((byte)'\n');
-        var fits = line.Length <= SmallLineBytes || (line.Length <= MaxLineBytes && link.BacklogBytes + line.Length <= MaxBacklogBytes);
+        var length = line.Length + NoWaitBytes;
+        var fits = line.Length <= SmallLineBytes || (length <= MaxLineBytes && link.BacklogBytes + length <= MaxBacklogBytes);
         return fits ? line : null;
     }
 

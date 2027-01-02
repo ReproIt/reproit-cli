@@ -42,6 +42,10 @@ type frame struct {
 	// connectUntil is the deadline to connect. Zero for an `end`, which means nothing on a new
 	// connection, because the engine ends the ops of a closed one.
 	connectUntil time.Time
+	// on is the only connection that takes the frame, when the frame has a `no_wait` field. A new
+	// connection did not give the permission. nil is any connection.
+	on    *conn
+	start bool
 }
 
 func (f *frame) take() []byte {
@@ -56,6 +60,7 @@ type reply struct {
 	T               string          `json:"t"`
 	ID              uint64          `json:"id"`
 	CaptureResponse bool            `json:"capture_response"`
+	NoWait          bool            `json:"no_wait"`
 	Ticks           *ticks          `json:"ticks"`
 	Payload         *textBody       `json:"payload"`
 	Metadata        [][2]string     `json:"metadata"`
@@ -69,8 +74,12 @@ type textBody struct {
 type conn struct {
 	c       net.Conn
 	mu      sync.Mutex
-	pending map[uint64]chan reply
+	pending map[uint64]waiter
 	dead    bool
+
+	permission permission
+	allowedAt  time.Time // when the last reply that allowed `no_wait` came
+	unwaited   []expected
 }
 
 // close fails each waiting caller.
@@ -82,8 +91,10 @@ func (c *conn) close() {
 	}
 	c.dead = true
 	_ = c.c.Close()
-	for id, ch := range c.pending {
-		close(ch)
+	for id, w := range c.pending {
+		if w.reply != nil {
+			close(w.reply)
+		}
 		delete(c.pending, id)
 	}
 }
@@ -101,6 +112,8 @@ type client struct {
 	queue   []*frame
 	writing bool
 	conn    *conn // only the writer goroutine uses it
+
+	live atomic.Pointer[conn] // the last connection that got a hello
 }
 
 func newClient(addr string, mode Mode) *client {
@@ -175,22 +188,23 @@ func (c *client) connection(until time.Time) *conn {
 		return nil
 	}
 	// Go sets TCP_NODELAY by default, so a small `end` is not held back.
-	nc := &conn{c: tcp, pending: map[uint64]chan reply{}}
+	nc := &conn{c: tcp, pending: map[uint64]waiter{}}
 	hello, ok := c.encode(map[string]any{"t": "hello", "sdk": "go", "version": Version}, 0)
 	if !ok {
 		_ = tcp.Close()
 		return nil
 	}
-	go nc.read()
+	go nc.read(c.breaker)
 	if _, err := tcp.Write(hello); err != nil {
 		nc.close()
 		return nil
 	}
 	c.conn = nc
+	c.live.Store(nc)
 	return nc
 }
 
-func (c *conn) read() {
+func (c *conn) read(missed *breaker) {
 	defer c.close()
 	r := bufio.NewReader(c.c)
 	for {
@@ -202,12 +216,8 @@ func (c *conn) read() {
 		if json.Unmarshal(line, &got) != nil {
 			continue
 		}
-		c.mu.Lock()
-		ch := c.pending[got.ID]
-		delete(c.pending, got.ID)
-		c.mu.Unlock()
-		if ch != nil {
-			ch <- got
+		if w := c.settle(got, missed); w.reply != nil {
+			w.reply <- got
 		}
 	}
 }
@@ -226,7 +236,7 @@ func (c *client) writeFrame(f *frame) {
 		return
 	}
 	defer c.backlog.Add(int64(-len(line)))
-	if open == nil {
+	if open == nil || (f.on != nil && open != f.on) {
 		drop()
 		return
 	}
@@ -237,7 +247,7 @@ func (c *client) writeFrame(f *frame) {
 			drop()
 			return
 		}
-		open.pending[f.id] = f.reply
+		open.pending[f.id] = waiter{reply: f.reply, start: f.start}
 		open.mu.Unlock()
 	}
 	// A write has no deadline: to give up would close the connection, and the engine takes each
@@ -268,17 +278,16 @@ func newFrame(id uint64, line []byte, wantReply bool, connectUntil time.Time) *f
 	return f
 }
 
-// request sends a line and waits for its reply.
-func (c *client) request(line []byte, id uint64, connect bool) (reply, outcome) {
-	wait := c.wait()
-	var until time.Time
-	if connect {
-		until = time.Now().Add(min(wait, 5*time.Second))
-	}
-	f := newFrame(id, line, true, until)
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
+// request queues a frame that wants a reply, and waits for it.
+func (c *client) request(f *frame) (reply, outcome) {
 	c.push(f)
+	return c.await(f)
+}
+
+// await waits for the reply to a queued frame.
+func (c *client) await(f *frame) (reply, outcome) {
+	timer := time.NewTimer(c.wait())
+	defer timer.Stop()
 	select {
 	case got, ok := <-f.reply:
 		if !ok {

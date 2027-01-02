@@ -36,6 +36,15 @@ pub trait Control: Send + Sync + 'static {
         EngineMsg::Error { message: "replay takes no skip".to_owned() }
     }
     fn end(&self, op: OpId, outcome: Outcome, ticks: Ticks) -> EngineMsg;
+    /// True when a shim may run its next handlers before the engine has read their `start`.
+    /// `held` says that this connection has that permission already.
+    fn may_not_wait(&self, _held: bool) -> bool {
+        false
+    }
+    /// The handler of `op`, which just started, did not wait. `held` is as above.
+    fn did_not_wait(&self, _op: &OpId, _held: bool) {}
+    /// A connection with the permission has ended, or its shim waits for each `start` again.
+    fn waits_again(&self) {}
     /// True when one app process serves many captures. See `reproit_proxy::LateReset`.
     fn many_connections(&self) -> bool {
         false
@@ -122,19 +131,31 @@ async fn read_line<R: AsyncBufRead + Unpin>(
     }
 }
 
+/// What the server knows of one shim connection.
+#[derive(Default)]
+struct Shim {
+    /// Ops that started and did not end.
+    open: HashSet<OpId>,
+    /// The engine allowed it to not wait, and it has not said that it waits again.
+    no_wait: bool,
+}
+
 /// Serves one shim. On any close (EOF, reset, or read error) the ops still open on this
 /// connection go to [`Control::closed`].
 async fn serve_connection(stream: TcpStream, control: &dyn Control) -> std::io::Result<()> {
-    let mut open = HashSet::new();
-    let served = serve_lines(stream, control, &mut open).await;
-    control.closed(open.into_iter().collect()).await;
+    let mut shim = Shim::default();
+    let served = serve_lines(stream, control, &mut shim).await;
+    control.closed(shim.open.into_iter().collect()).await;
+    if shim.no_wait {
+        control.waits_again();
+    }
     served
 }
 
 async fn serve_lines(
     stream: TcpStream,
     control: &dyn Control,
-    open: &mut HashSet<OpId>,
+    shim: &mut Shim,
 ) -> std::io::Result<()> {
     // The halves of `into_split` would shut the socket down when they drop, before `LateReset`.
     let (read, write) = tokio::io::split(stream);
@@ -151,7 +172,7 @@ async fn serve_lines(
                 error_frame(0, "line is over 8 MiB")
             }
             Line::Full if buf.iter().all(u8::is_ascii_whitespace) => continue,
-            Line::Full => handle_line(&buf, control, open),
+            Line::Full => handle_line(&buf, control, shim),
         };
         let mut out = serde_json::to_vec(&reply).unwrap_or_else(|_| b"{\"id\":0}".to_vec());
         out.push(b'\n');
@@ -164,10 +185,10 @@ async fn serve_lines(
 }
 
 /// The reply to one line.
-fn handle_line(line: &[u8], control: &dyn Control, open: &mut HashSet<OpId>) -> EngineFrame {
+fn handle_line(line: &[u8], control: &dyn Control, shim: &mut Shim) -> EngineFrame {
     let frame: ShimFrame = match serde_json::from_slice(line) {
         Ok(frame) => frame,
-        Err(err) => return refuse(line, control, open, &err.to_string()),
+        Err(err) => return refuse(line, control, &mut shim.open, &err.to_string()),
     };
     let msg = match frame.msg {
         ShimMsg::Hello { .. } => EngineMsg::Hello { mode: control.mode() },
@@ -177,16 +198,27 @@ fn handle_line(line: &[u8], control: &dyn Control, open: &mut HashSet<OpId>) -> 
             control.refused(None, why);
             return error_frame(frame.id, why);
         }
-        ShimMsg::Start { op, req, link } => {
-            track(open, &op);
-            control.start(op, req, link)
+        ShimMsg::Start { op, req, no_wait, link } => {
+            track(&mut shim.open, &op);
+            if no_wait == Some(false) && std::mem::take(&mut shim.no_wait) {
+                control.waits_again();
+            }
+            let mut reply = control.start(op.clone(), req, link);
+            if no_wait == Some(true) {
+                control.did_not_wait(&op, shim.no_wait);
+            }
+            if let EngineMsg::Ok { no_wait: allowed, .. } = &mut reply {
+                *allowed = control.may_not_wait(shim.no_wait);
+                shim.no_wait |= *allowed;
+            }
+            reply
         }
         ShimMsg::Skip { op, target, reason } => {
-            track(open, &op);
+            track(&mut shim.open, &op);
             control.skip(op, &target, reason)
         }
         ShimMsg::End { op, outcome, ticks } => {
-            open.remove(&op);
+            shim.open.remove(&op);
             control.end(op, outcome, ticks)
         }
     };

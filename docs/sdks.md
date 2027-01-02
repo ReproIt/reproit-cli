@@ -1028,6 +1028,8 @@ When requests overlap, each database and cache call must carry the op ID of its 
 
 `reproit proxy` and `reproit list` warn about ambiguous drops and name the protocol.
 
+When every call of the app has a tag, the engine lets the SDKs run a handler before the engine answers its `start`. This saves one loopback round trip for each request and needs no code change. The first call without a tag turns it off until the app starts again. See [the protocol](protocol.md#handlers-that-do-not-wait).
+
 | Protocol | Manual tag |
 |---|---|
 | Postgres, MySQL, SQL Server | `tagSql` / `tag_sql` / `TagSql` prefixes `/*reproit:<op>*/` |
