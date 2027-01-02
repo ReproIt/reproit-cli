@@ -20,8 +20,10 @@ type Engine struct {
 	Ticks    Frame
 	Payload  string
 	Metadata [][2]string
-	Capture  bool   // ask for the response in each record `start` reply
-	Garbage  string // answer each frame but the hello with this line
+	Capture  bool          // ask for the response in each record `start` reply
+	Garbage  string        // answer each frame but the hello with this line
+	NoWait   bool          // allow `no_wait` in each record `start` reply
+	Delay    time.Duration // hold each `start` and `skip` reply for this long
 	Silent   map[string]bool
 	NoRead   bool // read nothing after the hello
 
@@ -94,6 +96,13 @@ func (e *Engine) serve(c net.Conn) {
 		e.frames = append(e.frames, f)
 		kind, _ := f["t"].(string)
 		reply := Frame{"id": f["id"], "t": "ok", "capture_response": e.Capture}
+		var delay time.Duration
+		if kind == "start" || kind == "skip" {
+			delay = e.Delay
+			if e.NoWait && !e.Replay && kind == "start" {
+				reply["no_wait"] = true
+			}
+		}
 		switch {
 		case kind == "hello":
 			reply["t"], reply["mode"] = "hello", "record"
@@ -110,6 +119,7 @@ func (e *Engine) serve(c net.Conn) {
 		}
 		silent, stop := e.Silent[kind], e.NoRead
 		e.mu.Unlock()
+		time.Sleep(delay)
 		if !silent {
 			_, _ = c.Write(append(out, '\n'))
 		}
@@ -160,4 +170,15 @@ func At(v any, path ...any) any {
 		}
 	}
 	return v
+}
+
+// Order is the type of each frame, in the order of arrival.
+func (e *Engine) Order() []any {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []any
+	for _, f := range e.frames {
+		out = append(out, f["t"])
+	}
+	return out
 }

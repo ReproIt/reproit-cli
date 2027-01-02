@@ -37,6 +37,9 @@ url = "2"
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.30", features = ["signal", "process", "term"] }
 
+[target.'cfg(target_env = "musl")'.dependencies]
+tikv-jemallocator = "0.8"
+
 [target.'cfg(windows)'.dependencies]
 win32job = "2.1"
 

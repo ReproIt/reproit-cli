@@ -94,6 +94,9 @@ impl Direction for Replayer {
             out.extend(error_response("XX000", &format!("reproit: {err}")));
             return Err(err);
         }
+        if matches!(msg, FrontendMsg::Hold(_)) {
+            return Ok(Step::Consumed(used));
+        }
         if let FrontendMsg::Bind { statement, .. } = &msg
             && self.guessed.remove(statement)
         {
@@ -234,7 +237,7 @@ fn no_statement_reply(msgs: &[FrontendMsg], trip: &Trip, tx_status: u8) -> Vec<u
                 out.extend(Backend::ready(tx_status));
             }
             FrontendMsg::Sync => out.extend(Backend::ready(tx_status)),
-            FrontendMsg::Flush | FrontendMsg::Terminate => {}
+            FrontendMsg::Flush | FrontendMsg::Terminate | FrontendMsg::Hold(_) => {}
         }
     }
     out
@@ -312,7 +315,7 @@ pub(crate) fn encode_answer_rows(
                 out.extend(Backend::ready(answer.tx_status));
             }
             FrontendMsg::Sync => out.extend(Backend::ready(answer.tx_status)),
-            FrontendMsg::Flush | FrontendMsg::Terminate => {}
+            FrontendMsg::Flush | FrontendMsg::Terminate | FrontendMsg::Hold(_) => {}
         }
     }
     Some(out)

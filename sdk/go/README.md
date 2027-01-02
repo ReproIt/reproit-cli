@@ -71,11 +71,20 @@ For pgx:
 
 ```go
 reproitpgx.ConfigurePool(config)                 // before pgxpool.NewWithConfig
-db := reproitpgx.Wrap(pool)                      // tags Query, QueryRow, Exec, batches, and Begin
+db := reproitpgx.Wrap(pool)                      // Query, QueryRow, Exec, batches, Begin, COPY
 db := reproit.OpenDB(stdlib.GetConnector(*cc, reproitpgx.OpenOptions()...)) // database/sql on pgx
 ```
 
-`Configure`, `ConfigurePool`, and `OpenOptions` change nothing without `reproit`. With it, pgx describes each statement at each use, and it does not ping idle connections.
+`Configure`, `ConfigurePool`, and `OpenOptions` change nothing without `reproit`. With it, no pool pings idle connections.
+
+A pool from `ConfigurePool` that connects to the Postgres proxy keeps its exec mode and statement cache: each connection holds the operation that it is lent to, and the SQL text stays the same. A warm statement takes one round trip. Call `ConfigurePool` after you set `PrepareConn`, `BeforeAcquire`, `BeforeConnect`, or `ConnConfig.Tracer`. Its tracer moves the hold to the operation of each statement, so a connection that you keep across operations stays correct. This does not cover the raw `PgConn()` methods: do not use them on a connection that you keep across operations. With `stdlib.OpenDBFromPool`, pass `reproitpgx.OpenOptions()`, and put your own options after them. With `Configure`, and with a pool that does not connect to the proxy, each statement gets a tag in its text, and pgx describes it at each use.
+
+If `database/sql` uses the `ConnConfig` of such a pool, give it a copy that has `Configure`, so that the tagged texts stay out of the statement cache:
+
+```go
+cc := config.ConnConfig.Copy()
+reproitpgx.Configure(cc)
+```
 
 For a driver that has no wrapper, tag the SQL text: `reproit.TagSQL(ctx, sql)`.
 

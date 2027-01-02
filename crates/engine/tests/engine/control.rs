@@ -208,6 +208,86 @@ async fn sampled_success_over_the_socket_writes_one_capture_per_route() {
     }
 }
 
+/// The whole exchange of a shim that may not wait: the permission comes with the second op in
+/// flight, a call can come before its `start`, and an untagged call takes the permission back.
+#[tokio::test]
+async fn a_shim_gets_and_loses_the_permission_to_not_wait() {
+    let store = local_store("no-wait");
+    let recorder = recorder_over(&store);
+    let mut conn = serve(recorder.clone()).await;
+    let start = |id: &str, no_wait: &str| {
+        let line = String::from_utf8(frame("start", id)).unwrap();
+        line.replace(r#""req""#, &format!(r#"{no_wait}"req""#)).into_bytes()
+    };
+    let (plain, allowed) = (json!({"id":1,"t":"ok"}), json!({"id":1,"t":"ok","no_wait":true}));
+    let call = |id: &str| {
+        let to = recorder.attribute(Protocol::Redis, Some(&op(id)));
+        recorder.record(to, redis(&["GET", id], "v"), false);
+    };
+    assert_eq!(exchange(&mut conn, &start("a", "")).await, plain);
+    call("a");
+    assert_eq!(exchange(&mut conn, &start("b", "")).await, allowed);
+    // The call of "c" comes first, as its handler did not wait.
+    call("c");
+    assert_eq!(exchange(&mut conn, &start("c", r#""no_wait":true,"#)).await, allowed);
+    let fail = |id: &str| END.replace("op1", id).into_bytes();
+    assert_eq!(exchange(&mut conn, &fail("c")).await["t"], "ok");
+    recorder.flush().await;
+    let saved = store.load(&store.list().await.unwrap()[0]).await.unwrap();
+    assert_eq!((saved.op_id, saved.effects.len()), (op("c"), 1));
+    // A late call of an op that ended is never taken for an early one.
+    call("c");
+    assert_eq!(recorder.stats().dropped_unattributed, 1);
+    // Nobody knows if "d" made this call, whose `start` is on its way.
+    recorder.attribute(Protocol::Redis, None);
+    assert_eq!(exchange(&mut conn, &start("d", r#""no_wait":true,"#)).await, plain);
+    assert_eq!(exchange(&mut conn, &start("e", r#""no_wait":false,"#)).await, plain);
+    for id in ["a", "b", "d", "e"] {
+        exchange(&mut conn, &fail(id)).await;
+    }
+    recorder.flush().await;
+    let stats = recorder.stats();
+    let dropped = (stats.dropped_ambiguous, stats.dropped_incomplete, stats.dropped_unattributed);
+    assert_eq!((stats.captures, dropped), (2, (2, 1, 1)), "only c and e have a capture");
+    // With no permission left, an untagged call goes to the one op in flight again.
+    exchange(&mut conn, &frame("start", "f")).await;
+    let to = recorder.attribute(Protocol::Redis, None);
+    assert_eq!(to, reproit_proxy::Attribution::Op(op("f")));
+}
+
+/// Early calls fill a bounded map. A full map gives up only its oldest op, and a `start` of that op
+/// that comes after all makes no capture, because it lost a call.
+#[tokio::test]
+async fn a_full_early_map_gives_up_only_its_oldest_op() {
+    let store = local_store("early-full");
+    let recorder = recorder_over(&store);
+    let mut conn = serve(recorder.clone()).await;
+    for id in ["a", "b"] {
+        exchange(&mut conn, &frame("start", id)).await;
+        let to = recorder.attribute(Protocol::Redis, Some(&op(id)));
+        recorder.record(to, redis(&["GET", id], "v"), false);
+    }
+    let call = |id: &str| {
+        let to = recorder.attribute(Protocol::Redis, Some(&op(id)));
+        recorder.record(to, redis(&["GET", id], "v"), false);
+    };
+    for n in 0..=4_096 {
+        call(&format!("e{n}"));
+    }
+    assert_eq!(recorder.stats().dropped_unattributed, 1, "only e0");
+    for id in ["e0", "e1"] {
+        let start = String::from_utf8(frame("start", id)).unwrap();
+        let start = start.replace(r#""req""#, r#""no_wait":true,"req""#);
+        exchange(&mut conn, start.as_bytes()).await;
+        exchange(&mut conn, END.replace("op1", id).as_bytes()).await;
+    }
+    recorder.flush().await;
+    let stats = recorder.stats();
+    assert_eq!((stats.captures, stats.dropped_incomplete), (1, 1));
+    let saved = store.load(&store.list().await.unwrap()[0]).await.unwrap();
+    assert_eq!((saved.op_id, saved.effects.len()), (op("e1"), 1));
+}
+
 /// A frame that nests deeper than `serde_json` reads is refused, but never without a trace: the
 /// reply has its ID, it counts, and its op takes no call of a later request.
 #[tokio::test]

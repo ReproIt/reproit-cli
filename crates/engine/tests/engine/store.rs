@@ -207,3 +207,72 @@ async fn evicted_counts_only_files_this_store_removed() {
     assert_eq!(reported, written - left, "reported {reported}, folder holds {left}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The folder is listed once. Later saves, evictions, and flush markers work without its read bit.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_does_not_list_the_folder_again() {
+    let dir = temp_dir("no-scan");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..50 {
+        seed(&dir, &format!("o{i}.cap"), 1000 - i);
+    }
+    let sink = Sink::Local { dir: dir.clone() };
+    let store = std::sync::Arc::new(Store::new(sink, Cipher::generate()).with_max_bytes(1 << 20));
+    let mut first = capture(vec![redis(&["GET", "k"], "v")], vec![], vec![]);
+    first.trace_id = Some("t0".to_owned().try_into().unwrap());
+    store.save(&first).await.unwrap();
+    let Some(guard) = block_prune(&dir) else {
+        eprintln!("skipped: this user can list a folder without its read bit");
+        return std::fs::remove_dir_all(&dir).unwrap();
+    };
+    let saves = (1..=100).map(|n| {
+        let (store, mut cap) = (store.clone(), first.clone());
+        cap.id = CaptureId::new(1_797_166_492_921, n);
+        cap.trace_id = Some(format!("t{n}").try_into().unwrap());
+        tokio::spawn(async move { store.save(&cap).await })
+    });
+    for save in saves.collect::<Vec<_>>() {
+        save.await.unwrap().unwrap();
+    }
+    drop(guard);
+    assert_eq!((store.prune_errors(), store.evicted()), (0, 0));
+    assert_eq!(store.list().await.unwrap().len(), 101);
+    let names = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name());
+    let names: Vec<String> = names.map(|n| n.into_string().unwrap()).collect();
+    assert_eq!(names.iter().filter(|n| n.starts_with(".flush-t")).count(), 101);
+    assert!(!names.iter().any(|n| n.contains(".cap.")), "a temporary file stays: {names:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Saves that overlap keep the folder at its quota, also with the files of another process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_saves_keep_the_quota() {
+    const MAX: u64 = 20_000;
+    let dir = temp_dir("quota-overlap");
+    std::fs::create_dir_all(&dir).unwrap();
+    let sink = Sink::Local { dir: dir.clone() };
+    let store = std::sync::Arc::new(Store::new(sink, Cipher::generate()).with_max_bytes(MAX));
+    let cap = capture(vec![redis(&["GET", "k"], "v")], vec![], vec![]);
+    for round in 0..10u32 {
+        seed(&dir, &format!("foreign{round}.cap"), 1000);
+        let saves = (0..32).map(|n| {
+            let (store, mut cap) = (store.clone(), cap.clone());
+            cap.id = CaptureId::new(1_797_166_492_921, round * 100 + n);
+            tokio::spawn(async move { store.save(&cap).await })
+        });
+        for save in saves.collect::<Vec<_>>() {
+            save.await.unwrap().unwrap();
+        }
+    }
+    let mut last = cap.clone();
+    last.id = CaptureId::new(1_797_166_492_922, 1);
+    store.save(&last).await.unwrap();
+    let sizes = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().metadata().unwrap().len());
+    let (size, count) = sizes.fold((0, 0), |(size, n), len| (size + len, n + 1));
+    assert!(size <= MAX, "{size} bytes in {count} files");
+    assert!(dir.join(format!("{}.cap", last.id)).exists(), "the newest capture stays");
+    assert_eq!(store.prune_errors(), 0);
+    assert!(store.evicted() > 100);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

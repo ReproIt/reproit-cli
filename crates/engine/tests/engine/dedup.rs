@@ -101,7 +101,7 @@ async fn failed_write_does_not_start_the_cooldown() {
 /// One 2xx request to `target`, with the response when the engine asked for it.
 fn ok_request(recorder: &Recorder, id: &str, target: &str, body: &str) -> bool {
     let reply = recorder.start(op(id), request_to(target), TraceLink::default());
-    let asked = reply == reproit_record::EngineMsg::Ok { capture_response: true };
+    let asked = reply == reproit_record::EngineMsg::Ok { capture_response: true, no_wait: false };
     let mut end = outcome(200);
     let headers = vec![("x-api-key".to_owned(), "key-1234567890".to_owned())];
     end.response =

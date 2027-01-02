@@ -2,3 +2,7 @@
 # process when a busy machine fails its health test.
 [env]
 AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
+# musl has no `__getauxval`, which the outline atomics of GCC need, so jemalloc would not build.
+CFLAGS_aarch64_unknown_linux_musl = "-mno-outline-atomics"
+# jemalloc stops on a kernel with larger pages than its build knows. Some ARM kernels use 64 KiB.
+AARCH64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_LG_PAGE = "16"

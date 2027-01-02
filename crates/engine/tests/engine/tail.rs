@@ -26,7 +26,7 @@ fn setup(window: Duration, max_bytes: usize) -> (Arc<Store>, Arc<Recorder>) {
 /// asked for.
 fn ok_op(recorder: &Recorder, id: &str, trace_id: &str, size: usize, status: u16) -> bool {
     let reply = recorder.start(op(id), request(), link(trace_id));
-    let asked = reply == EngineMsg::Ok { capture_response: true };
+    let asked = reply == EngineMsg::Ok { capture_response: true, no_wait: false };
     let tag = op(id);
     recorder.record(recorder.attribute(Protocol::Redis, Some(&tag)), redis(&["GET"], "v"), false);
     let mut end = outcome(status);

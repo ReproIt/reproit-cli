@@ -11,8 +11,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
+from collections.abc import Callable
 from typing import Any, cast
 
+from ._nowait import Permit
 from ._op import TOO_LARGE, UNREADABLE, skip_frame
 
 MAX_LINE_BYTES = 8 * 1024 * 1024
@@ -60,8 +63,10 @@ def encode_frame(frame_id: int, msg: dict[str, Any]) -> bytes:
 
 
 class AsyncConn(asyncio.Protocol):
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._loop = loop
+    def __init__(self, loop: asyncio.AbstractEventLoop, answered: Callable[[], None]) -> None:
+        """`answered` runs for each reply to a `start` that nobody waits for."""
+        self._loop, self._answered = loop, answered
+        self.permit = Permit()
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._next_id = 0
         self._buf = b""
@@ -96,7 +101,9 @@ class AsyncConn(asyncio.Protocol):
         try:
             for line in lines:
                 reply = json.loads(line)
-                if (fut := self._pending.pop(reply["id"], None)) is not None and not fut.done():
+                if self.permit.read(reply) is not None:
+                    self._answered()
+                elif (fut := self._pending.pop(reply["id"], None)) is not None and not fut.done():
                     fut.set_result(reply)
         except (ValueError, KeyError, TypeError):
             self.abort()  # A garbage reply ends this connection.
@@ -107,13 +114,22 @@ class AsyncConn(asyncio.Protocol):
     def request(self, msg: dict[str, Any]) -> asyncio.Future[dict[str, Any]]:
         """Send a frame and return the future of its reply. Raises ConnectionError when closed."""
         fut = self._loop.create_future()
-        self._pending[self._write(msg)] = fut
+        self._pending[self._write(msg)[0]] = fut
+        return fut
+
+    def start(self, msg: dict[str, Any], budget_s: float) -> asyncio.Future[dict[str, Any]] | None:
+        """Queue a `start` or `skip`. None means that the handler does not wait for the reply."""
+        frame_id, line = self._write(self.permit.stamp(msg))
+        if self.permit.sent(frame_id, line, time.monotonic() + budget_s):
+            return None
+        fut = self._pending[frame_id] = self._loop.create_future()
         return fut
 
     def forget(self, fut: asyncio.Future[dict[str, Any]]) -> None:
         """Drop the waiter of a reply that is overdue."""
         for key in [k for k, waiter in self._pending.items() if waiter is fut]:
             del self._pending[key]
+            self.permit.forget(key)
 
     def abandon(self) -> int:
         """In a forked child: use the connection no more, and return its file descriptor or -1.
@@ -127,15 +143,16 @@ class AsyncConn(asyncio.Protocol):
         with contextlib.suppress(OSError):
             self._write(msg)
 
-    def _write(self, msg: dict[str, Any]) -> int:
+    def _write(self, msg: dict[str, Any]) -> tuple[int, bytes]:
         if self.closed or self._transport is None:
             raise ConnectionError("control connection closed")
         if self._transport.get_write_buffer_size() > MAX_WRITE_BUFFER_BYTES:
             self.abort()
             raise ConnectionError("control server is not reading")
         self._next_id += 1
-        self._transport.write(encode_frame(self._next_id, msg))
-        return self._next_id
+        line = encode_frame(self._next_id, msg)
+        self._transport.write(line)
+        return self._next_id, line
 
     def abort(self) -> None:
         """Close now and fail every waiter. Safe to call more than once."""

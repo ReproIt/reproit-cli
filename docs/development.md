@@ -77,6 +77,7 @@ These suites make random cases from a seed and check rules that must always hold
 | `reproit-cli`, `fuzz_show_bugreport` | No planted secret reaches the output of `show` or `bugreport` |
 | `reproit-cli`, `fuzz_export` | No planted value reaches an exported file or its `show`. The file still answers each call of the app |
 | `reproit-engine`, `dst_invariants` | No call lands in the wrong op. A late reply is kept |
+| `reproit-engine`, `dst_no_wait` | A `start` that comes after the calls of its op loses none of them and mixes no ops |
 | `reproit-cli`, `dst_replay` | A replay with no whole answer is never `fixed`. A refused key never exits 0 |
 
 Run a deep soak of one suite:

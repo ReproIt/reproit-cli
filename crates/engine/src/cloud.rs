@@ -12,8 +12,9 @@ use serde_json::{Value, json};
 
 use crate::EngineError;
 use crate::error::{refusal, root_cause, transport_text};
+use crate::quota::MAX_FLUSHES;
 use crate::s3::read_bounded;
-use crate::sink::{MAX_FLUSHES, check_name, list_dir, local};
+use crate::sink::{check_name, list_dir, local};
 use crate::store::open_capture;
 
 /// The most results that the Cloud API takes in one check report.

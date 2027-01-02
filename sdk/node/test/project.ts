@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 
 export const root = path.resolve(import.meta.dirname, '..');
 export const repo = path.resolve(root, '../..');
@@ -153,3 +154,15 @@ export function recordStats(log: string) {
 }
 
 export const bugs = (run: Run): { id: string; target: string }[] => JSON.parse(run(['bugs', '--json']).stdout).bugs;
+
+type Step = { sql: string; execute: boolean; params: { text?: string }[] };
+type Capture = { effects: { call: { postgres?: { steps: Step[] } } }[] };
+
+// A sealed capture is `RPIT1`, a 24-byte nonce, then XChaCha20-Poly1305 data. The dev key is hex.
+export function openCapture(project: string, id: string): Capture {
+  const dir = path.join(project, '.reproit');
+  const key = Buffer.from(fs.readFileSync(path.join(dir, 'local.key'), 'utf8').trim(), 'hex');
+  const sealed = fs.readFileSync(path.join(dir, 'captures', `${id}.cap`));
+  const plain = xchacha20poly1305(key, sealed.subarray(5, 29)).decrypt(sealed.subarray(29));
+  return JSON.parse(Buffer.from(plain).toString('utf8'));
+}

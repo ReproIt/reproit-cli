@@ -93,7 +93,7 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
         new() { ["t"] = "skip", ["target"] = target, ["reason"] = reason };
 
     // Connects, picks the op ID for the mode the engine reports, and sends the start or skip frame. Inbound requests and jobs share it.
-    internal static async Task<(OpContext Op, JsonObject Reply)> StartAsync(Control control, Func<bool, string> opId,
+    internal static async Task<(OpContext Op, JsonObject? Reply)> StartAsync(Control control, Func<bool, string> opId,
         string trace, string? parent, JsonObject start)
     {
         var (replay, op) = (false, "");
@@ -111,9 +111,11 @@ internal sealed class ReproitMiddleware(RequestDelegate next)
             }
             return start;
         });
-        var ticks = replay ? reply["ticks"] as JsonObject ?? throw new InvalidOperationException("no ticks") : null;
-        // Replay always captures. Record captures only when the engine asked for this op.
-        return (new OpContext(op, ticks, trace) { Link = link, CaptureResponse = replay || (bool?)reply["capture_response"] == true }, reply);
+        var ticks = replay ? reply!["ticks"] as JsonObject ?? throw new InvalidOperationException("no ticks") : null;
+        // Replay always captures. Record captures only when the engine asked for this op, which it never does for one
+        // that does not wait.
+        var capture = replay || (bool?)reply?["capture_response"] == true;
+        return (new OpContext(op, ticks, trace) { Link = link, CaptureResponse = capture }, reply);
     }
 
     private static JsonObject CaptureRequest(HttpContext ctx, string target, byte[] body)

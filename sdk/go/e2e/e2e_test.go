@@ -48,6 +48,8 @@ type project struct {
 	urls           map[string]string
 	services       string
 	servicesScript string
+	race           bool   // build the app with the race detector
+	log            string // what `reproit proxy` and the app printed in the last record
 }
 
 func run(t *testing.T, dir string, env []string, name string, args ...string) (int, string) {
@@ -143,6 +145,9 @@ func newProject(t *testing.T, source string) *project {
 func (p *project) build(fixed bool) {
 	p.t.Helper()
 	args := []string{"build", "-o", p.app}
+	if p.race {
+		args = append(args, "-race")
+	}
 	if fixed {
 		args = append(args, "-tags", "fixed")
 	}
@@ -218,7 +223,8 @@ func (p *project) record(extra map[string]string, drive func(address string)) {
 			_ = proxy.Process.Kill()
 			p.t.Error("reproit proxy did not exit on SIGTERM")
 		}
-		p.t.Log(log.String())
+		p.log = log.String()
+		p.t.Log(p.log)
 	}()
 	address := "127.0.0.1:" + env["PORT"]
 	if drive == nil { // a cron job: the proxy ends with its app

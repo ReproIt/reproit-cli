@@ -10,6 +10,9 @@ use reproit::ReproitLayer;
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, Executor, PgConnection, PgPool};
+use tokio::sync::Mutex;
+use tokio_postgres::Statement;
+use tokio_postgres::types::ToSql;
 
 struct App {
     pg: tokio_postgres::Client,
@@ -17,6 +20,8 @@ struct App {
     /// Its hooks give each connection to the op that checks it out, so its SQL has no tag.
     held: PgPool,
     redis: redis::aio::MultiplexedConnection,
+    /// A small pool. Each connection keeps the statement that its first op prepared.
+    pool: [Mutex<Option<(tokio_postgres::Client, Statement)>>; 2],
     http: reqwest::Client,
     mock: String,
 }
@@ -109,6 +114,30 @@ async fn transaction(
     Json(id)
 }
 
+/// Two statements on a pooled connection. An odd ID fails.
+async fn pooled(State(app): State<Arc<App>>, Path(id): Path<i32>) -> Json<i32> {
+    let mut slot = app.pool[usize::from(id % 4 < 2)].lock().await;
+    let hold = reproit::hold_sql().unwrap_or_default();
+    if slot.is_none() {
+        let url = std::env::var("DATABASE_URL").unwrap();
+        let (pg, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(conn);
+        pg.batch_execute(&hold).await.unwrap();
+        let statement = pg.prepare("SELECT $1::int4, pg_sleep(0.01)::text").await.unwrap();
+        *slot = Some((pg, statement));
+    }
+    let (pg, statement) = slot.as_ref().unwrap();
+    // The hold and the statement go in one write, in this order.
+    let params: [&(dyn ToSql + Sync); 1] = [&id];
+    let (sent, first) =
+        tokio::join!(biased; pg.batch_execute(&hold), pg.query_one(statement, &params));
+    sent.unwrap();
+    assert_eq!(first.unwrap().get::<_, i32>(0), id);
+    pg.query_one(statement, &[&id]).await.unwrap();
+    assert!(id % 2 == 0, "pool {id}");
+    Json(id)
+}
+
 async fn hold(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
     if let Some(sql) = reproit::hold_sql() {
         conn.execute(sql.as_str()).await?;
@@ -138,6 +167,7 @@ async fn main() {
         sqlx: PgPool::connect_lazy(&var("DATABASE_URL")).unwrap(),
         held: held_pool(&var("DATABASE_URL")),
         redis: redis.get_multiplexed_async_connection().await.unwrap(),
+        pool: Default::default(),
         http: reqwest::Client::new(),
         mock: var("MOCK_URL"),
     };
@@ -146,6 +176,7 @@ async fn main() {
         .route("/crash/{id}", get(crash))
         .route("/discount/{id}", get(discount))
         .route("/tx/{kind}/{id}", get(transaction))
+        .route("/pool/{id}", get(pooled))
         .with_state(Arc::new(app))
         .layer(ReproitLayer::from_env());
     let listener =

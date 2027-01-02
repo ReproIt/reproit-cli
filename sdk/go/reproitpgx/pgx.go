@@ -1,8 +1,17 @@
-// Package reproitpgx tags the statements of pgx with the operation of their context.
+// Package reproitpgx gives the statements of pgx to the operation of their context.
+//
+// A connection of a pool from ConfigurePool holds the operation that it is lent to: the Postgres
+// proxy of `reproit` takes the hold in a message with no reply, so the SQL text stays the same and
+// the statement cache of pgx keeps its one round trip. Each other statement gets a tag in its
+// text. See "Postgres" in docs/protocol.md.
 package reproitpgx
 
 import (
 	"context"
+	"database/sql/driver"
+	"net"
+	"os"
+	"strconv"
 
 	reproit "github.com/ReproIt/reproit-cli/sdk/go"
 	"github.com/jackc/pgx/v5"
@@ -20,24 +29,62 @@ func Configure(config *pgx.ConnConfig) {
 	}
 }
 
-// ConfigurePool is Configure for a pgxpool. While `reproit` runs, it also turns off the health
-// check of idle connections: that ping has no tag, so it would make the operations that overlap
-// with it ambiguous, and they would make no capture.
+// ConfigurePool prepares a pgxpool for `reproit`. A pool that connects to the Postgres proxy keeps
+// its exec mode, and each connection holds the operation that it is lent to. Any other pool gets
+// Configure. Both lose the health check of idle connections: that ping has no operation, so it
+// would make the operations that overlap with it ambiguous, and they would make no capture.
+//
+// Call it after you set PrepareConn, BeforeAcquire, BeforeConnect, or ConnConfig.Tracer, which it
+// keeps.
 func ConfigurePool(config *pgxpool.Config) {
-	Configure(config.ConnConfig)
-	if reproit.Active() {
-		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+	if !reproit.Active() {
+		return
 	}
+	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+	proxy := os.Getenv("REPROIT_POSTGRES_PROXY")
+	if !pointsAt(config.ConnConfig, proxy) {
+		Configure(config.ConnConfig)
+		return
+	}
+	// A BeforeConnect of the app can give one connection another server.
+	before := config.BeforeConnect
+	config.BeforeConnect = func(ctx context.Context, conn *pgx.ConnConfig) error {
+		if before != nil {
+			if err := before(ctx, conn); err != nil {
+				return err
+			}
+		}
+		if !pointsAt(conn, proxy) {
+			Configure(conn)
+		}
+		return nil
+	}
+	holdOnCheckout(config, proxy)
+	config.ConnConfig.Tracer = withHoldTracer(config.ConnConfig.Tracer)
 }
 
-// OpenOptions are the options of stdlib.OpenDB and stdlib.GetConnector that turn off the same
-// ping of database/sql connections while `reproit` runs.
+func pointsAt(config *pgx.ConnConfig, proxy string) bool {
+	return net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port))) == proxy
+}
+
+// OpenOptions are the options of database/sql on pgx while `reproit` runs. They turn off the same
+// ping of idle connections. Before database/sql uses a connection of a pool again, they also move
+// its hold to the op of the next user. Put your own options after these.
 func OpenOptions() []stdlib.OptionOpenDB {
 	if !reproit.Active() {
 		return nil
 	}
-	return []stdlib.OptionOpenDB{stdlib.OptionShouldPing(
-		func(context.Context, stdlib.ShouldPingParams) bool { return false })}
+	return []stdlib.OptionOpenDB{
+		stdlib.OptionShouldPing(
+			func(context.Context, stdlib.ShouldPingParams) bool { return false }),
+		stdlib.OptionResetSession(func(ctx context.Context, conn *pgx.Conn) error {
+			align(ctx, conn)
+			if conn.IsClosed() {
+				return driver.ErrBadConn
+			}
+			return nil
+		}),
+	}
 }
 
 // DBTX is what *pgxpool.Pool, *pgx.Conn, and pgx.Tx have in common.
@@ -52,89 +99,140 @@ type DBTX interface {
 	) (int64, error)
 }
 
-// DB tags each statement. It is a DBTX, so it also fits code that sqlc generates.
+// DB gives each statement to the operation of its context. It is a DBTX, so it also fits code
+// that sqlc generates.
 type DB struct{ inner DBTX }
 
 var _ DBTX = DB{}
 
-// Wrap tags the statements of a pool, a connection, or a transaction.
+// Wrap wraps a pool, a connection, or a transaction.
 func Wrap(db DBTX) DB { return DB{db} }
 
 // Unwrap returns what Wrap got.
 func (d DB) Unwrap() DBTX { return d.inner }
 
-// Exec is Exec of pgx with a tagged statement.
+// Exec is Exec of pgx for the operation of ctx.
 func (d DB) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return d.inner.Exec(ctx, reproit.TagStatement(ctx, sql), args...)
+	db, release, err := d.borrow(ctx)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	if release != nil {
+		defer release()
+	}
+	sql, args = statement(ctx, connOf(db), sql, args)
+	return db.Exec(ctx, sql, args...)
 }
 
-// Query is Query of pgx with a tagged statement.
+// Query is Query of pgx for the operation of ctx.
 func (d DB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return d.inner.Query(ctx, reproit.TagStatement(ctx, sql), args...)
+	db, release, err := d.borrow(ctx)
+	if err != nil {
+		return errRows{err}, err
+	}
+	sql, args = statement(ctx, connOf(db), sql, args)
+	rows, err := db.Query(ctx, sql, args...)
+	switch {
+	case release == nil:
+		return rows, err
+	case err != nil:
+		release()
+		return rows, err
+	}
+	return &pooledRows{Rows: rows, release: release}, nil
 }
 
-// QueryRow is QueryRow of pgx with a tagged statement.
+// QueryRow is QueryRow of pgx for the operation of ctx.
 func (d DB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return d.inner.QueryRow(ctx, reproit.TagStatement(ctx, sql), args...)
-}
-
-// Begin starts a transaction whose statements are tagged.
-func (d DB) Begin(ctx context.Context) (pgx.Tx, error) { return wrapTx(d.inner.Begin(ctx)) }
-
-// SendBatch sends a copy of b with tagged statements. The batch of the caller stays as it is.
-func (d DB) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-	return d.inner.SendBatch(ctx, tagBatch(ctx, b))
-}
-
-// CopyFrom is CopyFrom of pgx. COPY has no tag.
-func (d DB) CopyFrom(
-	ctx context.Context, table pgx.Identifier, columns []string, src pgx.CopyFromSource,
-) (int64, error) {
-	return d.inner.CopyFrom(ctx, table, columns, src)
-}
-
-func tagBatch(ctx context.Context, b *pgx.Batch) *pgx.Batch {
-	if reproit.CurrentOp(ctx) == "" || b == nil {
-		return b
+	db, release, err := d.borrow(ctx)
+	if err != nil {
+		return errRows{err}
 	}
-	out := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, len(b.QueuedQueries))}
-	for i, q := range b.QueuedQueries {
-		copied := *q
-		copied.SQL = reproit.TagStatement(ctx, q.SQL)
-		out.QueuedQueries[i] = &copied
+	sql, args = statement(ctx, connOf(db), sql, args)
+	row := db.QueryRow(ctx, sql, args...)
+	if release == nil {
+		return row
 	}
-	return out
+	return pooledRow{row, release}
 }
 
-// Tx is a transaction whose statements are tagged.
-type Tx struct{ pgx.Tx }
-
-func wrapTx(tx pgx.Tx, err error) (pgx.Tx, error) {
+// Begin starts a transaction whose statements belong to the operation of their context.
+func (d DB) Begin(ctx context.Context) (pgx.Tx, error) {
+	db, release, err := d.borrow(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// BEGIN has no tag. The hold gives the COMMIT to this operation.
+	follow(ctx, connOf(db))
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		if release != nil {
+			release()
+		}
+		return nil, err
+	}
+	if release != nil {
+		tx = &pooledTx{Tx: tx, release: release}
 	}
 	return Tx{tx}, nil
 }
 
-// Exec is Exec of pgx with a tagged statement.
+// SendBatch sends a copy of b for the operation of ctx. The batch of the caller stays as it is.
+func (d DB) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	if reproit.CurrentOp(ctx) == "" || b == nil {
+		return d.inner.SendBatch(ctx, b)
+	}
+	db, release, err := d.borrow(ctx)
+	if err != nil {
+		return pgx.FailedBatchResults(b, err)
+	}
+	return pooledBatch(sendBatch(ctx, db, b), release)
+}
+
+// CopyFrom is CopyFrom of pgx. COPY has no tag, so only a hold gives it to the operation.
+func (d DB) CopyFrom(
+	ctx context.Context, table pgx.Identifier, columns []string, src pgx.CopyFromSource,
+) (int64, error) {
+	db, release, err := d.borrow(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if release != nil {
+		defer release()
+	}
+	follow(ctx, connOf(db))
+	return db.CopyFrom(ctx, table, columns, src)
+}
+
+// Tx is a transaction whose statements belong to the operation of their context.
+type Tx struct{ pgx.Tx }
+
+// Exec is Exec of pgx for the operation of ctx.
 func (t Tx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	return Wrap(t.Tx).Exec(ctx, sql, args...)
 }
 
-// Query is Query of pgx with a tagged statement.
+// Query is Query of pgx for the operation of ctx.
 func (t Tx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	return Wrap(t.Tx).Query(ctx, sql, args...)
 }
 
-// QueryRow is QueryRow of pgx with a tagged statement.
+// QueryRow is QueryRow of pgx for the operation of ctx.
 func (t Tx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return Wrap(t.Tx).QueryRow(ctx, sql, args...)
 }
 
-// Begin starts a savepoint whose statements are tagged.
+// Begin starts a savepoint.
 func (t Tx) Begin(ctx context.Context) (pgx.Tx, error) { return Wrap(t.Tx).Begin(ctx) }
 
-// SendBatch sends a copy of b with tagged statements.
+// SendBatch sends a copy of b for the operation of ctx.
 func (t Tx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	return Wrap(t.Tx).SendBatch(ctx, b)
+}
+
+// CopyFrom is CopyFrom of pgx for the operation of ctx.
+func (t Tx) CopyFrom(
+	ctx context.Context, table pgx.Identifier, columns []string, src pgx.CopyFromSource,
+) (int64, error) {
+	return Wrap(t.Tx).CopyFrom(ctx, table, columns, src)
 }

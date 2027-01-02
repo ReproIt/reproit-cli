@@ -26,10 +26,14 @@ pub enum ShimMsg {
     /// The first frame on a connection.
     Hello { sdk: String, version: String },
     /// An inbound request started. The shim waits for the reply before the handler runs, so the
-    /// engine knows the operation before any of its calls reach a proxy.
+    /// engine knows the operation before any of its calls reach a proxy. `no_wait` is true when
+    /// the shim did not wait, which the engine must allow first, and false when the shim has seen
+    /// that the engine took this back, so that it waits for each start from now on.
     Start {
         op: OpId,
         req: HttpRequest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        no_wait: Option<bool>,
         #[serde(default, flatten)]
         link: TraceLink,
     },
@@ -70,9 +74,12 @@ pub enum EngineMsg {
     Hello { mode: Mode },
     /// The reply to `start` and `end` in record mode, and to `end` in replay mode. On `start`,
     /// `capture_response` asks the shim to send the response status, headers, and body in `end`.
+    /// `no_wait` allows the shim to run the next handlers without this reply.
     Ok {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         capture_response: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_wait: bool,
     },
     /// The reply to `start` in replay mode: the values the operation read in production.
     Ticks {
@@ -90,7 +97,7 @@ pub enum EngineMsg {
 
 impl EngineMsg {
     /// The plain `ok` reply.
-    pub const OK: Self = Self::Ok { capture_response: false };
+    pub const OK: Self = Self::Ok { capture_response: false, no_wait: false };
 }
 
 /// Where an op sits in a trace: the trace ID and the op of the calling service.

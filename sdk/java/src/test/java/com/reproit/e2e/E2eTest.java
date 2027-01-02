@@ -1,6 +1,7 @@
 package com.reproit.e2e;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -20,18 +21,23 @@ import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import javax.tools.ToolProvider;
 import org.junit.jupiter.api.AfterEach;
@@ -49,6 +55,9 @@ import org.junit.jupiter.api.Timeout;
 @Timeout(value = 8, unit = TimeUnit.MINUTES)
 class E2eTest {
     private static final int OVERLAPPING = 10;
+    private static final int RACE_REQUESTS = 120;
+    // Every order of the race test has this offset, and each fifth one has no price.
+    private static final int RACE_ID = 1000;
     private static final String FIX_FROM = "int cents = price;";
     private static final String FIX_TO = "int cents = price == null ? 0 : price;";
 
@@ -155,7 +164,10 @@ class E2eTest {
         URI database = URI.create(urls.get("DATABASE_URL"));
         ok(tmp, Map.of(), "psql", database.toString(), "-v", "ON_ERROR_STOP=1", "-c",
                 "CREATE TABLE orders (id int primary key, item text not null, price_cents int);"
-                        + " INSERT INTO orders VALUES (7,'lamp',NULL),(8,'desk',4900)");
+                        + " INSERT INTO orders VALUES (7,'lamp',NULL),(8,'desk',4900);"
+                        + " INSERT INTO orders SELECT i, 'item', CASE WHEN i % 5 > 0 THEN i END"
+                        + " FROM generate_series(" + RACE_ID + ", "
+                        + (RACE_ID + RACE_REQUESTS - 1) + ") i");
         ok(tmp, Map.of(), "redis-cli", "-u", urls.get("REDIS_URL"), "SET", "discount:7", "10");
         String[] login = database.getUserInfo().split(":");
         urls.put("DATABASE_URL", "jdbc:postgresql://127.0.0.1:" + database.getPort()
@@ -163,7 +175,7 @@ class E2eTest {
         // Holds each request until all of them are in flight. They overlap, and each capture
         // still has only its own calls. The job test sends one request, so it opens the latch.
         arrived = new CountDownLatch(OVERLAPPING);
-        mock = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 50);
+        mock = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 200);
         mock.setExecutor(Executors.newCachedThreadPool());
         mock.createContext("/rates", exchange -> {
             arrived.countDown();
@@ -245,11 +257,10 @@ class E2eTest {
         assertTrue(proxy.waitFor(30, TimeUnit.SECONDS), "reproit proxy did not exit on SIGTERM");
     }
 
-    @Test
-    void recordReplayFixKeepCheck() throws Exception {
+    // Starts the app under the proxy and returns its port.
+    private int serve() throws Exception {
         int port = freePort();
         urls.put("PORT", String.valueOf(port));
-        init(app());
         proxy = start(project, urls, tmp.resolve("proxy.out"),
                 with(app(), reproit, "proxy", "--"));
         for (int i = 0; ; i++) {
@@ -261,18 +272,72 @@ class E2eTest {
                 Thread.sleep(200);
             }
         }
+        return port;
+    }
+
+    private static List<CompletableFuture<HttpResponse<String>>> get(int port, int... ids) {
         HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         List<CompletableFuture<HttpResponse<String>>> sent = new ArrayList<>();
-        for (int i = 0; i < OVERLAPPING; i++) {
-            sent.add(client.sendAsync(HttpRequest.newBuilder(URI.create(
-                    "http://127.0.0.1:" + port + "/orders/" + (i == 5 ? 7 : 8))).build(),
+        for (int id : ids) {
+            sent.add(client.sendAsync(HttpRequest.newBuilder(
+                    URI.create("http://127.0.0.1:" + port + "/orders/" + id)).build(),
                     BodyHandlers.ofString()));
         }
+        return sent;
+    }
+
+    @Test
+    void recordReplayFixKeepCheck() throws Exception {
+        init(app());
+        List<CompletableFuture<HttpResponse<String>>> sent = get(serve(),
+                IntStream.range(0, OVERLAPPING).map(i -> i == 5 ? 7 : 8).toArray());
         for (int i = 0; i < OVERLAPPING; i++) {
             assertEquals(i == 5 ? 500 : 200, sent.get(i).get().statusCode());
         }
         stopProxy();
         goldenFlow();
+    }
+
+    // The engine lets the shim run handlers before their start arrives, and the calls of each
+    // request must still go to its own capture.
+    @Test
+    void overlappingRequestsKeepTheirOwnCalls() throws Exception {
+        init(app());
+        Files.writeString(project.resolve(".reproit/config.toml"),
+                "\n[record]\ncooldown_secs = 0\n", StandardOpenOption.APPEND);
+        int[] ids = IntStream.range(RACE_ID, RACE_ID + RACE_REQUESTS).toArray();
+        int port = serve();
+        // The engine gives the permission after it saw tagged calls, so a first wave makes some.
+        List<CompletableFuture<HttpResponse<String>>> sent =
+                get(port, Arrays.copyOf(ids, OVERLAPPING));
+        sent.forEach(CompletableFuture::join);
+        sent.addAll(get(port, Arrays.copyOfRange(ids, OVERLAPPING, ids.length)));
+        for (int i = 0; i < ids.length; i++) {
+            assertEquals(ids[i] % 5 == 0 ? 500 : 200, sent.get(i).get().statusCode());
+        }
+        stopProxy();
+        Map<?, ?> list = (Map<?, ?>) Json.parse(ok(project, urls, reproit, "list", "--json"));
+        List<?> bugs = (List<?>) list.get("bugs");
+        assertEquals(RACE_REQUESTS / 5, bugs.size(),
+                Files.readString(tmp.resolve("stderr"), StandardCharsets.ISO_8859_1));
+        assertEquals(0L, list.get("dropped_ambiguous"), list.toString());
+        Set<String> seen = new HashSet<>();
+        for (Object bug : bugs) {
+            String shown = ok(project, urls, reproit, "show",
+                    (String) ((Map<?, ?>) bug).get("id"), "--full", "--json");
+            Map<?, ?> capture = (Map<?, ?>) Json.parse(shown);
+            Matcher target = Pattern.compile("/orders/(\\d+)").matcher(shown);
+            assertTrue(target.find(), shown);
+            assertTrue(seen.add(target.group(1)), shown);
+            String calls = Json.write(capture.get("calls"), 1 << 20);
+            // The statement, the discount, and the rate, each with this order only.
+            assertEquals(3L, capture.get("call_count"), shown);
+            assertTrue(calls.contains("discount:" + target.group(1)), shown);
+            assertTrue(Pattern.compile("\\b1[01]\\d\\d\\b").matcher(calls).results()
+                    .allMatch(m -> m.group().equals(target.group(1))), shown);
+        }
+        String log = Files.readString(tmp.resolve("stderr"), StandardCharsets.ISO_8859_1);
+        assertFalse(Pattern.compile("dropped_\\w+\\W+[1-9]").matcher(log).find(), log);
     }
 
     @Test

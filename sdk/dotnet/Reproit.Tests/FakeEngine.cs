@@ -34,6 +34,9 @@ internal sealed class FakeEngine : IDisposable
 
     public ConcurrentQueue<string> Lines { get; } = [];
 
+    // The `no_wait` of the reply to a `start` frame.
+    public Func<JsonObject, bool?> NoWait { get; set; } = _ => null;
+
     public int LongestLineBytes { get; private set; }
 
     public string Address => $"127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
@@ -103,5 +106,6 @@ internal sealed class FakeEngine : IDisposable
         ["ticks"] = JsonNode.Parse(_ticks.ToJsonString()),
         ["payload"] = _payload is null ? null : new JsonObject { ["text"] = _payload },
         ["metadata"] = _metadata is null ? null : JsonNode.Parse(_metadata),
+        ["no_wait"] = (string?)frame["t"] == "start" ? NoWait(frame) : null,
     };
 }

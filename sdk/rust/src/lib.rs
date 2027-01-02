@@ -78,6 +78,23 @@ pub fn tag_sql(sql: &str) -> String {
 /// until the process has held a connection, so without `reproit` the hook sends nothing. The server
 /// sees a query with no statement. Run it in the task of the request, for example in
 /// `before_acquire` and `after_connect` of `sqlx`.
+///
+/// With `tokio-postgres`, send the hold in one round trip with the next statement, on a
+/// connection that the op has for itself. The statement stays prepared for all ops:
+///
+/// ```ignore
+/// let hold = reproit::hold_sql().unwrap_or_default();
+/// let params: [&(dyn ToSql + Sync); 1] = [&id];
+/// let (sent, row) = tokio::join!(
+///     biased; // The hold must be the first on the wire.
+///     client.batch_execute(&hold),
+///     client.query_one(&statement, &params),
+/// );
+/// ```
+///
+/// `tokio-postgres` queues each message at the first poll of its future, and `biased;` (tokio
+/// 1.46 or later) makes `join!` poll in the order that you write. In the other order, the
+/// statement goes to the op that had the connection before.
 #[must_use]
 #[cfg(not(target_arch = "wasm32"))]
 pub fn hold_sql() -> Option<String> {

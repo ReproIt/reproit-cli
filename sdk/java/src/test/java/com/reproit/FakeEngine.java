@@ -33,6 +33,8 @@ public final class FakeEngine implements AutoCloseable {
     public volatile List<Object> metadata;
     public volatile Boolean captureResponse;
     public volatile String garbage;
+    /** While true, each record reply to a start allows the shim to not wait. */
+    public volatile boolean noWait;
     /** While true, the engine reads nothing after the hello, so the socket fills up. */
     public volatile boolean deaf;
 
@@ -148,6 +150,9 @@ public final class FakeEngine implements AutoCloseable {
         reply.put("t", "hello".equals(type) ? "hello"
                 : "start".equals(type) && mode.equals("replay") ? "ticks" : "ok");
         reply.put("mode", mode);
+        if (noWait && "start".equals(type)) {
+            reply.put("no_wait", true);
+        }
         if (captureResponse != null) {
             reply.put("capture_response", captureResponse);
         }

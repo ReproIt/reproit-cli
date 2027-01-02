@@ -8,6 +8,8 @@ use crate::reader::Reader;
 use crate::sql_scan::comments;
 use crate::{ProxyError, check_size};
 
+/// What names the op that has a connection, in a comment or in a [`FrontendMsg::Hold`].
+const HOLD: &str = "reproit:hold=";
 const SSL_REQUEST: u32 = 80_877_103;
 const GSSENC_REQUEST: u32 = 80_877_104;
 const CANCEL_REQUEST: u32 = 80_877_102;
@@ -91,15 +93,38 @@ pub fn encode_msg(tag: u8, body: &[u8]) -> Vec<u8> {
 /// result formats: none (all text), one for all columns, or one per column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrontendMsg {
-    Query { sql: String },
-    Parse { name: String, sql: String, rest: Vec<u8> },
-    Bind { portal: String, statement: String, params: Vec<Option<Vec<u8>>>, binary: Vec<bool> },
-    Describe { kind: u8, name: String },
-    Execute { portal: String },
-    Close { kind: u8, name: String },
+    Query {
+        sql: String,
+    },
+    Parse {
+        name: String,
+        sql: String,
+        rest: Vec<u8>,
+    },
+    Bind {
+        portal: String,
+        statement: String,
+        params: Vec<Option<Vec<u8>>>,
+        binary: Vec<bool>,
+    },
+    Describe {
+        kind: u8,
+        name: String,
+    },
+    Execute {
+        portal: String,
+    },
+    Close {
+        kind: u8,
+        name: String,
+    },
     Sync,
     Flush,
     Terminate,
+    /// A `CopyData` that holds `reproit:hold=<op>`. The proxy keeps it and nothing answers it, so a
+    /// driver can send it with its next statement. A server ignores `CopyData` outside of a COPY,
+    /// so it also does no harm on a connection that the proxy only relays.
+    Hold(Option<OpId>),
 }
 
 impl FrontendMsg {
@@ -166,6 +191,10 @@ pub fn parse_frontend(frame: &PgFrame) -> Result<FrontendMsg, ProxyError> {
         b'S' => FrontendMsg::Sync,
         b'H' => FrontendMsg::Flush,
         b'X' => FrontendMsg::Terminate,
+        b'd' => {
+            let text = std::str::from_utf8(cur.rest()).ok().and_then(|t| t.strip_prefix(HOLD));
+            return hold_op(text.unwrap_or("?")).map(FrontendMsg::Hold);
+        }
         _ => return Err(ProxyError::Unsupported("postgres client message")),
     };
     // The server refuses the message then. Without its tag the proxy would send a valid one, and
@@ -215,14 +244,17 @@ pub fn strip_sql_tag(sql: &str) -> (Option<OpId>, String) {
 /// one. No op ends the hold. A pool sends it when it lends a connection, so that the statements
 /// that an ORM writes itself belong to the op that has the connection.
 pub(crate) fn take_hold(sql: &str, hold: &mut Option<OpId>) -> bool {
-    let inner = sql.trim().strip_prefix("/*reproit:hold=").and_then(|s| s.strip_suffix("*/"));
-    let Some(text) = inner else { return false };
-    let op = OpId::try_from(text.to_owned()).ok();
-    if op.is_none() && !text.is_empty() {
-        return false;
-    }
+    let inner = sql.trim().strip_prefix("/*").and_then(|s| s.strip_suffix("*/"));
+    let Some(text) = inner.and_then(|s| s.strip_prefix(HOLD)) else { return false };
+    let Ok(op) = hold_op(text) else { return false };
     *hold = op;
     true
+}
+
+/// The op of a hold, where no text ends the hold. A text that is no op ID is an error.
+fn hold_op(text: &str) -> Result<Option<OpId>, ProxyError> {
+    let op = (!text.is_empty()).then(|| OpId::try_from(text.to_owned())).transpose();
+    op.map_err(|_| ProxyError::Unsupported("postgres client message"))
 }
 
 /// Removes the first comment of `sql` that `parse` accepts, and one space after it.

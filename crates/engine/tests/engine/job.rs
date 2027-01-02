@@ -35,7 +35,7 @@ async fn failed_and_sampled_jobs_are_saved_with_their_trigger() {
         Recorder::new(std::sync::Arc::clone(&store), Redactor::new(&[], &[]), Limits::DEFAULT);
     recorder.set_sample_success(Duration::from_secs(60));
     let start = |id| recorder.start(op(id), job(&[("id", "7")], "{\"n\":1}"), TraceLink::default());
-    assert_eq!(start("a"), EngineMsg::Ok { capture_response: true });
+    assert_eq!(start("a"), EngineMsg::Ok { capture_response: true, no_wait: false });
     recorder.end(op("a"), outcome(500), Ticks::default());
     start("b");
     let mut passed = outcome(200);

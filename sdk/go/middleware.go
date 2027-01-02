@@ -65,7 +65,7 @@ func Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		p, ok := c.breaker.admit()
+		p, ok := c.admit()
 		if !ok {
 			next.ServeHTTP(w, r)
 			return

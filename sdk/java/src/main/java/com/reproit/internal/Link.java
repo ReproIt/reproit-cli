@@ -31,6 +31,7 @@ final class Link {
     private final AtomicLong unwritten = new AtomicLong();
     private volatile boolean dead;
     private Thread writer;
+    private final NoWait noWait = new NoWait();
 
     static Link connect(String host, int port, int timeoutMillis) throws IOException {
         Link link = new Link();
@@ -67,6 +68,20 @@ final class Link {
         return unwritten.get() > 0;
     }
 
+    NoWait noWait() {
+        return noWait;
+    }
+
+    // Keeps the reply to a start that no caller waits for.
+    void unwaited(long id, long deadline, CompletableFuture<Map<?, ?>> reply) {
+        reply.whenComplete((frame, lost) -> forget(id));
+        noWait.unwaited(id, deadline, reply);
+    }
+
+    boolean overdue() {
+        return noWait.overdue(this::forget);
+    }
+
     /** Queues one line. False in the result means that the connection is lost. */
     CompletableFuture<Boolean> send(byte[] bytes) {
         CompletableFuture<Boolean> written = new CompletableFuture<>();
@@ -81,14 +96,21 @@ final class Link {
 
     /** Queues one frame and returns its reply. The caller forgets it with {@link #forget}. */
     CompletableFuture<Map<?, ?>> request(byte[] bytes, long id) {
+        return request(bytes, id, false);
+    }
+
+    /** As {@link #request(byte[], long)}. The reply to a start can change the permission. */
+    CompletableFuture<Map<?, ?>> request(byte[] bytes, long id, boolean start) {
         CompletableFuture<Map<?, ?>> reply = new CompletableFuture<>();
+        // Added before the send, so it runs on the reader thread and before the waiter wakes.
+        CompletableFuture<Map<?, ?>> applied = start ? reply.thenApply(noWait::replied) : reply;
         pending.put(id, reply);
         send(bytes);
         // The connection can be lost before the waiter was added, and then nobody else fails it.
         if (dead) {
             reply.completeExceptionally(closed());
         }
-        return reply;
+        return applied;
     }
 
     void forget(long id) {

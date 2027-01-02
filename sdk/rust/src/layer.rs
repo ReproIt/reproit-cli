@@ -143,7 +143,8 @@ impl Drop for Open {
 }
 
 /// Sends `start`, a `start` or `skip` frame, and makes the op from the reply. `None` when the
-/// engine gave no usable reply.
+/// engine gave no usable reply. When the handler need not wait, the reply is `null`: the op then
+/// copies no response.
 pub(crate) async fn begin(
     client: &Arc<Client>,
     permit: Permit<'_>,
@@ -163,7 +164,7 @@ pub(crate) async fn begin(
     // Before the wait: the app can drop the op while the engine already has the `start`.
     let op = Arc::new(Op::new(id.clone(), trace.clone(), None));
     let mut open = Open { client: client.clone(), op, dropped };
-    let reply = client.request(start, wait).await;
+    let reply = client.start(start, wait).await;
     let hung = matches!(reply, Err(NoReply::Hung { .. }));
     permit.settle(hung && mode == Mode::Record);
     if matches!(reply, Err(NoReply::Hung { sent: true })) && mode == Mode::Record {
@@ -172,7 +173,11 @@ pub(crate) async fn begin(
         open.dropped = Some(CLIENT_GONE);
         return None;
     }
-    let reply = reply.ok();
+    let reply = match reply {
+        Ok(Some(reply)) => Some(reply),
+        Ok(None) => return Some((open, Value::Null)),
+        Err(_) => None,
+    };
     let ticks = reply.as_ref().and_then(|reply| match (mode, reply["t"].as_str()) {
         (Mode::Record, Some("ok")) => Some(None),
         (Mode::Replay, Some("ticks")) => {

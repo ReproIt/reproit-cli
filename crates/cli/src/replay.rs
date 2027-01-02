@@ -16,7 +16,7 @@ use crate::app::{App, Output};
 use crate::app_ports::lease_ports;
 use crate::appenv::{
     Addrs, AppEnv, EnvMode, app_env, calls_of, cover_files, cover_recorded, mongo_db,
-    redis_proxy_env, replay_argv, trace_env, used_protocols,
+    postgres_proxy_env, redis_proxy_env, replay_argv, trace_env, used_protocols,
 };
 use crate::dotenv;
 use crate::envfile;
@@ -448,6 +448,7 @@ pub(crate) fn replay_environment(
     env.set.extend(envfile::guard(project, &files, &controlled)?);
     let stand_in = stand_ins.map(|to| to.redis);
     env.set.push(redis_proxy_env([addrs.redis, stand_in]));
+    env.set.push(postgres_proxy_env(addrs.postgres));
     env.set.extend(trace_env(&cfg.trace, capture.is_job().then_some(capture)));
     env.set.extend(timezone::replay_env(capture.timezone.as_deref()));
     env.set.extend(capture.python_hash_seed.map(hash_seed::env));

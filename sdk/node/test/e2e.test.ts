@@ -5,12 +5,11 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
-import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import pg from 'pg';
 import { createClient } from 'redis';
 import { listen } from './fake.ts';
-import { bin, bugs, buildPackage, initProject, newProject, recordStats, root, runProxy, startServices,
-  stopServices } from './project.ts';
+import { bin, bugs, buildPackage, initProject, newProject, openCapture, recordStats, root,
+  runProxy, startServices, stopServices } from './project.ts';
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const fixture = (name: string): string => fs.readFileSync(path.join(root, 'test/fixtures', name), 'utf8');
@@ -109,18 +108,6 @@ test('a capture recorded in UTC replays on a machine in another timezone', async
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
-
-type Step = { sql: string; execute: boolean; params: { text?: string }[] };
-type Capture = { effects: { call: { postgres?: { steps: Step[] } } }[] };
-
-// A sealed capture is `RPIT1`, a 24-byte nonce, then XChaCha20-Poly1305 data. The dev key is hex.
-function openCapture(project: string, id: string): Capture {
-  const dir = path.join(project, '.reproit');
-  const key = Buffer.from(fs.readFileSync(path.join(dir, 'local.key'), 'utf8').trim(), 'hex');
-  const sealed = fs.readFileSync(path.join(dir, 'captures', `${id}.cap`));
-  const plain = xchacha20poly1305(key, sealed.subarray(5, 29)).decrypt(sealed.subarray(29));
-  return JSON.parse(Buffer.from(plain).toString('utf8'));
-}
 
 test('concurrent requests: the pg tagger keeps every capture, without it they drop', {
   timeout: 240_000,
